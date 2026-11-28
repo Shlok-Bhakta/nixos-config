@@ -29,6 +29,7 @@ in
     ../features/cliphist
     ../features/dconf
     ../features/devenv
+    ../features/dotshell
     ../features/excalidraw
     ../features/eza
     ../features/ghostty
@@ -46,7 +47,6 @@ in
     ../features/rofi
     ../features/starship
     ../features/stylix
-    ../features/swaync
     ../features/syncthing
     ../features/tmux
     ../features/udiskie

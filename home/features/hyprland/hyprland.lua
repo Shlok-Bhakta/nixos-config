@@ -88,10 +88,7 @@ hl.config({
     gaps_out = 5,
     border_size = 2,
     col = {
-      active_border = {
-        colors = { "rgba(8aadf4ee)", "rgba(91d7e3ee)" },
-        angle = 45,
-      },
+      active_border = "rgba(cba6f7ee)",
       inactive_border = "rgba(24273aaa)",
     },
     resize_on_border = false,
@@ -99,7 +96,7 @@ hl.config({
     layout = "dwindle",
   },
   decoration = {
-    rounding = 10,
+    rounding = 12,
     active_opacity = 1.0,
     inactive_opacity = 1.0,
     blur = {
@@ -213,7 +210,8 @@ hl.on("hyprland.start", function()
     "systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE; systemctl --user restart cliphist.service cliphist-images.service; systemctl --user start app-com.mitchellh.ghostty.service"
   )
   table.insert(commands, "awww-daemon")
-  table.insert(commands, "sleep 1; waybar")
+  -- Bar, dropdowns and notifications (home/features/dotshell).
+  table.insert(commands, "sleep 1; qs -c dotshell")
 
   if profile.power_aware_wallpaper then
     table.insert(commands, "sleep 1; systemctl --user restart thinkpad-power-monitor.service")
@@ -264,6 +262,7 @@ end
 --   SUPER + CTRL + S  screenshot         SUPER + CTRL + C   color picker
 --   SUPER + CTRL + W  close window       SUPER + CTRL + F   fullscreen
 --   SUPER + CTRL + T  toggle floating    SUPER + CTRL + Q   lock (like macOS)
+--   SUPER + CTRL + N  notifications
 --   SUPER + `         scratchpad         SUPER + SHIFT + `  send to scratchpad
 --------------------------------------------------------------------------------
 
@@ -339,6 +338,7 @@ bind(mod("CTRL + W"), hl.dsp.window.close())
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen())
 bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }))
 bind(mod("CTRL + Q"), hl.dsp.exec_cmd("pidof hyprlock || hyprlock"))
+bind(mod("CTRL + N"), hl.dsp.exec_cmd("qs -c dotshell ipc call panel toggle Notif"))
 bind(mod("CTRL + SHIFT + E"), hl.dsp.exit())
 bind(mod("grave"), hl.dsp.workspace.toggle_special("magic"))
 bind(mod("SHIFT + grave"), hl.dsp.window.move({ workspace = "special:magic" }))
@@ -380,6 +380,16 @@ local function borderRule(name, match, colors)
     },
   })
 end
+
+-- dotshell's bar, dropdowns and toasts are translucent; blur what is behind
+-- them, but not behind their fully transparent margins.
+hl.layer_rule({
+  name = "dotshell-blur",
+  match = { namespace = "^dotshell" },
+  blur = true,
+  blur_popups = true,
+  ignore_alpha = 0.3,
+})
 
 hl.window_rule({
   name = "suppress-maximize-events",

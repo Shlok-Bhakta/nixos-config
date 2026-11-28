@@ -1,0 +1,51 @@
+import QtQuick
+import "Glyphs.js" as Glyphs
+import "Draw.js" as Draw
+
+// Text as a dot matrix. Upper-case only; each glyph is 5 dots wide on a
+// 7-column cell and 8 rows tall.
+Item {
+    id: root
+    property string text: ""
+    property real dot: 2.5
+    property real gap: 0.5
+    property color color: Theme.text
+    property real glow: Theme.glow
+    property int passes: 1
+
+    readonly property real pitch: dot + gap
+    readonly property string shown: text.toUpperCase()
+    implicitWidth: shown.length > 0 ? (shown.length * 7 - 2) * pitch - gap : 0
+    implicitHeight: 8 * pitch - gap
+
+    onShownChanged: canvas.requestPaint()
+    onColorChanged: canvas.requestPaint()
+    onGlowChanged: canvas.requestPaint()
+    onPassesChanged: canvas.requestPaint()
+
+    Canvas {
+        id: canvas
+        readonly property int pad: Math.ceil(root.glow * 2) + 1
+        x: -pad
+        y: -pad
+        width: Math.ceil(root.implicitWidth) + 2 * pad
+        height: Math.ceil(root.implicitHeight) + 2 * pad
+        onPaint: {
+            var ctx = getContext("2d");
+            ctx.reset();
+            var cells = [];
+            for (var i = 0; i < root.shown.length; i++) {
+                var rows = Glyphs.glyphs[root.shown[i]];
+                if (!rows)
+                    continue;
+                for (var y = 0; y < 8; y++)
+                    for (var x = 0; x < 7; x++)
+                        if (rows[y] >> x & 1)
+                            cells.push([pad + (i * 7 + x - 1) * root.pitch, pad + y * root.pitch]);
+            }
+            var groups = {};
+            groups[root.color] = cells;
+            Draw.paint(ctx, groups, root.dot, root.glow, root.passes);
+        }
+    }
+}

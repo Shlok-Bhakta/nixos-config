@@ -16,7 +16,6 @@ return {
   -- Makes DP-1 the primary output for XWayland apps.
   primary_monitor = "DP-1",
   autostart = {
-    "swaync",
     "discord",
   },
 }

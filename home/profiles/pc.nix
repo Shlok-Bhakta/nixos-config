@@ -3,7 +3,6 @@
 {
   imports = [
     ../features/blender
-    ../features/waybar
   ];
 
   home.sessionVariables.HYPRLAND_PRIMARY_MONITOR = "DP-1";

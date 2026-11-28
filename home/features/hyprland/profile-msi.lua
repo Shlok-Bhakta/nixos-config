@@ -15,7 +15,6 @@ return {
     },
   },
   autostart = {
-    "swaync",
     "discord",
   },
 }

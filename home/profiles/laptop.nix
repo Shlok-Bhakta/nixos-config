@@ -4,6 +4,5 @@
 {
   imports = [
     ../features/hypridle
-    ../features/laptop-waybar
   ];
 }
