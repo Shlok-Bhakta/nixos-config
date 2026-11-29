@@ -35,4 +35,4 @@ keybind = ctrl+shift+n=new_window
 keybind = ctrl+shift+f5=reload_config
 
 # Glass: the wallpaper shows through, blurred by Hyprland.
-background-opacity = 0.8
+background-opacity = 0.92
