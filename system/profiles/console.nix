@@ -30,6 +30,17 @@
   # Lets downloaded binaries run (uv-managed Pythons, agent tools).
   programs.nix-ld.enable = true;
 
+  # molcajete is prebuilt by its CI and published on GitHub Pages, so updating
+  # it is a download instead of a four-minute compile.
+  nix.settings = {
+    extra-substituters = [ "https://shlok-bhakta.github.io/molcajete" ];
+    extra-trusted-public-keys = [ "molcajete.cache-1:1yyQtkRb/7f3TQ2hummCEyAftpUseAOz55xvBeHbzIo=" ];
+  };
+  # Anything that does compile here waits for idle CPU and disk, so a game in
+  # front never stutters because of a rebuild.
+  nix.daemonCPUSchedPolicy = "idle";
+  nix.daemonIOSchedClass = "idle";
+
   services.fstrim.enable = true;
   services.fwupd.enable = true;
 
