@@ -48,7 +48,9 @@ let
 
       # CI publishes the build a few minutes after the push. Until then, wait
       # rather than compile it here.
-      if ! nix path-info --store "$cache" "$out" > /dev/null 2>&1; then
+      # Nix remembers a miss for an hour; asked before CI published, it would
+      # keep saying no. Ask the cache fresh every time.
+      if ! nix path-info --option narinfo-cache-negative-ttl 0 --store "$cache" "$out" > /dev/null 2>&1; then
         echo "$head is not in the cache yet"
         exit 0
       fi
@@ -56,7 +58,7 @@ let
       message=$(curl -fsS "https://api.github.com/repos/$repo/commits/$head" | jq -r '.commit.message' | head -n1 || true)
       echo "updating to $head: $message"
       status downloading "$head" "$message"
-      if nix build --profile "$dir/profile" "$out" 2> "$dir/last-error"; then
+      if nix build --option narinfo-cache-negative-ttl 0 --profile "$dir/profile" "$out" 2> "$dir/last-error"; then
         echo "$head" > "$dir/version"
         status ready "$head" "$message"
         echo "installed $head"
