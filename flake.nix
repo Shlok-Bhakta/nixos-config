@@ -98,7 +98,7 @@
     {
       nixosConfigurations = {
         ShlokPCNIX = mkHost "pc";
-        ShlokLAPNIX = mkHost "msi";
+        guac = mkHost "guac";
         shlokthinkpad = mkHost "thinkpad";
       };
     };

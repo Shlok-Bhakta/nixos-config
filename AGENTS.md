@@ -5,15 +5,17 @@
 
 
 ## Layout
-Each machine is `shared` + one profile + a few host-only features.
+Each desktop machine is `shared` + one profile + a few host-only features. The MSI laptop (`guac`) is the TV console: `base` + `console`, no desktop.
 
 | Host (dir)        | Hostname       | System profiles        | Home profiles          |
 |-------------------|----------------|------------------------|------------------------|
 | `hosts/pc`        | ShlokPCNIX     | shared + pc            | shared + pc            |
-| `hosts/msi`       | ShlokLAPNIX    | shared + laptop (+msi) | shared + laptop (+msi) |
+| `hosts/guac`      | guac           | base + console (+msi)  | console                |
 | `hosts/thinkpad`  | shlokthinkpad  | shared + thinkpad      | shared + thinkpad      |
 
-- `system/profiles/shared.nix`, `home/profiles/shared.nix`: everything every machine gets. Default here.
+- `system/profiles/base.nix`: the core every machine needs (user, network, Tailscale + SSH, audio, graphics, nix).
+- `system/profiles/shared.nix`, `home/profiles/shared.nix`: everything every desktop machine gets, on top of base. Default here.
+- `console.nix`: the TV console. Boots into one full-screen app under labwc (`system/features/console-session`), Steam, Jellyfin, never sleeps.
 - `pc.nix`: NVIDIA, gaming, Sunshine, Blender. `laptop.nix`: what every laptop shares. `thinkpad.nix` builds on `laptop.nix`.
 - Host-only features are imported straight from `hosts/<dir>/configuration.nix` / `home.nix`.
 - Hyprland: one `hyprland.lua`, per-host `profile-<dir>.lua` for monitors/autostart. Check with `Hyprland --verify-config -c <file>`.

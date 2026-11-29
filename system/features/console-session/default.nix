@@ -1,0 +1,96 @@
+# The TV session: boot straight into one full-screen app, no desktop.
+#
+# greetd logs shlok in on boot and starts labwc, a small Wayland compositor
+# with no panels or decorations. labwc starts `console-app` and restarts it if
+# it exits. Until the Rust console UI exists, `console-app` is Steam Big
+# Picture, so the machine is already a usable console.
+#
+# Controllers do not go through the compositor: games and the console UI read
+# them straight from the kernel (evdev/hidraw). The compositor only needs the
+# udev rules below so a normal user can open the devices.
+{ pkgs, ... }:
+
+let
+  # Swap this for the Rust UI when it exists.
+  consoleApp = pkgs.writeShellScriptBin "console-app" ''
+    exec steam -gamepadui "$@"
+  '';
+
+  # The HTML mock of the UI, full screen, to judge it on the real TV.
+  # Expects the mock at ~/tv-console/ui/next.
+  consoleMock = pkgs.writeShellScriptBin "console-mock" ''
+    exec ${pkgs.google-chrome}/bin/google-chrome-stable --kiosk --no-first-run \
+      --no-default-browser-check --ozone-platform=wayland --hide-scrollbars \
+      --autoplay-policy=no-user-gesture-required --allow-file-access-from-files \
+      --user-data-dir="$HOME/.local/state/console-mock" \
+      "file://$HOME/tv-console/ui/next/index.html?''${1:-d=orbit}"
+  '';
+
+  consoleSession = pkgs.writeShellScriptBin "console-session" ''
+    export XDG_CURRENT_DESKTOP=labwc XDG_SESSION_TYPE=wayland
+    # Drive the TV from the GPU its HDMI port is wired to (set per host).
+    if [ -e /dev/dri/console-gpu ]; then
+      export WLR_DRM_DEVICES=/dev/dri/console-gpu
+      export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only
+    fi
+    exec ${pkgs.labwc}/bin/labwc -C /etc/labwc > "$HOME/.local/state/console-session.log" 2>&1
+  '';
+in
+{
+  services.greetd = {
+    enable = true;
+    settings = {
+      # Boot goes straight in. No password prompt on the TV.
+      initial_session = {
+        command = "${consoleSession}/bin/console-session";
+        user = "shlok";
+      };
+      # Shown only if the session is quit on purpose.
+      default_session = {
+        command = "${pkgs.tuigreet}/bin/tuigreet --time --asterisks --cmd ${consoleSession}/bin/console-session";
+        user = "greeter";
+      };
+    };
+  };
+
+  environment.etc."labwc/rc.xml".text = ''
+    <?xml version="1.0"?>
+    <labwc_config>
+      <core><decoration>client</decoration><adaptiveSync>fullscreen</adaptiveSync></core>
+      <theme><name></name></theme>
+      <windowRules><windowRule identifier="*" serverDecoration="no"/></windowRules>
+      <keyboard>
+        <default/>
+        <!-- Escape hatches for a plugged-in keyboard. -->
+        <keybind key="W-Return"><action name="Execute" command="foot"/></keybind>
+        <keybind key="W-m"><action name="Execute" command="console-mock"/></keybind>
+        <keybind key="W-q"><action name="Close"/></keybind>
+      </keyboard>
+    </labwc_config>
+  '';
+
+  environment.etc."labwc/autostart".text = ''
+    # Park the pointer off the bottom-right corner so it never shows on the TV.
+    (sleep 3; ${pkgs.wlrctl}/bin/wlrctl pointer move 10000 10000) &
+    # Keep the one app alive.
+    (while true; do console-app; sleep 2; done) &
+  '';
+
+  environment.systemPackages = [
+    consoleApp
+    consoleMock
+    consoleSession
+    pkgs.labwc
+    pkgs.foot
+    pkgs.wlr-randr
+    pkgs.wlrctl
+    # Chrome, not Chromium: DRM video sites only play in Chrome on Linux.
+    pkgs.google-chrome
+    pkgs.mpv
+  ];
+
+  # Controllers, plus /dev/uinput for the on-screen keyboard and phone pads.
+  services.udev.packages = [ pkgs.game-devices-udev-rules ];
+  hardware.uinput.enable = true;
+  users.users.shlok.extraGroups = [ "uinput" ];
+}

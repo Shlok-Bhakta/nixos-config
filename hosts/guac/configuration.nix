@@ -3,34 +3,31 @@
 {
   imports = [
     ./hardware-configuration.nix
-    ../../system/profiles/shared.nix
-    ../../system/profiles/laptop.nix
-    ../../system/features/dev-workstation
+    ../../system/profiles/base.nix
+    ../../system/profiles/console.nix
     ../../system/features/msi-power
     ../../system/features/nvidia
   ];
 
-  networking.hostName = "ShlokLAPNIX";
+  networking.hostName = "guac";
 
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
 
-  # Intel iGPU drives the desktop; NVIDIA wakes up only for `nvidia-offload`.
+  # The HDMI port is wired to the NVIDIA card, so the TV session runs on it
+  # directly (no PRIME offload). The Intel iGPU stays up for Jellyfin's
+  # Quick Sync transcodes and the internal panel.
   hardware.graphics.extraPackages = [ pkgs.intel-media-driver ];
   hardware.nvidia = {
     # Unchanged from before. Set true if the card is RTX 20xx or newer.
     open = false;
-    powerManagement.finegrained = true;
     package = config.boot.kernelPackages.nvidiaPackages.latest;
-    prime = {
-      offload = {
-        enable = true;
-        enableOffloadCmd = true;
-      };
-      intelBusId = "PCI:0:2:0";
-      nvidiaBusId = "PCI:1:0:0";
-    };
   };
+
+  # Stable name for the NVIDIA card; console-session points the compositor at it.
+  services.udev.extraRules = ''
+    SUBSYSTEM=="drm", KERNEL=="card[0-9]", KERNELS=="0000:01:00.0", SYMLINK+="dri/console-gpu"
+  '';
 
   system.stateVersion = "25.11";
 }

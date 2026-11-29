@@ -1,5 +1,5 @@
-# Everything every machine gets. Host profiles (pc, laptop, thinkpad) only add
-# hardware-specific features on top of this.
+# Everything every desktop machine gets, on top of base.nix. Host profiles (pc,
+# laptop, thinkpad) only add hardware-specific features on top of this.
 { pkgs, ... }:
 
 let
@@ -15,16 +15,11 @@ let
 in
 {
   imports = [
-    ../features/bluetooth
+    ./base.nix
     ../features/fonts
     ../features/hyprland
-    ../features/networking
-    ../features/nix
     ../features/podman
   ];
-
-  programs.zsh.enable = true;
-  users.defaultUserShell = pkgs.zsh;
 
   environment.systemPackages = with pkgs; [
     home-manager
@@ -80,32 +75,10 @@ in
     icu
   ];
 
-  networking.networkmanager.enable = true;
   networking.firewall = {
-    enable = true;
     # LocalSend.
     allowedTCPPorts = [ 53317 ];
     allowedUDPPorts = [ 53317 ];
-  };
-
-  time.timeZone = "America/Chicago";
-
-  i18n.defaultLocale = "en_US.UTF-8";
-  i18n.extraLocaleSettings = {
-    LC_ADDRESS = "en_US.UTF-8";
-    LC_IDENTIFICATION = "en_US.UTF-8";
-    LC_MEASUREMENT = "en_US.UTF-8";
-    LC_MONETARY = "en_US.UTF-8";
-    LC_NAME = "en_US.UTF-8";
-    LC_NUMERIC = "en_US.UTF-8";
-    LC_PAPER = "en_US.UTF-8";
-    LC_TELEPHONE = "en_US.UTF-8";
-    LC_TIME = "en_US.UTF-8";
-  };
-
-  hardware.graphics = {
-    enable = true;
-    enable32Bit = true;
   };
 
   environment.sessionVariables = {
@@ -113,18 +86,6 @@ in
     # Electron/Chromium apps run native Wayland.
     NIXOS_OZONE_WL = "1";
     XDG_SESSION_TYPE = "wayland";
-  };
-
-  security.polkit.enable = true;
-  security.sudo.enable = true;
-  security.rtkit.enable = true;
-
-  services.pulseaudio.enable = false;
-  services.pipewire = {
-    enable = true;
-    alsa.enable = true;
-    alsa.support32Bit = true;
-    pulse.enable = true;
   };
 
   services.greetd = {
@@ -135,18 +96,5 @@ in
         user = "greeter";
       };
     };
-  };
-
-  users.users.shlok = {
-    isNormalUser = true;
-    description = "Shlok Bhakta";
-    extraGroups = [
-      "networkmanager"
-      "wheel"
-      "video"
-      "audio"
-      "input"
-      "dialout"
-    ];
   };
 }
