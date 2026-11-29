@@ -9,7 +9,7 @@
 # Controllers do not go through the compositor: games and the console UI read
 # them straight from the kernel (evdev/hidraw). The compositor only needs the
 # udev rules below so a normal user can open the devices.
-{ pkgs, inputs, ... }:
+{ pkgs, inputs, unstable, ... }:
 
 let
   molcajete = inputs.molcajete.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -18,8 +18,12 @@ let
     fails=0
     while [ "$fails" -lt 3 ]; do
       start=$(date +%s)
+      # A test build in ~/.local/bin/molcajete-dev runs instead while it
+      # exists, so changes reach the TV without a rebuild. Delete it to go back.
+      bin=${molcajete}/bin/molcajete
+      [ -x "$HOME/.local/bin/molcajete-dev" ] && bin=$HOME/.local/bin/molcajete-dev
       # Logs every controller move to the session log while this is new.
-      MOLCAJETE_DEBUG=1 ${molcajete}/bin/molcajete "$@"
+      MOLCAJETE_DEBUG=1 "$bin" "$@"
       # Three exits in a row within ten seconds of starting count as broken.
       if [ $(( $(date +%s) - start )) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
       sleep 1
@@ -129,6 +133,8 @@ in
     # Chrome, not Chromium: DRM video sites only play in Chrome on Linux.
     pkgs.google-chrome
     pkgs.mpv
+    # Jellyfin's own TV client: controller navigation, playback through mpv.
+    unstable.jellyfin-desktop
   ];
 
   # Controllers, plus /dev/uinput for the on-screen keyboard and phone pads.

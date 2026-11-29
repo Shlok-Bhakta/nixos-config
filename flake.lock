@@ -654,11 +654,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1795929720,
-        "narHash": "sha256-A0YkipPtotfpjB0/nyUHvSRRczS/qSeWJBztFgbmMSE=",
+        "lastModified": 1795930008,
+        "narHash": "sha256-bbFrIF6h3X82FLqmtSqckIU4E1xQ+U+FqnZ+NMwt9Ns=",
         "owner": "Shlok-Bhakta",
         "repo": "molcajete",
-        "rev": "116821ceba1021eb67ae645382aa0f5b131eafbc",
+        "rev": "ade2b2fcb1ad2d8bb2ed115b9c004803b244a0e2",
         "type": "github"
       },
       "original": {
