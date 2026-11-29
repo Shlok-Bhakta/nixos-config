@@ -50,6 +50,12 @@
       url = "github:pvolok/dekit";
       flake = false;
     };
+    # Encrypted secrets for local-only machine config (sops-nix).
+    # Only the input URL is tracked; encrypted secret files stay local.
+    sops-nix = {
+      url = "github:Mic92/sops-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
