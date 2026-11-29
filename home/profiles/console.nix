@@ -32,5 +32,9 @@
     unzip
     dust
     fastfetch
+
+    # For AI agents working on the machine over SSH.
+    uv
+    python3
   ];
 }

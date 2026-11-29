@@ -27,6 +27,9 @@
     AllowSuspendThenHibernate = "no";
   };
 
+  # Lets downloaded binaries run (uv-managed Pythons, agent tools).
+  programs.nix-ld.enable = true;
+
   services.fstrim.enable = true;
   services.fwupd.enable = true;
 
