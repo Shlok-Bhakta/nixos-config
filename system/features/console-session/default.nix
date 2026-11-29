@@ -103,15 +103,14 @@ in
   services.greetd = {
     enable = true;
     settings = {
-      # Boot goes straight in. No password prompt on the TV.
-      initial_session = {
+      # Always straight into the TV session, as shlok, with no greeter: at
+      # boot, and again whenever the session ends (a crash, or greetd being
+      # restarted). A login prompt on a TV with no keyboard is a dead end;
+      # SSH is the way in for anything else. (greetd runs initial_session
+      # only once per boot, so it is not enough on its own.)
+      default_session = {
         command = "${consoleSession}/bin/console-session";
         user = "shlok";
-      };
-      # Shown only if the session is quit on purpose.
-      default_session = {
-        command = "${pkgs.tuigreet}/bin/tuigreet --time --asterisks --cmd ${consoleSession}/bin/console-session";
-        user = "greeter";
       };
     };
   };
@@ -160,8 +159,10 @@ in
     # Steam waits in the background with no window, so starting a game from
     # the home screen does not bring the whole Steam client up first.
     (sleep 2; steam -silent) &
-    # Keep the one app alive.
-    (while true; do console-app; sleep 2; done) &
+    # Keep the one app alive, for as long as this compositor runs. Without
+    # the check the loop outlives a crashed or restarted session and starts
+    # a second home screen on the next one.
+    (while kill -0 "$LABWC_PID" 2>/dev/null; do console-app; sleep 2; done) &
   '';
 
   environment.systemPackages = [
@@ -179,6 +180,64 @@ in
     # Jellyfin's own TV client: controller navigation, playback through mpv.
     unstable.jellyfin-desktop
   ];
+
+  # A session started while the TV is off never gets the TV's real modes.
+  # The NVIDIA driver cannot read the EDID from a TV in standby, so the
+  # port offers only its no-EDID fallback (1024x768 and below). When the TV
+  # is switched on the port may stay "connected" the whole time, and
+  # wlroots only re-reads modes on a disconnect and connect, so the session
+  # would stay at 1024x768. While the port shows only the fallback modes,
+  # this asks the kernel to read the EDID again every 15 s. Once the TV
+  # answers and the session still lacks its preferred mode, it restarts the
+  # session, which comes straight back (greetd logs in again) at full
+  # resolution. A session that already has the TV's modes is never touched.
+  systemd.services.console-display-watch = {
+    description = "Restart the TV session once a TV that was off offers its real modes";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "greetd.service" ];
+    path = [
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.gawk
+      pkgs.procps
+      pkgs.util-linux
+      pkgs.wlr-randr
+      pkgs.systemd
+    ];
+    serviceConfig.Restart = "always";
+    script = ''
+      # The driver's list when it has no EDID: 1024x768 and smaller only.
+      fallback() { head -1 "$1/modes" | grep -qx 1024x768; }
+      # The modes the running session shows, through its own Wayland socket.
+      session_modes() {
+        local pid
+        pid=$(pgrep -u shlok -f /etc/labwc/autostart | tail -1)
+        [ -n "$pid" ] || return 1
+        env $(tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(WAYLAND_DISPLAY|XDG_RUNTIME_DIR)=') \
+          runuser -u shlok -- wlr-randr 2>/dev/null
+      }
+      while sleep 15; do
+        for port in /sys/class/drm/card*-HDMI-A-*; do
+          [ "$(cat "$port/status")" = connected ] || continue
+          if fallback "$port"; then
+            # Read the EDID again; this fails quietly while the TV is off.
+            echo detect > "$port/status"
+            continue
+          fi
+          name=$(basename "$port" | sed 's/^card[0-9]*-//')
+          preferred=$(head -1 "$port/modes")
+          shown=$(session_modes) || continue
+          modes=$(echo "$shown" | awk -v name="$name" '$1 == name { inside = 1; next } /^[^ ]/ { inside = 0 } inside')
+          if [ -n "$modes" ] && ! echo "$modes" | grep -q " $preferred px"; then
+            echo "$name now offers $preferred but the session does not; restarting the session"
+            systemctl restart greetd
+            sleep 60
+          fi
+        done
+      done
+    '';
+  };
 
   # Controllers, plus /dev/uinput for the on-screen keyboard and phone pads.
   services.udev.packages = [ pkgs.game-devices-udev-rules ];
