@@ -45,5 +45,27 @@
     SUBSYSTEM=="drm", KERNEL=="card[0-9]", KERNELS=="0000:00:02.0", SYMLINK+="dri/console-panel-gpu"
   '';
 
+  # Sound goes to the TV over HDMI (the NVIDIA card's audio). The laptop's own
+  # speaker and the Intel card's HDMI outputs (nothing is plugged into them)
+  # are switched off, so the TV is the only output and always the default.
+  services.pipewire.wireplumber.extraConfig."51-tv-only" = {
+    "monitor.alsa.rules" = [
+      {
+        matches = [
+          { "node.name" = "~alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink"; }
+          { "node.name" = "~alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI*"; }
+        ];
+        actions.update-props."node.disabled" = true;
+      }
+      {
+        matches = [ { "node.name" = "~alsa_output.pci-0000_01_00.1.*"; } ];
+        actions.update-props = {
+          "priority.session" = 2000;
+          "priority.driver" = 2000;
+        };
+      }
+    ];
+  };
+
   system.stateVersion = "25.11";
 }
