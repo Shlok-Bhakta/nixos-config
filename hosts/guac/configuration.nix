@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   imports = [
@@ -71,10 +71,31 @@
   # Installed with T3's own installer into ~/.t3 and run as T3's own user
   # service (t3code.service), not from nixpkgs: nixpkgs' t3code bundles the
   # desktop app, and `t3 update` keeps the server on the same version as the
-  # machines it pairs with. Lingering keeps it up without a login, and its
-  # port is open on the tailnet only.
+  # machines it pairs with. Lingering keeps it up without a login.
+  #
+  # Tailnet only, never the LAN: it binds guac's Tailscale address, and the
+  # port is open on tailscale0 only. This drop-in adds to T3's own unit in
+  # ~/.config/systemd/user and waits for that address at boot, so the bind
+  # cannot fail before tailscaled is up.
   users.users.shlok.linger = true;
   networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ 3773 ];
+  systemd.user.services.t3code = {
+    overrideStrategy = "asDropin";
+    environment = {
+      T3CODE_HOST = "100.78.121.16";
+      # Keep the user session PATH (claude, codex); a NixOS unit would
+      # otherwise get a bare coreutils PATH.
+      PATH = lib.mkForce "/home/shlok/.local/bin:/run/wrappers/bin:/home/shlok/.nix-profile/bin:/etc/profiles/per-user/shlok/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin";
+    };
+    serviceConfig = {
+      TimeoutStartSec = "infinity";
+      ExecStartPre = "${pkgs.writeShellScript "t3code-wait-tailnet" ''
+        until ${pkgs.iproute2}/bin/ip -4 addr show dev tailscale0 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q 'inet 100.78.121.16/'; do
+          sleep 2
+        done
+      ''}";
+    };
+  };
 
   system.stateVersion = "25.11";
 }
