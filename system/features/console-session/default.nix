@@ -38,9 +38,12 @@ let
 
   consoleSession = pkgs.writeShellScriptBin "console-session" ''
     export XDG_CURRENT_DESKTOP=labwc XDG_SESSION_TYPE=wayland
-    # Drive the TV from the GPU its HDMI port is wired to (set per host).
+    # Render on the GPU the TV's HDMI port is wired to, and also drive the
+    # built-in screen's GPU if the host names one (both set per host).
     if [ -e /dev/dri/console-gpu ]; then
-      export WLR_DRM_DEVICES=/dev/dri/console-gpu
+      devices=/dev/dri/console-gpu
+      [ -e /dev/dri/console-panel-gpu ] && devices=$devices:/dev/dri/console-panel-gpu
+      export WLR_DRM_DEVICES=$devices
       export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only
     fi
     exec ${pkgs.labwc}/bin/labwc -C /etc/labwc > "$HOME/.local/state/console-session.log" 2>&1
@@ -80,7 +83,19 @@ in
     </labwc_config>
   '';
 
+  # The TV when it is connected, the built-in screen only when it is not.
+  environment.etc."labwc/kanshi".text = ''
+    profile tv {
+      output HDMI-A-1 enable
+      output eDP-1 disable
+    }
+    profile panel {
+      output eDP-1 enable
+    }
+  '';
+
   environment.etc."labwc/autostart".text = ''
+    ${pkgs.kanshi}/bin/kanshi -c /etc/labwc/kanshi &
     # Park the pointer off the bottom-right corner so it never shows on the TV.
     (sleep 3; ${pkgs.wlrctl}/bin/wlrctl pointer move 10000 10000) &
     # Keep the one app alive.
