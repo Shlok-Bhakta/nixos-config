@@ -1,5 +1,5 @@
 # Home config for the TV console: a shell to administer it over SSH, nothing else.
-{ lib, pkgs, ... }:
+{ lib, pkgs, ai-unstable, ... }:
 
 {
   home.username = "shlok";
@@ -33,8 +33,10 @@
     dust
     fastfetch
 
-    # For AI agents working on the machine over SSH.
+    # For AI agents working on the machine over SSH or through T3 Code.
     uv
     python3
+    ai-unstable.claude-code
+    ai-unstable.codex
   ];
 }

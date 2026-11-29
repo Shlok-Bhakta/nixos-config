@@ -67,5 +67,14 @@
     ];
   };
 
+  # T3 Code server (headless), so agents on crabcake and the Mac can work here.
+  # Installed with T3's own installer into ~/.t3 and run as T3's own user
+  # service (t3code.service), not from nixpkgs: nixpkgs' t3code bundles the
+  # desktop app, and `t3 update` keeps the server on the same version as the
+  # machines it pairs with. Lingering keeps it up without a login, and its
+  # port is open on the tailnet only.
+  users.users.shlok.linger = true;
+  networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ 3773 ];
+
   system.stateVersion = "25.11";
 }
