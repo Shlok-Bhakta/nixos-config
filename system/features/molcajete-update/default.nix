@@ -35,8 +35,12 @@ let
       head=$(git ls-remote "https://github.com/$repo" refs/heads/main | cut -f1)
       [ -n "$head" ] || exit 0
       [ "$head" = "$(cat "$dir/version" 2>/dev/null || true)" ] && exit 0
-      # A version that failed is not retried; the next commit is.
-      [ "$head" = "$(cat "$dir/failed" 2>/dev/null || true)" ] && exit 0
+      # A version that failed is tried again after an hour (the cause may
+      # have been fixed here), sooner if a newer commit arrives.
+      if [ "$head" = "$(cat "$dir/failed" 2>/dev/null || true)" ] \
+        && [ -n "$(find "$dir/failed" -mmin -60 2>/dev/null)" ]; then
+        exit 0
+      fi
 
       # Work out which store path that commit builds to, once per commit.
       if [ "$(cut -d' ' -f1 "$dir/pending" 2>/dev/null || true)" = "$head" ]; then
@@ -58,7 +62,7 @@ let
       message=$(curl -fsS "https://api.github.com/repos/$repo/commits/$head" | jq -r '.commit.message' | head -n1 || true)
       echo "updating to $head: $message"
       status downloading "$head" "$message"
-      if nix build --option narinfo-cache-negative-ttl 0 --profile "$dir/profile" "$out" 2> "$dir/last-error"; then
+      if nix build --no-link --option narinfo-cache-negative-ttl 0 --profile "$dir/profile" "$out" 2> "$dir/last-error"; then
         echo "$head" > "$dir/version"
         status ready "$head" "$message"
         echo "installed $head"
