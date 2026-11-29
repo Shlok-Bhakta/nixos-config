@@ -7,7 +7,11 @@
     ../../system/profiles/console.nix
     ../../system/features/msi-power
     ../../system/features/nvidia
-  ];
+  ]
+  # Local-only machine config (never committed): optional import so the public
+  # repo reveals nothing about what runs here beyond the shared console base.
+  ++ lib.optional (builtins.pathExists /home/shlok/.config/nixos-local/guac.nix)
+    /home/shlok/.config/nixos-local/guac.nix;
 
   networking.hostName = "guac";
 
