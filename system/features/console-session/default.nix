@@ -14,21 +14,46 @@
 let
   molcajete = inputs.molcajete.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
+  # Runs the newest molcajete that works. In order of preference:
+  #   1. a test build at ~/.local/bin/molcajete-dev, while that file exists
+  #   2. the copy molcajete-update downloaded (~/.local/state/molcajete/profile)
+  #   3. the copy built into this system
+  #   4. Steam Big Picture, so the TV is never left blank
+  # Three exits in a row within ten seconds of starting count as broken and
+  # move down a step. A broken downloaded version is skipped until a newer
+  # one arrives.
   consoleApp = pkgs.writeShellScriptBin "console-app" ''
+    state=$HOME/.local/state/molcajete
+    dev=$HOME/.local/bin/molcajete-dev
+    skip_dev=0
+    skip_version=
     fails=0
-    while [ "$fails" -lt 3 ]; do
+    while true; do
+      if [ "$skip_dev" = 0 ] && [ -x "$dev" ]; then
+        tier=dev bin=$dev version=
+      elif [ -x "$state/profile/bin/molcajete" ] && [ "$(cat "$state/version" 2>/dev/null)" != "$skip_version" ]; then
+        tier=downloaded bin=$state/profile/bin/molcajete version=$(cat "$state/version")
+      else
+        tier=built-in bin=${molcajete}/bin/molcajete version=${inputs.molcajete.rev or ""}
+      fi
+      echo "console-app: starting $tier molcajete $version"
       start=$(date +%s)
-      # A test build in ~/.local/bin/molcajete-dev runs instead while it
-      # exists, so changes reach the TV without a rebuild. Delete it to go back.
-      bin=${molcajete}/bin/molcajete
-      [ -x "$HOME/.local/bin/molcajete-dev" ] && bin=$HOME/.local/bin/molcajete-dev
-      # Logs every controller move to the session log while this is new.
-      MOLCAJETE_DEBUG=1 "$bin" "$@"
-      # Three exits in a row within ten seconds of starting count as broken.
+      # MOLCAJETE_DEBUG logs every controller move to the session log while this is new.
+      MOLCAJETE_VERSION=$version MOLCAJETE_DEBUG=1 "$bin" "$@"
       if [ $(( $(date +%s) - start )) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
+      if [ "$fails" -ge 3 ]; then
+        fails=0
+        case $tier in
+          dev) skip_dev=1 ;;
+          downloaded)
+            skip_version=$version
+            printf '%s\n' state=failed "version=$version" 'message=It did not start, so the previous version is back' > "$state/update"
+            ;;
+          built-in) exec steam -gamepadui ;;
+        esac
+      fi
       sleep 1
     done
-    exec steam -gamepadui
   '';
 
   # The HTML mock of the UI, full screen, to judge it on the real TV.

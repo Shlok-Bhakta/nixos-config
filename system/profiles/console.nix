@@ -5,6 +5,7 @@
 {
   imports = [
     ../features/console-session
+    ../features/molcajete-update
     ../features/gaming
     ../features/jellyfin
   ];
