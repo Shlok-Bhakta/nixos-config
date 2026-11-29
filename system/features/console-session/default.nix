@@ -18,7 +18,8 @@ let
     fails=0
     while [ "$fails" -lt 3 ]; do
       start=$(date +%s)
-      ${molcajete}/bin/molcajete "$@"
+      # Logs every controller move to the session log while this is new.
+      MOLCAJETE_DEBUG=1 ${molcajete}/bin/molcajete "$@"
       # Three exits in a row within ten seconds of starting count as broken.
       if [ $(( $(date +%s) - start )) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
       sleep 1
@@ -71,7 +72,14 @@ in
     <labwc_config>
       <core><decoration>client</decoration><adaptiveSync>fullscreen</adaptiveSync></core>
       <theme><name></name></theme>
-      <windowRules><windowRule identifier="*" serverDecoration="no"/></windowRules>
+      <windowRules>
+        <windowRule identifier="*" serverDecoration="no"/>
+        <!-- Steam's own windows stay out of sight when a game starts. Big
+             Picture has a different title, so it still shows when asked for. -->
+        <windowRule identifier="steamwebhelper" title="Steam"><action name="Iconify"/></windowRule>
+        <windowRule identifier="steamwebhelper" title="Launching..."><action name="Iconify"/></windowRule>
+        <windowRule identifier="steamwebhelper" title="Special Offers"><action name="Iconify"/></windowRule>
+      </windowRules>
       <keyboard>
         <default/>
         <!-- Escape hatches for a plugged-in keyboard. -->
@@ -86,7 +94,11 @@ in
   # The TV when it is connected, the built-in screen only when it is not.
   environment.etc."labwc/kanshi".text = ''
     profile tv {
-      output HDMI-A-1 enable
+      # 1080p at 120 Hz for now. The TV only offers 4K at 30 Hz until its
+      # "Input Signal Plus" setting is switched on for this HDMI port, and
+      # 30 Hz makes everything feel late. Go back to 4K (with scale 2, so
+      # Steam's and Chrome's own windows stay readable) once that is on.
+      output HDMI-A-1 enable mode 1920x1080@119.879Hz scale 1
       output eDP-1 disable
     }
     profile panel {
@@ -98,6 +110,9 @@ in
     ${pkgs.kanshi}/bin/kanshi -c /etc/labwc/kanshi &
     # Park the pointer off the bottom-right corner so it never shows on the TV.
     (sleep 3; ${pkgs.wlrctl}/bin/wlrctl pointer move 10000 10000) &
+    # Steam waits in the background with no window, so starting a game from
+    # the home screen does not bring the whole Steam client up first.
+    (sleep 2; steam -silent) &
     # Keep the one app alive.
     (while true; do console-app; sleep 2; done) &
   '';
