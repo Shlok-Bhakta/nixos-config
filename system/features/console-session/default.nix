@@ -94,11 +94,11 @@ in
   # The TV when it is connected, the built-in screen only when it is not.
   environment.etc."labwc/kanshi".text = ''
     profile tv {
-      # 1080p at 120 Hz for now. The TV only offers 4K at 30 Hz until its
-      # "Input Signal Plus" setting is switched on for this HDMI port, and
-      # 30 Hz makes everything feel late. Go back to 4K (with scale 2, so
-      # Steam's and Chrome's own windows stay readable) once that is on.
-      output HDMI-A-1 enable mode 1920x1080@119.879Hz scale 1
+      # 4K at 120 Hz, laid out like 1080p (scale 2) so Steam's and Chrome's
+      # own windows are readable from the sofa. The TV only offers this with
+      # "Input Signal Plus" on for its HDMI port; without it, 4K is 30 Hz and
+      # everything feels late, so fall back to 1920x1080@119.879Hz scale 1.
+      output HDMI-A-1 enable mode 3840x2160@119.880Hz scale 2
       output eDP-1 disable
     }
     profile panel {
