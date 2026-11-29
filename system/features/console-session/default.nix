@@ -66,8 +66,28 @@ let
       "file://$HOME/tv-console/ui/next/index.html?''${1:-d=orbit}"
   '';
 
+  # A cursor theme whose every pointer is a single see-through pixel. Nothing
+  # on the TV is driven by a mouse, but the compositor still draws a pointer
+  # (in the middle of the screen after a mode change, or wherever Steam's
+  # controller-as-mouse moves it). Apps that later need a visible pointer
+  # (the browser) can set XCURSOR_THEME for themselves.
+  hiddenCursor = pkgs.runCommand "hidden-cursor-theme" { nativeBuildInputs = [ pkgs.xcursorgen pkgs.imagemagick ]; } ''
+    dir=$out/share/icons/hidden/cursors
+    mkdir -p $dir
+    magick -size 1x1 xc:none blank.png
+    echo "1 0 0 blank.png" > blank.cfg
+    xcursorgen blank.cfg $dir/default
+    for name in left_ptr arrow pointer hand1 hand2 text xterm ibeam wait watch progress       crosshair cross move fleur grab grabbing all-scroll not-allowed no-drop help       context-menu cell copy alias e-resize w-resize n-resize s-resize ne-resize nw-resize       se-resize sw-resize ew-resize ns-resize col-resize row-resize top_side bottom_side       left_side right_side top_left_corner top_right_corner bottom_left_corner       bottom_right_corner sb_h_double_arrow sb_v_double_arrow question_arrow X_cursor       dnd-move dnd-copy dnd-none vertical-text zoom-in zoom-out left_ptr_watch; do
+      ln -s default $dir/$name
+    done
+    printf "[Icon Theme]
+Name=hidden
+" > $out/share/icons/hidden/index.theme
+  '';
+
   consoleSession = pkgs.writeShellScriptBin "console-session" ''
     export XDG_CURRENT_DESKTOP=labwc XDG_SESSION_TYPE=wayland
+    export XCURSOR_PATH=${hiddenCursor}/share/icons XCURSOR_THEME=hidden XCURSOR_SIZE=24
     # Render on the GPU the TV's HDMI port is wired to, and also drive the
     # built-in screen's GPU if the host names one (both set per host).
     if [ -e /dev/dri/console-gpu ]; then
@@ -137,8 +157,6 @@ in
 
   environment.etc."labwc/autostart".text = ''
     ${pkgs.kanshi}/bin/kanshi -c /etc/labwc/kanshi &
-    # Park the pointer off the bottom-right corner so it never shows on the TV.
-    (sleep 3; ${pkgs.wlrctl}/bin/wlrctl pointer move 10000 10000) &
     # Steam waits in the background with no window, so starting a game from
     # the home screen does not bring the whole Steam client up first.
     (sleep 2; steam -silent) &
