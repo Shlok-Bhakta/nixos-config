@@ -648,6 +648,25 @@
         "type": "github"
       }
     },
+    "molcajete": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_3",
+        "rust-overlay": "rust-overlay"
+      },
+      "locked": {
+        "lastModified": 1795927086,
+        "narHash": "sha256-nT89v2Gmp/z2NmJwk6D7gahTK6eK8MlcPuqBjPNb80g=",
+        "owner": "Shlok-Bhakta",
+        "repo": "molcajete",
+        "rev": "052dbc3604a8affaa8a6c7f3494d0f740963d74c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Shlok-Bhakta",
+        "repo": "molcajete",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795234589,
@@ -682,6 +701,22 @@
     },
     "nixpkgs_3": {
       "locked": {
+        "lastModified": 1795761588,
+        "narHash": "sha256-lyvlcjA/bJySrgwKiEoIYFNkDJM6aOck6/9gGRm9He4=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "78cc855faf4382e44b781c23bf9f456b924ef0e2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_4": {
+      "locked": {
         "lastModified": 1795370043,
         "narHash": "sha256-s/0jq8usZtLVOolYBwmyUmd3JsfAu7w3FU+a0dgMqSY=",
         "owner": "nixos",
@@ -696,7 +731,7 @@
         "type": "github"
       }
     },
-    "nixpkgs_4": {
+    "nixpkgs_5": {
       "locked": {
         "lastModified": 1760524057,
         "narHash": "sha256-EVAqOteLBFmd7pKkb0+FIUyzTF61VKi7YmvP1tw4nEw=",
@@ -762,7 +797,7 @@
     "printer-cli": {
       "inputs": {
         "flake-utils": "flake-utils_2",
-        "nixpkgs": "nixpkgs_4"
+        "nixpkgs": "nixpkgs_5"
       },
       "locked": {
         "dir": "cli",
@@ -789,9 +824,31 @@
         "home-manager": "home-manager",
         "hyprland": "hyprland",
         "lazyvim": "lazyvim",
-        "nixpkgs": "nixpkgs_3",
+        "molcajete": "molcajete",
+        "nixpkgs": "nixpkgs_4",
         "printer-cli": "printer-cli",
         "stylix": "stylix"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "molcajete",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795860178,
+        "narHash": "sha256-ohgonNy3+RvquNpQVDOiI7lanO246mw1qZ/RaBIXUFE=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "f88aa8dea8f4136a0897fd7baddb3a07481f29f6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
       }
     },
     "stylix": {

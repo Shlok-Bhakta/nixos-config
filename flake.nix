@@ -41,6 +41,9 @@
       inputs.nixpkgs.follows = "UNSTABLE";
     };
     lazyvim.url = "github:pfassina/lazyvim-nix";
+    # The TV console's home screen (guac). Keeps its own nixpkgs and Rust
+    # toolchain; update with `nix flake update molcajete`.
+    molcajete.url = "github:Shlok-Bhakta/molcajete";
     printer-cli.url = "github:Shlok-Bhakta/ESC-POS-Task-Api?dir=cli";
     # Source only; built by pkgs/dekit. Update with `nix flake update dekit`.
     dekit = {

@@ -2,18 +2,28 @@
 #
 # greetd logs shlok in on boot and starts labwc, a small Wayland compositor
 # with no panels or decorations. labwc starts `console-app` and restarts it if
-# it exits. Until the Rust console UI exists, `console-app` is Steam Big
-# Picture, so the machine is already a usable console.
+# it exits. `console-app` is molcajete, the home screen
+# (github.com/Shlok-Bhakta/molcajete). If molcajete cannot stay up, Steam Big
+# Picture takes over so the TV is never left blank.
 #
 # Controllers do not go through the compositor: games and the console UI read
 # them straight from the kernel (evdev/hidraw). The compositor only needs the
 # udev rules below so a normal user can open the devices.
-{ pkgs, ... }:
+{ pkgs, inputs, ... }:
 
 let
-  # Swap this for the Rust UI when it exists.
+  molcajete = inputs.molcajete.packages.${pkgs.stdenv.hostPlatform.system}.default;
+
   consoleApp = pkgs.writeShellScriptBin "console-app" ''
-    exec steam -gamepadui "$@"
+    fails=0
+    while [ "$fails" -lt 3 ]; do
+      start=$(date +%s)
+      ${molcajete}/bin/molcajete "$@"
+      # Three exits in a row within ten seconds of starting count as broken.
+      if [ $(( $(date +%s) - start )) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
+      sleep 1
+    done
+    exec steam -gamepadui
   '';
 
   # The HTML mock of the UI, full screen, to judge it on the real TV.
@@ -64,6 +74,7 @@ in
         <!-- Escape hatches for a plugged-in keyboard. -->
         <keybind key="W-Return"><action name="Execute" command="foot"/></keybind>
         <keybind key="W-m"><action name="Execute" command="console-mock"/></keybind>
+        <keybind key="W-s"><action name="Execute" command="steam -gamepadui"/></keybind>
         <keybind key="W-q"><action name="Close"/></keybind>
       </keyboard>
     </labwc_config>
@@ -80,6 +91,7 @@ in
     consoleApp
     consoleMock
     consoleSession
+    molcajete
     pkgs.labwc
     pkgs.foot
     pkgs.wlr-randr
