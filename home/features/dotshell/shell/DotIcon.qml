@@ -6,8 +6,8 @@ import "Draw.js" as Draw
 Item {
     id: root
     property var rows: []
-    property real dot: 2.5
-    property real gap: 0.5
+    property real dot: 2
+    property real gap: 1
     property color color: Theme.subtext1
     property var tints: ({})
     property var glows: ({})

@@ -24,11 +24,11 @@ Panel {
             name: modelData.ssid
             on: modelData.active
             onClicked: Net.connect(modelData)
-            DotText { visible: modelData.active; text: "ON"; dot: 2; color: Theme.green }
+            DotText { visible: modelData.active; text: "ON"; color: Theme.green }
             Item {
                 implicitWidth: 10
                 implicitHeight: 10
-                DotIcon { visible: modelData.secure; rows: Icons.lock; dot: 1.6; gap: 0.4; color: Theme.overlay1; glow: 0 }
+                DotIcon { visible: modelData.secure; rows: Icons.lock; dot: 1; gap: 1; color: Theme.overlay1; glow: 0 }
             }
             DotMeter { level: modelData.signal / 100; total: 5 }
         }
@@ -39,7 +39,6 @@ Panel {
         Layout.bottomMargin: 6
         Layout.alignment: Qt.AlignHCenter
         text: !Net.wifiOn ? "WI-FI IS OFF" : Net.wired ? "WIRED" : "NO NETWORKS"
-        dot: 2
         color: Theme.overlay1
     }
     Rectangle {
@@ -62,15 +61,15 @@ Panel {
             note: modelData.kind
             on: modelData.active
             onClicked: Net.toggleVpn(modelData)
-            DotText { visible: modelData.active; text: "ON"; dot: 2; color: Theme.green }
+            DotText { visible: modelData.active; text: "ON"; color: Theme.green }
         }
     }
     Footer {
-        DotText { text: "DOWN"; dot: 2; color: Theme.overlay1 }
+        DotText { text: "DOWN"; color: Theme.overlay1 }
         DotText { text: root.rate(Net.down); color: Theme.sky }
-        DotText { text: "UP"; dot: 2; color: Theme.overlay1 }
+        DotText { text: "UP"; color: Theme.overlay1 }
         DotText { text: root.rate(Net.up); color: Theme.peach }
         Item { Layout.fillWidth: true }
-        DotText { text: root.mega ? "MB/S" : "KB/S"; dot: 2; color: Theme.overlay1 }
+        DotText { text: root.mega ? "MB/S" : "KB/S"; color: Theme.overlay1 }
     }
 }

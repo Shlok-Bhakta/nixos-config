@@ -39,7 +39,7 @@ Panel {
             name: modelData.name
             on: modelData.active
             onClicked: Audio.useSink(modelData.node)
-            DotText { visible: modelData.active; text: "ON"; dot: 2; color: Theme.green }
+            DotText { visible: modelData.active; text: "ON"; color: Theme.green }
         }
     }
     Rectangle {
@@ -50,7 +50,7 @@ Panel {
     }
     Section {
         title: "MIC"
-        DotText { visible: Audio.micInUse; text: "IN USE"; dot: 2; color: Theme.peach }
+        DotText { visible: Audio.micInUse; text: "IN USE"; color: Theme.peach }
         Toggle { on: !Audio.micMuted; tint: Theme.peach; onToggled: Audio.toggleMicMute() }
     }
     Slider {
@@ -65,12 +65,12 @@ Panel {
             name: modelData.name
             on: modelData.active
             onClicked: Audio.useSource(modelData.node)
-            DotText { visible: modelData.active; text: "ON"; dot: 2; color: Theme.green }
+            DotText { visible: modelData.active; text: "ON"; color: Theme.green }
         }
     }
     Footer {
         visible: Audio.micInUse
-        DotIcon { rows: Icons.mic; dot: 2; color: Theme.peach }
-        DotText { text: Audio.listenerName.slice(0, 8) + " LISTENING"; dot: 2; color: Theme.overlay1 }
+        DotIcon { rows: Icons.mic; color: Theme.peach }
+        DotText { text: Audio.listenerName.slice(0, 8) + " LISTENING"; color: Theme.overlay1 }
     }
 }

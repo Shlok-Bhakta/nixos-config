@@ -8,7 +8,7 @@ Item {
     property real level: 0
     property int total: 5
     property real dot: 5
-    property real gap: 1.5
+    property real gap: 2
     property color color: Theme.mauve
     property bool interactive: false
     signal moved(real value)

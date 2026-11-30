@@ -46,17 +46,37 @@ PanelWindow {
 
     component Hit: MouseArea {
         default property alias kids: box.data
-        implicitWidth: box.width
+        implicitWidth: Math.ceil(box.width)
         implicitHeight: Theme.barHeight
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        // One step per wheel notch, however the device chops it up.
+        property real turned: 0
+        signal notch(int dir)
+        onWheel: wheel => {
+            turned += wheel.angleDelta.y;
+            while (Math.abs(turned) >= 120) {
+                notch(turned > 0 ? 1 : -1);
+                turned -= turned > 0 ? 120 : -120;
+            }
+        }
         cursorShape: Qt.PointingHandCursor
         Item {
             id: box
-            anchors.centerIn: parent
+            x: Math.round((parent.width - width) / 2)
+            y: Math.round((parent.height - height) / 2)
             width: childrenRect.width
             height: childrenRect.height
         }
     }
+
+    // Leaving the workspace, or pressing Escape, closes the dropdown.
+    Connections {
+        target: Hyprland
+        function onFocusedWorkspaceChanged() {
+            Ui.close();
+        }
+    }
+    WlrLayershell.keyboardFocus: popup.visible ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     Rectangle {
         id: strip
@@ -66,11 +86,19 @@ PanelWindow {
         height: Theme.barHeight
         color: Theme.a(Theme.crust, 0.62)
 
+        focus: true
+        Keys.onEscapePressed: Ui.close()
+
         Rectangle {
             anchors.bottom: parent.bottom
             width: parent.width
             height: 1
             color: Theme.a(Theme.text, 0.08)
+        }
+        // A click on empty bar closes whatever is open.
+        MouseArea {
+            anchors.fill: parent
+            onClicked: Ui.close()
         }
 
         Row {
@@ -87,11 +115,16 @@ PanelWindow {
                     readonly property bool current: modelData.active
                     implicitWidth: label.implicitWidth + 12
                     onClicked: bar.focusSpace(modelData)
-                    onWheel: wheel => Hyprland.dispatch('hl.dsp.focus({ workspace = "' + (wheel.angleDelta.y > 0 ? "e-1" : "e+1") + '" })')
+                    // Scroll walks the row as drawn: numbers, then letters.
+                    onNotch: dir => {
+                        const i = bar.spaces.findIndex(w => w.active) - dir;
+                        if (i >= 0 && i < bar.spaces.length)
+                            bar.focusSpace(bar.spaces[i]);
+                    }
                     DotText {
                         id: label
                         // Workspace 10 is the 0 key.
-                        text: cell.modelData.id === 10 ? "0" : cell.modelData.name
+                        text: cell.modelData.id === 10 ? "0" : cell.modelData.name.slice(0, 4)
                         color: cell.modelData.urgent ? Theme.red : cell.current ? Theme.mauve : Theme.overlay1
                         glow: cell.current && bar.focused ? Theme.hot : Theme.glow
                         passes: cell.current && bar.focused ? 2 : 1
@@ -117,7 +150,7 @@ PanelWindow {
                 id: music
                 visible: Media.has
                 onClicked: mouse => mouse.button === Qt.MiddleButton ? Media.toggle() : bar.open("Music", music)
-                onWheel: wheel => wheel.angleDelta.y > 0 ? Media.next() : Media.previous()
+                onNotch: dir => dir > 0 ? Media.previous() : Media.next()
                 DotIcon { rows: Icons.note; color: Media.playing ? Theme.green : Theme.overlay1 }
             }
             Hit {
@@ -155,14 +188,22 @@ PanelWindow {
                 }
             }
             Hit {
+                id: cores
+                visible: Machine.coreLevels.length > 0
+                onClicked: bar.open("Sys", cores)
+                CoreGlyph {}
+            }
+            Hit {
+                id: sun
                 visible: Sys.brightness >= 0
-                onWheel: wheel => Sys.setBrightness(Sys.brightness + (wheel.angleDelta.y > 0 ? 0.05 : -0.05))
+                onClicked: bar.open("Sys", sun)
+                onNotch: dir => Sys.setBrightness(Sys.brightness + dir * 0.05)
                 DotRing { level: Sys.brightness; color: Theme.yellow; rows: Icons.sun }
             }
             Hit {
                 id: sound
                 onClicked: mouse => mouse.button === Qt.MiddleButton ? Audio.toggleMute() : bar.open("Sound", sound)
-                onWheel: wheel => Audio.setVolume(Audio.volume + (wheel.angleDelta.y > 0 ? 0.05 : -0.05))
+                onNotch: dir => Audio.setVolume((Audio.muted ? 0 : Audio.volume) + dir * 0.05)
                 DotRing {
                     level: Audio.muted ? 0 : Audio.volume
                     color: Theme.mauve
@@ -171,7 +212,9 @@ PanelWindow {
                 }
             }
             Hit {
+                id: battery
                 visible: Sys.battery >= 0
+                onClicked: bar.open("Sys", battery)
                 DotRing {
                     level: Sys.battery
                     color: Sys.battery <= 0.2 && !Sys.charging ? Theme.red : Theme.green
@@ -186,16 +229,28 @@ PanelWindow {
                     else
                         bar.open("Notif", bell);
                 }
-                DotIcon { rows: Icons.bell; color: Notifs.quiet ? Theme.a(Theme.text, 0.22) : Theme.subtext1 }
-                Rectangle {
-                    visible: Notifs.count > 0
-                    x: 19
-                    y: -2
-                    width: 5
-                    height: 5
-                    radius: 1.5
-                    color: Theme.peach
+                // Bead string: one bead per unread notification, newest by the
+                // bell. The six slots are always reserved so nothing shifts.
+                readonly property var beads: {
+                    const fresh = Notifs.unreadList.slice(-6);
+                    return Array(6 - fresh.length).fill(null).concat(fresh);
                 }
+                DotGrid {
+                    y: 9
+                    cols: 6
+                    dot: 3
+                    gap: 2
+                    cells: bell.beads.map(n => n && !Notifs.critical(n) ? Notifs.tint(n.appName) : "")
+                }
+                DotGrid {
+                    y: 9
+                    cols: 6
+                    dot: 3
+                    gap: 2
+                    glow: 6
+                    cells: bell.beads.map(n => n && Notifs.critical(n) ? Theme.red : "")
+                }
+                DotIcon { x: 33; rows: Icons.bell; color: Notifs.quiet ? Theme.a(Theme.text, 0.22) : Theme.subtext1 }
             }
         }
     }
@@ -213,6 +268,8 @@ PanelWindow {
 
         Loader {
             id: loader
+            focus: true
+            Keys.onEscapePressed: Ui.close()
             source: popup.wanted ? Ui.open + "Panel.qml" : ""
         }
     }

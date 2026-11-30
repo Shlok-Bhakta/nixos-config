@@ -211,7 +211,8 @@ hl.on("hyprland.start", function()
   )
   table.insert(commands, "awww-daemon")
   -- Bar, dropdowns and notifications (home/features/dotshell).
-  table.insert(commands, "sleep 1; qs -c dotshell")
+  -- The launcher draws app icons as dots; it needs to know the icon theme.
+  table.insert(commands, "sleep 1; QS_ICON_THEME=candy-icons qs -c dotshell")
 
   if profile.power_aware_wallpaper then
     table.insert(commands, "sleep 1; systemctl --user restart thinkpad-power-monitor.service")
@@ -256,6 +257,7 @@ end
 --
 -- Apps and actions live on SUPER + CTRL so every plain letter stays free:
 --   SUPER + Space     launcher           SUPER + Return     terminal (Ghostty)
+--   SUPER + SHIFT + Space  rofi launcher (the old one)
 --   SUPER + CTRL + B  browser            SUPER + CTRL + E   files
 --   SUPER + CTRL + Y  VS Code            SUPER + V          clipboard
 --   SUPER + CTRL + R  calculator         SUPER + CTRL + Space  emoji
@@ -323,7 +325,8 @@ hl.define_submap("service", "reset", function()
   bind("Backspace", hl.dsp.window.close())
 end)
 
-bind(mod("Space"), hl.dsp.exec_cmd("rofi -show drun"))
+bind(mod("Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"))
+bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("rofi -show drun"))
 bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"))
 bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"))
 bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"))

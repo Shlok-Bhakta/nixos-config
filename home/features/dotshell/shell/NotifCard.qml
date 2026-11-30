@@ -2,11 +2,14 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell.Services.Notifications
 
-// One notification: app in dots, age, then summary and body. Click dismisses.
+// One notification: app in dots, age, then summary and body. A click runs
+// the default action, if there is one, and dismisses.
 Rectangle {
     id: root
     required property var notif
     readonly property bool critical: notif.urgency === NotificationUrgency.Critical
+    // "default" is what a click on the card means, not a button.
+    readonly property var buttons: notif.actions.filter(a => a.identifier !== "default")
 
     Layout.fillWidth: true
     implicitHeight: body.implicitHeight + 22
@@ -23,7 +26,16 @@ Rectangle {
     MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.notif.dismiss()
+        onClicked: {
+            const n = root.notif;
+            const act = n.actions.find(a => a.identifier === "default");
+            // Invoking closes the notification itself unless it is resident.
+            const stays = !act || n.resident;
+            if (act)
+                act.invoke();
+            if (stays)
+                n.dismiss();
+        }
     }
     ColumnLayout {
         id: body
@@ -37,13 +49,11 @@ Rectangle {
             Layout.fillWidth: true
             DotText {
                 text: (root.notif.appName || "SYSTEM").slice(0, 18)
-                dot: 2
                 color: root.critical ? Theme.red : Theme.subtext0
             }
             Item { Layout.fillWidth: true }
             DotText {
                 text: Notifs.age(root.notif)
-                dot: 2
                 color: Theme.overlay1
             }
         }
@@ -58,7 +68,7 @@ Rectangle {
         }
         Text {
             Layout.fillWidth: true
-            text: root.notif.body
+            text: Notifs.plain(root.notif.body)
             visible: text !== ""
             textFormat: Text.PlainText
             color: Theme.subtext1
@@ -69,14 +79,13 @@ Rectangle {
             elide: Text.ElideRight
         }
         RowLayout {
-            visible: root.notif.actions.length > 0
+            visible: root.buttons.length > 0
             spacing: 14
             Repeater {
-                model: root.notif.actions
+                model: root.buttons
                 DotText {
                     required property var modelData
                     text: modelData.text.slice(0, 14)
-                    dot: 2
                     color: Theme.mauve
                     MouseArea {
                         anchors.fill: parent

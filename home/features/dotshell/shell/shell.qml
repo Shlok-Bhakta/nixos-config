@@ -8,6 +8,7 @@ ShellRoot {
         Bar {}
     }
     Toasts {}
+    Launcher {}
 
     // Singletons load on first use; fetch the forecast now so the clock
     // dropdown has it the first time it opens.

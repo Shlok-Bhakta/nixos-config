@@ -13,7 +13,13 @@ Singleton {
     property string screen: ""
     property real x: 0
 
+    readonly property var panels: ["Notif", "Wifi", "Sound", "Bt", "Clock", "Music", "Sys"]
+
     function toggle(name, screenName, atX) {
+        // Keybinds may say "clock" or "CLOCK".
+        name = panels.find(p => p.toLowerCase() === String(name).toLowerCase()) || "";
+        if (name === "")
+            return;
         if (open === name && screen === screenName) {
             open = "";
             return;

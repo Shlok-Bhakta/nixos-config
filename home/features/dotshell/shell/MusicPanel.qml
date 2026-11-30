@@ -20,7 +20,7 @@ Panel {
 
     Section {
         title: Media.title.slice(0, 13) || "NOTHING PLAYING"
-        DotText { text: Media.app.slice(0, 7); dot: 2; color: Theme.green }
+        DotText { text: Media.app.slice(0, 7); color: Theme.green }
     }
     Text {
         Layout.fillWidth: true
@@ -37,19 +37,19 @@ Panel {
         Layout.fillWidth: true
         Layout.topMargin: 6
         spacing: 10
-        DotText { text: root.clock(Media.position); dot: 2; color: Theme.overlay1 }
+        DotText { text: root.clock(Media.position); color: Theme.overlay1 }
         Item { Layout.fillWidth: true }
         DotMeter {
             level: Media.length > 0 ? Media.position / Media.length : 0
             total: 25
             dot: 6
-            gap: 2.4
+            gap: 3
             color: Theme.green
             interactive: true
             onMoved: value => Media.seek(value)
         }
         Item { Layout.fillWidth: true }
-        DotText { text: root.clock(Media.length); dot: 2; color: Theme.overlay1 }
+        DotText { text: root.clock(Media.length); color: Theme.overlay1 }
     }
     RowLayout {
         Layout.alignment: Qt.AlignHCenter
@@ -62,8 +62,8 @@ Panel {
         }
         DotIcon {
             rows: Media.playing ? Icons.pause : Icons.play
-            dot: 3.4
-            gap: 0.6
+            dot: 3
+            gap: 1
             color: Theme.text
             MouseArea { anchors.fill: parent; anchors.margins: -10; cursorShape: Qt.PointingHandCursor; onClicked: Media.toggle() }
         }

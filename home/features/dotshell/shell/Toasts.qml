@@ -1,12 +1,11 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Hyprland
-import Quickshell.Services.Notifications
 import QtQuick
 import QtQuick.Layouts
 
 // New notifications drop in under the top-right corner of the focused monitor
-// for a few seconds. Critical ones stay until clicked.
+// for a few seconds. Critical ones stay until clicked. Notifs owns the clocks.
 PanelWindow {
     id: root
 
@@ -23,7 +22,16 @@ PanelWindow {
     exclusiveZone: 0
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "dotshell-toasts"
-    visible: Notifs.toasts.length > 0 && Ui.open === ""
+    // A dropdown on this screen's right side would sit under the toasts. Ask
+    // for exactly that, so a panel left open on a monitor that is gone, or the
+    // centred clock, hides nothing.
+    readonly property bool covered: Ui.open !== "" && Ui.open !== "Clock" && Ui.screen === screen?.name
+    Binding {
+        target: Notifs
+        property: "covered"
+        value: root.covered
+    }
+    visible: Notifs.toasts.length > 0 && !covered
     color: "transparent"
     implicitWidth: 400
     implicitHeight: Math.max(1, column.implicitHeight)
@@ -33,7 +41,10 @@ PanelWindow {
         width: parent.width
         spacing: 8
         Repeater {
-            model: Notifs.toasts
+            // Diffed, so a toast keeps its item (and its hover) as others come and go.
+            model: ScriptModel {
+                values: Notifs.toasts
+            }
             Rectangle {
                 id: toast
                 required property var modelData
@@ -49,10 +60,8 @@ PanelWindow {
                     notif: toast.modelData
                     color: "transparent"
                 }
-                Timer {
-                    interval: 6000
-                    running: toast.modelData.urgency !== NotificationUrgency.Critical
-                    onTriggered: Notifs.dropToast(toast.modelData)
+                HoverHandler {
+                    onHoveredChanged: Notifs.hold(toast.modelData, hovered)
                 }
             }
         }

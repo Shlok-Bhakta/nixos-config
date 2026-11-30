@@ -7,8 +7,8 @@ import "Draw.js" as Draw
 Item {
     id: root
     property string text: ""
-    property real dot: 2.5
-    property real gap: 0.5
+    property real dot: 2
+    property real gap: 1
     property color color: Theme.text
     property real glow: Theme.glow
     property int passes: 1
@@ -35,9 +35,8 @@ Item {
             ctx.reset();
             var cells = [];
             for (var i = 0; i < root.shown.length; i++) {
-                var rows = Glyphs.glyphs[root.shown[i]];
-                if (!rows)
-                    continue;
+                // A character the font lacks shows as "?", not as a gap.
+                var rows = Glyphs.glyphs[root.shown[i]] || Glyphs.glyphs["?"];
                 for (var y = 0; y < 8; y++)
                     for (var x = 0; x < 7; x++)
                         if (rows[y] >> x & 1)

@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Rectangle {
     id: root
     default property alias content: column.data
-    property int panelWidth: 384
+    property int panelWidth: 412
 
     implicitWidth: panelWidth
     implicitHeight: column.implicitHeight + 32

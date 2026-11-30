@@ -8,8 +8,8 @@ Item {
     property color color: Theme.mauve
     property var rows: []
     property color iconColor: Theme.text
-    property int count: 18
-    property real dot: 2.3
+    property int count: 20
+    property real dot: 2
 
     implicitWidth: 24
     implicitHeight: 24
@@ -29,7 +29,7 @@ Item {
         onPaint: {
             var ctx = getContext("2d");
             ctx.reset();
-            var d = root.width, p = root.dot, r = d / 2 - p / 2 - 0.3;
+            var d = root.width, p = root.dot, r = d / 2 - p / 2;
             var lit = Math.round(Math.max(0, Math.min(1, root.level)) * root.count);
             for (var pass = 0; pass < 2; pass++) {
                 // pass 0: unlit dots, pass 1: lit dots with bloom
@@ -40,27 +40,27 @@ Item {
                     if ((k < lit) !== (pass === 1))
                         continue;
                     var a = 2 * Math.PI * k / root.count;
-                    ctx.save();
-                    ctx.translate(pad + d / 2 + r * Math.sin(a), pad + d / 2 - r * Math.cos(a));
-                    ctx.rotate(a);
+                    // Whole-pixel positions keep every dot sharp.
                     ctx.beginPath();
-                    ctx.roundedRect(-p / 2, -p / 2, p, p, p * 0.3, p * 0.3);
+                    ctx.roundedRect(pad + Math.round(d / 2 + r * Math.sin(a) - p / 2), pad + Math.round(d / 2 - r * Math.cos(a) - p / 2), p, p, p * 0.3, p * 0.3);
                     ctx.fill();
-                    ctx.restore();
                 }
             }
             if (!root.rows.length)
                 return;
-            var ip = 1.6, ig = 0.4, pitch = ip + ig;
+            // The middle is too small for separate dots: a solid 2px-per-cell icon.
+            var ip = 2, ig = 0, pitch = ip + ig;
             var w = root.rows[0].length * pitch - ig, h = root.rows.length * pitch - ig;
             var cells = [];
             for (var y = 0; y < root.rows.length; y++)
                 for (var x = 0; x < root.rows[y].length; x++)
                     if (root.rows[y][x] !== ".")
-                        cells.push([pad + (d - w) / 2 + x * pitch, pad + (d - h) / 2 + y * pitch]);
+                        cells.push([pad + Math.round((d - w) / 2) + x * pitch, pad + Math.round((d - h) / 2) + y * pitch]);
             var group = {};
             group[root.iconColor] = cells;
-            Draw.paint(ctx, group, ip, 2, 1);
+            ctx.fillStyle = root.iconColor;
+            for (var i = 0; i < cells.length; i++)
+                ctx.fillRect(cells[i][0], cells[i][1], ip, ip);
         }
     }
 }
