@@ -4,35 +4,81 @@ import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 
-// The app launcher: the best match as one big emblem on a halo of its own
-// colour, the runners-up shrinking away to either side. The query is only
-// ever shown as the lit letters of the match's name.
+// The launcher: a floating sheet with a dot picture down its left side and a
+// list on its right. Three lists share it: apps, a calculator and the
+// clipboard history.
 Scope {
     id: root
 
     property bool open: false
     property var screen: null
+    readonly property var modes: ["APPS", "CALC", "CLIP"]
+    property string mode: "APPS"
 
-    function show() {
+    // Sums worked out since the shell started, newest first.
+    property var sums: []
+    // Clipboard history as [{ id, text }], read when the list is shown.
+    property var clips: []
+
+    function show(as) {
         const monitor = Hyprland.focusedMonitor;
         screen = Quickshell.screens.find(s => monitor && s.name === monitor.name) || Quickshell.screens[0];
         Ui.close();
+        mode = modes.find(m => m === String(as).toUpperCase()) || "APPS";
         open = true;
     }
 
-    // `qs -c dotshell ipc call launcher toggle` for a keybind.
+    // `qs -c dotshell ipc call launcher toggle`, or `launcher mode clip` to
+    // open straight into one list.
     IpcHandler {
         target: "launcher"
         function toggle(): void {
             if (root.open)
                 root.open = false;
             else
-                root.show();
+                root.show("APPS");
+        }
+        function mode(name: string): void {
+            root.show(name);
         }
         function close(): void {
             root.open = false;
         }
     }
+
+    // Numbers, brackets, operators and a few named functions; nothing else
+    // is ever evaluated. Returns a number or null.
+    function work(text) {
+        const src = text.toLowerCase().replace(/\s+/g, "").replace(/^=/, "");
+        if (src === "" || !/^(?:\d+\.?\d*(?:e[-+]?\d+)?|\.\d+|[-+*\/%^(),]|sqrt|sin|cos|tan|log|ln|abs|round|floor|ceil|min|max|exp|pi|e)+$/.test(src))
+            return null;
+        const js = src.replace(/\^/g, "**").replace(/ln/g, "LN").replace(/log/g, "Math.log10").replace(/LN/g, "Math.log").replace(/pi/g, "Math.PI").replace(/(sqrt|sin|cos|tan|abs|round|floor|ceil|min|max|exp)/g, "Math.$1").replace(/(^|[^a-zA-Z.\d])e(?![a-zA-Z\d])/g, "$1Math.E");
+        try {
+            const v = Function('"use strict"; return (' + js + ")")();
+            return typeof v === "number" && isFinite(v) ? v : null;
+        } catch (err) {
+            return null;
+        }
+    }
+    function pretty(v) {
+        return String(Number(v.toPrecision(12)));
+    }
+    function copy(text) {
+        Quickshell.execDetached(["wl-copy", "--", text]);
+    }
+
+    Process {
+        id: history
+        command: ["cliphist", "list"]
+        stdout: StdioCollector {
+            onStreamFinished: root.clips = text.split("\n").filter(l => l !== "").slice(0, 300).map(l => {
+                const tab = l.indexOf("\t");
+                return { id: l.slice(0, tab), text: l.slice(tab + 1) };
+            })
+        }
+    }
+    onModeChanged: if (mode === "CLIP" && open) history.running = true
+    onOpenChanged: if (mode === "CLIP" && open) history.running = true
 
     // The window only exists while the launcher is open.
     LazyLoader {
@@ -53,265 +99,399 @@ Scope {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
-            readonly property var results: Apps.search(input.text, 9)
-            // The chosen result, by rank.
+            readonly property int shownRows: 6
+            readonly property var answer: root.mode === "CALC" ? root.work(input.text) : null
+
+            // Every list is rows of { title, note, lit, entry, spark, act }.
+            readonly property var rows: {
+                const q = input.text;
+                if (root.mode === "APPS")
+                    return Apps.search(q, 40).map(r => ({
+                        title: r.entry.name,
+                        note: r.entry.genericName || r.entry.comment,
+                        lit: r.lit,
+                        entry: r.entry,
+                        act: () => Apps.launch(r.entry)
+                    }));
+                if (root.mode === "CALC")
+                    return root.sums.map(s => ({ title: s.ask, note: "= " + s.got, act: () => root.copy(s.got) }));
+                const needle = q.trim().toLowerCase();
+                return root.clips.filter(c => needle === "" || c.text.toLowerCase().includes(needle)).map(c => {
+                    const image = c.text.match(/^\[\[ binary data (.*) \]\]$/);
+                    return {
+                        title: image ? "Image" : c.text.trim(),
+                        note: image ? image[1] : "",
+                        act: () => Quickshell.execDetached(["sh", "-c", 'cliphist decode "$1" | wl-copy', "sh", c.id])
+                    };
+                });
+            }
             property int sel: 0
-            readonly property var hit: results.length > 0 ? results[Math.min(sel, results.length - 1)] : null
+            readonly property int at: Math.min(sel, Math.max(0, rows.length - 1))
+            // The first row on show: keeps the chosen one in view.
+            property int first: 0
+            onAtChanged: first = Math.max(Math.min(first, at), at - shownRows + 1)
+            readonly property var hit: rows.length > 0 ? rows[at] : null
+            // The chosen app's own colour, once its emblem has been drawn.
+            property color tint: Theme.mauve
+            readonly property color accent: root.mode === "APPS" ? tint : root.mode === "CALC" ? Theme.green : Theme.peach
 
-            // Results sit on a row with the best in the middle and the rest
-            // alternating outwards: 2nd to its right, 3rd to its left...
-            function rankAt(place) {
-                return place === 0 ? 0 : place > 0 ? 2 * place - 1 : -2 * place;
-            }
-            function placeOf(rank) {
-                return rank === 0 ? 0 : rank % 2 ? (rank + 1) / 2 : -rank / 2;
-            }
-            readonly property int place: placeOf(hit ? Math.min(sel, results.length - 1) : 0)
-
-            // Next or previous by rank.
             function step(by) {
-                if (results.length > 0)
-                    sel = (Math.min(sel, results.length - 1) + by + results.length) % results.length;
+                if (rows.length > 0)
+                    sel = (at + by + rows.length) % rows.length;
             }
-            // Left or right along the row.
-            function slide(by) {
-                const rank = rankAt(place + by);
-                if (rank < results.length)
-                    sel = rank;
+            function turn(by) {
+                const i = root.modes.indexOf(root.mode);
+                root.mode = root.modes[(i + by + root.modes.length) % root.modes.length];
+                input.text = "";
+                sel = 0;
             }
-            function launch(entry) {
+            function enter() {
+                if (root.mode === "CALC" && answer !== null) {
+                    const got = root.pretty(answer);
+                    root.sums = [{ ask: input.text.trim(), got: got }].concat(root.sums).slice(0, 30);
+                    root.copy(got);
+                } else if (hit) {
+                    hit.act();
+                } else {
+                    return;
+                }
                 root.open = false;
-                Apps.launch(entry);
             }
 
             // Scrim; a click anywhere off the sheet closes.
             Rectangle {
                 anchors.fill: parent
-                color: Theme.a(Theme.crust, 0.5)
-                NumberAnimation on opacity {
-                    from: 0
-                    to: 1
-                    duration: 140
-                }
+                color: Theme.a(Theme.crust, 0.35)
+                opacity: sheet.opacity
                 MouseArea {
                     anchors.fill: parent
                     onClicked: root.open = false
                 }
             }
 
-            // Unseen, but holds the keyboard and the query.
-            TextInput {
-                id: input
-                opacity: 0
-                width: 0
-                focus: true
-                Component.onCompleted: forceActiveFocus()
-                onTextChanged: win.sel = 0
-                Keys.onPressed: event => {
-                    const ctrl = event.modifiers & Qt.ControlModifier;
-                    event.accepted = true;
-                    if (event.key === Qt.Key_Escape)
-                        root.open = false;
-                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                        win.hit && win.launch(win.hit.entry);
-                    else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Down || ctrl && event.key === Qt.Key_N)
-                        win.step(1);
-                    else if (event.key === Qt.Key_Backtab || event.key === Qt.Key_Up || ctrl && event.key === Qt.Key_P)
-                        win.step(-1);
-                    else if (event.key === Qt.Key_Right)
-                        win.slide(1);
-                    else if (event.key === Qt.Key_Left)
-                        win.slide(-1);
-                    else
-                        event.accepted = false;
-                }
-            }
-
-            Item {
-                id: stage
-                // Even, so the middle emblem lands on whole pixels.
-                x: 2 * Math.round((parent.width - width) / 4)
-                y: Math.round((parent.height - height - 170) * 0.42)
-                width: 1240
-                height: 480
-
-                // How far from the middle each step along the row sits, and
-                // how big its emblem is drawn.
-                readonly property var centres: [0, 250, 406, 528, 610]
-                readonly property var pitches: [10, 5, 4, 3, 3]
-                readonly property var fades: [1, 0.9, 0.6, 0.32, 0]
-                // The chosen emblem's hue; the halo wears it.
-                property color tint: Theme.surface2
-                property string lead: ""
+            Rectangle {
+                id: sheet
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) * 0.4)
+                width: 940
+                height: 468
+                radius: 16
+                color: Theme.a(Theme.crust, 0.9)
+                border.width: 1
+                border.color: Theme.a(Theme.text, 0.1)
+                transformOrigin: Item.Center
 
                 NumberAnimation on opacity {
                     from: 0
                     to: 1
-                    duration: 140
+                    duration: 130
+                }
+                NumberAnimation on scale {
+                    from: 0.97
+                    to: 1
+                    duration: 160
+                    easing.type: Easing.OutCubic
+                }
+                // Clicks on the sheet are not clicks on the scrim.
+                MouseArea {
+                    anchors.fill: parent
                 }
 
-                // Darkens the wallpaper behind the row and the name, fading
-                // out with no edge.
-                Canvas {
-                    x: stage.width / 2 - width / 2
-                    y: stage.height / 2 - height / 2 + 60
-                    width: 1700
-                    height: 1000
-                    onPaint: {
-                        var ctx = getContext("2d");
-                        ctx.reset();
-                        ctx.scale(1, height / width);
-                        var shade = ctx.createRadialGradient(width / 2, width / 2, 0, width / 2, width / 2, width / 2);
-                        shade.addColorStop(0, Theme.a(Theme.crust, 0.8));
-                        shade.addColorStop(0.45, Theme.a(Theme.crust, 0.55));
-                        shade.addColorStop(1, Theme.a(Theme.crust, 0));
-                        ctx.fillStyle = shade;
-                        ctx.fillRect(0, 0, width, width);
+                // Left: the wallpaper in dots, with the time over its foot.
+                Item {
+                    id: side
+                    x: 1
+                    y: 1
+                    width: 296
+                    height: parent.height - 2
+
+                    Art {
+                        anchors.fill: parent
+                        path: Quickshell.env("DOTSHELL_ART") || Quickshell.env("HOME") + "/.config/hypr/wallpaper.gif"
+                        aim: 0.74
+                        radius: sheet.radius - 1
+                    }
+                    Column {
+                        x: 26
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 26
+                        spacing: 12
+                        DotText {
+                            text: Sys.time
+                            dot: 4
+                            gap: 2
+                            color: Theme.text
+                        }
+                        DotText {
+                            text: Qt.formatDateTime(Sys.now, "ddd d MMM")
+                            color: win.accent
+                            Behavior on color {
+                                ColorAnimation {
+                                    duration: 160
+                                }
+                            }
+                        }
+                        DotText {
+                            text: root.mode === "APPS" ? Apps.list.length + " APPS" : root.mode === "CALC" ? root.sums.length + " SUMS" : root.clips.length + " CLIPS"
+                            color: Theme.overlay1
+                            glow: 0
+                        }
+                    }
+                    Rectangle {
+                        anchors.right: parent.right
+                        width: 1
+                        height: parent.height
+                        color: Theme.a(Theme.text, 0.08)
                     }
                 }
 
-                Halo {
-                    id: halo
-                    pitch: 10
-                    reach: 24
-                    x: stage.width / 2 - width / 2
-                    y: stage.height / 2 - height / 2
-                    tint: stage.tint
-                    mask: stage.lead
-                    hole: 13
-                }
+                // Right: what is typed, which list, and the list.
+                Item {
+                    id: main
+                    x: side.width + 1
+                    width: parent.width - x
+                    height: parent.height
 
-                // One slot per rank; choosing slides the whole row.
-                Repeater {
-                    model: 9
-                    Item {
-                        id: slot
-                        required property int index
-                        readonly property int rank: win.rankAt(index - 4)
-                        readonly property var app: win.results[rank] ? win.results[rank].entry : null
-                        readonly property int d: index - 4 - win.place
-                        readonly property int far: Math.min(4, Math.abs(d))
-                        readonly property bool lead: far === 0 && !!app
-
-                        x: stage.width / 2 + Math.sign(d) * stage.centres[far]
-                        y: stage.height / 2
-                        z: 4 - far
-                        opacity: app ? stage.fades[far] : 0
-                        visible: opacity > 0
-                        Behavior on x {
-                            NumberAnimation {
-                                duration: 170
-                                easing.type: Easing.OutCubic
-                            }
+                    DotIcon {
+                        id: prompt
+                        x: 28
+                        y: 32
+                        rows: ["#....", ".#...", "..#..", "...#.", "..#..", ".#...", "#...."]
+                        color: win.accent
+                    }
+                    TextInput {
+                        id: input
+                        x: 56
+                        y: 22
+                        width: parent.width - x - 240
+                        height: 36
+                        clip: true
+                        focus: true
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 20
+                        selectionColor: Theme.a(Theme.mauve, 0.4)
+                        cursorDelegate: Rectangle {
+                            width: 2
+                            radius: 1
+                            color: win.accent
                         }
-                        Behavior on opacity {
-                            NumberAnimation {
-                                duration: 120
-                            }
-                        }
-
-                        Emblem {
-                            id: emblem
-                            x: -width / 2
-                            y: -height / 2
-                            icon: slot.app ? slot.app.icon : ""
-                            name: slot.app ? slot.app.name : ""
-                            blank: !slot.app
-                            pitch: stage.pitches[slot.far]
-                            ghost: false
-                            glow: slot.far === 0 ? Theme.glow : 0
-                            onPaintedChanged: slot.lead && halo.requestPaint()
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: slot.lead ? win.launch(slot.app) : win.sel = slot.rank
-                            }
-                        }
-                        Binding {
-                            when: slot.lead
-                            target: stage
-                            property: "tint"
-                            value: emblem.tint
-                        }
-                        Binding {
-                            when: slot.lead
-                            target: stage
-                            property: "lead"
-                            value: emblem.key
+                        Component.onCompleted: forceActiveFocus()
+                        onTextChanged: win.sel = 0
+                        Keys.onPressed: event => {
+                            const ctrl = event.modifiers & Qt.ControlModifier;
+                            event.accepted = true;
+                            if (event.key === Qt.Key_Escape)
+                                root.open = false;
+                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                win.enter();
+                            else if (event.key === Qt.Key_Down || ctrl && event.key === Qt.Key_N || ctrl && event.key === Qt.Key_J)
+                                win.step(1);
+                            else if (event.key === Qt.Key_Up || ctrl && event.key === Qt.Key_P || ctrl && event.key === Qt.Key_K)
+                                win.step(-1);
+                            else if (event.key === Qt.Key_Tab)
+                                win.turn(1);
+                            else if (event.key === Qt.Key_Backtab)
+                                win.turn(-1);
+                            else
+                                event.accepted = false;
                         }
                     }
-                }
-
-                Column {
-                    id: info
-                    y: stage.height - 4
-                    width: parent.width
-                    spacing: 18
-                    readonly property int room: 960
-
-                    // The name, sized to fit, cut into runs of matched and
-                    // unmatched letters.
                     Row {
-                        id: title
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        readonly property string name: win.hit ? win.hit.entry.name : input.text
-                        readonly property var size: name.length <= Math.floor(info.room / 42) ? [4, 2] : name.length <= Math.floor(info.room / 28) ? [3, 1] : [2, 1]
-                        readonly property var runs: {
-                            const lit = new Set(win.hit ? win.hit.lit : []);
-                            const out = [];
-                            [...name.slice(0, Math.floor(info.room / 21))].forEach((ch, i) => {
-                                const on = lit.has(i);
-                                if (out.length > 0 && out[out.length - 1].on === on)
-                                    out[out.length - 1].text += ch;
-                                else
-                                    out.push({ text: ch, on: on });
-                            });
-                            return out;
-                        }
-                        // One glyph's two blank columns, which DotText
-                        // leaves off its ends.
-                        spacing: 2 * (size[0] + size[1]) + size[1]
-
+                        anchors.right: parent.right
+                        anchors.rightMargin: 28
+                        y: 31
+                        spacing: 18
                         Repeater {
-                            model: title.runs
+                            model: root.modes
                             DotText {
-                                required property var modelData
-                                text: modelData.text
-                                dot: title.size[0]
-                                gap: title.size[1]
-                                color: modelData.on ? stage.tint : Theme.text
+                                id: tab
+                                required property string modelData
+                                readonly property bool on: modelData === root.mode
+                                text: modelData
+                                color: on ? win.accent : Theme.overlay0
+                                glow: on ? Theme.glow : 0
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.margins: -8
+                                    onClicked: {
+                                        root.mode = tab.modelData;
+                                        input.text = "";
+                                    }
+                                }
                             }
                         }
-                        // Nothing matches: the raw query and a caret.
-                        DotGrid {
-                            visible: !win.hit
-                            cols: 3
-                            cells: new Array(24).fill(String(Theme.mauve))
-                            dot: title.size[0]
-                            gap: title.size[1]
+                    }
+                    Rectangle {
+                        x: 28
+                        y: 76
+                        width: parent.width - 56
+                        height: 1
+                        color: Theme.a(Theme.text, 0.08)
+                    }
+
+                    // The calculator's answer, above its past sums.
+                    Item {
+                        id: result
+                        visible: root.mode === "CALC"
+                        x: 28
+                        y: 92
+                        width: parent.width - 56
+                        height: visible ? 86 : 0
+                        readonly property string shown: win.answer === null ? "" : root.pretty(win.answer)
+                        DotText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: result.shown === "" ? "=" : "= " + result.shown
+                            readonly property var size: text.length <= 14 ? [5, 2] : text.length <= 20 ? [4, 1] : [3, 1]
+                            dot: size[0]
+                            gap: size[1]
+                            color: result.shown === "" ? Theme.surface2 : Theme.green
                         }
                     }
 
-                    DotText {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        readonly property string line: win.hit ? win.hit.entry.genericName || win.hit.entry.comment : ""
-                        opacity: line !== "" ? 1 : 0
-                        text: line.slice(0, Math.floor(info.room / 12))
-                        color: Theme.subtext0
-                        glow: 0
-                    }
-                    // The last four weeks of launches; today at the right.
-                    DotGrid {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        opacity: win.hit ? 1 : 0
-                        cols: Apps.window
-                        dot: 4
-                        gap: 4
-                        cells: {
-                            if (!win.hit)
-                                return [];
-                            const days = Apps.days(win.hit.entry.id), most = Math.max(1, ...days);
-                            return days.map((n, i) => i === days.length - 1 ? String(Theme.a(stage.tint, n > 0 ? 1 : 0.45)) : n > 0 ? String(Theme.a(Theme.text, 0.25 + 0.65 * n / most)) : null);
+                    Column {
+                        id: list
+                        x: 16
+                        y: 88 + result.height
+                        width: parent.width - 32
+                        readonly property int room: root.mode === "CALC" ? 4 : win.shownRows
+
+                        // Fixed slots, so typing repaints rows rather than
+                        // rebuilding them.
+                        Repeater {
+                            model: win.shownRows
+                            Rectangle {
+                                id: row
+                                required property int index
+                                readonly property int rank: win.first + index
+                                readonly property var item: index < list.room && win.rows[rank] ? win.rows[rank] : null
+                                readonly property bool on: !!item && rank === win.at
+                                visible: !!item
+                                width: list.width
+                                height: 60
+                                radius: 10
+                                color: on ? Theme.a(win.accent, 0.13) : hover.hovered ? Theme.a(Theme.text, 0.04) : "transparent"
+
+                                HoverHandler {
+                                    id: hover
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        win.sel = row.rank;
+                                        win.enter();
+                                    }
+                                }
+                                // The chosen row's marker.
+                                Rectangle {
+                                    visible: row.on
+                                    x: 0
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 3
+                                    height: 26
+                                    radius: 1.5
+                                    color: win.accent
+                                }
+
+                                Emblem {
+                                    id: emblem
+                                    visible: root.mode === "APPS"
+                                    x: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    readonly property var app: row.item && row.item.entry ? row.item.entry : null
+                                    icon: app ? app.icon : ""
+                                    name: app ? app.name : ""
+                                    blank: !app
+                                    n: 16
+                                    pitch: 3
+                                    ghost: false
+                                    glow: row.on ? 3 : 0
+                                    opacity: row.on ? 1 : 0.8
+                                }
+                                Binding {
+                                    when: row.on && root.mode === "APPS"
+                                    target: win
+                                    property: "tint"
+                                    value: emblem.tint
+                                }
+                                // Other lists count their rows instead.
+                                DotText {
+                                    visible: root.mode !== "APPS"
+                                    x: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: String(row.rank + 1).padStart(2, "0")
+                                    color: row.on ? win.accent : Theme.overlay0
+                                    glow: row.on ? Theme.glow : 0
+                                }
+
+                                Text {
+                                    id: title
+                                    x: root.mode === "APPS" ? 78 : 60
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.min(implicitWidth, row.width - x - (spark.visible ? 190 : 24) - (note.visible ? 120 : 0))
+                                    textFormat: Text.StyledText
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                    color: row.on ? Theme.text : Theme.subtext0
+                                    font.family: Theme.font
+                                    font.pixelSize: 16
+                                    // Matched letters take the accent.
+                                    text: {
+                                        if (!row.item)
+                                            return "";
+                                        const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                                        const name = row.item.title.replace(/\s+/g, " ").slice(0, 120), lit = new Set(row.item.lit || []);
+                                        if (lit.size === 0)
+                                            return esc(name);
+                                        return [...name].map((ch, i) => lit.has(i) ? '<font color="' + win.accent + '"><b>' + esc(ch) + "</b></font>" : esc(ch)).join("");
+                                    }
+                                }
+                                Text {
+                                    id: note
+                                    visible: text !== ""
+                                    x: title.x + title.width + 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: row.width - x - (spark.visible ? 190 : 24)
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                    color: root.mode === "CALC" ? Theme.green : Theme.overlay1
+                                    font.family: Theme.font
+                                    font.pixelSize: root.mode === "CALC" ? 16 : 13
+                                    text: row.item ? row.item.note || "" : ""
+                                }
+                                // Two weeks of launches; today at the right.
+                                DotGrid {
+                                    id: spark
+                                    visible: root.mode === "APPS" && !!row.item
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 20
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    cols: 14
+                                    dot: 4
+                                    gap: 3
+                                    glow: row.on ? 3 : 0
+                                    cells: {
+                                        if (!visible || !row.item.entry)
+                                            return [];
+                                        const days = Apps.days(row.item.entry.id).slice(-14), most = Math.max(1, ...days);
+                                        return days.map(n => n > 0 ? String(Theme.a(row.on ? win.accent : Theme.text, 0.3 + 0.7 * n / most)) : null);
+                                    }
+                                }
+                            }
                         }
+                    }
+
+                    // How far down the list the rows on show are.
+                    Rectangle {
+                        visible: win.rows.length > list.room
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        width: 2
+                        radius: 1
+                        color: Theme.a(Theme.text, 0.22)
+                        height: Math.max(18, list.room * 60 * list.room / win.rows.length)
+                        y: list.y + (list.room * 60 - height) * win.first / Math.max(1, win.rows.length - list.room)
                     }
                 }
             }
