@@ -24,6 +24,7 @@ Singleton {
     function toggleWifi() {
         Quickshell.execDetached(["nmcli", "radio", "wifi", wifiOn ? "off" : "on"]);
         wifiOn = !wifiOn;
+        settle.restart();
     }
     function rescan() {
         Quickshell.execDetached(["nmcli", "device", "wifi", "rescan"]);
@@ -43,10 +44,12 @@ Singleton {
         Quickshell.execDetached(["nmcli", "connection", vpn.active ? "down" : "up", "id", vpn.name]);
     }
 
-    property var _last: null
+    // The Wi-Fi panel is the only place that shows rates and the full list.
+    readonly property bool watched: Ui.open === "Wifi"
+
     function _parse(lines) {
         const nets = {}, vpnList = [], known = {};
-        let wiredUp = false, rx = 0, tx = 0;
+        let wiredUp = false;
         for (const line of lines) {
             const kind = line[0], body = line.slice(2);
             if (kind === "R") {
@@ -70,10 +73,6 @@ Singleton {
                 const old = nets[ssid];
                 if (!old || net.active || (!old.active && net.signal > old.signal))
                     nets[ssid] = net;
-            } else if (kind === "B") {
-                const f = body.split(" ");
-                rx = Number(f[0]);
-                tx = Number(f[1]);
             }
         }
         const list = Object.values(nets);
@@ -83,34 +82,107 @@ Singleton {
         root.networks = list.slice(0, 6);
         root.vpns = vpnList;
         root.wired = wiredUp;
+    }
+
+    // Traffic counters, summed over real interfaces.
+    property var _last: null
+    function _traffic(text) {
+        let rx = 0, tx = 0;
+        for (const line of text.split("\n").slice(2)) {
+            const f = line.trim().split(/[:\s]+/);
+            if (f.length < 10 || /^(lo|tailscale|docker|podman|veth|br-|virbr)/.test(f[0]))
+                continue;
+            rx += Number(f[1]);
+            tx += Number(f[9]);
+        }
         const t = Date.now();
         if (root._last) {
             const dt = (t - root._last.t) / 1000;
-            root.down = Math.max(0, (rx - root._last.rx) / dt);
-            root.up = Math.max(0, (tx - root._last.tx) / dt);
+            if (dt > 0) {
+                root.down = Math.max(0, (rx - root._last.rx) / dt);
+                root.up = Math.max(0, (tx - root._last.tx) / dt);
+            }
         }
         root._last = { t: t, rx: rx, tx: tx };
     }
+    onWatchedChanged: {
+        if (!watched)
+            return;
+        _last = null;
+        down = 0;
+        up = 0;
+        dev.reload();
+        refresh();
+    }
+    FileView {
+        id: dev
+        path: "/proc/net/dev"
+        onLoaded: root._traffic(text())
+    }
+    Timer {
+        interval: 2000
+        running: root.watched && !Theme.demo
+        repeat: true
+        onTriggered: dev.reload()
+    }
 
+    // One read of everything. Asked for when NetworkManager says something
+    // changed, plus a slow tick because signal strength changes silently.
+    property bool _again: false
+    function refresh() {
+        if (Theme.demo)
+            return;
+        if (reader.running)
+            _again = true;
+        else
+            reader.running = true;
+    }
     property var _buffer: []
     Process {
-        running: !Theme.demo
-        command: ["sh", "-c", "while :; do "
-            + "echo \"R $(nmcli -t radio wifi 2>/dev/null)\"; "
+        id: reader
+        command: ["sh", "-c", "echo \"R $(nmcli -t radio wifi 2>/dev/null)\"; "
             + "nmcli -t -e no -f ACTIVE,TYPE,NAME connection show 2>/dev/null | while IFS= read -r l; do echo \"C $l\"; done; "
-            + "nmcli -t -e no -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan no 2>/dev/null | while IFS= read -r l; do echo \"W $l\"; done; "
-            + "awk 'NR>2 && $1 !~ /^(lo|tailscale|docker|veth|br-|virbr)/ { rx += $2; tx += $10 } END { printf \"B %.0f %.0f\\n\", rx, tx }' /proc/net/dev; "
-            + "echo E; sleep 3; done"]
+            + "nmcli -t -e no -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan no 2>/dev/null | while IFS= read -r l; do echo \"W $l\"; done"]
         stdout: SplitParser {
-            onRead: line => {
-                if (line === "E") {
-                    root._parse(root._buffer);
-                    root._buffer = [];
-                } else {
-                    root._buffer.push(line);
-                }
+            onRead: line => root._buffer.push(line)
+        }
+        onExited: {
+            root._parse(root._buffer);
+            root._buffer = [];
+            if (root._again) {
+                root._again = false;
+                settle.restart();
             }
         }
+    }
+    // `nmcli monitor` prints a line per change and nothing otherwise.
+    Process {
+        id: monitor
+        running: !Theme.demo
+        command: ["nmcli", "monitor"]
+        stdout: SplitParser {
+            onRead: settle.restart()
+        }
+        // NetworkManager restarting ends the monitor.
+        onExited: revive.start()
+    }
+    Timer {
+        id: revive
+        interval: 10000
+        onTriggered: monitor.running = !Theme.demo
+    }
+    // A reconnect prints a burst of lines; read once when it goes quiet.
+    Timer {
+        id: settle
+        interval: 500
+        onTriggered: root.refresh()
+    }
+    Timer {
+        interval: root.watched ? 5000 : 60000
+        running: !Theme.demo
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: root.refresh()
     }
 
     Component.onCompleted: {
