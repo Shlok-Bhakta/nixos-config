@@ -16,6 +16,10 @@ Item {
     // Nothing to show: ghost dots only.
     property bool blank: false
     property real glow: Theme.glow
+    // The icon's main hue, known once it has been painted.
+    property color tint: Theme.overlay1
+    // Counts repaints, for anything drawn to match this emblem.
+    property int painted: 0
 
     implicitWidth: n * pitch
     implicitHeight: n * pitch
@@ -73,7 +77,7 @@ Item {
             if (cells === null)
                 return;
             ctx.reset();
-            var groups = {}, faint = [], p = root.pitch;
+            var groups = {}, faint = [], p = root.pitch, weight = {};
             for (var i = 0; i < root.n * root.n; i++) {
                 var c = cells[i], x = pad + (i % root.n) * p, y = pad + Math.floor(i / root.n) * p;
                 if (!c || c[1] < 0) {
@@ -82,8 +86,17 @@ Item {
                     continue;
                 }
                 var col = root.palette[c[1]];
-                (groups[col] = groups[col] || []).push([x, y, Math.max(1, Math.round(p * c[0]))]);
+                // Always leave a gap, or small emblems clot into blobs.
+                (groups[col] = groups[col] || []).push([x, y, Math.max(1, Math.min(p - 1, Math.round(p * c[0])))]);
+                if (c[1] < 10)
+                    weight[c[1]] = (weight[c[1]] || 0) + c[0];
             }
+            var top = -1;
+            for (var w in weight)
+                if (top < 0 || weight[w] > weight[top])
+                    top = w;
+            root.tint = top < 0 ? Theme.overlay1 : root.palette[top];
+            root.painted++;
             // Whole pixels only: an odd leftover goes to the right and bottom.
             function path(list) {
                 ctx.beginPath();
