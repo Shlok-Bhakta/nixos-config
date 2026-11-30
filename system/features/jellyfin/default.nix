@@ -17,6 +17,14 @@
     logDir = "/var/lib/jellyfin/log";
   };
 
+  # Keep the server's working set in memory. On a 16 GB console that also
+  # builds code and runs Steam, the kernel pushed most of Jellyfin out to swap
+  # while it sat idle; the next request then waited on the disk (2.5 s for the
+  # server info, 13.5 s for Continue watching, measured 2026-11-29, against
+  # about 0.1 s warm), and the home screen's playback reports timed out.
+  # memory.low only shields this much from reclaim: it is not a limit.
+  systemd.services.jellyfin.serviceConfig.MemoryLow = "1G";
+
   users.users.jellyfin.extraGroups = [
     "video"
     "render"

@@ -15,6 +15,11 @@
 
   networking.hostName = "guac";
 
+  # Drop file cache before swapping programs out. With the default (60) the
+  # kernel swapped out Jellyfin, Steam and the home screen while keeping
+  # gigabytes of cache, and the TV felt slow every time something woke up.
+  boot.kernel.sysctl."vm.swappiness" = 10;
+
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
 
