@@ -198,8 +198,8 @@ Scope {
                     anchors.fill: parent
                 }
 
-                // Left: a picture in dots; over its darkened top, the time and a
-                // year of GitHub.
+                // Left: a picture in dots; over its darkened top, the commit
+                // streak and half a year of GitHub.
                 Item {
                     id: side
                     x: 1
@@ -218,15 +218,32 @@ Scope {
                         x: 16
                         y: 26
                         spacing: 14
-                        DotText {
-                            text: Sys.time
-                            dot: 4
-                            gap: 2
-                            color: Theme.text
-                            glow: 6
+                        // How many days running there has been a commit; the
+                        // flame goes cold at none.
+                        Row {
+                            visible: Github.known
+                            spacing: 14
+                            DotIcon {
+                                anchors.bottom: parent.bottom
+                                rows: Icons.flame
+                                dot: 3
+                                gap: 2
+                                color: Github.streak > 0 ? Theme.peach : Theme.overlay0
+                                tints: ({ a: Github.streak > 0 ? Theme.yellow : Theme.overlay1 })
+                                glow: Github.streak > 0 ? 6 : 0
+                            }
+                            DotText {
+                                anchors.bottom: parent.bottom
+                                text: Github.streak
+                                dot: 4
+                                gap: 2
+                                color: Theme.text
+                                glow: 6
+                            }
                         }
                         DotText {
-                            text: Qt.formatDateTime(Sys.now, "ddd d MMM")
+                            visible: Github.known
+                            text: "DAY STREAK"
                             color: win.accent
                             glow: 5
                             Behavior on color {

@@ -15,6 +15,17 @@ Singleton {
     property int total: 0
     property var weeks: []
     readonly property bool known: weeks.length > 0
+    // Days in a row with a contribution, up to today. A blank today does
+    // not break it: the day is not over.
+    readonly property int streak: {
+        const days = weeks.join("");
+        let end = days.length - 1, n = 0;
+        if (days[end] === "0")
+            end--;
+        for (let i = end; i >= 0 && days[i] !== "0"; i--)
+            n++;
+        return n;
+    }
     property real fetchedAt: 0
 
     function _read(line) {
@@ -60,7 +71,8 @@ Singleton {
         for (let w = 0; w < 53; w++) {
             let week = "";
             for (let d = 0; d < (w === 52 ? 2 : 7); d++) {
-                const r = Emblems.hash("gh" + w + "." + d) % 100;
+                // The last twelve days all count, so the streak shows.
+                const r = w * 7 + d >= 354 ? 50 + Emblems.hash("gh" + w + "." + d) % 50 : Emblems.hash("gh" + w + "." + d) % 100;
                 week += r < 38 ? 0 : r < 62 ? 1 : r < 80 ? 2 : r < 93 ? 3 : 4;
             }
             out.push(week);
