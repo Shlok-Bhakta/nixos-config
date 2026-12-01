@@ -255,12 +255,6 @@ Scope {
                             }
                             Component.onCompleted: Github.refresh()
                         }
-                        DotText {
-                            visible: Github.known
-                            text: Github.total + " / YEAR"
-                            color: Theme.subtext0
-                            glow: 0
-                        }
                     }
                     Rectangle {
                         anchors.right: parent.right
@@ -287,7 +281,8 @@ Scope {
                     TextInput {
                         id: input
                         x: 56
-                        y: 22
+                        // Centred on the prompt beside it.
+                        y: Math.round(prompt.y + prompt.height / 2 - height / 2)
                         width: parent.width - x - 240
                         height: 36
                         clip: true
@@ -365,13 +360,16 @@ Scope {
                         width: parent.width - 56
                         height: visible ? 86 : 0
                         readonly property string shown: win.answer === null ? "" : root.pretty(win.answer)
-                        DotText {
+                        // Plain text: answers can be long, and may one day
+                        // carry units a dot font has no glyphs for.
+                        Text {
                             anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width
+                            elide: Text.ElideRight
                             text: result.shown === "" ? "=" : "= " + result.shown
-                            readonly property var size: text.length <= 14 ? [5, 2] : text.length <= 20 ? [4, 1] : [3, 1]
-                            dot: size[0]
-                            gap: size[1]
                             color: result.shown === "" ? Theme.surface2 : Theme.green
+                            font.family: Theme.font
+                            font.pixelSize: 40
                         }
                     }
 
