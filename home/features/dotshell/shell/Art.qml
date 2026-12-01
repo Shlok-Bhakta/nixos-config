@@ -11,12 +11,15 @@ Item {
     property int pitch: 4
     // Where along the picture's width the crop is centred, 0..1.
     property real aim: 0.5
+    // The picture at full detail with a dot lattice cut into it and no
+    // fade: a poster rather than a backdrop.
+    property bool solid: false
     // Round the left corners to sit inside a sheet.
     property real radius: 0
 
     readonly property int cols: Math.floor(width / pitch)
     readonly property int rows: Math.floor(height / pitch)
-    readonly property string source: path === "" ? "" : "file://" + path
+    readonly property string source: path === "" ? "" : path.includes("://") ? path : "file://" + path
     readonly property string key: "art|" + path + "|" + cols + "x" + rows + "|" + aim
 
     onKeyChanged: refresh()
@@ -65,6 +68,7 @@ Item {
         onPaint: {
             var ctx = getContext("2d");
             var cells = canvas.cells(ctx);
+            var image = cells && root.solid ? ctx.createImageData(root.source) : null;
             ctx.reset();
             if (root.radius > 0) {
                 var q = root.radius;
@@ -80,17 +84,28 @@ Item {
                 ctx.clip();
             }
             var p = root.pitch;
+            if (root.solid && cells) {
+                // The picture itself, then the lattice cut out of it.
+                var sw = Math.min(image.width / width, image.height / height);
+                ctx.drawImage(root.source, (image.width - width * sw) * root.aim, (image.height - height * sw) / 2, width * sw, height * sw, 0, 0, width, height);
+                ctx.fillStyle = Theme.a(Theme.crust, 0.5);
+                for (var gx = p - 1; gx < width; gx += p)
+                    ctx.fillRect(gx, 0, 1, height);
+                for (var gy = p - 1; gy < height; gy += p)
+                    ctx.fillRect(0, gy, width, 1);
+                return;
+            }
             for (var cy = 0; cy < root.rows; cy++) {
-                // Full strength for the top half, then down to a trace.
-                var t = cy / root.rows, fade = t < 0.55 ? 1 : 1 - 0.8 * (t - 0.55) / 0.45;
+                // Full strength for half the height, then down to a trace.
+                var t = cy / root.rows, fade = root.solid || t < 0.55 ? 1 : 1 - 0.8 * (t - 0.55) / 0.45;
                 for (var cx = 0; cx < root.cols; cx++) {
                     var c = cells ? cells[cy * root.cols + cx] : null;
                     var lum = c ? c[3] : 0.1;
-                    var s = lum > 0.28 ? p - 1 : p - 2;
+                    var s = root.solid || lum > 0.28 ? p - 1 : p - 2;
                     // Lift the colours: a wallpaper is painted to sit behind
                     // things, this is meant to be looked at.
-                    var lift = c ? Math.min(2.2, 215 / Math.max(c[0], c[1], c[2], 1)) : 1;
-                    ctx.fillStyle = c ? Qt.rgba(c[0] * lift / 255, c[1] * lift / 255, c[2] * lift / 255, fade * (0.6 + 0.4 * lum)) : Theme.a(Theme.mauve, fade * 0.25);
+                    var lift = !c || root.solid ? 1 : Math.min(2.2, 215 / Math.max(c[0], c[1], c[2], 1));
+                    ctx.fillStyle = c ? Qt.rgba(c[0] * lift / 255, c[1] * lift / 255, c[2] * lift / 255, root.solid ? 1 : fade * (0.6 + 0.4 * lum)) : Theme.a(Theme.mauve, fade * 0.25);
                     var o = Math.floor((p - s) / 2);
                     ctx.fillRect(cx * p + o, cy * p + o, s, s);
                 }

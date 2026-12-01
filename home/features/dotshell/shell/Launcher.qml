@@ -197,7 +197,7 @@ Scope {
                     anchors.fill: parent
                 }
 
-                // Left: the wallpaper in dots, with the time over its foot.
+                // Left: a picture in dots, with the time in its sky.
                 Item {
                     id: side
                     x: 1
@@ -207,33 +207,30 @@ Scope {
 
                     Art {
                         anchors.fill: parent
-                        path: Quickshell.env("DOTSHELL_ART") || Quickshell.env("HOME") + "/.config/hypr/wallpaper.gif"
-                        aim: 0.74
+                        path: Quickshell.env("DOTSHELL_ART") || Qt.resolvedUrl("art/dragon.jpg").toString()
+                        solid: true
                         radius: sheet.radius - 1
                     }
                     Column {
                         x: 26
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 26
+                        y: 28
                         spacing: 12
+                        // Dark on the picture's light sky.
                         DotText {
                             text: Sys.time
                             dot: 4
                             gap: 2
-                            color: Theme.text
+                            color: Theme.crust
+                            glow: 0
                         }
                         DotText {
                             text: Qt.formatDateTime(Sys.now, "ddd d MMM")
-                            color: win.accent
-                            Behavior on color {
-                                ColorAnimation {
-                                    duration: 160
-                                }
-                            }
+                            color: Theme.a(Theme.crust, 0.85)
+                            glow: 0
                         }
                         DotText {
                             text: root.mode === "APPS" ? Apps.list.length + " APPS" : root.mode === "CALC" ? root.sums.length + " SUMS" : root.clips.length + " CLIPS"
-                            color: Theme.overlay1
+                            color: Theme.a(Theme.crust, 0.5)
                             glow: 0
                         }
                     }
