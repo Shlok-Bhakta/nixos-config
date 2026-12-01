@@ -42,6 +42,11 @@
     };
     lazyvim.url = "github:pfassina/lazyvim-nix";
     printer-cli.url = "github:Shlok-Bhakta/ESC-POS-Task-Api?dir=cli";
+    # iPhone link (calls, messages, notifications, clipboard, files).
+    tether = {
+      url = "github:zackb/tether";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # Source only; built by pkgs/dekit. Update with `nix flake update dekit`.
     dekit = {
       url = "github:pvolok/dekit";

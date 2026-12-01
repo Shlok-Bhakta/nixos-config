@@ -13,7 +13,7 @@ Singleton {
     property string screen: ""
     property real x: 0
 
-    readonly property var panels: ["Notif", "Wifi", "Sound", "Bt", "Clock", "Music", "Sys", "Body"]
+    readonly property var panels: ["Notif", "Wifi", "Sound", "Bt", "Clock", "Music", "Sys", "Body", "Phone"]
 
     function toggle(name, screenName, atX) {
         // Keybinds may say "clock" or "CLOCK".

@@ -187,6 +187,19 @@ PanelWindow {
                     color: !Net.wired ? network.dim : Net.vpnOn ? Theme.green : network.lit
                 }
             }
+            // The iPhone: its charge around the ring; green when it rings,
+            // blue with unread messages, dim when it is out of reach.
+            Hit {
+                id: phone
+                visible: Phone.present
+                onClicked: bar.open("Phone", phone)
+                DotRing {
+                    level: Math.max(0, Phone.battery)
+                    color: Phone.battery <= 0.2 ? Theme.red : Theme.green
+                    rows: Icons.phone
+                    iconColor: Phone.ringing ? Theme.green : !(Phone.near || Phone.wifi) ? Theme.a(Theme.text, 0.3) : Phone.unread > 0 ? Theme.blue : Theme.text
+                }
+            }
             // Eaten against the day's calories, walked against the step goal.
             Hit {
                 id: plate

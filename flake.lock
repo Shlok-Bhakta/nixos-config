@@ -791,7 +791,8 @@
         "lazyvim": "lazyvim",
         "nixpkgs": "nixpkgs_3",
         "printer-cli": "printer-cli",
-        "stylix": "stylix"
+        "stylix": "stylix",
+        "tether": "tether"
       }
     },
     "stylix": {
@@ -900,6 +901,26 @@
       "original": {
         "owner": "nix-systems",
         "repo": "default",
+        "type": "github"
+      }
+    },
+    "tether": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796105962,
+        "narHash": "sha256-hjej6OQ32OFDucN61QXgJibSWnqwkG0EV4PlsEdINRU=",
+        "owner": "zackb",
+        "repo": "tether",
+        "rev": "017af0264cb6511e544a292a2742a6383a89a0a6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "zackb",
+        "repo": "tether",
         "type": "github"
       }
     },

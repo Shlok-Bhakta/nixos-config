@@ -21,6 +21,7 @@ in
     ../features/networking
     ../features/nix
     ../features/podman
+    ../features/tether
   ];
 
   programs.zsh.enable = true;
