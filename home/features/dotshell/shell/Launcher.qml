@@ -3,6 +3,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
+import "Icons.js" as Icons
 
 // The launcher: a floating sheet with a dot picture down its left side and a
 // list on its right. Three lists share it: apps, a calculator and the
@@ -283,7 +284,7 @@ Scope {
                         x: 56
                         // Centred on the prompt beside it.
                         y: Math.round(prompt.y + prompt.height / 2 - height / 2)
-                        width: parent.width - x - 240
+                        width: parent.width - x - 150
                         height: 36
                         clip: true
                         focus: true
@@ -321,20 +322,20 @@ Scope {
                     Row {
                         anchors.right: parent.right
                         anchors.rightMargin: 28
-                        y: 31
-                        spacing: 18
+                        y: prompt.y
+                        spacing: 22
                         Repeater {
                             model: root.modes
-                            DotText {
+                            DotIcon {
                                 id: tab
                                 required property string modelData
                                 readonly property bool on: modelData === root.mode
-                                text: modelData
+                                rows: Icons[modelData.toLowerCase()]
                                 color: on ? win.accent : Theme.overlay0
                                 glow: on ? Theme.glow : 0
                                 MouseArea {
                                     anchors.fill: parent
-                                    anchors.margins: -8
+                                    anchors.margins: -9
                                     onClicked: {
                                         root.mode = tab.modelData;
                                         input.text = "";

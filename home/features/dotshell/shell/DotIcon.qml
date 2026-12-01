@@ -20,6 +20,7 @@ Item {
     onRowsChanged: canvas.requestPaint()
     onColorChanged: canvas.requestPaint()
     onTintsChanged: canvas.requestPaint()
+    onGlowChanged: canvas.requestPaint()
 
     Canvas {
         id: canvas
