@@ -52,7 +52,11 @@ let
           built-in) exec steam -gamepadui ;;
         esac
       fi
-      sleep 1
+      # Straight back after a run that lasted (an update or a restart from
+      # Settings): until the next copy draws, the TV shows whatever is
+      # behind the home screen. Only a copy that exits within ten seconds
+      # waits a moment first, so a crash loop does not spin.
+      if [ "$fails" -gt 0 ]; then sleep 1; fi
     done
   '';
 
