@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, pkgs, unstable, ... }:
 
 let
   power-profile-status-script = pkgs.writeShellScriptBin "power-profile-status" ''
@@ -102,8 +102,38 @@ in
     "i915.enable_psr=1"
   ];
 
-  boot.extraModulePackages = with config.boot.kernelPackages; [ msi-ec ];
+  # msi-ec as packaged in unstable, built for this kernel: the release
+  # channel's copy (2025-09) does not know this laptop's EC firmware
+  # (17K3EMS1.113, GE76 Raider 11UE) and refuses to load. The newer driver
+  # lists it by name, with the battery limit at EC register 0xD7.
+  boot.extraModulePackages = [
+    (unstable.linuxKernel.packagesFor config.boot.kernelPackages.kernel).msi-ec
+  ];
   boot.kernelModules = [ "msi-ec" ];
+
+  # The battery stays in as a small UPS and never leaves the charger, so it
+  # stops charging at 60% (charging resumes below 50%). Set at every boot:
+  # the embedded controller can forget it when power is lost.
+  systemd.services.battery-charge-limit = {
+    description = "Stop charging the battery at 60%";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-modules-load.service" ];
+    serviceConfig.Type = "oneshot";
+    script = ''
+      for i in $(seq 1 30); do
+        for limit in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
+          if [ -w "$limit" ]; then
+            echo 60 > "$limit"
+            echo "charge limit: $(cat "$limit")%"
+            exit 0
+          fi
+        done
+        sleep 1
+      done
+      echo "no charge limit control found (is msi-ec loaded?)" >&2
+      exit 1
+    '';
+  };
 
   services.udev.extraRules = ''
     SUBSYSTEM=="power_supply", ATTR{online}=="0", RUN+="${power-unplugged}/bin/power-unplugged"

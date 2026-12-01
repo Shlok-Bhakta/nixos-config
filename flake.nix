@@ -41,6 +41,9 @@
       inputs.nixpkgs.follows = "UNSTABLE";
     };
     lazyvim.url = "github:pfassina/lazyvim-nix";
+    # The TV console's home screen (guac). Keeps its own nixpkgs and Rust
+    # toolchain; update with `nix flake update molcajete`.
+    molcajete.url = "github:Shlok-Bhakta/molcajete";
     printer-cli.url = "github:Shlok-Bhakta/ESC-POS-Task-Api?dir=cli";
     # iPhone link (calls, messages, notifications, clipboard, files).
     tether = {
@@ -51,6 +54,12 @@
     dekit = {
       url = "github:pvolok/dekit";
       flake = false;
+    };
+    # Encrypted secrets for local-only machine config (sops-nix).
+    # Only the input URL is tracked; encrypted secret files stay local.
+    sops-nix = {
+      url = "github:Mic92/sops-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
@@ -103,7 +112,7 @@
     {
       nixosConfigurations = {
         ShlokPCNIX = mkHost "pc";
-        ShlokLAPNIX = mkHost "msi";
+        guac = mkHost "guac";
         shlokthinkpad = mkHost "thinkpad";
       };
     };

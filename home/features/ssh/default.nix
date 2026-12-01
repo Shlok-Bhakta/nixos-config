@@ -35,6 +35,8 @@ in
       "crabcake" = meshHost "100.100.163.102" "crabcake";
       "kiwi" = meshHost "100.88.30.127" "shlok";
       "thinkpad shlokthinkpad" = meshHost "100.111.119.76" "shlok";
+      # The TV console (MSI GE76).
+      "guac" = meshHost "100.78.121.16" "shlok";
 
       # Steam Deck (SteamOS). Tailscale SSH is off on it (the tailnet ACL puts
       # Tailscale SSH in browser-check mode), so this hits the Deck's sshd.
