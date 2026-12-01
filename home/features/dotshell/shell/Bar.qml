@@ -187,6 +187,24 @@ PanelWindow {
                     color: !Net.wired ? network.dim : Net.vpnOn ? Theme.green : network.lit
                 }
             }
+            // Eaten against the day's calories, walked against the step goal.
+            Hit {
+                id: plate
+                visible: Body.known
+                onClicked: bar.open("Body", plate)
+                DotRing {
+                    readonly property var kcal: Body.of("kcal")
+                    level: kcal.want > 0 ? kcal.have / kcal.want : 0
+                    color: kcal.have > kcal.want ? Theme.red : Theme.peach
+                    rows: Icons.fork
+                }
+            }
+            Hit {
+                id: walk
+                visible: Body.known
+                onClicked: bar.open("Body", walk)
+                DotRing { level: Body.steps / Body.stepGoal; color: Theme.teal; rows: Icons.foot }
+            }
             Hit {
                 id: cores
                 visible: Machine.coreLevels.length > 0
