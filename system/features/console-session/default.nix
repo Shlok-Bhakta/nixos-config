@@ -154,6 +154,13 @@ in
     }
   '';
 
+  # Casting from a phone: molcajete answers the YouTube app's search for TVs
+  # on the same network (DIAL), so guac shows up in the phone's cast menu.
+  # SSDP's search arrives on UDP 1900; the description and the launch come
+  # to molcajete's own HTTP port.
+  networking.firewall.allowedUDPPorts = [ 1900 ];
+  networking.firewall.allowedTCPPorts = [ 56790 ];
+
   environment.etc."labwc/autostart".text = ''
     ${pkgs.kanshi}/bin/kanshi -c /etc/labwc/kanshi &
     # Steam waits in the background with no window, so starting a game from
