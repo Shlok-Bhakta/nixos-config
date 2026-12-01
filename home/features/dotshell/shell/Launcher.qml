@@ -99,7 +99,7 @@ Scope {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
-            readonly property int shownRows: 6
+            readonly property int shownRows: 8
             readonly property var answer: root.mode === "CALC" ? root.work(input.text) : null
 
             // Every list is rows of { title, note, lit, entry, spark, act }.
@@ -197,7 +197,8 @@ Scope {
                     anchors.fill: parent
                 }
 
-                // Left: a picture in dots, with the time in its sky.
+                // Left: a picture in dots; over its darkened top, the time and a
+                // year of GitHub.
                 Item {
                     id: side
                     x: 1
@@ -209,28 +210,55 @@ Scope {
                         anchors.fill: parent
                         path: Quickshell.env("DOTSHELL_ART") || Qt.resolvedUrl("art/dragon.jpg").toString()
                         solid: true
+                        shade: 0.5
                         radius: sheet.radius - 1
                     }
                     Column {
-                        x: 26
-                        y: 28
-                        spacing: 12
-                        // Dark on the picture's light sky.
+                        x: 16
+                        y: 26
+                        spacing: 14
                         DotText {
                             text: Sys.time
                             dot: 4
                             gap: 2
-                            color: Theme.crust
-                            glow: 0
+                            color: Theme.text
+                            glow: 6
                         }
                         DotText {
                             text: Qt.formatDateTime(Sys.now, "ddd d MMM")
-                            color: Theme.a(Theme.crust, 0.85)
-                            glow: 0
+                            color: win.accent
+                            glow: 5
+                            Behavior on color {
+                                ColorAnimation {
+                                    duration: 160
+                                }
+                            }
+                        }
+                        // Half a year of GitHub contributions, a column a week.
+                        DotGrid {
+                            id: graph
+                            readonly property var weeks: Github.weeks.slice(-29)
+                            visible: Github.known
+                            cols: weeks.length
+                            dot: 6
+                            gap: 3
+                            glow: 2
+                            ghost: Theme.a(Theme.text, 0.13)
+                            cells: {
+                                const out = [], strength = [0, 0.38, 0.58, 0.8, 1];
+                                for (let d = 0; d < 7; d++)
+                                    for (const week of graph.weeks) {
+                                        const level = week[d];
+                                        out.push(level === undefined ? "" : level === "0" ? null : String(Theme.a(Theme.green, strength[Number(level)])));
+                                    }
+                                return out;
+                            }
+                            Component.onCompleted: Github.refresh()
                         }
                         DotText {
-                            text: root.mode === "APPS" ? Apps.list.length + " APPS" : root.mode === "CALC" ? root.sums.length + " SUMS" : root.clips.length + " CLIPS"
-                            color: Theme.a(Theme.crust, 0.5)
+                            visible: Github.known
+                            text: Github.total + " / YEAR"
+                            color: Theme.subtext0
                             glow: 0
                         }
                     }
@@ -352,7 +380,8 @@ Scope {
                         x: 16
                         y: 88 + result.height
                         width: parent.width - 32
-                        readonly property int room: root.mode === "CALC" ? 4 : win.shownRows
+                        readonly property int rowHeight: 45
+                        readonly property int room: root.mode === "CALC" ? 6 : win.shownRows
 
                         // Fixed slots, so typing repaints rows rather than
                         // rebuilding them.
@@ -366,7 +395,7 @@ Scope {
                                 readonly property bool on: !!item && rank === win.at
                                 visible: !!item
                                 width: list.width
-                                height: 60
+                                height: list.rowHeight
                                 radius: 10
                                 color: on ? Theme.a(win.accent, 0.13) : hover.hovered ? Theme.a(Theme.text, 0.04) : "transparent"
 
@@ -400,7 +429,7 @@ Scope {
                                     icon: app ? app.icon : ""
                                     name: app ? app.name : ""
                                     blank: !app
-                                    n: 16
+                                    n: 12
                                     pitch: 3
                                     ghost: false
                                     glow: row.on ? 3 : 0
@@ -424,7 +453,7 @@ Scope {
 
                                 Text {
                                     id: title
-                                    x: root.mode === "APPS" ? 78 : 60
+                                    x: root.mode === "APPS" ? 64 : 60
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: Math.min(implicitWidth, row.width - x - (spark.visible ? 190 : 24) - (note.visible ? 120 : 0))
                                     textFormat: Text.StyledText
@@ -432,7 +461,7 @@ Scope {
                                     maximumLineCount: 1
                                     color: row.on ? Theme.text : Theme.subtext0
                                     font.family: Theme.font
-                                    font.pixelSize: 16
+                                    font.pixelSize: 15
                                     // Matched letters take the accent.
                                     text: {
                                         if (!row.item)
@@ -487,8 +516,8 @@ Scope {
                         width: 2
                         radius: 1
                         color: Theme.a(Theme.text, 0.22)
-                        height: Math.max(18, list.room * 60 * list.room / win.rows.length)
-                        y: list.y + (list.room * 60 - height) * win.first / Math.max(1, win.rows.length - list.room)
+                        height: Math.max(18, list.room * list.rowHeight * list.room / win.rows.length)
+                        y: list.y + (list.room * list.rowHeight - height) * win.first / Math.max(1, win.rows.length - list.room)
                     }
                 }
             }

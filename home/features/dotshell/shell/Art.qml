@@ -14,6 +14,9 @@ Item {
     // The picture at full detail with a dot lattice cut into it and no
     // fade: a poster rather than a backdrop.
     property bool solid: false
+    // Darken this much of the height from the top, easing out, so that
+    // lit dots can be read over it.
+    property real shade: 0
     // Round the left corners to sit inside a sheet.
     property real radius: 0
 
@@ -93,6 +96,14 @@ Item {
                     ctx.fillRect(gx, 0, 1, height);
                 for (var gy = p - 1; gy < height; gy += p)
                     ctx.fillRect(0, gy, width, 1);
+                if (root.shade > 0) {
+                    var dark = ctx.createLinearGradient(0, 0, 0, height * root.shade);
+                    dark.addColorStop(0, Theme.a(Theme.crust, 0.92));
+                    dark.addColorStop(0.7, Theme.a(Theme.crust, 0.8));
+                    dark.addColorStop(1, Theme.a(Theme.crust, 0));
+                    ctx.fillStyle = dark;
+                    ctx.fillRect(0, 0, width, height * root.shade);
+                }
                 return;
             }
             for (var cy = 0; cy < root.rows; cy++) {
