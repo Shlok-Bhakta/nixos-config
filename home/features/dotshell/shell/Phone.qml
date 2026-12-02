@@ -43,11 +43,15 @@ Singleton {
         link.flush();
     }
     function answer() {
-        if (call)
+        if (call && Theme.demo)
+            _demoAct("answer");
+        else if (call)
             send({ command: "bt_call_action", action: "answer", path: call.path });
     }
     function hangUp() {
-        if (call)
+        if (call && Theme.demo)
+            _demoAct("hangup");
+        else if (call)
             send({ command: "bt_call_action", action: "hangup", path: call.path });
     }
     // Where the call is heard: this computer's speakers and mic, or the phone.
@@ -121,6 +125,17 @@ Singleton {
             Ui.toggle("Phone", monitor.name, 100000);
     }
 
+    // `qs -c dotshell ipc call phone answer|hangUp` for keybinds.
+    IpcHandler {
+        target: "phone"
+        function answer(): void {
+            root.answer();
+        }
+        function hangUp(): void {
+            root.hangUp();
+        }
+    }
+
     Socket {
         id: link
         path: root.path
@@ -156,6 +171,17 @@ Singleton {
         onTriggered: link.connected = true
     }
     Timer {
+        id: demoRing
+        onTriggered: root.calls = [{ path: "/demo", name: "Mom", number: "+1 512 555 0142", ringing: true, outgoing: false, connected: false }]
+    }
+    // In demo mode, answering and hanging up act on the pretend call.
+    function _demoAct(action) {
+        if (action === "answer")
+            calls = [Object.assign({}, calls[0], { ringing: false, connected: true })];
+        else if (action === "hangup")
+            calls = [];
+    }
+    Timer {
         id: relist
         interval: 300
         onTriggered: root.send({ command: "bt_list_notifications" })
@@ -168,7 +194,10 @@ Singleton {
         battery = 0.64;
         signal = 4;
         carrier = "T-Mobile";
-        calls = Quickshell.env("DOTSHELL_DEMO_CALL") === "1" ? [{ path: "/demo", name: "Mom", number: "+1 512 555 0142", ringing: true, outgoing: false, connected: false }] : [];
+        // DOTSHELL_DEMO_CALL=N rings N seconds after start, for recordings.
+        const ringIn = Number(Quickshell.env("DOTSHELL_DEMO_CALL") || 0);
+        if (ringIn > 0)
+            demoRing.interval = ringIn * 1000, demoRing.start();
         alerts = [
             { uid: 1, app: "Duolingo", title: "Duolingo", body: "Your streak is waiting. Five minutes is all it takes." },
             { uid: 2, app: "Chase", title: "Chase", body: "You made a $12.48 purchase at H-E-B." },
