@@ -5,7 +5,7 @@
     layout = [
       {
         label = "lock";
-        action = "hyprlock";
+        action = "dotshell-lock";
         text = "Lock";
         keybind = "l";
       }

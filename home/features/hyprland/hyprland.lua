@@ -112,6 +112,8 @@ hl.config({
   misc = {
     force_default_wallpaper = 0,
     disable_hyprland_logo = false,
+    -- If the lock screen dies, dotshell-lock hands the lock to hyprlock.
+    allow_session_lock_restore = true,
   },
   input = {
     kb_layout = "us",
@@ -195,7 +197,7 @@ hl.on("hyprland.start", function()
   }
 
   if profile.lock_on_start then
-    table.insert(commands, "pidof hyprlock || hyprlock")
+    table.insert(commands, "dotshell-lock")
   end
 
   -- graphical-session.target has RefuseManualStart, so start session
@@ -340,7 +342,7 @@ bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"))
 bind(mod("CTRL + W"), hl.dsp.window.close())
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen())
 bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }))
-bind(mod("CTRL + Q"), hl.dsp.exec_cmd("pidof hyprlock || hyprlock"))
+bind(mod("CTRL + Q"), hl.dsp.exec_cmd("dotshell-lock"))
 bind(mod("CTRL + N"), hl.dsp.exec_cmd("qs -c dotshell ipc call panel toggle Notif"))
 bind(mod("CTRL + SHIFT + E"), hl.dsp.exit())
 bind(mod("grave"), hl.dsp.workspace.toggle_special("magic"))
@@ -349,7 +351,7 @@ bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("bash " .. home .. "/.config/rofi/pl
 
 -- Lid close must lock immediately. logind suspends in parallel; without this
 -- bind (and hypridle inhibit_sleep) resume can come back unlocked.
-bind("switch:on:Lid Switch", hl.dsp.exec_cmd("pidof hyprlock || hyprlock"), { locked = true })
+bind("switch:on:Lid Switch", hl.dsp.exec_cmd("dotshell-lock"), { locked = true })
 
 local fnKeys = home .. "/.config/hypr/fn-keys.sh"
 local mediaRepeat = { locked = true, repeating = true }

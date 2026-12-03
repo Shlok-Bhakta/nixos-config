@@ -8,7 +8,7 @@ options=("⏻ Shutdown" " Reboot" "󰌾 Lock Screen" "  Hibernate" " Lo
 declare -A cmds
 cmds["⏻ Shutdown"]="systemctl poweroff"
 cmds[" Reboot"]="systemctl reboot"
-cmds["󰌾 Lock Screen"]="playerctl --all-players pause & hyprlock"
+cmds["󰌾 Lock Screen"]="playerctl --all-players pause & dotshell-lock"
 cmds["  Hibernate"]="systemctl hibernate"
 cmds[" Logout"]="hyprctl dispatch exit 0"
 cmds[" Suspend"]="systemctl suspend"

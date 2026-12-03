@@ -5,11 +5,11 @@
     enable = true;
     package = pkgs.hypridle;
     settings = {
-      "$lock_cmd" = "pidof hyprlock || hyprlock";
+      "$lock_cmd" = "dotshell-lock";
       "$suspend_cmd" = "systemctl suspend || loginctl suspend";
 
       general = {
-        lock_cmd = "pidof hyprlock || hyprlock";
+        lock_cmd = "dotshell-lock";
         before_sleep_cmd = "loginctl lock-session";
         # Wait until hyprlock actually holds the session lock. Auto-detect can
         # miss this and let deep S3 freeze the machine still unlocked.

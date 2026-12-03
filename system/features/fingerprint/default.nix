@@ -10,17 +10,8 @@ in
   services.fprintd.enable = false;
 
   # tuigreet is sequential PAM: fingerprint blocks the password field until it
-  # fails. Boot goes straight into Hyprland + hyprlock, which can do both at once.
-  services.greetd.settings.initial_session = {
-    command = "${pkgs.writeShellScript "start-hyprland" ''
-      legacy_config="$HOME/.config/hypr/hyprland.conf"
-      if [ -f "$legacy_config" ] && ${pkgs.gnugrep}/bin/grep -q "This config is a STUB" "$legacy_config"; then
-        rm "$legacy_config"
-      fi
-      exec /etc/profiles/per-user/shlok/bin/start-hyprland
-    ''}";
-    user = "shlok";
-  };
+  # fails. Boot goes straight into Hyprland + the lock screen instead (see
+  # system/profiles/shared.nix), which does both at once.
 
   security.pam.services =
     let
@@ -41,6 +32,13 @@ in
       polkit-1 = fprint;
       greetd.fprintAuth = false;
       hyprlock.fprintAuth = false;
+      dotshell.fprintAuth = false;
+      # dotshell's lock screen listens for a finger on this service while
+      # the password goes through "dotshell": fingerprint only, never asks
+      # for a password, retried by the lock screen after each miss.
+      dotshell-fingerprint = fprint // {
+        unixAuth = false;
+      };
     };
 
   environment.systemPackages = [

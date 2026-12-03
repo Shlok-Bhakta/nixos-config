@@ -89,9 +89,16 @@ in
     XDG_SESSION_TYPE = "wayland";
   };
 
+  # Boot logs straight into Hyprland, which locks at once (lock_on_start in the
+  # Hyprland profile), so dotshell's lock screen is the one login page.
+  # tuigreet is only what's left after logging out.
   services.greetd = {
     enable = true;
     settings = {
+      initial_session = {
+        command = "${startHyprland}";
+        user = "shlok";
+      };
       default_session = {
         command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --asterisks --cmd ${startHyprland}";
         user = "greeter";

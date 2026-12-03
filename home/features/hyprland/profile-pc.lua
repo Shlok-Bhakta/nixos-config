@@ -18,4 +18,6 @@ return {
   autostart = {
     "discord",
   },
+  -- greetd logs straight in; the lock screen is the only login page.
+  lock_on_start = true,
 }
