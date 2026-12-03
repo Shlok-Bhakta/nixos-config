@@ -51,7 +51,7 @@ PanelWindow {
                 Layout.fillWidth: true
                 implicitHeight: card.implicitHeight
                 radius: 10
-                color: Theme.a(Theme.base, 0.9)
+                color: Theme.a(Theme.base, 0.96)
                 border.width: 1
                 border.color: Theme.a(Theme.text, 0.14)
                 NotifCard {
@@ -62,6 +62,13 @@ PanelWindow {
                 }
                 HoverHandler {
                     onHoveredChanged: Notifs.hold(toast.modelData, hovered)
+                }
+                // Arriving: slides in from the screen edge as it fades up.
+                transform: Translate { id: slide }
+                ParallelAnimation {
+                    running: true
+                    NumberAnimation { target: toast; property: "opacity"; from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: slide; property: "x"; from: 24; to: 0; duration: 200; easing.type: Easing.OutCubic }
                 }
             }
         }

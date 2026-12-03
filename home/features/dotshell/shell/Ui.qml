@@ -40,7 +40,8 @@ Singleton {
             const monitor = Hyprland.focusedMonitor;
             if (!monitor)
                 return;
-            root.toggle(name, monitor.name, name === "Clock" ? monitor.width / monitor.scale / 2 : 100000);
+            const clock = String(name).toLowerCase() === "clock";
+            root.toggle(name, monitor.name, clock ? monitor.width / monitor.scale / 2 : 100000);
         }
         function close(): void {
             root.close();

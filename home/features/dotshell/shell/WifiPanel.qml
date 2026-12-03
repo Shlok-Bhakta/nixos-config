@@ -14,7 +14,7 @@ Panel {
     Component.onCompleted: Net.rescan()
 
     Section {
-        title: "WI-FI"
+        icon: Icons.wifi
         Toggle { on: Net.wifiOn; onToggled: Net.toggleWifi() }
     }
     Repeater {
@@ -24,21 +24,21 @@ Panel {
             name: modelData.ssid
             on: modelData.active
             onClicked: Net.connect(modelData)
-            DotText { visible: modelData.active; text: "ON"; color: Theme.green }
+            DotIcon { visible: modelData.active; rows: Icons.check; color: Theme.green }
             Item {
-                implicitWidth: 10
-                implicitHeight: 10
-                DotIcon { visible: modelData.secure; rows: Icons.lock; dot: 1; gap: 1; color: Theme.overlay1; glow: 0 }
+                implicitWidth: 14
+                implicitHeight: 14
+                DotIcon { anchors.centerIn: parent; visible: modelData.secure; rows: Icons.lock; color: Theme.overlay1; glow: 0 }
             }
             DotMeter { level: modelData.signal / 100; total: 5 }
         }
     }
     DotText {
-        visible: !Net.wifiOn || Net.networks.length === 0
+        visible: Net.wifiOn && Net.networks.length === 0
         Layout.topMargin: 10
         Layout.bottomMargin: 6
         Layout.alignment: Qt.AlignHCenter
-        text: !Net.wifiOn ? "WI-FI IS OFF" : Net.wired ? "WIRED" : "NO NETWORKS"
+        text: Net.wired ? "WIRED" : "NO NETWORKS"
         color: Theme.overlay1
     }
     Rectangle {
@@ -50,7 +50,7 @@ Panel {
     }
     Section {
         visible: Net.vpns.length > 0
-        title: "VPN"
+        icon: Icons.shield
         color: Net.vpnOn ? Theme.green : Theme.text
     }
     Repeater {
@@ -61,13 +61,14 @@ Panel {
             note: modelData.kind
             on: modelData.active
             onClicked: Net.toggleVpn(modelData)
-            DotText { visible: modelData.active; text: "ON"; color: Theme.green }
+            DotIcon { visible: modelData.active; rows: Icons.check; color: Theme.green }
         }
     }
     Footer {
-        DotText { text: "DOWN"; color: Theme.overlay1 }
+        DotIcon { rows: Icons.down; color: Theme.sky }
         DotText { text: root.rate(Net.down); color: Theme.sky }
-        DotText { text: "UP"; color: Theme.overlay1 }
+        Item { implicitWidth: 6 }
+        DotIcon { rows: Icons.up; color: Theme.peach }
         DotText { text: root.rate(Net.up); color: Theme.peach }
         Item { Layout.fillWidth: true }
         DotText { text: root.mega ? "MB/S" : "KB/S"; color: Theme.overlay1 }

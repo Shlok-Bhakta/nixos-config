@@ -242,8 +242,7 @@ Panel {
         spacing: 21
         DotText { text: root.year }
         Item { Layout.fillWidth: true }
-        DotText { text: "DAY " + (root.dayOfYear + 1); color: Theme.overlay1 }
-        DotText { text: (root.yearDays - root.dayOfYear - 1) + " LEFT"; color: Theme.mauve }
+        DotText { text: (root.dayOfYear + 1) + "/" + root.yearDays; color: Theme.overlay1 }
     }
     // The year, a dot a day in week-long columns, over the daylight lens: the
     // same 53 columns, 24 rows for the hours, lit from sunrise to sunset.

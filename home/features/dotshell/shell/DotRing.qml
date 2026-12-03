@@ -11,10 +11,13 @@ Item {
     property int count: 20
     property real dot: 2
 
+    property real shown: level
+    Behavior on shown { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+
     implicitWidth: 24
     implicitHeight: 24
 
-    onLevelChanged: canvas.requestPaint()
+    onShownChanged: canvas.requestPaint()
     onColorChanged: canvas.requestPaint()
     onRowsChanged: canvas.requestPaint()
     onIconColorChanged: canvas.requestPaint()
@@ -30,7 +33,7 @@ Item {
             var ctx = getContext("2d");
             ctx.reset();
             var d = root.width, p = root.dot, r = d / 2 - p / 2;
-            var lit = Math.round(Math.max(0, Math.min(1, root.level)) * root.count);
+            var lit = Math.round(Math.max(0, Math.min(1, root.shown)) * root.count);
             for (var pass = 0; pass < 2; pass++) {
                 // pass 0: unlit dots, pass 1: lit dots with bloom
                 ctx.fillStyle = pass ? root.color : Qt.rgba(0.8, 0.84, 0.96, 0.16);

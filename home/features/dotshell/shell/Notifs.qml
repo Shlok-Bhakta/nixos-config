@@ -88,6 +88,10 @@ Singleton {
         if (quiet && !critical(n) || watching && !n.transient && !critical(n))
             return;
         const next = toasts.filter(t => t !== n);
+        if (!critical(n) && next.length >= 4 && next.every(t => critical(t))) {
+            Qt.callLater(sweep);
+            return;
+        }
         next.splice(at >= 0 ? Math.min(at, next.length) : 0, 0, n);
         // Four at most. The oldest ordinary ones make room; critical ones stay.
         for (let i = next.length - 1; i >= 0 && next.length > 4; i--)

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import "Icons.js" as Icons
 
 // The iPhone: charge and signal, a call if there is one, then what it has
 // been saying. Everything here comes from Phone.qml.
@@ -10,20 +11,9 @@ Panel {
         color: Theme.overlay1
         divider: true
     }
-    // A word to press.
-    component Press: DotText {
-        id: press
-        signal pressed
-        MouseArea {
-            anchors.fill: parent
-            anchors.margins: -8
-            cursorShape: Qt.PointingHandCursor
-            onClicked: press.pressed()
-        }
-    }
 
     Section {
-        title: "IPHONE"
+        icon: Icons.phone
         DotText {
             visible: Phone.carrier !== ""
             text: Phone.carrier.slice(0, 8)
@@ -86,66 +76,74 @@ Panel {
         }
     }
 
-    // A call: who, and what to do about it.
+    // A call: who, and what to do about it. Ringing, the card breathes and
+    // offers the handset; once talking, where the sound goes and the hang-up.
     Rectangle {
-        visible: Phone.call !== null
+        id: card
+        readonly property var call: Phone.call
+        readonly property bool talking: call !== null && !!call.connected
+
+        visible: call !== null
         Layout.fillWidth: true
         Layout.topMargin: 4
-        implicitHeight: 84
+        implicitHeight: 64
         radius: 10
-        color: Theme.a(Phone.ringing ? Theme.green : Theme.text, Phone.ringing ? 0.12 : 0.05)
+        color: Theme.a(Phone.ringing ? Theme.green : Theme.text, Phone.ringing ? 0.1 : 0.05)
         border.width: 1
         border.color: Theme.a(Phone.ringing ? Theme.green : Theme.text, 0.25)
-
-        ColumnLayout {
+        // The breath: a brighter edge over the card's own, fading in and out.
+        Rectangle {
             anchors.fill: parent
-            anchors.margins: 12
-            spacing: 8
-            RowLayout {
-                spacing: 10
-                Text {
-                    text: Phone.call ? Phone.call.name || Phone.call.number || "Unknown caller" : ""
-                    color: Theme.text
-                    font.family: Theme.font
-                    font.pixelSize: 17
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                DotText {
-                    text: !Phone.call ? "" : Phone.call.ringing ? "RINGING" : Phone.call.outgoing && !Phone.call.connected ? "CALLING" : "ON CALL"
-                    color: Theme.green
-                    SequentialAnimation on opacity {
-                        running: Phone.ringing
-                        loops: Animation.Infinite
-                        alwaysRunToEnd: true
-                        NumberAnimation { to: 0.3; duration: 500 }
-                        NumberAnimation { to: 1; duration: 500 }
-                    }
-                }
+            radius: parent.radius
+            color: "transparent"
+            border.width: 1
+            border.color: Theme.green
+            visible: Phone.ringing
+            opacity: 0
+            SequentialAnimation on opacity {
+                running: Phone.ringing
+                loops: Animation.Infinite
+                NumberAnimation { to: 0.7; duration: 650; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0; duration: 650; easing.type: Easing.InOutSine }
             }
-            RowLayout {
-                spacing: 18
-                Press { visible: Phone.ringing; text: "ANSWER"; color: Theme.green; onPressed: Phone.answer() }
-                // Once talking: which device carries the sound.
-                Text {
-                    visible: Phone.call !== null && Phone.call.connected
-                    text: "Audio"
-                    color: Theme.overlay1
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                }
-                Press { visible: Phone.call !== null && Phone.call.connected; text: "HERE"; color: Theme.sky; onPressed: Phone.hear(true) }
-                Press { visible: Phone.call !== null && Phone.call.connected; text: "PHONE"; color: Theme.subtext0; glow: 0; onPressed: Phone.hear(false) }
-                Item { Layout.fillWidth: true }
-                Press { text: Phone.ringing ? "DECLINE" : "END"; color: Theme.red; onPressed: Phone.hangUp() }
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 16
+            spacing: 18
+            Text {
+                Layout.fillWidth: true
+                text: card.call ? card.call.name || card.call.number || "Unknown caller" : ""
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 17
+                elide: Text.ElideRight
+                // Dialling out and not yet answered: the name waits, dimmed.
+                opacity: card.call && card.call.outgoing && !card.call.connected ? 0.6 : 1
             }
+            IconButton { visible: Phone.ringing; rows: Icons.handset; dot: 3; gap: 1; color: Theme.green; onPressed: Phone.answer() }
+            IconButton {
+                visible: card.talking
+                rows: Icons.laptop
+                color: Theme.subtext0
+                onPressed: Phone.hear(true)
+            }
+            IconButton {
+                visible: card.talking
+                rows: Icons.phone
+                color: Theme.subtext0
+                onPressed: Phone.hear(false)
+            }
+            IconButton { rows: Icons.hangup; dot: 3; gap: 1; color: Theme.red; onPressed: Phone.hangUp() }
         }
     }
 
     Label {
         visible: Phone.threads.length > 0
-        title: "MESSAGES"
-        DotText { visible: Phone.unread > 0; text: Phone.unread + " NEW"; color: Theme.blue }
+        icon: Icons.bubble
+        DotText { visible: Phone.unread > 0; text: Phone.unread; color: Theme.blue }
     }
     Repeater {
         model: Phone.threads
@@ -153,28 +151,43 @@ Panel {
             required property var modelData
             name: modelData.name
             note: modelData.preview
-            on: !!modelData.unread
             onClicked: Phone.openApp()
+            // Unread: a blue bead, like the bell's.
+            Rectangle {
+                visible: !!modelData.unread
+                implicitWidth: 6
+                implicitHeight: 6
+                radius: 2
+                color: Theme.blue
+            }
         }
     }
 
     Label {
         visible: Phone.alerts.length > 0
-        title: "ALERTS"
+        icon: Icons.bell
     }
     Repeater {
         model: Phone.alerts
         ListRow {
+            id: alert
             required property var modelData
             name: modelData.title
             note: modelData.body
-            Press { text: "X"; color: Theme.overlay1; glow: 0; onPressed: Phone.dismiss(modelData.uid) }
+            clickable: false
+            IconButton {
+                rows: Icons.close
+                color: Theme.overlay1
+                opacity: alert.hovered || hot ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 90 } }
+                onPressed: Phone.dismiss(alert.modelData.uid)
+            }
         }
     }
 
     Label {
         visible: Phone.files.length > 0
-        title: "RECEIVED"
+        icon: Icons.inbox
     }
     Repeater {
         model: Phone.files
@@ -186,8 +199,8 @@ Panel {
     }
 
     Footer {
-        Press { visible: Phone.wifi; text: "SEND CLIP"; color: Theme.subtext0; onPressed: Phone.shareClipboard() }
+        IconButton { visible: Phone.wifi; rows: Icons.share; color: Theme.subtext0; onPressed: Phone.shareClipboard() }
         Item { Layout.fillWidth: true }
-        Press { text: "OPEN"; color: Theme.subtext0; onPressed: Phone.openApp() }
+        IconButton { rows: Icons.open; color: Theme.subtext0; onPressed: Phone.openApp() }
     }
 }

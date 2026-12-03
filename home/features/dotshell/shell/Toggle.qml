@@ -23,6 +23,7 @@ Item {
         radius: 4
         color: root.on ? root.tint : Theme.overlay0
         Behavior on x { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: 110 } }
     }
     MouseArea {
         anchors.fill: parent

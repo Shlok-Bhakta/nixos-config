@@ -10,7 +10,7 @@ Rectangle {
     implicitWidth: panelWidth
     implicitHeight: column.implicitHeight + 32
     radius: 12
-    color: Theme.a(Theme.base, 0.9)
+    color: Theme.a(Theme.base, 0.96)
     border.width: 1
     border.color: Theme.a(Theme.text, 0.14)
 
@@ -19,5 +19,12 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 10
+        // Each open builds the panel anew: fade in and settle 6px down.
+        transform: Translate { id: settle }
+    }
+    ParallelAnimation {
+        running: true
+        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1; duration: 140; easing.type: Easing.OutCubic }
+        NumberAnimation { target: settle; property: "y"; from: -6; to: 0; duration: 180; easing.type: Easing.OutCubic }
     }
 }

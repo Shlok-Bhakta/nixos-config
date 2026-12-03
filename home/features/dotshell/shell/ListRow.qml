@@ -8,17 +8,21 @@ Rectangle {
     property string name: ""
     property string note: ""
     property bool on: false
+    property bool clickable: true
+    readonly property alias hovered: hover.hovered
     default property alias trailing: right.data
     signal clicked
 
     Layout.fillWidth: true
     implicitHeight: 36
     radius: 8
-    color: on ? Theme.a(Theme.mauve, 0.14) : hover.hovered ? Theme.a(Theme.text, 0.05) : "transparent"
+    color: on ? Theme.a(Theme.mauve, 0.14) : hover.hovered && clickable ? Theme.a(Theme.text, 0.05) : "transparent"
+    Behavior on color { ColorAnimation { duration: 90 } }
 
     HoverHandler { id: hover }
     MouseArea {
         anchors.fill: parent
+        enabled: root.clickable
         cursorShape: Qt.PointingHandCursor
         onClicked: root.clicked()
     }

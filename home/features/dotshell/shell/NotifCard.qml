@@ -48,7 +48,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             DotText {
-                text: (root.notif.appName || "SYSTEM").slice(0, 18)
+                text: (root.notif.appName || "SYSTEM").slice(0, 14)
                 color: root.critical ? Theme.red : Theme.subtext0
             }
             Item { Layout.fillWidth: true }

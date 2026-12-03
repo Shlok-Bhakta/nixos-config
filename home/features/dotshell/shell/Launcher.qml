@@ -47,22 +47,79 @@ Scope {
         }
     }
 
-    // Numbers, brackets, operators and a few named functions; nothing else
-    // is ever evaluated. Returns a number or null.
-    function work(text) {
-        const src = text.toLowerCase().replace(/\s+/g, "").replace(/^=/, "");
-        if (src === "" || !/^(?:\d+\.?\d*(?:e[-+]?\d+)?|\.\d+|[-+*\/%^(),]|sqrt|sin|cos|tan|log|ln|abs|round|floor|ceil|min|max|exp|pi|e)+$/.test(src))
-            return null;
-        const js = src.replace(/\^/g, "**").replace(/ln/g, "LN").replace(/log/g, "Math.log10").replace(/LN/g, "Math.log").replace(/pi/g, "Math.PI").replace(/(sqrt|sin|cos|tan|abs|round|floor|ceil|min|max|exp)/g, "Math.$1").replace(/(^|[^a-zA-Z.\d])e(?![a-zA-Z\d])/g, "$1Math.E");
-        try {
-            const v = Function('"use strict"; return (' + js + ")")();
-            return typeof v === "number" && isFinite(v) ? v : null;
-        } catch (err) {
-            return null;
+    // The calculator is libqalculate's qalc: units, currencies, dates and
+    // bases as well as sums. Every keystroke asks afresh and kills the last
+    // ask; the reply opens with the text it answers, so a late one is dropped.
+    property string wanted: ""
+    property string asked: ""
+    // { text, approx }, or null when qalc could not make sense of it.
+    property var answer: null
+    // Enter pressed before the answer came: copy it when it does.
+    property bool waiting: false
+    property bool ratesFresh: false
+
+    function ask(text) {
+        wanted = text.trim();
+        waiting = false;
+        if (wanted === "") {
+            qalc.running = false;
+            asked = "";
+            answer = null;
+            return;
+        }
+        if (!ratesFresh) {
+            ratesFresh = true;
+            Quickshell.execDetached(["qalc", "-e", "0"]);
+        }
+        // The leading space keeps "-5+3" from reading as an option.
+        qalc.exec(["sh", "-c", 'printf "%s\\n" "$1"; exec qalc -s "update exchange rates 0" " $1" </dev/null', "sh", wanted]);
+    }
+    function take(out) {
+        const lines = out.split("\n");
+        const tag = lines.shift();
+        if (tag !== wanted)
+            return;
+        const said = lines.map(l => l.trim()).filter(l => l !== "" && !/exchange rates/.test(l));
+        // Warnings mean qalc guessed ("hello" as hour × e × litre...); the
+        // one about unknowns being real is just how equations read.
+        const unsure = said.some(l => l.startsWith("error:") || l.startsWith("warning:") && !l.includes("assumed real"));
+        const plain = said.filter(l => !l.startsWith("warning:"));
+        let got = null;
+        if (!unsure && plain.length > 0) {
+            const last = plain[plain.length - 1];
+            // One line is "expression = result"; qalc brackets any "=" typed
+            // into the expression, so the split is the first one outside
+            // brackets and quotes. More lines are a solution, shown whole.
+            let at = -1;
+            for (let i = 0, depth = 0, quoted = false; plain.length === 1 && i < last.length && at < 0; i++) {
+                quoted = last[i] === '"' ? !quoted : quoted;
+                depth += quoted ? 0 : last[i] === "(" ? 1 : last[i] === ")" ? -1 : 0;
+                if (depth === 0 && !quoted && (last.startsWith(" = ", i) || last.startsWith(" ≈ ", i)))
+                    at = i;
+            }
+            got = {
+                text: (at >= 0 ? last.slice(at + 3) : last).replace(/^"(.*)"$/, "$1").replace(/\u2212/g, "-"),
+                approx: at >= 0 && last[at + 1] === "≈"
+            };
+        }
+        asked = tag;
+        answer = got;
+        if (waiting) {
+            waiting = false;
+            if (got)
+                commit(tag, got);
         }
     }
-    function pretty(v) {
-        return String(Number(v.toPrecision(12)));
+    function commit(sum, got) {
+        sums = [{ ask: sum, got: got.text, approx: got.approx }].concat(sums).slice(0, 30);
+        copy(got.text);
+        open = false;
+    }
+    Process {
+        id: qalc
+        stdout: StdioCollector {
+            onStreamFinished: root.take(text)
+        }
     }
     function copy(text) {
         Quickshell.execDetached(["wl-copy", "--", text]);
@@ -78,8 +135,18 @@ Scope {
             })
         }
     }
-    onModeChanged: if (mode === "CLIP" && open) history.running = true
-    onOpenChanged: if (mode === "CLIP" && open) history.running = true
+    // A copy left waiting is dropped once the calculator is left.
+    onModeChanged: {
+        waiting = false;
+        if (mode === "CLIP" && open)
+            history.running = true;
+    }
+    onOpenChanged: {
+        if (!open)
+            waiting = false;
+        if (mode === "CLIP" && open)
+            history.running = true;
+    }
 
     // The window only exists while the launcher is open.
     LazyLoader {
@@ -101,7 +168,7 @@ Scope {
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
             readonly property int shownRows: 8
-            readonly property var answer: root.mode === "CALC" ? root.work(input.text) : null
+            readonly property var answer: root.mode === "CALC" && root.asked !== "" && root.asked === input.text.trim() ? root.answer : null
 
             // Every list is rows of { title, note, lit, entry, spark, act }.
             readonly property var rows: {
@@ -115,7 +182,7 @@ Scope {
                         act: () => Apps.launch(r.entry)
                     }));
                 if (root.mode === "CALC")
-                    return root.sums.map(s => ({ title: s.ask, note: "= " + s.got, act: () => root.copy(s.got) }));
+                    return root.sums.map(s => ({ title: s.ask, note: (s.approx ? "≈ " : "= ") + s.got, act: () => root.copy(s.got) }));
                 const needle = q.trim().toLowerCase();
                 return root.clips.filter(c => needle === "" || c.text.toLowerCase().includes(needle)).map(c => {
                     const image = c.text.match(/^\[\[ binary data (.*) \]\]$/);
@@ -130,7 +197,8 @@ Scope {
             readonly property int at: Math.min(sel, Math.max(0, rows.length - 1))
             // The first row on show: keeps the chosen one in view.
             property int first: 0
-            onAtChanged: first = Math.max(Math.min(first, at), at - shownRows + 1)
+            onAtChanged: first = Math.max(Math.min(first, at), at - (root.mode === "CALC" ? calcRows : shownRows) + 1)
+            readonly property int calcRows: 6
             readonly property var hit: rows.length > 0 ? rows[at] : null
             // The chosen app's own colour, once its emblem has been drawn.
             property color tint: Theme.mauve
@@ -148,9 +216,12 @@ Scope {
             }
             function enter() {
                 if (root.mode === "CALC" && answer !== null) {
-                    const got = root.pretty(answer);
-                    root.sums = [{ ask: input.text.trim(), got: got }].concat(root.sums).slice(0, 30);
-                    root.copy(got);
+                    root.commit(input.text.trim(), answer);
+                    return;
+                } else if (root.mode === "CALC" && input.text.trim() !== "" && root.asked !== input.text.trim()) {
+                    // Still working it out.
+                    root.waiting = true;
+                    return;
                 } else if (hit) {
                     hit.act();
                 } else {
@@ -177,7 +248,7 @@ Scope {
                 width: 940
                 height: 468
                 radius: 16
-                color: Theme.a(Theme.crust, 0.9)
+                color: Theme.a(Theme.crust, 0.96)
                 border.width: 1
                 border.color: Theme.a(Theme.text, 0.1)
                 transformOrigin: Item.Center
@@ -239,17 +310,6 @@ Scope {
                                 gap: 2
                                 color: Theme.text
                                 glow: 6
-                            }
-                        }
-                        DotText {
-                            visible: Github.known
-                            text: "DAY STREAK"
-                            color: win.accent
-                            glow: 5
-                            Behavior on color {
-                                ColorAnimation {
-                                    duration: 160
-                                }
                             }
                         }
                         // Half a year of GitHub contributions, a column a week.
@@ -316,7 +376,11 @@ Scope {
                             color: win.accent
                         }
                         Component.onCompleted: forceActiveFocus()
-                        onTextChanged: win.sel = 0
+                        onTextChanged: {
+                            win.sel = 0;
+                            if (root.mode === "CALC")
+                                root.ask(text);
+                        }
                         Keys.onPressed: event => {
                             const ctrl = event.modifiers & Qt.ControlModifier;
                             event.accepted = true;
@@ -356,6 +420,7 @@ Scope {
                                     onClicked: {
                                         root.mode = tab.modelData;
                                         input.text = "";
+                                        win.sel = 0;
                                     }
                                 }
                             }
@@ -377,14 +442,14 @@ Scope {
                         y: 92
                         width: parent.width - 56
                         height: visible ? 86 : 0
-                        readonly property string shown: win.answer === null ? "" : root.pretty(win.answer)
+                        readonly property string shown: win.answer === null ? "" : win.answer.text
                         // Plain text: answers can be long, and may one day
                         // carry units a dot font has no glyphs for.
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width
                             elide: Text.ElideRight
-                            text: result.shown === "" ? "=" : "= " + result.shown
+                            text: result.shown === "" ? "=" : (win.answer.approx ? "≈ " : "= ") + result.shown
                             color: result.shown === "" ? Theme.surface2 : Theme.green
                             font.family: Theme.font
                             font.pixelSize: 40
@@ -397,7 +462,7 @@ Scope {
                         y: 88 + result.height
                         width: parent.width - 32
                         readonly property int rowHeight: 45
-                        readonly property int room: root.mode === "CALC" ? 6 : win.shownRows
+                        readonly property int room: root.mode === "CALC" ? win.calcRows : win.shownRows
 
                         // Fixed slots, so typing repaints rows rather than
                         // rebuilding them.
@@ -422,7 +487,8 @@ Scope {
                                     anchors.fill: parent
                                     onClicked: {
                                         win.sel = row.rank;
-                                        win.enter();
+                                        row.item.act();
+                                        root.open = false;
                                     }
                                 }
                                 // The chosen row's marker.

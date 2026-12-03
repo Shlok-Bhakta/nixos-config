@@ -1,6 +1,7 @@
 import Quickshell
 import QtQuick
 import QtQuick.Layouts
+import "Icons.js" as Icons
 
 Panel {
     id: root
@@ -43,8 +44,8 @@ Panel {
     }
 
     Section {
-        title: "NOTIFICATIONS"
-        DotText { text: "QUIET"; color: Theme.overlay1 }
+        icon: Icons.bell
+        DotIcon { rows: Icons.moon; color: Notifs.quiet ? Theme.lavender : Theme.overlay0; glow: Notifs.quiet ? Theme.glow : 0 }
         Toggle { on: Notifs.quiet; onToggled: Notifs.quiet = !Notifs.quiet }
     }
     DotGrid {
@@ -78,27 +79,10 @@ Panel {
             }
         }
     }
-    DotText {
-        visible: Notifs.count === 0
-        Layout.topMargin: 14
-        Layout.bottomMargin: 10
-        Layout.alignment: Qt.AlignHCenter
-        text: "NOTHING NEW"
-        color: Theme.overlay1
-    }
     Footer {
         visible: Notifs.count > 0
-        DotText { text: Notifs.count + " WAITING"; color: Theme.overlay1 }
+        DotText { text: Notifs.count; color: Theme.overlay1 }
         Item { Layout.fillWidth: true }
-        DotText {
-            text: "CLEAR ALL"
-            color: Theme.subtext0
-            MouseArea {
-                anchors.fill: parent
-                anchors.margins: -8
-                cursorShape: Qt.PointingHandCursor
-                onClicked: Notifs.clear()
-            }
-        }
+        IconButton { rows: Icons.trash; color: Theme.subtext0; onPressed: Notifs.clear() }
     }
 }

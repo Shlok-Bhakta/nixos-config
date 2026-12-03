@@ -6,6 +6,7 @@
   home.packages = with pkgs; [
     quickshell
     jq # weather: reads the forecast JSON
+    libqalculate # launcher calculator: qalc
   ];
 
   xdg.configFile."quickshell/dotshell".source = ./shell;

@@ -26,8 +26,9 @@ Singleton {
 
     // [{ path, name, number, ringing, outgoing, connected }]
     property var calls: []
-    readonly property var call: calls.length > 0 ? calls[0] : null
-    readonly property bool ringing: calls.some(c => c.ringing)
+    // The call on show and acted on: one ringing in, ahead of one in progress.
+    readonly property var call: calls.find(c => c.ringing) || (calls.length > 0 ? calls[0] : null)
+    readonly property bool ringing: call !== null && !!call.ringing
     // [{ uid, app, title, body }], newest first.
     property var alerts: []
     // [{ thread, name, preview, unread }], newest first.
@@ -177,9 +178,9 @@ Singleton {
     // In demo mode, answering and hanging up act on the pretend call.
     function _demoAct(action) {
         if (action === "answer")
-            calls = [Object.assign({}, calls[0], { ringing: false, connected: true })];
+            calls = calls.map(c => c === call ? Object.assign({}, c, { ringing: false, connected: true }) : c);
         else if (action === "hangup")
-            calls = [];
+            calls = calls.filter(c => c !== call);
     }
     Timer {
         id: relist

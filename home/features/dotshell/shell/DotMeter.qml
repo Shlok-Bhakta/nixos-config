@@ -13,11 +13,18 @@ Item {
     property bool interactive: false
     signal moved(real value)
 
+    // What is drawn eases after `level`; wheel steps add to the real value.
+    property real shown: level
+    Behavior on shown {
+        enabled: !drag.pressed
+        NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+    }
+
     readonly property real pitch: dot + gap
     implicitWidth: total * pitch - gap
     implicitHeight: dot
 
-    onLevelChanged: canvas.requestPaint()
+    onShownChanged: canvas.requestPaint()
     onColorChanged: canvas.requestPaint()
     onTotalChanged: canvas.requestPaint()
 
@@ -31,7 +38,7 @@ Item {
         onPaint: {
             var ctx = getContext("2d");
             ctx.reset();
-            var lit = Math.round(Math.max(0, Math.min(1, root.level)) * root.total);
+            var lit = Math.round(Math.max(0, Math.min(1, root.shown)) * root.total);
             var on = [], off = [];
             for (var i = 0; i < root.total; i++)
                 (i < lit ? on : off).push([pad + i * root.pitch, pad]);
@@ -45,6 +52,7 @@ Item {
     }
 
     MouseArea {
+        id: drag
         anchors.fill: parent
         anchors.margins: -8
         enabled: root.interactive
