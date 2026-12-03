@@ -3,6 +3,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import "Icons.js" as Icons
 
 // One bar per monitor: workspaces on the left, the clock in the middle,
@@ -39,6 +40,10 @@ PanelWindow {
 
     function focusSpace(w) {
         Hyprland.dispatch("hl.dsp.focus({ workspace = " + (w.id > 0 ? w.id : '"name:' + w.name + '"') + " })");
+    }
+    // Each dropdown's icon, for keybinds that open one without a click.
+    function iconOf(name) {
+        return ({ Music: music, Sound: sound, Wifi: network, Bt: bluetooth, Clock: clock, Sys: cores.visible ? cores : battery, Body: plate, Phone: phone, Notif: bell })[name] || bell;
     }
     function open(name, item) {
         Ui.toggle(name, bar.screen.name, item.mapToItem(strip, item.width / 2, 0).x);
@@ -286,22 +291,104 @@ PanelWindow {
         }
     }
 
-    PopupWindow {
+    // Dropdowns live in one clear layer under the bar that stays mapped while
+    // any is open: switching panels slides the card in QML instead of asking
+    // the compositor to move a popup, which flickered. Only the card takes
+    // input; a neck rises from it to the icon it came from.
+    PanelWindow {
         id: popup
         readonly property bool wanted: Ui.open !== "" && Ui.screen === bar.screen.name
-        anchor.window: bar
-        anchor.rect.x: Math.round(Math.max(8, Math.min(bar.width - implicitWidth - 8, Ui.x - implicitWidth / 2)))
-        anchor.rect.y: Theme.barHeight + 6
-        implicitWidth: Math.max(1, loader.implicitWidth)
-        implicitHeight: Math.max(1, loader.implicitHeight)
-        visible: wanted
+        screen: bar.screen
+        anchors {
+            top: true
+            left: true
+            right: true
+        }
+        // Under the bar's reserved strip, not over it.
+        exclusionMode: ExclusionMode.Normal
+        exclusiveZone: 0
+        implicitHeight: Math.max(1, bar.screen.height - Theme.barHeight)
         color: "transparent"
+        visible: wanted
+        WlrLayershell.namespace: "dotshell-panel"
+        WlrLayershell.keyboardFocus: wanted ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        mask: Region { item: frame }
 
-        Loader {
-            id: loader
-            focus: true
-            Keys.onEscapePressed: Ui.close()
-            source: popup.wanted ? Ui.open + "Panel.qml" : ""
+        // Glide only between panels; a fresh open lands in place.
+        property bool glide: false
+        onWantedChanged: {
+            glide = false;
+            if (wanted)
+                settle.restart();
+        }
+        Timer {
+            id: settle
+            interval: 50
+            onTriggered: popup.glide = popup.wanted
+        }
+        readonly property int neck: 12
+        // Where the neck points: the icon's centre, eased like the card.
+        readonly property real target: {
+            if (Ui.x >= 0)
+                return Ui.x;
+            const icon = bar.iconOf(Ui.open);
+            return icon.visible ? icon.mapToItem(strip, icon.width / 2, 0).x : popup.width - 8;
+        }
+        property real point: target
+        Behavior on point {
+            enabled: popup.glide
+            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+        }
+
+        Item {
+            id: frame
+            width: loader.implicitWidth
+            height: popup.neck + loader.implicitHeight
+            y: 2
+            x: Math.round(Math.max(8, Math.min(popup.width - width - 8, popup.target - width / 2)))
+            Behavior on x {
+                enabled: popup.glide
+                NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+            }
+
+            Loader {
+                id: loader
+                y: popup.neck
+                focus: true
+                Keys.onEscapePressed: Ui.close()
+                sourceComponent: popup.wanted ? Ui.parts[Ui.open] : null
+            }
+            // The neck: narrow at the icon, flaring into the card's top edge.
+            Shape {
+                id: neck
+                readonly property real tip: Math.max(30, Math.min(frame.width - 30, popup.point - frame.x))
+                readonly property real base: popup.neck + 1
+                preferredRendererType: Shape.CurveRenderer
+                opacity: loader.item ? loader.item.opacity : 0
+                ShapePath {
+                    fillColor: Theme.a(Theme.base, 0.96)
+                    strokeColor: Theme.a(Theme.text, 0.14)
+                    strokeWidth: 1
+                    startX: neck.tip - 16
+                    startY: neck.base
+                    PathCubic {
+                        x: neck.tip
+                        y: 0.5
+                        control1X: neck.tip - 7
+                        control1Y: neck.base
+                        control2X: neck.tip - 4
+                        control2Y: 0.5
+                    }
+                    PathCubic {
+                        x: neck.tip + 16
+                        y: neck.base
+                        control1X: neck.tip + 4
+                        control1Y: 0.5
+                        control2X: neck.tip + 7
+                        control2Y: neck.base
+                    }
+                }
+            }
         }
     }
 

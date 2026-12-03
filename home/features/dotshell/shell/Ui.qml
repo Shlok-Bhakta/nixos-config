@@ -12,8 +12,17 @@ Singleton {
     property string open: ""
     property string screen: ""
     property real x: 0
+    // Opened from nothing, rather than switched from another panel.
+    property bool fresh: true
 
     readonly property var panels: ["Notif", "Wifi", "Sound", "Bt", "Clock", "Music", "Sys", "Body", "Phone"]
+    // Compiled once up front, so switching panels never waits on the parser.
+    readonly property var parts: {
+        const out = {};
+        for (const p of panels)
+            out[p] = Qt.createComponent(p + "Panel.qml");
+        return out;
+    }
 
     function toggle(name, screenName, atX) {
         // Keybinds may say "clock" or "CLOCK".
@@ -24,6 +33,7 @@ Singleton {
             open = "";
             return;
         }
+        fresh = open === "" || screen !== screenName;
         screen = screenName;
         x = atX;
         open = name;
@@ -33,15 +43,14 @@ Singleton {
     }
 
     // `qs -c dotshell ipc call panel toggle <name>` for keybinds. Opens on the
-    // focused monitor: the clock in the middle, everything else at the right.
+    // focused monitor, under the panel's own icon (x < 0 asks the bar for it).
     IpcHandler {
         target: "panel"
         function toggle(name: string): void {
             const monitor = Hyprland.focusedMonitor;
             if (!monitor)
                 return;
-            const clock = String(name).toLowerCase() === "clock";
-            root.toggle(name, monitor.name, clock ? monitor.width / monitor.scale / 2 : 100000);
+            root.toggle(name, monitor.name, -1);
         }
         function close(): void {
             root.close();

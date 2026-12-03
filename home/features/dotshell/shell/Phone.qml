@@ -123,7 +123,7 @@ Singleton {
     onRingingChanged: {
         const monitor = Hyprland.focusedMonitor;
         if (ringing && Ui.open !== "Phone" && monitor)
-            Ui.toggle("Phone", monitor.name, 100000);
+            Ui.toggle("Phone", monitor.name, -1);
     }
 
     // `qs -c dotshell ipc call phone answer|hangUp` for keybinds.
