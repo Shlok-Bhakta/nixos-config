@@ -30,3 +30,7 @@ uevents, /proc and /sys. It builds as a static pure-Rust binary.
 | Quickshell dotshell | +0.153 W | +0.013 W |
 
 Memory: Rust bar 4 MB with D-Bus and audio connected; Quickshell 121 MB.
+
+The whole Rust shell, installed and idle on the ThinkPad after opening every
+surface once: 0.03% of a core, 5 wakeups a second, 32 MB, 20 threads
+(Quickshell dotshell: 0.27%, 8 wakeups a second, 121 MB).
