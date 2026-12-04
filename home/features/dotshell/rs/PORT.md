@@ -1,6 +1,6 @@
 # Porting dotshell from Quickshell to Rust
 
-The QML original is `../shell/` (canonical copy: `/home/crabcake/Projects/hyprcustoms/artifacts/dotshell/`).
+The QML original is `/home/crabcake/Projects/hyprcustoms/artifacts/dotshell/` (and `home/features/dotshell/shell/` in git history before the switch).
 Port behaviour and looks exactly: same geometry, colours, dots, timings, wording.
 Read the QML file you port in full before writing it.
 

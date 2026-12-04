@@ -13,7 +13,7 @@ systemctl --user start cliphist.service cliphist-images.service >/dev/null 2>&1 
 
 # dotshell's launcher has the clipboard list (with picture previews). rofi
 # below is only the fallback for when the shell is not running.
-if qs -c dotshell ipc call launcher mode clip >/dev/null 2>&1; then
+if dotshell msg launcher mode clip >/dev/null 2>&1; then
   exit 0
 fi
 

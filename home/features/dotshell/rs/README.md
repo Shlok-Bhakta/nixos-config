@@ -1,25 +1,23 @@
 # dotshell (Rust)
 
-The port of dotshell from Quickshell to one native process. Not wired into
-the config yet; Hyprland still starts `qs -c dotshell`.
+The whole desktop shell as one native process: the bar, nine dropdowns
+(Notif, Wifi, Sound, Bt, Clock, Music, Sys, Body, Phone), notifications and
+toasts, the launcher (apps, calculator, clipboard, emoji, power) and, as
+`dotshell lock`, the lock screen. Ported from the Quickshell version; see
+PORT.md for how it is put together.
 
-Done: the bar. A layer surface per monitor drawn with tiny-skia into shared
-memory, only when something changes; each widget cached as a pre-blurred
-image. Facts come straight from the services:
+Layer surfaces are drawn with tiny-skia into shared memory, only when what
+they show changes. Facts come straight from the services: Hyprland's sockets,
+D-Bus (UPower, NetworkManager, BlueZ, MPRIS, logind, systemd, fprintd, and
+our own org.freedesktop.Notifications), the PulseAudio protocol, kernel
+uevents, /proc and /sys. It builds as a static pure-Rust binary.
 
-- workspaces: Hyprland's event socket
-- battery: UPower, network: NetworkManager, Bluetooth: BlueZ, media: MPRIS,
-  keep-awake: logind's inhibitor (all D-Bus, one thread)
-- volume: the PulseAudio protocol (PipeWire serves it), events not polling
-- backlight: kernel uevents, written straight to sysfs
-- clock: wakes on the minute; processor glyph: /proc/stat every 2 s
+    dotshell                      run the shell (Hyprland starts it)
+    dotshell msg panel toggle Sound | launcher mode emoji | phone answer ...
+    dotshell lock                 the lock screen (dotshell-lock wraps it)
+    dotshell --shot panel:Clock out.png   draw a surface offscreen from demo data
 
-Still dotshell's (Quickshell): the dropdowns, notifications and toasts, the
-launcher and the lock screen. Clicking a bar icon opens the dropdown over
-`qs ipc`.
-
-    cargo build --release --target x86_64-unknown-linux-musl
-    ./target/x86_64-unknown-linux-musl/release/dotshell --bench   # one render, timed
+    cargo build --profile fast --target x86_64-unknown-linux-musl
 
 ## Measured on the ThinkPad (i7-8650U), RAPL package power
 

@@ -13,11 +13,11 @@ as_user() {
   runuser -u "$user" -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$wl" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" PATH="/etc/profiles/per-user/$user/bin:/run/current-system/sw/bin" "$@"
 }
-qs_pat='(^|/)(qs|quickshell|\.quickshell-wrapped) -c dotshell$'
+qs_pat='(^|/)dotshell$'
 stop() { pkill -f "$qs_pat"; pkill -x dotbar; sleep 10; }
 # Started through Hyprland, so they get the session's full environment.
 launch() { as_user hyprctl dispatch "hl.dsp.exec_cmd(\"$1\")" >/dev/null; }
-shell() { stop; launch "QS_ICON_THEME=candy-icons qs -c dotshell"; sleep 20; }
+shell() { stop; launch "QS_ICON_THEME=candy-icons dotshell"; sleep 20; }
 bar() { stop; launch "/tmp/dotbar"; sleep 10; }
 none() { stop; }
 

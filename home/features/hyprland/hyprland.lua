@@ -212,9 +212,9 @@ hl.on("hyprland.start", function()
     "systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE; systemctl --user restart cliphist.service cliphist-images.service; systemctl --user start app-com.mitchellh.ghostty.service"
   )
   table.insert(commands, "awww-daemon")
-  -- Bar, dropdowns and notifications (home/features/dotshell).
-  -- The launcher draws app icons as dots; it needs to know the icon theme.
-  table.insert(commands, "sleep 1; QS_ICON_THEME=candy-icons qs -c dotshell")
+  -- Bar, dropdowns, notifications and launcher (home/features/dotshell).
+  -- The launcher draws app icons; it needs to know the icon theme.
+  table.insert(commands, "sleep 1; QS_ICON_THEME=candy-icons dotshell")
 
   if profile.power_aware_wallpaper then
     table.insert(commands, "sleep 1; systemctl --user restart thinkpad-power-monitor.service")
@@ -327,16 +327,16 @@ hl.define_submap("service", "reset", function()
   bind("Backspace", hl.dsp.window.close())
 end)
 
-bind(mod("Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"))
-bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode apps"))
+bind(mod("Space"), hl.dsp.exec_cmd("dotshell msg launcher toggle"))
+bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode apps"))
 bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"))
 bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"))
 bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"))
 bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"))
 bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"))
 -- The launcher's other lists, opened straight to; the same keys close them.
-bind(mod("CTRL + R"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode calc"))
-bind(mod("CTRL + Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode emoji"))
+bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"))
+bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"))
 bind(mod("CTRL + S"), hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"))
 bind("Print", hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"))
 bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"))
@@ -344,11 +344,11 @@ bind(mod("CTRL + W"), hl.dsp.window.close())
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen())
 bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }))
 bind(mod("CTRL + Q"), hl.dsp.exec_cmd("dotshell-lock"))
-bind(mod("CTRL + N"), hl.dsp.exec_cmd("qs -c dotshell ipc call panel toggle Notif"))
+bind(mod("CTRL + N"), hl.dsp.exec_cmd("dotshell msg panel toggle Notif"))
 bind(mod("CTRL + SHIFT + E"), hl.dsp.exit())
 bind(mod("grave"), hl.dsp.workspace.toggle_special("magic"))
 bind(mod("SHIFT + grave"), hl.dsp.window.move({ workspace = "special:magic" }))
-bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode power"))
+bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("dotshell msg launcher mode power"))
 
 -- Lid close must lock immediately. logind suspends in parallel; without this
 -- bind (and hypridle inhibit_sleep) resume can come back unlocked.
@@ -373,8 +373,8 @@ bind("XF86WLAN", hl.dsp.exec_cmd("bash " .. fnKeys .. " wifi"), mediaOnce)
 bind("XF86Tools", hl.dsp.exec_cmd("bash " .. fnKeys .. " settings"), mediaOnce)
 bind("XF86Bluetooth", hl.dsp.exec_cmd("bash " .. fnKeys .. " bluetooth"), mediaOnce)
 bind("XF86Keyboard", hl.dsp.exec_cmd("bash " .. fnKeys .. " kbd-backlight"), mediaOnce)
-bind("XF86Search", hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"), mediaOnce)
-bind("XF86Favorites", hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"), mediaOnce)
+bind("XF86Search", hl.dsp.exec_cmd("dotshell msg launcher toggle"), mediaOnce)
+bind("XF86Favorites", hl.dsp.exec_cmd("dotshell msg launcher toggle"), mediaOnce)
 
 local function borderRule(name, match, colors)
   hl.window_rule({

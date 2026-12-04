@@ -26,13 +26,13 @@ watts() {
     awk -v i="$(cat "$bat/current_now")" '{printf "%.3f", $1*i/1e12}' "$bat/voltage_now"
   fi
 }
-shell_pid() { pgrep -f '(^|/)(qs|quickshell|\.quickshell-wrapped) -c dotshell$' | head -1 || true; }
+shell_pid() { pgrep -f '(^|/)dotshell$' | head -1 || true; }
 start_shell() {
   [[ -n $(shell_pid) ]] && return
-  QS_ICON_THEME=candy-icons setsid -f qs -c dotshell >/dev/null 2>&1 </dev/null
+  QS_ICON_THEME=candy-icons setsid -f dotshell >/dev/null 2>&1 </dev/null
   sleep 15   # let it start and build its panels before counting
 }
-stop_shell() { pkill -f '(^|/)(qs|quickshell|\.quickshell-wrapped) -c dotshell$' || true; sleep 15; }
+stop_shell() { pkill -f '(^|/)dotshell$' || true; sleep 15; }
 
 # On exit, always leave the shell running.
 trap start_shell EXIT
