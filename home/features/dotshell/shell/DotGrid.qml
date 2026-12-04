@@ -17,9 +17,23 @@ Item {
     implicitWidth: cols * pitch - gap
     implicitHeight: Math.max(0, rows * pitch - gap)
 
-    onCellsChanged: canvas.requestPaint()
-    onColsChanged: canvas.requestPaint()
-    onGhostChanged: canvas.requestPaint()
+    onCellsChanged: root.repaint()
+    onColsChanged: root.repaint()
+    onGhostChanged: root.repaint()
+
+    // In a closed panel a change waits until the dots are seen again: a
+    // hidden panel in a shown window would otherwise still repaint.
+    property bool _stale: false
+    function repaint() {
+        if (visible)
+            canvas.requestPaint();
+        else
+            _stale = true;
+    }
+    onVisibleChanged: if (visible && _stale) {
+        _stale = false;
+        canvas.requestPaint();
+    }
 
     Canvas {
         id: canvas

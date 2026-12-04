@@ -17,10 +17,24 @@ Item {
     implicitWidth: rows.length ? rows[0].length * pitch - gap : 0
     implicitHeight: rows.length * pitch - gap
 
-    onRowsChanged: canvas.requestPaint()
-    onColorChanged: canvas.requestPaint()
-    onTintsChanged: canvas.requestPaint()
-    onGlowChanged: canvas.requestPaint()
+    onRowsChanged: root.repaint()
+    onColorChanged: root.repaint()
+    onTintsChanged: root.repaint()
+    onGlowChanged: root.repaint()
+
+    // In a closed panel a change waits until the dots are seen again: a
+    // hidden panel in a shown window would otherwise still repaint.
+    property bool _stale: false
+    function repaint() {
+        if (visible)
+            canvas.requestPaint();
+        else
+            _stale = true;
+    }
+    onVisibleChanged: if (visible && _stale) {
+        _stale = false;
+        canvas.requestPaint();
+    }
 
     Canvas {
         id: canvas
