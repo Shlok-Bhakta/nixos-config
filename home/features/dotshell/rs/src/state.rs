@@ -8,6 +8,12 @@ pub struct State {
     pub bar: Data,
     /// Volumes, devices and who is listening.
     pub sound: crate::audio::Sound,
+    /// Wi-Fi networks, VPNs, traffic.
+    pub net: crate::net::Net,
+    /// Bluetooth adapter and devices.
+    pub bt: crate::bt::Bt,
+    /// The media player.
+    pub media: crate::media::Media,
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
 }
@@ -60,6 +66,52 @@ impl State {
             ],
             listeners: vec!["Firefox".into()],
         };
+        st.net = demo_net();
+        st.bt = demo_bt();
+        st.media = crate::media::Media {
+            has: true,
+            playing: true,
+            title: "Night Drive".into(),
+            artist: "Low Tide Radio".into(),
+            album: "Harbour Lights".into(),
+            app: "Spotify".into(),
+            length: 238.0,
+            position: 102.0,
+        };
         st
+    }
+}
+
+fn demo_net() -> crate::net::Net {
+    use crate::net::{Net, Network, Vpn};
+    let n = |ssid: &str, signal, secure, active, known| Network { ssid: ssid.into(), signal, secure, enterprise: false, active, known };
+    let v = |name: &str, kind: &str, active| Vpn { name: name.into(), kind: kind.into(), active };
+    Net {
+        wifi_on: true,
+        networks: vec![
+            n("Lanternhouse 5G", 92, true, true, true),
+            n("Lanternhouse", 74, true, false, true),
+            n("riverside-guest", 55, false, false, false),
+            n("eduroam", 31, true, false, true),
+        ],
+        vpns: vec![v("home", "wireguard", true), v("work", "vpn", false)],
+        wired: false,
+        signal: Some(92),
+        vpn_on: true,
+        // Net.qml's demo sets 51.5 MB/s, but opening the dropdown zeroes the
+        // counters and demo mode never reads them, so the reference shows 0.
+        down: 0.0,
+        up: 0.0,
+    }
+}
+
+fn demo_bt() -> crate::bt::Bt {
+    use crate::bt::{Bt, Device};
+    let d = |name: &str, connected, battery| Device { path: String::new(), name: name.into(), connected, paired: true, battery };
+    Bt {
+        present: true,
+        on: true,
+        scanning: false,
+        devices: vec![d("Headphones", true, 0.8), d("Keyboard", true, 1.0), d("Mouse", false, -1.0), d("Phone", false, -1.0)],
     }
 }

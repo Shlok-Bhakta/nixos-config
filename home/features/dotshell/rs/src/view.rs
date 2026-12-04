@@ -85,6 +85,9 @@ pub enum Out {
     Hypr(String),
     Bus(crate::dbus::Ask),
     Audio(crate::audio::Ask),
+    Net(crate::net::Ask),
+    Bt(crate::bt::Ask),
+    Media(crate::media::Ask),
     /// Something changed in State that other surfaces show.
     Changed,
 }

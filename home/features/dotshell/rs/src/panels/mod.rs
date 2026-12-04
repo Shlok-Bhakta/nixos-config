@@ -1,7 +1,10 @@
 // Dropdowns: one at a time, hanging under the bar icon that opened them. The
 // frame (glass card, the neck rising to the icon, the opening fade and
 // settle) is here; each panel only lays out its column and handles its ids.
+mod bt;
+mod music;
 mod sound;
+mod wifi;
 
 use crate::state::State;
 use crate::theme::*;
@@ -36,6 +39,9 @@ pub trait Panel {
 pub fn make(name: &str, st: &mut State, fresh: bool) -> Option<Box<dyn View>> {
     let panel: Box<dyn Panel> = match name {
         "Sound" => Box::new(sound::Sound::new(st)),
+        "Wifi" => Box::new(wifi::Wifi::new(st)),
+        "Bt" => Box::new(bt::Bt::new(st)),
+        "Music" => Box::new(music::Music::new(st)),
         _ => return None,
     };
     Some(Box::new(PanelView::new(panel, fresh)))

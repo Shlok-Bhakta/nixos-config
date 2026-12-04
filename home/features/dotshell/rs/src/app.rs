@@ -266,6 +266,15 @@ impl App {
                 Out::Audio(a) => {
                     let _ = self.services.audio.send(a);
                 }
+                Out::Net(a) => {
+                    let _ = self.services.net.try_send(a);
+                }
+                Out::Bt(a) => {
+                    let _ = self.services.bt.try_send(a);
+                }
+                Out::Media(a) => {
+                    let _ = self.services.media.try_send(a);
+                }
                 Out::Changed => self.dirty_all(),
             }
         }

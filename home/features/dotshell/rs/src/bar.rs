@@ -293,6 +293,7 @@ impl View for BarView {
                 let centre = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x);
                 match a {
                     Act::Space(id, name) => cx.out.push(Out::Hypr(focus_space(id, &name))),
+                    Act::Panel("Music") if button == BTN_MIDDLE => cx.out.push(Out::Media(crate::media::Ask::Toggle)),
                     Act::Panel(p) => cx.out.push(Out::Panel(p.into(), centre)),
                     Act::Sun => cx.out.push(Out::Panel("Sys".into(), centre)),
                     Act::Sound if button == BTN_MIDDLE => cx.out.push(Out::Audio(crate::audio::Ask::ToggleMute)),
@@ -315,6 +316,7 @@ impl View for BarView {
                     }
                 }
                 Some(Act::Sound) => cx.out.push(Out::Audio(crate::audio::Ask::Step(dir as f32 * 0.05))),
+                Some(Act::Panel("Music")) => cx.out.push(Out::Media(if dir > 0 { crate::media::Ask::Previous } else { crate::media::Ask::Next })),
                 Some(Act::Sun) => {
                     let sys = crate::sources::Sysfs::probe();
                     if sys.set_brightness(cx.st.bar.brightness + dir as f32 * 0.05) {

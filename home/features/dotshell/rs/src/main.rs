@@ -11,10 +11,13 @@ mod app;
 mod art;
 mod audio;
 mod bar;
+mod bt;
 mod dbus;
 mod grab;
 mod ipc;
 mod kbd;
+mod media;
+mod net;
 mod panels;
 mod shot;
 mod sources;
@@ -41,11 +44,17 @@ use std::time::Duration;
 pub struct Services {
     pub bus: async_channel::Sender<dbus::Ask>,
     pub audio: std::sync::mpsc::Sender<audio::Ask>,
+    pub net: async_channel::Sender<net::Ask>,
+    pub bt: async_channel::Sender<bt::Ask>,
+    pub media: async_channel::Sender<media::Ask>,
 }
 
 enum Msg {
     Fact(dbus::Fact),
     Sound(audio::Sound),
+    Net(net::Net),
+    Bt(bt::Bt),
+    Media(media::Media),
 }
 
 fn main() {
@@ -81,7 +90,19 @@ fn main() {
     let audio = audio::start(move |snd| {
         let _ = t.send(Msg::Sound(snd));
     });
-    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio });
+    let t = tx.clone();
+    let net = net::start(move |n| {
+        let _ = t.send(Msg::Net(n));
+    });
+    let t = tx.clone();
+    let bt = bt::start(move |b| {
+        let _ = t.send(Msg::Bt(b));
+    });
+    let t = tx.clone();
+    let media = media::start(move |m| {
+        let _ = t.send(Msg::Media(m));
+    });
+    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, net, bt, media });
 
     // First facts.
     let sys = sources::Sysfs::probe();
@@ -100,26 +121,29 @@ fn main() {
                     d.battery = level;
                     d.charging = charging;
                 }
-                dbus::Fact::Net { wifi, wired, vpn } => {
-                    d.wifi = wifi;
-                    d.wired = wired;
-                    d.vpn = vpn;
-                }
-                dbus::Fact::Bt { present, on, connected } => {
-                    d.bt_present = present;
-                    d.bt_on = on;
-                    d.bt_connected = connected;
-                }
-                dbus::Fact::Media { has, playing } => {
-                    d.media = has;
-                    d.playing = playing;
-                }
                 dbus::Fact::Awake(on) => d.awake = on,
             },
             Msg::Sound(snd) => {
                 d.volume = snd.volume;
                 d.muted = snd.muted;
                 app.st.sound = snd;
+            }
+            Msg::Net(n) => {
+                d.wifi = n.signal;
+                d.wired = n.wired;
+                d.vpn = n.vpn_on;
+                app.st.net = n;
+            }
+            Msg::Bt(b) => {
+                d.bt_present = b.present;
+                d.bt_on = b.on;
+                d.bt_connected = b.connected();
+                app.st.bt = b;
+            }
+            Msg::Media(m) => {
+                d.media = m.has;
+                d.playing = m.playing;
+                app.st.media = m;
             }
         }
         app.dirty_all();
@@ -242,8 +266,21 @@ fn main() {
     })
     .unwrap();
 
+    // Services that work harder while their dropdown is open hear when it opens and closes.
+    let mut was_open: Option<String> = None;
     loop {
         lp.dispatch(None, &mut app).expect("dispatch");
+        let open = app.st.open.as_ref().map(|o| o.panel.clone());
+        if open != was_open {
+            let is = |p: &Option<String>, name: &str| p.as_deref() == Some(name);
+            if is(&open, "Wifi") != is(&was_open, "Wifi") {
+                let _ = app.services.net.try_send(net::Ask::Watch(is(&open, "Wifi")));
+            }
+            if is(&open, "Music") != is(&was_open, "Music") {
+                let _ = app.services.media.try_send(media::Ask::Watch(is(&open, "Music")));
+            }
+            was_open = open;
+        }
         app.render();
     }
 }
