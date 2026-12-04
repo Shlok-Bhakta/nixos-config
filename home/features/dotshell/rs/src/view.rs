@@ -1,0 +1,140 @@
+// What every surface is: a View draws itself into a pixmap and handles its
+// own input. Views read the shared State (facts from the services) and ask
+// for things through Out; the App does the asking. A view never talks to
+// Wayland or a service itself.
+use crate::state::State;
+use crate::ui::text::Text;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use std::time::Instant;
+use tiny_skia::Pixmap;
+
+/// How a view's layer surface sits on its monitor.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Spec {
+    pub layer: Layer,
+    pub anchor: Anchor,
+    pub exclusive: i32,
+    pub keyboard: KeyboardInteractivity,
+    pub namespace: &'static str,
+    /// top, right, bottom, left
+    pub margin: (i32, i32, i32, i32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pointer {
+    Enter(f32, f32),
+    Leave,
+    Motion(f32, f32),
+    Press { x: f32, y: f32, button: u32 },
+    Release { x: f32, y: f32, button: u32 },
+    /// One notch per call; +1 is away from the user (up).
+    Scroll { x: f32, y: f32, dir: i32 },
+}
+
+pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
+pub const BTN_MIDDLE: u32 = 0x112;
+
+/// A key press (and its repeats). `code` is the evdev code.
+#[derive(Clone, Debug)]
+pub struct Key {
+    pub code: u32,
+    pub ch: Option<char>,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub logo: bool,
+}
+
+#[allow(dead_code)]
+pub mod keys {
+    pub const ESC: u32 = 1;
+    pub const BACKSPACE: u32 = 14;
+    pub const TAB: u32 = 15;
+    pub const ENTER: u32 = 28;
+    pub const H: u32 = 35;
+    pub const J: u32 = 36;
+    pub const K: u32 = 37;
+    pub const L: u32 = 38;
+    pub const HOME: u32 = 102;
+    pub const UP: u32 = 103;
+    pub const PAGEUP: u32 = 104;
+    pub const LEFT: u32 = 105;
+    pub const RIGHT: u32 = 106;
+    pub const END: u32 = 107;
+    pub const DOWN: u32 = 108;
+    pub const PAGEDOWN: u32 = 109;
+    pub const DELETE: u32 = 111;
+    pub const KPENTER: u32 = 96;
+}
+
+/// What a view asks the App to do.
+#[derive(Clone, Debug)]
+pub enum Out {
+    /// Close this surface (a dropdown, the launcher).
+    Close,
+    /// Close the open dropdown, whoever asks.
+    ClosePanel,
+    /// Open or close a dropdown under x on this monitor.
+    Panel(String, f32),
+    /// Switch from this dropdown to another (no fresh fade).
+    SwitchPanel(String),
+    /// Run a program, detached.
+    Spawn(Vec<String>),
+    /// A Hyprland dispatch (Lua expression).
+    Hypr(String),
+    Bus(crate::dbus::Ask),
+    Audio(crate::audio::Ask),
+    /// Something changed in State that other surfaces show.
+    Changed,
+}
+
+/// What a view gets while drawing or handling input.
+pub struct Cx<'a> {
+    pub st: &'a mut State,
+    pub text: &'a mut Text,
+    pub out: &'a mut Vec<Out>,
+    pub now: Instant,
+    /// The monitor this surface is on, and its width.
+    pub monitor: &'a str,
+    pub screen_w: f32,
+}
+
+pub trait View {
+    fn spec(&self) -> Spec;
+    /// The size wanted; 0 width means "stretch between left and right anchors".
+    fn size(&mut self, cx: &mut Cx) -> (u32, u32);
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap);
+    /// Rectangles that take the pointer; None means all of it.
+    fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+        None
+    }
+    fn pointer(&mut self, _cx: &mut Cx, _ev: &Pointer) {}
+    fn key(&mut self, _cx: &mut Cx, _k: &Key) {}
+    /// True while an animation needs frames.
+    fn animating(&self, _now: Instant) -> bool {
+        false
+    }
+    /// Pointer over something clickable (for the hand cursor).
+    fn clickable(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+    /// The bar answers where a dropdown's icon is.
+    fn icon_of(&self, _panel: &str) -> Option<f32> {
+        None
+    }
+}
+
+/// Eases t (0-1) like QML's Easing.OutCubic.
+pub fn out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0) - 1.0;
+    t * t * t + 1.0
+}
+
+/// Progress 0-1 of an animation that started at `since` and lasts `ms`.
+pub fn progress(since: Instant, now: Instant, ms: u64) -> f32 {
+    if ms == 0 {
+        return 1.0;
+    }
+    (now.saturating_duration_since(since).as_secs_f32() * 1000.0 / ms as f32).clamp(0.0, 1.0)
+}

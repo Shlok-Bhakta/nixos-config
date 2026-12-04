@@ -16,6 +16,7 @@ pub enum Fact {
     Awake(bool),
 }
 
+#[derive(Clone, Debug)]
 pub enum Ask {
     Awake(bool),
 }

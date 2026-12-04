@@ -1,0 +1,576 @@
+// The App: owns the Wayland connection, every surface (Win) and the shared
+// State. Services report into State; views draw from it and ask through Out.
+use crate::grab;
+use crate::kbd::Kbd;
+use crate::state::{Open, State};
+use crate::ui::text::Text;
+use crate::view::{Cx, Key, Out, Pointer, Spec, View};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, Region},
+    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm,
+    output::{OutputHandler, OutputState},
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            LoopHandle, RegistrationToken,
+        },
+        client::{
+            globals::GlobalList,
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            Connection, Dispatch, Proxy, QueueHandle, WEnum,
+        },
+        protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    },
+    seat::{
+        pointer::{cursor_shape::CursorShapeManager, PointerEvent, PointerEventKind, PointerHandler},
+        Capability, SeatHandler, SeatState,
+    },
+    shell::{
+        wlr_layer::{LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        WaylandSurface,
+    },
+    shm::{slot::SlotPool, Shm, ShmHandler},
+};
+use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Bar,
+    Panel,
+    Toasts,
+    Launcher,
+}
+
+pub struct Win {
+    pub view: Box<dyn View>,
+    pub kind: Kind,
+    pub layer: LayerSurface,
+    pub output: wl_output::WlOutput,
+    pub monitor: String,
+    pub screen_w: f32,
+    spec: Spec,
+    asked: (u32, u32),
+    size: (u32, u32),
+    configured: bool,
+    pub dirty: bool,
+    frame_pending: bool,
+    pixmap: Option<Pixmap>,
+}
+
+pub struct App {
+    pub registry: RegistryState,
+    pub seat: SeatState,
+    pub outputs: OutputState,
+    pub compositor: CompositorState,
+    pub layer_shell: LayerShell,
+    pub shm: Shm,
+    pub pool: SlotPool,
+    pub qh: QueueHandle<App>,
+    pub lp: LoopHandle<'static, App>,
+    cursor: Option<CursorShapeManager>,
+    shape: Option<WpCursorShapeDeviceV1>,
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    enter_serial: u32,
+    hand: bool,
+    turned: f64,
+    pointer_on: Option<wl_surface::WlSurface>,
+    key_on: Option<wl_surface::WlSurface>,
+    kbd: Kbd,
+    repeat: Option<RegistrationToken>,
+    grabs: Option<grab::Manager>,
+    grab: Option<grab::Grab>,
+    pub wins: Vec<Win>,
+    pub st: State,
+    pub text: Text,
+    pub services: crate::Services,
+}
+
+impl App {
+    pub fn new(globals: &GlobalList, qh: QueueHandle<App>, lp: LoopHandle<'static, App>, services: crate::Services) -> App {
+        let shm = Shm::bind(globals, &qh).expect("wl_shm");
+        let pool = SlotPool::new(1920 * 64 * 4, &shm).expect("pool");
+        App {
+            registry: RegistryState::new(globals),
+            seat: SeatState::new(globals, &qh),
+            outputs: OutputState::new(globals, &qh),
+            compositor: CompositorState::bind(globals, &qh).expect("wl_compositor"),
+            layer_shell: LayerShell::bind(globals, &qh).expect("layer shell"),
+            shm,
+            pool,
+            cursor: CursorShapeManager::bind(globals, &qh).ok(),
+            shape: None,
+            pointer: None,
+            keyboard: None,
+            enter_serial: 0,
+            hand: false,
+            turned: 0.0,
+            pointer_on: None,
+            key_on: None,
+            kbd: Kbd::default(),
+            repeat: None,
+            grabs: globals.bind(&qh, 1..=1, ()).ok(),
+            grab: None,
+            wins: vec![],
+            st: State::default(),
+            text: Text::default(),
+            services,
+            qh,
+            lp,
+        }
+    }
+
+    pub fn monitor_of(&self, output: &wl_output::WlOutput) -> String {
+        self.outputs.info(output).and_then(|i| i.name).unwrap_or_default()
+    }
+
+    pub fn output_named(&self, name: &str) -> Option<wl_output::WlOutput> {
+        self.outputs.outputs().find(|o| self.monitor_of(o) == name)
+    }
+
+    /// Creates a surface for `view` on `output`.
+    pub fn open(&mut self, kind: Kind, output: wl_output::WlOutput, mut view: Box<dyn View>) {
+        let monitor = self.monitor_of(&output);
+        let screen_w = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1920.0, |s| s.0 as f32);
+        // The first commit must carry a size (and placement).
+        let mut outs = vec![];
+        let asked = {
+            let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut outs, now: Instant::now(), monitor: &monitor, screen_w };
+            view.size(&mut cx)
+        };
+        let spec = view.spec();
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, spec.layer, Some(spec.namespace), Some(&output));
+        apply_spec(&layer, &spec);
+        layer.set_size(asked.0, asked.1);
+        layer.commit();
+        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, pixmap: None });
+    }
+
+    pub fn close_kind(&mut self, kind: Kind) {
+        let before = self.wins.len();
+        self.wins.retain(|w| w.kind != kind);
+        if self.wins.len() != before && kind == Kind::Panel {
+            if let Some(g) = self.grab.take() {
+                g.destroy();
+            }
+            self.st.open = None;
+            self.dirty_all();
+        }
+    }
+
+    pub fn dirty_all(&mut self) {
+        for w in &mut self.wins {
+            w.dirty = true;
+        }
+    }
+
+    /// Draws every surface that needs it.
+    pub fn render(&mut self) {
+        let now = Instant::now();
+        let mut outs = vec![];
+        for i in 0..self.wins.len() {
+            let animating = self.wins[i].view.animating(now);
+            if !(self.wins[i].dirty || animating) || self.wins[i].frame_pending {
+                continue;
+            }
+            let (st, text) = (&mut self.st, &mut self.text);
+            let w = &mut self.wins[i];
+            let mut cx = Cx { st, text, out: &mut outs, now, monitor: &w.monitor, screen_w: w.screen_w };
+            // Placement and size first; a change waits for the compositor's configure.
+            let spec = w.view.spec();
+            if spec != w.spec {
+                apply_spec(&w.layer, &spec);
+                w.spec = spec;
+                w.layer.commit();
+            }
+            let want = w.view.size(&mut cx);
+            if want != w.asked {
+                w.layer.set_size(want.0, want.1);
+                w.asked = want;
+                w.layer.commit();
+                w.configured = false;
+            }
+            if !w.configured {
+                continue;
+            }
+            let (pw, ph) = w.size;
+            if pw == 0 || ph == 0 {
+                continue;
+            }
+            if w.pixmap.as_ref().map(|p| (p.width(), p.height())) != Some((pw, ph)) {
+                w.pixmap = Pixmap::new(pw, ph);
+            }
+            let Some(pm) = w.pixmap.as_mut() else { continue };
+            pm.fill(tiny_skia::Color::TRANSPARENT);
+            w.view.draw(&mut cx, pm);
+            w.dirty = false;
+            let Ok((buffer, canvas)) = self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Argb8888) else { continue };
+            for (dst, src) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = src[3];
+            }
+            let surface = w.layer.wl_surface();
+            match w.view.input() {
+                Some(rects) => {
+                    if let Ok(region) = Region::new(&self.compositor) {
+                        for (x, y, rw, rh) in rects {
+                            region.add(x, y, rw, rh);
+                        }
+                        surface.set_input_region(Some(region.wl_region()));
+                    }
+                }
+                None => surface.set_input_region(None),
+            }
+            surface.damage_buffer(0, 0, pw as i32, ph as i32);
+            if w.view.animating(now) {
+                surface.frame(&self.qh, surface.clone());
+                w.frame_pending = true;
+            }
+            if buffer.attach_to(surface).is_ok() {
+                w.layer.commit();
+            }
+        }
+        self.handle(outs, None);
+    }
+
+    /// Carries out what views asked for. `from` is the surface that asked.
+    pub fn handle(&mut self, outs: Vec<Out>, from: Option<Kind>) {
+        for o in outs {
+            match o {
+                Out::Close => {
+                    if let Some(k) = from {
+                        self.close_kind(k);
+                    }
+                }
+                Out::ClosePanel => self.close_kind(Kind::Panel),
+                Out::Panel(name, x) => {
+                    let monitor = self.pointer_monitor().unwrap_or_else(|| self.st.bar.focused.clone());
+                    self.toggle_panel(&name, &monitor, x);
+                }
+                Out::SwitchPanel(name) => {
+                    if let Some(o) = self.st.open.clone() {
+                        self.toggle_panel(&name, &o.monitor, -1.0);
+                    }
+                }
+                Out::Spawn(cmd) => crate::sources::spawn(&cmd.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
+                Out::Hypr(cmd) => crate::sources::dispatch(&cmd),
+                Out::Bus(a) => {
+                    let _ = self.services.bus.try_send(a);
+                }
+                Out::Audio(a) => {
+                    let _ = self.services.audio.send(a);
+                }
+                Out::Changed => self.dirty_all(),
+            }
+        }
+    }
+
+    fn pointer_monitor(&self) -> Option<String> {
+        let s = self.pointer_on.as_ref()?;
+        self.wins.iter().find(|w| w.layer.wl_surface() == s).map(|w| w.monitor.clone())
+    }
+
+    /// Opens a dropdown under x (x < 0: under its own bar icon), closes it if it is the open one.
+    pub fn toggle_panel(&mut self, name: &str, monitor: &str, x: f32) {
+        let Some(name) = crate::state::PANELS.iter().find(|p| p.eq_ignore_ascii_case(name)).map(|s| s.to_string()) else { return };
+        let was = self.st.open.clone();
+        if was.as_ref().map_or(false, |o| o.panel == name && o.monitor == monitor) {
+            self.close_kind(Kind::Panel);
+            return;
+        }
+        let x = if x >= 0.0 { x } else { crate::bar::icon_x(&self.wins, monitor, &name).unwrap_or(-1.0) };
+        let fresh = was.as_ref().map_or(true, |o| o.monitor != monitor);
+        let Some(output) = self.output_named(monitor) else { return };
+        self.wins.retain(|w| w.kind != Kind::Panel);
+        self.st.open = Some(Open { panel: name.clone(), monitor: monitor.to_string(), x, fresh });
+        let Some(view) = crate::panels::make(&name, &mut self.st, fresh) else { return };
+        self.open(Kind::Panel, output, view);
+        self.grab_panel();
+        self.dirty_all();
+    }
+
+    fn grab_panel(&mut self) {
+        if let Some(g) = self.grab.take() {
+            g.destroy();
+        }
+        let Some(m) = &self.grabs else { return };
+        let g = m.create_grab(&self.qh, ());
+        for w in &self.wins {
+            if matches!(w.kind, Kind::Bar | Kind::Panel) {
+                g.add_surface(w.layer.wl_surface());
+            }
+        }
+        g.commit();
+        self.grab = Some(g);
+    }
+
+    fn win_of(&self, s: &wl_surface::WlSurface) -> Option<usize> {
+        self.wins.iter().position(|w| w.layer.wl_surface() == s)
+    }
+
+    fn to_view(&mut self, i: usize, f: impl FnOnce(&mut dyn View, &mut Cx)) {
+        let mut outs = vec![];
+        let kind = self.wins[i].kind;
+        {
+            let (st, text) = (&mut self.st, &mut self.text);
+            let w = &mut self.wins[i];
+            let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), monitor: &w.monitor, screen_w: w.screen_w };
+            f(w.view.as_mut(), &mut cx);
+            w.dirty = true;
+        }
+        self.handle(outs, Some(kind));
+    }
+
+    fn key_pressed(&mut self, k: Key) {
+        let Some(s) = self.key_on.clone() else { return };
+        if let Some(i) = self.win_of(&s) {
+            self.to_view(i, |v, cx| v.key(cx, &k));
+        }
+    }
+
+    /// A command from `dotshell msg`.
+    pub fn command(&mut self, words: &[String]) -> String {
+        let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+        let focused = self.st.bar.focused.clone();
+        match w.as_slice() {
+            ["panel", "toggle", name] => self.toggle_panel(name, &focused, -1.0),
+            ["panel", "close"] => self.close_kind(Kind::Panel),
+            _ => return format!("unknown command: {}", words.join(" ")),
+        }
+        "ok".into()
+    }
+}
+
+fn apply_spec(layer: &LayerSurface, s: &Spec) {
+    layer.set_layer(s.layer);
+    layer.set_anchor(s.anchor);
+    layer.set_exclusive_zone(s.exclusive);
+    layer.set_keyboard_interactivity(s.keyboard);
+    layer.set_margin(s.margin.0, s.margin.1, s.margin.2, s.margin.3);
+}
+
+// ---- Wayland ------------------------------------------------------------------------
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.wins.retain(|w| &w.layer != layer);
+    }
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
+        if let Some(w) = self.wins.iter_mut().find(|w| &w.layer == layer) {
+            let width = if cfg.new_size.0 == 0 { w.asked.0.max(1) } else { cfg.new_size.0 };
+            let height = if cfg.new_size.1 == 0 { w.asked.1.max(1) } else { cfg.new_size.1 };
+            w.size = (width, height);
+            w.configured = true;
+            w.dirty = true;
+        }
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+        if let Some(w) = self.wins.iter_mut().find(|w| w.layer.wl_surface() == surface) {
+            w.frame_pending = false;
+        }
+    }
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let monitor = self.monitor_of(&output);
+        self.open(Kind::Bar, output, Box::new(crate::bar::BarView::new(monitor)));
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let name = self.monitor_of(&output);
+        for w in self.wins.iter_mut().filter(|w| w.output == output) {
+            if w.monitor != name {
+                w.monitor = name.clone();
+                if w.kind == Kind::Bar {
+                    w.view = Box::new(crate::bar::BarView::new(name.clone()));
+                }
+                w.dirty = true;
+            }
+        }
+    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.wins.retain(|w| w.output != output);
+    }
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        for ev in events {
+            let Some(i) = self.win_of(&ev.surface) else { continue };
+            let (x, y) = (ev.position.0 as f32, ev.position.1 as f32);
+            let p = match ev.kind {
+                PointerEventKind::Enter { serial } => {
+                    self.enter_serial = serial;
+                    self.pointer_on = Some(ev.surface.clone());
+                    self.hand = false;
+                    if let Some(s) = &self.shape {
+                        s.set_shape(serial, Shape::Default);
+                    }
+                    Pointer::Enter(x, y)
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.pointer_on = None;
+                    Pointer::Leave
+                }
+                PointerEventKind::Motion { .. } => Pointer::Motion(x, y),
+                PointerEventKind::Press { button, .. } => Pointer::Press { x, y, button },
+                PointerEventKind::Release { button, .. } => Pointer::Release { x, y, button },
+                PointerEventKind::Axis { vertical, .. } => {
+                    // One step per wheel notch, however the device chops it up.
+                    let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 8.0 };
+                    self.turned -= v;
+                    let mut dir = 0;
+                    while self.turned.abs() >= 120.0 {
+                        let d = if self.turned > 0.0 { 1 } else { -1 };
+                        self.turned -= 120.0 * d as f64;
+                        dir += d;
+                    }
+                    if dir == 0 {
+                        continue;
+                    }
+                    Pointer::Scroll { x, y, dir }
+                }
+            };
+            if matches!(p, Pointer::Motion(..) | Pointer::Enter(..)) {
+                let hand = self.wins[i].view.clickable(x, y);
+                if hand != self.hand {
+                    self.hand = hand;
+                    if let Some(s) = &self.shape {
+                        s.set_shape(self.enter_serial, if hand { Shape::Pointer } else { Shape::Default });
+                    }
+                }
+            }
+            self.to_view(i, |v, cx| v.pointer(cx, &p));
+        }
+    }
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+        if cap == Capability::Pointer && self.pointer.is_none() {
+            if let Ok(p) = self.seat.get_pointer(qh, &seat) {
+                self.shape = self.cursor.as_ref().map(|c| c.get_shape_device(&p, qh));
+                self.pointer = Some(p);
+            }
+        }
+        if cap == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = Some(seat.get_keyboard(qh, ()));
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
+        if cap == Capability::Pointer {
+            if let Some(p) = self.pointer.take() {
+                p.release();
+            }
+            self.shape = None;
+        }
+        if cap == Capability::Keyboard {
+            if let Some(k) = self.keyboard.take() {
+                k.release();
+            }
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
+    fn event(app: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        use wl_keyboard::Event as E;
+        match event {
+            E::Keymap { fd, size, .. } => app.kbd.keymap(fd, size),
+            E::Enter { surface, .. } => app.key_on = Some(surface),
+            E::Leave { .. } => {
+                app.key_on = None;
+                app.stop_repeat();
+            }
+            E::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => app.kbd.modifiers(mods_depressed, mods_latched, mods_locked, group),
+            E::RepeatInfo { rate, delay } => {
+                app.kbd.rate = rate;
+                app.kbd.delay = delay;
+            }
+            E::Key { key, state, .. } => {
+                app.stop_repeat();
+                if state == WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                    let k = app.kbd.key(key);
+                    app.key_pressed(k.clone());
+                    app.start_repeat(k);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    fn stop_repeat(&mut self) {
+        if let Some(t) = self.repeat.take() {
+            self.lp.remove(t);
+        }
+    }
+    fn start_repeat(&mut self, k: Key) {
+        // Modifiers and Escape/Enter do not repeat.
+        if self.kbd.rate <= 0 || matches!(k.code, 1 | 28 | 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
+            return;
+        }
+        let every = Duration::from_millis((1000 / self.kbd.rate.max(1)) as u64);
+        let t = self.lp.insert_source(Timer::from_duration(Duration::from_millis(self.kbd.delay.max(1) as u64)), move |_, _, app: &mut App| {
+            app.key_pressed(k.clone());
+            app.render();
+            TimeoutAction::ToDuration(every)
+        });
+        self.repeat = t.ok();
+    }
+}
+
+impl Dispatch<grab::Manager, ()> for App {
+    fn event(_: &mut Self, _: &grab::Manager, _: <grab::Manager as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<grab::Grab, ()> for App {
+    fn event(app: &mut Self, _: &grab::Grab, event: grab::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let grab::Event::Cleared = event {
+            app.close_kind(Kind::Panel);
+        }
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_compositor!(App);
+delegate_output!(App);
+delegate_shm!(App);
+delegate_seat!(App);
+delegate_pointer!(App);
+delegate_layer!(App);
+delegate_registry!(App);

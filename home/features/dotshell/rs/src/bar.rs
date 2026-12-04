@@ -2,7 +2,8 @@
 // the right. Same geometry, colours and dots as dotshell's Bar.qml; drawn
 // only when what it shows changes.
 use crate::art;
-use crate::draw::{dots, fill_rect, squares, Rgba};
+use crate::ui::draw::{fill_rect, Rgba};
+use crate::ui::dots::{core_cells, grid, icon, icon_size, js_round, ring, text, text_w, Cell, TEXT_H};
 use std::collections::HashMap;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -34,24 +35,8 @@ impl Sprites {
 pub const STRIP: u32 = 32;
 pub const HEIGHT: u32 = STRIP + 14;
 
-pub mod theme {
-    use crate::draw::Rgba;
-    pub const CRUST: Rgba = Rgba::hex(0x11111b);
-    pub const OVERLAY1: Rgba = Rgba::hex(0x7f849c);
-    pub const SUBTEXT1: Rgba = Rgba::hex(0xbac2de);
-    pub const TEXT: Rgba = Rgba::hex(0xcdd6f4);
-    pub const MAUVE: Rgba = Rgba::hex(0xcba6f7);
-    pub const RED: Rgba = Rgba::hex(0xf38ba8);
-    pub const PEACH: Rgba = Rgba::hex(0xfab387);
-    pub const YELLOW: Rgba = Rgba::hex(0xf9e2af);
-    pub const GREEN: Rgba = Rgba::hex(0xa6e3a1);
-    pub const BLUE: Rgba = Rgba::hex(0x89b4fa);
-    pub const FLAMINGO: Rgba = Rgba::hex(0xf2cdcd);
-    pub const OFF: Rgba = Rgba::hex(0x6c7086);
-    pub const GLOW: f32 = 3.0;
-    pub const HOT: f32 = 8.0;
-}
-use theme::*;
+
+use crate::theme::*;
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Ws {
@@ -67,6 +52,8 @@ pub struct Data {
     /// Active workspace id per monitor name.
     pub active: Vec<(String, i64)>,
     pub focused: String,
+    /// Workspaces that asked for attention and have not been visited.
+    pub urgent: Vec<i64>,
     pub time: String,
     pub cores: Vec<u8>,
     pub battery: f32,
@@ -91,6 +78,7 @@ impl Default for Data {
             ws: vec![],
             active: vec![],
             focused: String::new(),
+            urgent: vec![],
             time: String::new(),
             cores: vec![],
             battery: -1.0,
@@ -126,133 +114,6 @@ pub struct Hit {
     pub x0: f32,
     pub x1: f32,
     pub act: Act,
-}
-
-fn js_round(v: f32) -> f32 {
-    (v + 0.5).floor()
-}
-
-// ---- widgets: each has a size and draws at an origin ---------------------
-
-pub fn text_w(s: &str) -> f32 {
-    let n = s.chars().count() as f32;
-    if n == 0.0 { 0.0 } else { (n * 7.0 - 2.0) * 3.0 - 1.0 }
-}
-const TEXT_H: f32 = 8.0 * 3.0 - 1.0;
-
-fn text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, passes: u32) {
-    let pitch = 3.0;
-    let mut cells = vec![];
-    for (i, ch) in s.to_uppercase().chars().enumerate() {
-        let rows = art::glyph(ch);
-        for (y, row) in rows.iter().enumerate() {
-            for x in 0..7 {
-                if row >> x & 1 == 1 {
-                    cells.push((ox + (i as f32 * 7.0 + x as f32 - 1.0) * pitch, oy + y as f32 * pitch));
-                }
-            }
-        }
-    }
-    dots(pm, &cells, 2.0, c, glow, passes);
-}
-
-fn icon_size(rows: &[&str]) -> (f32, f32) {
-    (rows[0].len() as f32 * 3.0 - 1.0, rows.len() as f32 * 3.0 - 1.0)
-}
-
-/// `slots` recolours lettered cells: (letter, colour, glow).
-fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
-    let mut keys: Vec<char> = vec![];
-    for r in rows {
-        for k in r.chars() {
-            if k != '.' && !keys.contains(&k) {
-                keys.push(k);
-            }
-        }
-    }
-    for k in keys {
-        let mut cells = vec![];
-        for (y, r) in rows.iter().enumerate() {
-            for (x, ch) in r.chars().enumerate() {
-                if ch == k {
-                    cells.push((ox + x as f32 * 3.0, oy + y as f32 * 3.0));
-                }
-            }
-        }
-        let (col, g) = slots.iter().find(|s| s.0 == k).map(|s| (s.1, s.2)).unwrap_or((c, glow));
-        dots(pm, &cells, 2.0, col, g, 1);
-    }
-}
-
-fn ring(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str], icon_c: Rgba) {
-    let (d, p, count) = (24.0f32, 2.0f32, 20);
-    let r = d / 2.0 - p / 2.0;
-    let lit = js_round(level.clamp(0.0, 1.0) * count as f32) as i32;
-    let unlit = Rgba(204, 214, 245, 0.24);
-    let (mut on, mut off) = (vec![], vec![]);
-    for k in 0..count {
-        let a = 2.0 * std::f32::consts::PI * k as f32 / count as f32;
-        let at = (ox + js_round(d / 2.0 + r * a.sin() - p / 2.0), oy + js_round(d / 2.0 - r * a.cos() - p / 2.0));
-        if k < lit { on.push(at) } else { off.push(at) }
-    }
-    dots(pm, &off, p, unlit, 0.0, 0);
-    dots(pm, &on, p, c, GLOW, 1);
-    let w = rows[0].len() as f32 * 2.0;
-    let h = rows.len() as f32 * 2.0;
-    let mut cells = vec![];
-    for (y, row) in rows.iter().enumerate() {
-        for (x, ch) in row.chars().enumerate() {
-            if ch != '.' {
-                cells.push((ox + js_round((d - w) / 2.0) + x as f32 * 2.0, oy + js_round((d - h) / 2.0) + y as f32 * 2.0));
-            }
-        }
-    }
-    squares(pm, &cells, 2.0, icon_c);
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Cell {
-    Lit(Rgba),
-    Ghost,
-    Hole,
-}
-
-fn grid(pm: &mut Pixmap, ox: f32, oy: f32, cols: usize, cells: &[Cell], dot: f32, gap: f32, glow: f32, ghost: Rgba) {
-    let pitch = dot + gap;
-    let at = |i: usize| (ox + (i % cols) as f32 * pitch, oy + (i / cols) as f32 * pitch);
-    let faint: Vec<_> = cells.iter().enumerate().filter(|(_, c)| **c == Cell::Ghost).map(|(i, _)| at(i)).collect();
-    dots(pm, &faint, dot, ghost, 0.0, 0);
-    let mut colours: Vec<Rgba> = vec![];
-    for c in cells {
-        if let Cell::Lit(col) = c {
-            if !colours.contains(col) {
-                colours.push(*col);
-            }
-        }
-    }
-    for col in colours {
-        let lit: Vec<_> = cells.iter().enumerate().filter(|(_, c)| **c == Cell::Lit(col)).map(|(i, _)| at(i)).collect();
-        dots(pm, &lit, dot, col, glow, 1);
-    }
-}
-
-fn core_cells(levels: &[u8]) -> (usize, Vec<Cell>) {
-    let share = ((levels.len() + 63) / 64).max(1);
-    let count = (levels.len() + share - 1) / share;
-    let tints = [None, Some(MAUVE.a(0.35)), Some(MAUVE.a(0.6)), Some(MAUVE), Some(PEACH), Some(RED)];
-    let cols = ((count + 1) / 2).clamp(1, 16);
-    let mut out = vec![];
-    for i in 0..count {
-        let m = *levels[i * share..((i + 1) * share).min(levels.len())].iter().max().unwrap_or(&0);
-        out.push(match tints[m.min(5) as usize] {
-            Some(c) => Cell::Lit(c),
-            None => Cell::Ghost,
-        });
-    }
-    while out.len() % cols != 0 {
-        out.push(Cell::Hole);
-    }
-    (cols, out)
 }
 
 // ---- the bar --------------------------------------------------------------
@@ -363,4 +224,136 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str) -> Vec
     }
     sp.sweep();
     hits
+}
+
+// ---- as a surface -------------------------------------------------------------------
+
+use crate::view::{Cx, Out, Pointer, Spec, View, BTN_MIDDLE};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+
+pub struct BarView {
+    monitor: String,
+    sprites: Sprites,
+    hits: Vec<Hit>,
+    drawn: Option<Data>,
+}
+
+impl BarView {
+    pub fn new(monitor: String) -> BarView {
+        BarView { monitor, sprites: Sprites::default(), hits: vec![], drawn: None }
+    }
+    fn at(&self, x: f32) -> Option<&Act> {
+        // The last match is the most specific (the first entry is the whole strip).
+        self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| &h.act)
+    }
+    /// The centre x of a dropdown's icon.
+    pub fn icon_of(&self, panel: &str) -> Option<f32> {
+        let want = |a: &Act| matches!(a, Act::Panel(p) if *p == panel) || (panel == "Sound" && *a == Act::Sound) || (panel == "Sys" && *a == Act::Sun);
+        self.hits.iter().find(|h| want(&h.act)).map(|h| (h.x0 + h.x1) / 2.0)
+    }
+}
+
+/// Where a dropdown's icon is on a monitor's bar.
+pub fn icon_x(wins: &[crate::app::Win], monitor: &str, panel: &str) -> Option<f32> {
+    wins.iter().filter(|w| w.kind == crate::app::Kind::Bar && w.monitor == monitor).find_map(|w| w.view.icon_of(panel))
+}
+
+impl View for BarView {
+    fn spec(&self) -> Spec {
+        Spec {
+            layer: Layer::Top,
+            anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            exclusive: STRIP as i32,
+            keyboard: KeyboardInteractivity::None,
+            namespace: "dotshell-bar",
+            margin: (0, 0, 0, 0),
+        }
+    }
+    fn size(&mut self, _: &mut Cx) -> (u32, u32) {
+        (0, HEIGHT)
+    }
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+        self.hits = render(pm, &mut self.sprites, &cx.st.bar, &self.monitor);
+        self.drawn = Some(cx.st.bar.clone());
+    }
+    fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+        // Only the strip takes the pointer; the bloom below it is click-through.
+        Some(vec![(0, 0, 1 << 15, STRIP as i32)])
+    }
+    fn clickable(&self, x: f32, _: f32) -> bool {
+        !matches!(self.at(x), None | Some(Act::Empty))
+    }
+    fn icon_of(&self, panel: &str) -> Option<f32> {
+        BarView::icon_of(self, panel)
+    }
+    fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
+        match *ev {
+            Pointer::Press { x, button, .. } => {
+                let Some(a) = self.at(x).cloned() else { return };
+                let centre = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x);
+                match a {
+                    Act::Space(id, name) => cx.out.push(Out::Hypr(focus_space(id, &name))),
+                    Act::Panel(p) => cx.out.push(Out::Panel(p.into(), centre)),
+                    Act::Sun => cx.out.push(Out::Panel("Sys".into(), centre)),
+                    Act::Sound if button == BTN_MIDDLE => cx.out.push(Out::Audio(crate::audio::Ask::ToggleMute)),
+                    Act::Sound => cx.out.push(Out::Panel("Sound".into(), centre)),
+                    Act::Cup => cx.out.push(Out::Bus(crate::dbus::Ask::Awake(!cx.st.bar.awake))),
+                    // A click on empty bar closes whatever is open.
+                    Act::Empty => cx.out.push(Out::ClosePanel),
+                }
+            }
+            Pointer::Scroll { x, dir, .. } => match self.at(x).cloned() {
+                Some(Act::Space(..)) => {
+                    let d = &cx.st.bar;
+                    let Some(active) = d.active.iter().find(|a| a.0 == self.monitor).map(|a| a.1) else { return };
+                    let mine: Vec<_> = d.ws.iter().filter(|w| w.monitor == self.monitor).collect();
+                    if let Some(i) = mine.iter().position(|w| w.id == active) {
+                        let j = i as i32 - dir;
+                        if j >= 0 && (j as usize) < mine.len() {
+                            cx.out.push(Out::Hypr(focus_space(mine[j as usize].id, &mine[j as usize].name)));
+                        }
+                    }
+                }
+                Some(Act::Sound) => cx.out.push(Out::Audio(crate::audio::Ask::Step(dir as f32 * 0.05))),
+                Some(Act::Sun) => {
+                    let sys = crate::sources::Sysfs::probe();
+                    if sys.set_brightness(cx.st.bar.brightness + dir as f32 * 0.05) {
+                        cx.st.bar.brightness = sys.brightness();
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+pub fn focus_space(id: i64, name: &str) -> String {
+    if id > 0 {
+        format!("hl.dsp.focus({{ workspace = {id} }})")
+    } else {
+        format!("hl.dsp.focus({{ workspace = \"name:{name}\" }})")
+    }
+}
+
+pub fn bench() {
+    let mut d = Data::default();
+    d.ws = (1..=5).map(|i| Ws { id: i, name: i.to_string(), monitor: "M".into(), urgent: false }).collect();
+    d.active = vec![("M".into(), 2)];
+    d.focused = "M".into();
+    d.time = "12:34".into();
+    d.cores = vec![1, 0, 2, 0, 0, 3, 0, 1];
+    d.battery = 0.8;
+    d.brightness = 0.5;
+    d.wifi = Some(70);
+    d.volume = 0.4;
+    let mut pm = Pixmap::new(1920, HEIGHT).unwrap();
+    let mut sp = Sprites::default();
+    render(&mut pm, &mut sp, &d, "M");
+    let t = std::time::Instant::now();
+    for i in 0..200 {
+        d.cores[0] = (i % 2) as u8;
+        render(&mut pm, &mut sp, &d, "M");
+    }
+    println!("render: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
 }

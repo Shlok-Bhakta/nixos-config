@@ -1,192 +1,61 @@
-// dotshell: the desktop shell as one small native process. A layer surface
-// per monitor, drawn into shared memory on the CPU, only when something it
-// shows changes. Facts come from the services themselves (Hyprland's socket,
+// dotshell: the desktop shell as one small native process. Layer surfaces
+// drawn into shared memory on the CPU, only when something they show
+// changes. Facts come from the services themselves (Hyprland's socket,
 // D-Bus, the PulseAudio protocol, kernel uevents), not from helper programs.
+//
+//   dotshell             run the shell
+//   dotshell msg ...     tell the running shell something (keybinds)
+//   dotshell --bench     time one bar render
+//   dotshell --shot <what> <out.png>   draw a surface offscreen from demo data
+mod app;
 mod art;
 mod audio;
 mod bar;
 mod dbus;
-mod draw;
+mod grab;
+mod ipc;
+mod kbd;
+mod panels;
+mod shot;
 mod sources;
+mod state;
+mod theme;
+mod ui;
+mod view;
 
-use bar::{Act, Data, Hit, HEIGHT, STRIP};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm,
-    output::{OutputHandler, OutputState},
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    reexports::{
-        calloop::{
-            channel::{self, Event as ChanEvent},
-            generic::Generic,
-            timer::{TimeoutAction, Timer},
-            EventLoop, Interest, LoopHandle, Mode, PostAction,
-        },
-        calloop_wayland_source::WaylandSource,
-        client::{
-            globals::registry_queue_init,
-            protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-            Connection, QueueHandle,
-        },
-        protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+use app::App;
+use smithay_client_toolkit::reexports::{
+    calloop::{
+        channel::{self, Event as ChanEvent},
+        generic::Generic,
+        timer::{TimeoutAction, Timer},
+        EventLoop, Interest, Mode, PostAction,
     },
-    seat::{
-        pointer::{cursor_shape::CursorShapeManager, PointerEvent, PointerEventKind, PointerHandler},
-        Capability, SeatHandler, SeatState,
-    },
-    shell::{
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
-        WaylandSurface,
-    },
-    shm::{slot::SlotPool, Shm, ShmHandler},
+    calloop_wayland_source::WaylandSource,
+    client::{globals::registry_queue_init, Connection},
 };
 use std::io::Read;
 use std::time::Duration;
-use tiny_skia::Pixmap;
+
+/// Where views' asks for services go.
+pub struct Services {
+    pub bus: async_channel::Sender<dbus::Ask>,
+    pub audio: std::sync::mpsc::Sender<audio::Ask>,
+}
 
 enum Msg {
     Fact(dbus::Fact),
-    Volume(f32, bool),
-}
-
-struct Bar {
-    output: wl_output::WlOutput,
-    monitor: String,
-    layer: LayerSurface,
-    pixmap: Option<Pixmap>,
-    drawn: Option<Data>,
-    hits: Vec<Hit>,
-    sprites: bar::Sprites,
-}
-
-struct App {
-    registry: RegistryState,
-    seat: SeatState,
-    outputs: OutputState,
-    compositor: CompositorState,
-    layer_shell: LayerShell,
-    shm: Shm,
-    pool: SlotPool,
-    cursor: Option<CursorShapeManager>,
-    pointer: Option<wl_pointer::WlPointer>,
-    shape: Option<WpCursorShapeDeviceV1>,
-    enter_serial: u32,
-    over_hit: bool,
-    turned: f64,
-    bars: Vec<Bar>,
-    data: Data,
-    urgent: Vec<i64>,
-    cpu: sources::Cpu,
-    sys: sources::Sysfs,
-    bus: async_channel::Sender<dbus::Ask>,
-    audio: std::sync::mpsc::Sender<audio::Ask>,
-}
-
-impl App {
-    fn spaces(&mut self) {
-        let (ws, active, focused) = sources::workspaces(&self.urgent);
-        // A workspace you are on is no longer asking for you.
-        self.urgent.retain(|id| !active.iter().any(|a| a.1 == *id));
-        let ws = ws.into_iter().map(|mut w| { w.urgent = self.urgent.contains(&w.id); w }).collect();
-        self.data.ws = ws;
-        self.data.active = active;
-        self.data.focused = focused;
-    }
-
-    fn draw_all(&mut self, qh: &QueueHandle<Self>) {
-        for i in 0..self.bars.len() {
-            self.draw(i, qh);
-        }
-    }
-
-    fn draw(&mut self, i: usize, _qh: &QueueHandle<Self>) {
-        let bar = &mut self.bars[i];
-        let Some(pm) = bar.pixmap.as_mut() else { return };
-        if bar.drawn.as_ref() == Some(&self.data) {
-            return;
-        }
-        bar.hits = bar::render(pm, &mut bar.sprites, &self.data, &bar.monitor);
-        bar.drawn = Some(self.data.clone());
-        let (w, h) = (pm.width() as i32, pm.height() as i32);
-        let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        // tiny-skia is RGBA; wl_shm ARGB8888 is BGRA in memory. Both premultiplied.
-        for (dst, src) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = src[3];
-        }
-        let surface = bar.layer.wl_surface();
-        surface.damage_buffer(0, 0, w, h);
-        if buffer.attach_to(surface).is_ok() {
-            bar.layer.commit();
-        }
-    }
-
-    fn act(&mut self, act: &Act, button: u32) {
-        const MIDDLE: u32 = 0x112;
-        match act {
-            Act::Space(id, name) => focus_space(*id, name),
-            Act::Panel(p) => panel(p),
-            Act::Sun => panel("Sys"),
-            Act::Sound if button == MIDDLE => {
-                let _ = self.audio.send(audio::Ask::ToggleMute);
-            }
-            Act::Sound => panel("Sound"),
-            Act::Cup => {
-                let _ = self.bus.try_send(dbus::Ask::Awake(!self.data.awake));
-            }
-            Act::Empty => {}
-        }
-    }
-
-    fn notch(&mut self, act: &Act, dir: i32) {
-        match act {
-            Act::Space(..) => {
-                let Some(active) = self.data.active.iter().find(|a| a.0 == self.data.focused).map(|a| a.1) else { return };
-                let mine: Vec<_> = self.data.ws.iter().filter(|w| w.monitor == self.data.focused).collect();
-                if let Some(i) = mine.iter().position(|w| w.id == active) {
-                    let j = i as i32 - dir;
-                    if j >= 0 && (j as usize) < mine.len() {
-                        focus_space(mine[j as usize].id, &mine[j as usize].name);
-                    }
-                }
-            }
-            Act::Sound => {
-                let _ = self.audio.send(audio::Ask::Step(dir as f32 * 0.05));
-            }
-            Act::Sun => {
-                if self.sys.set_brightness(self.data.brightness + dir as f32 * 0.05) {
-                    self.data.brightness = self.sys.brightness();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn hit_at(&self, surface: &wl_surface::WlSurface, x: f64) -> Option<Act> {
-        let bar = self.bars.iter().find(|b| b.layer.wl_surface() == surface)?;
-        // The last match is the most specific (the first entry is the whole strip).
-        bar.hits.iter().rev().find(|h| (x as f32) >= h.x0 && (x as f32) < h.x1).map(|h| h.act.clone())
-    }
-}
-
-fn focus_space(id: i64, name: &str) {
-    if id > 0 {
-        sources::dispatch(&format!("hl.dsp.focus({{ workspace = {id} }})"));
-    } else {
-        sources::dispatch(&format!("hl.dsp.focus({{ workspace = \"name:{name}\" }})"));
-    }
-}
-
-// The dropdowns are still dotshell's.
-fn panel(name: &str) {
-    sources::spawn(&["qs", "-c", "dotshell", "ipc", "call", "panel", "toggle", name]);
+    Sound(audio::Sound),
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(|s| s.as_str()) {
+        Some("msg") => std::process::exit(ipc::send(&args[2..])),
+        Some("--bench") => return bar::bench(),
+        Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
+        _ => {}
+    }
     // musl looks for zones only in fixed places; honour TZDIR (as on NixOS
     // sessions that set TZ by name) by handing it the file itself.
     if let (Ok(tz), Ok(dir)) = (std::env::var("TZ"), std::env::var("TZDIR")) {
@@ -195,104 +64,81 @@ fn main() {
             std::env::set_var("TZ", file);
         }
     }
-    if std::env::args().nth(1).as_deref() == Some("--bench") {
-        let mut d = Data::default();
-        d.ws = (1..=5).map(|i| bar::Ws { id: i, name: i.to_string(), monitor: "M".into(), urgent: false }).collect();
-        d.active = vec![("M".into(), 2)];
-        d.focused = "M".into();
-        d.time = "12:34".into();
-        d.cores = vec![1, 0, 2, 0, 0, 3, 0, 1];
-        d.battery = 0.8;
-        d.brightness = 0.5;
-        d.wifi = Some(70);
-        d.volume = 0.4;
-        let mut pm = Pixmap::new(1920, HEIGHT).unwrap();
-        let mut sp = bar::Sprites::default();
-        bar::render(&mut pm, &mut sp, &d, "M");
-        let t = std::time::Instant::now();
-        for i in 0..200 {
-            d.cores[0] = (i % 2) as u8;
-            bar::render(&mut pm, &mut sp, &d, "M");
-        }
-        println!("render: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
-        return;
-    }
+
     let conn = Connection::connect_to_env().expect("no Wayland display");
     let (globals, queue) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = queue.handle();
-    let mut lp: EventLoop<App> = EventLoop::try_new().expect("event loop");
-    let h: LoopHandle<App> = lp.handle();
+    let mut lp: EventLoop<'static, App> = EventLoop::try_new().expect("event loop");
+    let h = lp.handle();
     WaylandSource::new(conn.clone(), queue).insert(h.clone()).expect("wayland source");
 
-    let shm = Shm::bind(&globals, &qh).expect("wl_shm");
-    let pool = SlotPool::new(1920 * HEIGHT as usize * 4, &shm).expect("pool");
     let (tx, rx) = channel::channel::<Msg>();
     let t = tx.clone();
-    let bus = dbus::start(move |f| { let _ = t.send(Msg::Fact(f)); });
+    let bus = dbus::start(move |f| {
+        let _ = t.send(Msg::Fact(f));
+    });
     let t = tx.clone();
-    let audio = audio::start(move |v, m| { let _ = t.send(Msg::Volume(v, m)); });
-    let mut app = App {
-        registry: RegistryState::new(&globals),
-        seat: SeatState::new(&globals, &qh),
-        outputs: OutputState::new(&globals, &qh),
-        compositor: CompositorState::bind(&globals, &qh).expect("wl_compositor"),
-        layer_shell: LayerShell::bind(&globals, &qh).expect("layer shell"),
-        shm,
-        pool,
-        cursor: CursorShapeManager::bind(&globals, &qh).ok(),
-        pointer: None,
-        shape: None,
-        enter_serial: 0,
-        over_hit: false,
-        turned: 0.0,
-        bars: vec![],
-        data: Data::default(),
-        urgent: vec![],
-        cpu: sources::Cpu::default(),
-        sys: sources::Sysfs::probe(),
-        bus,
-        audio,
-    };
+    let audio = audio::start(move |snd| {
+        let _ = t.send(Msg::Sound(snd));
+    });
+    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio });
 
     // First facts.
-    app.spaces();
-    app.data.time = sources::clock().0;
-    app.cpu.sample();
-    app.data.brightness = app.sys.brightness();
+    let sys = sources::Sysfs::probe();
+    let mut cpu = sources::Cpu::default();
+    cpu.sample();
+    app.st.bar.time = sources::clock().0;
+    app.st.bar.brightness = sys.brightness();
+    hypr_spaces(&mut app);
 
-    // Messages from watcher threads.
     h.insert_source(rx, |ev, _, app: &mut App| {
-        if let ChanEvent::Msg(m) = ev {
-            match m {
-                Msg::Fact(f) => match f {
-                    dbus::Fact::Battery { level, charging } => {
-                        app.data.battery = level;
-                        app.data.charging = charging;
-                    }
-                    dbus::Fact::Net { wifi, wired, vpn } => {
-                        app.data.wifi = wifi;
-                        app.data.wired = wired;
-                        app.data.vpn = vpn;
-                    }
-                    dbus::Fact::Bt { present, on, connected } => {
-                        app.data.bt_present = present;
-                        app.data.bt_on = on;
-                        app.data.bt_connected = connected;
-                    }
-                    dbus::Fact::Media { has, playing } => {
-                        app.data.media = has;
-                        app.data.playing = playing;
-                    }
-                    dbus::Fact::Awake(on) => app.data.awake = on,
-                },
-                Msg::Volume(v, m) => {
-                    app.data.volume = v;
-                    app.data.muted = m;
+        let ChanEvent::Msg(m) = ev else { return };
+        let d = &mut app.st.bar;
+        match m {
+            Msg::Fact(f) => match f {
+                dbus::Fact::Battery { level, charging } => {
+                    d.battery = level;
+                    d.charging = charging;
                 }
+                dbus::Fact::Net { wifi, wired, vpn } => {
+                    d.wifi = wifi;
+                    d.wired = wired;
+                    d.vpn = vpn;
+                }
+                dbus::Fact::Bt { present, on, connected } => {
+                    d.bt_present = present;
+                    d.bt_on = on;
+                    d.bt_connected = connected;
+                }
+                dbus::Fact::Media { has, playing } => {
+                    d.media = has;
+                    d.playing = playing;
+                }
+                dbus::Fact::Awake(on) => d.awake = on,
+            },
+            Msg::Sound(snd) => {
+                d.volume = snd.volume;
+                d.muted = snd.muted;
+                app.st.sound = snd;
             }
         }
+        app.dirty_all();
     })
     .unwrap();
+
+    // `dotshell msg`.
+    if let Some(listener) = ipc::listen() {
+        h.insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, l, app: &mut App| {
+            while let Ok((stream, _)) = l.accept() {
+                if let Some(words) = ipc::read(&stream) {
+                    let reply = app.command(&words);
+                    ipc::reply(&stream, &reply);
+                }
+            }
+            Ok(PostAction::Continue)
+        })
+        .unwrap();
+    }
 
     // Hyprland's event stream: anything about workspaces or monitors means re-read.
     if let Some(dir) = sources::hypr_dir() {
@@ -301,7 +147,6 @@ fn main() {
             let mut pending = String::new();
             h.insert_source(Generic::new(stream, Interest::READ, Mode::Level), move |_, s, app: &mut App| {
                 let mut buf = [0u8; 8192];
-                let mut changed = false;
                 loop {
                     match (&**s).read(&mut buf) {
                         Ok(0) => return Ok(PostAction::Remove),
@@ -310,26 +155,35 @@ fn main() {
                         Err(_) => return Ok(PostAction::Remove),
                     }
                 }
+                let (mut changed, mut moved) = (false, false);
                 while let Some(i) = pending.find('\n') {
                     let line: String = pending.drain(..=i).collect();
                     let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
                     match ev {
                         "urgent" => {
                             if let Some(id) = sources::window_space(arg) {
-                                if !app.urgent.contains(&id) {
-                                    app.urgent.push(id);
+                                if !app.st.bar.urgent.contains(&id) {
+                                    app.st.bar.urgent.push(id);
                                 }
                                 changed = true;
                             }
                         }
-                        e if e.starts_with("workspace") || e.starts_with("focusedmon") || e.starts_with("createworkspace")
-                            || e.starts_with("destroyworkspace") || e.starts_with("moveworkspace") || e.starts_with("renameworkspace")
-                            || e.starts_with("monitoradded") || e.starts_with("monitorremoved") => changed = true,
+                        "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" => {
+                            changed = true;
+                            moved = true;
+                        }
+                        e if e.starts_with("createworkspace") || e.starts_with("destroyworkspace") || e.starts_with("moveworkspace")
+                            || e.starts_with("renameworkspace") || e.starts_with("monitoradded") || e.starts_with("monitorremoved") => changed = true,
                         _ => {}
                     }
                 }
                 if changed {
-                    app.spaces();
+                    hypr_spaces(app);
+                    app.dirty_all();
+                }
+                // Leaving the workspace closes the dropdown.
+                if moved {
+                    app.close_kind(app::Kind::Panel);
                 }
                 Ok(PostAction::Continue)
             })
@@ -339,7 +193,7 @@ fn main() {
 
     // Kernel uevents: the backlight announces every change, keys included.
     if let Some(fd) = sources::uevents() {
-        h.insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, fd, app: &mut App| {
+        h.insert_source(Generic::new(fd, Interest::READ, Mode::Level), move |_, fd, app: &mut App| {
             let mut buf = [0u8; 4096];
             let mut light = false;
             loop {
@@ -347,12 +201,11 @@ fn main() {
                 if n <= 0 {
                     break;
                 }
-                if buf[..n as usize].windows(20).any(|w| w == b"SUBSYSTEM=backlight\0") {
-                    light = true;
-                }
+                light |= buf[..n as usize].windows(20).any(|w| w == b"SUBSYSTEM=backlight\0");
             }
             if light {
-                app.data.brightness = app.sys.brightness();
+                app.st.bar.brightness = sources::Sysfs::probe().brightness();
+                app.dirty_all();
             }
             Ok(PostAction::Continue)
         })
@@ -362,181 +215,45 @@ fn main() {
     // Clock: wake on the minute.
     h.insert_source(Timer::from_duration(Duration::from_secs(sources::clock().1)), |_, _, app: &mut App| {
         let (t, next) = sources::clock();
-        app.data.time = t;
+        app.st.bar.time = t;
+        app.dirty_all();
         TimeoutAction::ToDuration(Duration::from_secs(next))
     })
     .unwrap();
     // Processor glyph: changes only when a thread changes step.
-    h.insert_source(Timer::from_duration(Duration::from_secs(2)), |_, _, app: &mut App| {
-        if let Some(l) = app.cpu.sample() {
-            app.data.cores = l;
+    h.insert_source(Timer::from_duration(Duration::from_secs(2)), move |_, _, app: &mut App| {
+        if let Some(l) = cpu.sample() {
+            if l != app.st.bar.cores {
+                app.st.bar.cores = l;
+                app.dirty_all();
+            }
         }
         TimeoutAction::ToDuration(Duration::from_secs(2))
     })
     .unwrap();
     // In case a backlight driver stays quiet.
-    h.insert_source(Timer::from_duration(Duration::from_secs(60)), |_, _, app: &mut App| {
-        app.data.brightness = app.sys.brightness();
+    h.insert_source(Timer::from_duration(Duration::from_secs(60)), move |_, _, app: &mut App| {
+        let b = sys.brightness();
+        if b != app.st.bar.brightness {
+            app.st.bar.brightness = b;
+            app.dirty_all();
+        }
         TimeoutAction::ToDuration(Duration::from_secs(60))
     })
     .unwrap();
 
     loop {
         lp.dispatch(None, &mut app).expect("dispatch");
-        app.draw_all(&qh);
+        app.render();
     }
 }
 
-// ---- Wayland plumbing -----------------------------------------------------------
-
-impl App {
-    fn add_bar(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        let monitor = self.outputs.info(&output).and_then(|i| i.name).unwrap_or_default();
-        let surface = self.compositor.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Top, Some("dotshell-bar"), Some(&output));
-        layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_size(0, HEIGHT);
-        layer.set_exclusive_zone(STRIP as i32);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        // Only the strip takes the pointer; the bloom below it is click-through.
-        if let Ok(region) = Region::new(&self.compositor) {
-            region.add(0, 0, 1 << 15, STRIP as i32);
-            layer.wl_surface().set_input_region(Some(region.wl_region()));
-        }
-        layer.commit();
-        self.bars.push(Bar { output, monitor, layer, pixmap: None, drawn: None, hits: vec![], sprites: Default::default() });
-    }
+fn hypr_spaces(app: &mut App) {
+    let (ws, active, focused) = sources::workspaces(&app.st.bar.urgent);
+    // A workspace you are on is no longer asking for you.
+    app.st.bar.urgent.retain(|id| !active.iter().any(|a| a.1 == *id));
+    let urgent = app.st.bar.urgent.clone();
+    app.st.bar.ws = ws.into_iter().map(|mut w| { w.urgent = urgent.contains(&w.id); w }).collect();
+    app.st.bar.active = active;
+    app.st.bar.focused = focused;
 }
-
-impl LayerShellHandler for App {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        self.bars.retain(|b| &b.layer != layer);
-    }
-    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
-        let Some(i) = self.bars.iter().position(|b| &b.layer == layer) else { return };
-        let w = if cfg.new_size.0 == 0 { 1920 } else { cfg.new_size.0 };
-        let bar = &mut self.bars[i];
-        if bar.pixmap.as_ref().map(|p| p.width()) != Some(w) {
-            bar.pixmap = Pixmap::new(w, HEIGHT);
-            bar.drawn = None;
-        }
-        self.draw(i, qh);
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.outputs
-    }
-    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        self.add_bar(qh, output);
-    }
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        let name = self.outputs.info(&output).and_then(|i| i.name).unwrap_or_default();
-        for b in self.bars.iter_mut().filter(|b| b.output == output) {
-            if b.monitor != name {
-                b.monitor = name.clone();
-                b.drawn = None;
-            }
-        }
-    }
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        self.bars.retain(|b| b.output != output);
-    }
-}
-
-impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
-        for ev in events {
-            match ev.kind {
-                PointerEventKind::Enter { serial } => {
-                    self.enter_serial = serial;
-                    self.over_hit = false;
-                    if let Some(s) = &self.shape {
-                        s.set_shape(serial, Shape::Default);
-                    }
-                }
-                PointerEventKind::Motion { .. } => {
-                    let over = !matches!(self.hit_at(&ev.surface, ev.position.0), None | Some(Act::Empty));
-                    if over != self.over_hit {
-                        self.over_hit = over;
-                        if let Some(s) = &self.shape {
-                            s.set_shape(self.enter_serial, if over { Shape::Pointer } else { Shape::Default });
-                        }
-                    }
-                }
-                PointerEventKind::Press { button, .. } => {
-                    if let Some(a) = self.hit_at(&ev.surface, ev.position.0) {
-                        self.act(&a, button);
-                    }
-                }
-                PointerEventKind::Axis { vertical, .. } => {
-                    // One step per wheel notch, however the device chops it up.
-                    let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 8.0 };
-                    self.turned -= v;
-                    while self.turned.abs() >= 120.0 {
-                        let dir = if self.turned > 0.0 { 1 } else { -1 };
-                        self.turned -= 120.0 * dir as f64;
-                        if let Some(a) = self.hit_at(&ev.surface, ev.position.0) {
-                            self.notch(&a, dir);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat
-    }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
-        if cap == Capability::Pointer && self.pointer.is_none() {
-            if let Ok(p) = self.seat.get_pointer(qh, &seat) {
-                self.shape = self.cursor.as_ref().map(|c| c.get_shape_device(&p, qh));
-                self.pointer = Some(p);
-            }
-        }
-    }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
-        if cap == Capability::Pointer {
-            if let Some(p) = self.pointer.take() {
-                p.release();
-            }
-            self.shape = None;
-        }
-    }
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-}
-
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry
-    }
-    registry_handlers![OutputState, SeatState];
-}
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_shm!(App);
-delegate_seat!(App);
-delegate_pointer!(App);
-delegate_layer!(App);
-delegate_registry!(App);
