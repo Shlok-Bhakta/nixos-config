@@ -11,7 +11,7 @@ Panel {
         return mega ? (bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1) : Math.round(bytes / 1e3).toString();
     }
 
-    Component.onCompleted: Net.rescan()
+    onShowingChanged: if (showing) Net.rescan()
 
     Section {
         icon: Icons.wifi

@@ -149,7 +149,7 @@ PanelWindow {
             anchors.right: parent.right
             anchors.rightMargin: 8
             height: parent.height
-            spacing: 12
+            spacing: 14
 
             Hit {
                 id: music
@@ -160,19 +160,19 @@ PanelWindow {
             }
             Hit {
                 onClicked: Sys.awake = !Sys.awake
-                DotIcon { rows: Icons.cup; color: Sys.awake ? Theme.flamingo : Theme.a(Theme.text, 0.22); glow: Sys.awake ? Theme.glow : 0 }
+                DotIcon { rows: Icons.cup; color: Sys.awake ? Theme.flamingo : Theme.off; glow: Sys.awake ? Theme.glow : 0 }
             }
             Hit {
                 id: bluetooth
                 visible: Bt.present
                 onClicked: bar.open("Bt", bluetooth)
-                DotIcon { rows: Icons.bt; color: !Bt.on ? Theme.a(Theme.text, 0.22) : Bt.connected > 0 ? Theme.blue : Theme.subtext1 }
+                DotIcon { rows: Icons.bt; color: !Bt.on ? Theme.off : Bt.connected > 0 ? Theme.blue : Theme.subtext1 }
             }
             Hit {
                 id: network
                 readonly property int signal: Net.current ? Net.current.signal : 0
                 readonly property color lit: Theme.subtext1
-                readonly property color dim: Theme.a(Theme.text, 0.22)
+                readonly property color dim: Theme.off
                 onClicked: bar.open("Wifi", network)
                 DotIcon {
                     visible: Net.current !== null
@@ -202,7 +202,7 @@ PanelWindow {
                     level: Math.max(0, Phone.battery)
                     color: Phone.battery <= 0.2 ? Theme.red : Theme.green
                     rows: Icons.phone
-                    iconColor: Phone.ringing ? Theme.green : !(Phone.near || Phone.wifi) ? Theme.a(Theme.text, 0.3) : Phone.unread > 0 ? Theme.blue : Theme.text
+                    iconColor: Phone.ringing ? Theme.green : !(Phone.near || Phone.wifi) ? Theme.off : Phone.unread > 0 ? Theme.blue : Theme.text
                 }
             }
             // Eaten against the day's calories, walked against the step goal.
@@ -265,8 +265,9 @@ PanelWindow {
                     else
                         bar.open("Notif", bell);
                 }
-                // Bead string: one bead per unread notification, newest by the
-                // bell. The six slots are always reserved so nothing shifts.
+                // Bead string: one bead per unread notification in its app's
+                // colour, newest by the bell, red if critical. Empty slots
+                // show as faint dots so the row reads as six places to fill.
                 readonly property var beads: {
                     const fresh = Notifs.unreadList.slice(-6);
                     return Array(6 - fresh.length).fill(null).concat(fresh);
@@ -276,7 +277,8 @@ PanelWindow {
                     cols: 6
                     dot: 3
                     gap: 2
-                    cells: bell.beads.map(n => n && !Notifs.critical(n) ? Notifs.tint(n.appName) : "")
+                    ghost: Theme.a(Theme.text, 0.18)
+                    cells: bell.beads.map(n => !n ? null : !Notifs.critical(n) ? Notifs.tint(n.appName) : "")
                 }
                 DotGrid {
                     y: 9
@@ -286,15 +288,16 @@ PanelWindow {
                     glow: 6
                     cells: bell.beads.map(n => n && Notifs.critical(n) ? Theme.red : "")
                 }
-                DotIcon { x: 33; rows: Icons.bell; color: Notifs.quiet ? Theme.a(Theme.text, 0.22) : Theme.subtext1 }
+                DotIcon { x: 33; rows: Icons.bell; color: Notifs.quiet ? Theme.off : Theme.subtext1 }
             }
         }
     }
 
     // Dropdowns live in one clear layer under the bar that stays mapped while
-    // any is open: switching panels slides the card in QML instead of asking
-    // the compositor to move a popup, which flickered. Only the card takes
-    // input; a neck rises from it to the icon it came from.
+    // any is open. Each panel is built the first time it opens and then kept,
+    // so switching shows a card that is already drawn (a fresh one spends a
+    // few frames painting its dots) in its own place, fading in where it
+    // stands. Only the card takes input; a neck rises from it to its icon.
     PanelWindow {
         id: popup
         readonly property bool wanted: Ui.open !== "" && Ui.screen === bar.screen.name
@@ -314,49 +317,58 @@ PanelWindow {
         WlrLayershell.keyboardFocus: wanted ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         mask: Region { item: frame }
 
-        // Glide only between panels; a fresh open lands in place.
-        property bool glide: false
-        onWantedChanged: {
-            glide = false;
-            if (wanted)
-                settle.restart();
-        }
-        Timer {
-            id: settle
-            interval: 50
-            onTriggered: popup.glide = popup.wanted
-        }
         readonly property int neck: 12
-        // Where the neck points: the icon's centre, eased like the card.
-        readonly property real target: {
+        // Every panel is built a few seconds after start, off screen, so even
+        // the first switch to one finds it made.
+        property bool warm: false
+        Timer {
+            interval: 4000
+            running: true
+            onTriggered: popup.warm = true
+        }
+        // The panel on show, once it exists.
+        property Item card: null
+        // Where the neck points: the icon's centre.
+        readonly property real point: {
             if (Ui.x >= 0)
                 return Ui.x;
             const icon = bar.iconOf(Ui.open);
             return icon.visible ? icon.mapToItem(strip, icon.width / 2, 0).x : popup.width - 8;
         }
-        property real point: target
-        Behavior on point {
-            enabled: popup.glide
-            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
-        }
 
         Item {
             id: frame
-            width: loader.implicitWidth
-            height: popup.neck + loader.implicitHeight
+            width: popup.card ? popup.card.implicitWidth : 0
+            height: popup.neck + (popup.card ? popup.card.implicitHeight : 0)
             y: 2
-            x: Math.round(Math.max(8, Math.min(popup.width - width - 8, popup.target - width / 2)))
-            Behavior on x {
-                enabled: popup.glide
-                NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
-            }
+            x: Math.round(Math.max(8, Math.min(popup.width - width - 8, popup.point - width / 2)))
 
-            Loader {
-                id: loader
-                y: popup.neck
-                focus: true
-                Keys.onEscapePressed: Ui.close()
-                sourceComponent: popup.wanted ? Ui.parts[Ui.open] : null
+            Repeater {
+                model: Ui.panels
+                Loader {
+                    id: slot
+                    required property string modelData
+                    readonly property bool current: popup.wanted && Ui.open === modelData
+                    // Built on first open (or once warm), kept after.
+                    property bool used: false
+                    active: used || popup.warm
+                    visible: current
+                    y: popup.neck
+                    focus: current
+                    Keys.onEscapePressed: Ui.close()
+                    sourceComponent: Ui.parts[modelData]
+                    onCurrentChanged: {
+                        if (current)
+                            used = true;
+                        if (current && item)
+                            popup.card = item;
+                    }
+                    onLoaded: {
+                        item.showing = Qt.binding(() => slot.current);
+                        if (current)
+                            popup.card = item;
+                    }
+                }
             }
             // The neck: narrow at the icon, flaring into the card's top edge.
             Shape {
@@ -364,7 +376,7 @@ PanelWindow {
                 readonly property real tip: Math.max(30, Math.min(frame.width - 30, popup.point - frame.x))
                 readonly property real base: popup.neck + 1
                 preferredRendererType: Shape.CurveRenderer
-                opacity: loader.item ? loader.item.opacity : 0
+                opacity: popup.card ? popup.card.opacity : 0
                 ShapePath {
                     fillColor: Theme.a(Theme.base, 0.96)
                     strokeColor: Theme.a(Theme.text, 0.14)

@@ -9,11 +9,12 @@ Panel {
     readonly property bool hasBacklight: Machine.brightness >= 0
     readonly property var failed: Machine.units.filter(u => u.active === "failed")
 
-    Component.onCompleted: {
-        Machine.watchers++;
-        Machine.refreshUnits();
+    onShowingChanged: {
+        Machine.watchers += showing ? 1 : -1;
+        if (showing)
+            Machine.refreshUnits();
     }
-    Component.onDestruction: Machine.watchers--
+    Component.onDestruction: if (showing) Machine.watchers--
 
     function span(seconds) {
         const m = Math.floor(seconds / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
@@ -116,11 +117,16 @@ Panel {
         onMoved: value => Machine.setBrightness(value)
     }
 
-    // The wall: one dot per unit. Failed ones sit on a second grid so only
-    // they bloom.
+    // The wall: one dot per systemd service, green while it runs, faint
+    // when stopped, yellow while starting, red when it failed. Failed ones sit
+    // on a second grid so only they bloom.
     Label {
         visible: Machine.units.length > 0
-        title: "UNITS"
+        title: "SERVICES"
+        DotText {
+            text: Machine.units.filter(u => u.active === "active").length + " ON"
+            color: Theme.overlay1
+        }
     }
     DotGrid {
         id: wall
@@ -145,7 +151,7 @@ Panel {
                 model: {
                     const names = root.failed.map(u => u.name.replace(/\.service$/, ""));
                     if (!names.length)
-                        return [Machine.units.length + " UNITS"];
+                        return ["NONE FAILED"];
                     const head = names.length + " FAILED:";
                     const lines = (head + " " + names[0]).length <= 18 ? [head + " " + names.shift()] : [head];
                     for (const name of names.slice(0, 3))

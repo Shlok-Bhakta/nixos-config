@@ -11,6 +11,12 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
 fi
 systemctl --user start cliphist.service cliphist-images.service >/dev/null 2>&1 || true
 
+# dotshell's launcher has the clipboard list (with picture previews). rofi
+# below is only the fallback for when the shell is not running.
+if qs -c dotshell ipc call launcher mode clip >/dev/null 2>&1; then
+  exit 0
+fi
+
 # Read the history once. (Piping it into `grep -q` used to kill cliphist
 # with SIGPIPE on big histories; with pipefail that looked like "empty".)
 history="$(cliphist list 2>/dev/null || true)"

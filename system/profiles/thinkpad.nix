@@ -113,9 +113,10 @@ in
 
           NMI_WATCHDOG = 0;
 
-          # Wired NIC + unused radios off on battery. Bluetooth stays available.
+          # Wired NIC + unused radios off on battery. Bluetooth stays on even
+          # with nothing connected: Tether listens for the iPhone over it.
           DEVICES_TO_DISABLE_ON_BAT = "nfc wwan ethernet";
-          DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE = "bluetooth";
+          DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE = "";
           DEVICES_TO_ENABLE_ON_AC = "bluetooth wifi ethernet";
         };
         saver =

@@ -36,7 +36,7 @@ Item {
             var lit = Math.round(Math.max(0, Math.min(1, root.shown)) * root.count);
             for (var pass = 0; pass < 2; pass++) {
                 // pass 0: unlit dots, pass 1: lit dots with bloom
-                ctx.fillStyle = pass ? root.color : Qt.rgba(0.8, 0.84, 0.96, 0.16);
+                ctx.fillStyle = pass ? root.color : Qt.rgba(0.8, 0.84, 0.96, 0.24);
                 ctx.shadowColor = pass ? root.color : "transparent";
                 ctx.shadowBlur = pass ? Theme.glow : 0;
                 for (var k = 0; k < root.count; k++) {

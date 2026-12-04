@@ -5,8 +5,8 @@ import QtQuick.Layouts
 Panel {
     id: root
 
-    Component.onCompleted: Body.watchers++
-    Component.onDestruction: Body.watchers--
+    onShowingChanged: Body.watchers += showing ? 1 : -1
+    Component.onDestruction: if (showing) Body.watchers--
 
     readonly property var kcal: Body.of("kcal")
     readonly property bool over: kcal.have > kcal.want && kcal.want > 0

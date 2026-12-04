@@ -259,10 +259,10 @@ end
 --
 -- Apps and actions live on SUPER + CTRL so every plain letter stays free:
 --   SUPER + Space     launcher           SUPER + Return     terminal (Ghostty)
---   SUPER + SHIFT + Space  rofi launcher (the old one)
 --   SUPER + CTRL + B  browser            SUPER + CTRL + E   files
 --   SUPER + CTRL + Y  VS Code            SUPER + V          clipboard
 --   SUPER + CTRL + R  calculator         SUPER + CTRL + Space  emoji
+--   CTRL + ALT + Delete  power menu (the launcher's last list)
 --   SUPER + CTRL + S  screenshot         SUPER + CTRL + C   color picker
 --   SUPER + CTRL + W  close window       SUPER + CTRL + F   fullscreen
 --   SUPER + CTRL + T  toggle floating    SUPER + CTRL + Q   lock (like macOS)
@@ -328,14 +328,14 @@ hl.define_submap("service", "reset", function()
 end)
 
 bind(mod("Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"))
-bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("rofi -show drun"))
 bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"))
 bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"))
 bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"))
 bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"))
 bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"))
-bind(mod("CTRL + R"), hl.dsp.exec_cmd("rofi -show calc"))
-bind(mod("CTRL + Space"), hl.dsp.exec_cmd("rofi -show emoji"))
+-- The launcher's other lists, opened straight to; the same keys close them.
+bind(mod("CTRL + R"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode calc"))
+bind(mod("CTRL + Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode emoji"))
 bind(mod("CTRL + S"), hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"))
 bind("Print", hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"))
 bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"))
@@ -347,7 +347,7 @@ bind(mod("CTRL + N"), hl.dsp.exec_cmd("qs -c dotshell ipc call panel toggle Noti
 bind(mod("CTRL + SHIFT + E"), hl.dsp.exit())
 bind(mod("grave"), hl.dsp.workspace.toggle_special("magic"))
 bind(mod("SHIFT + grave"), hl.dsp.window.move({ workspace = "special:magic" }))
-bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("bash " .. home .. "/.config/rofi/plugins/powermenu.sh"))
+bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode power"))
 
 -- Lid close must lock immediately. logind suspends in parallel; without this
 -- bind (and hypridle inhibit_sleep) resume can come back unlocked.
@@ -372,8 +372,8 @@ bind("XF86WLAN", hl.dsp.exec_cmd("bash " .. fnKeys .. " wifi"), mediaOnce)
 bind("XF86Tools", hl.dsp.exec_cmd("bash " .. fnKeys .. " settings"), mediaOnce)
 bind("XF86Bluetooth", hl.dsp.exec_cmd("bash " .. fnKeys .. " bluetooth"), mediaOnce)
 bind("XF86Keyboard", hl.dsp.exec_cmd("bash " .. fnKeys .. " kbd-backlight"), mediaOnce)
-bind("XF86Search", hl.dsp.exec_cmd("rofi -show drun"), mediaOnce)
-bind("XF86Favorites", hl.dsp.exec_cmd("rofi -show drun"), mediaOnce)
+bind("XF86Search", hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"), mediaOnce)
+bind("XF86Favorites", hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"), mediaOnce)
 
 local function borderRule(name, match, colors)
   hl.window_rule({

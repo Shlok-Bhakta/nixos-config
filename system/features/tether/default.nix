@@ -14,6 +14,15 @@
     wifi.openFirewall = true;
   };
 
+  # The adapter's class resets whenever the adapter comes back (rfkill, a
+  # resume, a USB re-enumeration), not only when bluetoothd restarts. Tie the
+  # class unit to the adapter itself so it runs again each time hci0 appears.
+  systemd.services."tether-btclass@hci0" = rec {
+    bindsTo = [ "sys-subsystem-bluetooth-devices-hci0.device" ];
+    after = bindsTo;
+    wantedBy = bindsTo;
+  };
+
   # The package ships the user unit; this starts it at login.
   systemd.packages = [ config.programs.tether.package ];
   systemd.user.services.tetherd.wantedBy = [ "default.target" ];

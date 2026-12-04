@@ -34,12 +34,15 @@ Singleton {
     readonly property real glow: 3
     readonly property real hot: 8
 
-    readonly property int barHeight: 26
+    readonly property int barHeight: 32
     readonly property bool clock24: false
     readonly property bool fahrenheit: true
 
     // DOTSHELL_DEMO=1 fills every panel with sample data (for screenshots).
     readonly property bool demo: Quickshell.env("DOTSHELL_DEMO") === "1"
+
+    // An icon that is off: dim, but still there to find.
+    readonly property color off: "#6c7086"
 
     function a(c, alpha) {
         return Qt.rgba(c.r, c.g, c.b, alpha);

@@ -6,6 +6,9 @@ Rectangle {
     id: root
     default property alias content: column.data
     property int panelWidth: 412
+    // On screen now. Panels are built once and kept, so opening and closing
+    // is this flag, not the card being made or destroyed.
+    property bool showing: false
 
     implicitWidth: panelWidth
     implicitHeight: column.implicitHeight + 32
@@ -19,13 +22,15 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 10
-        // Opening fades in and settles 6px down; a switch between panels
-        // swaps in place while the card slides.
+        // Opening fades in and settles 6px down. A switch from another
+        // panel swaps at once (a fade would blink through nothing) and
+        // only settles 2px.
         transform: Translate { id: settle }
     }
+    onShowingChanged: if (showing) intro.restart()
     ParallelAnimation {
-        running: Ui.fresh
-        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1; duration: 140; easing.type: Easing.OutCubic }
-        NumberAnimation { target: settle; property: "y"; from: -6; to: 0; duration: 180; easing.type: Easing.OutCubic }
+        id: intro
+        NumberAnimation { target: root; property: "opacity"; from: Ui.fresh ? 0 : 1; to: 1; duration: Ui.fresh ? 140 : 0; easing.type: Easing.OutCubic }
+        NumberAnimation { target: settle; property: "y"; from: Ui.fresh ? -6 : -2; to: 0; duration: Ui.fresh ? 180 : 100; easing.type: Easing.OutCubic }
     }
 }

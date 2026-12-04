@@ -3,7 +3,8 @@ import QtQuick.Layouts
 import Quickshell.Services.Notifications
 
 // One notification: app in dots, age, then summary and body. A click runs
-// the default action, if there is one, and dismisses.
+// the default action, if there is one, and dismisses: the card slides off to
+// the right and folds away first.
 Rectangle {
     id: root
     required property var notif
@@ -12,7 +13,32 @@ Rectangle {
     readonly property var buttons: notif.actions.filter(a => a.identifier !== "default")
 
     Layout.fillWidth: true
-    implicitHeight: body.implicitHeight + 22
+    // 1 normally; runs to 0 as the card folds away.
+    property real fold: 1
+    property bool leaving: false
+    // How far it has slid off.
+    property real shift: 0
+    // Set when a holder (a toast) moves and fades the card's frame itself.
+    property bool carried: false
+    implicitHeight: (body.implicitHeight + 22) * fold
+    opacity: carried ? 1 : fold
+
+    // Slide off, fold up, then do what the click asked.
+    function leave(then) {
+        if (leaving)
+            return;
+        leaving = true;
+        exit.then = then;
+        exit.start();
+    }
+    transform: Translate { x: root.carried ? 0 : root.shift }
+    SequentialAnimation {
+        id: exit
+        property var then: null
+        NumberAnimation { target: root; property: "shift"; to: 48; duration: 140; easing.type: Easing.InCubic }
+        NumberAnimation { target: root; property: "fold"; to: 0; duration: 150; easing.type: Easing.InOutCubic }
+        ScriptAction { script: exit.then() }
+    }
     radius: 9
     color: Theme.a(Theme.crust, 0.5)
     clip: true
@@ -31,10 +57,12 @@ Rectangle {
             const act = n.actions.find(a => a.identifier === "default");
             // Invoking closes the notification itself unless it is resident.
             const stays = !act || n.resident;
-            if (act)
-                act.invoke();
-            if (stays)
-                n.dismiss();
+            root.leave(() => {
+                if (act)
+                    act.invoke();
+                if (stays)
+                    n.dismiss();
+            });
         }
     }
     ColumnLayout {
@@ -78,20 +106,46 @@ Rectangle {
             maximumLineCount: 3
             elide: Text.ElideRight
         }
-        RowLayout {
+        // The app's own buttons, in its own words: plain text, since a dot
+        // font cut to fit makes "Don't show this again" unreadable.
+        Flow {
+            Layout.fillWidth: true
+            Layout.topMargin: 2
             visible: root.buttons.length > 0
-            spacing: 14
+            spacing: 8
             Repeater {
                 model: root.buttons
-                DotText {
+                Rectangle {
+                    id: button
                     required property var modelData
-                    text: modelData.text.slice(0, 14)
-                    color: Theme.mauve
+                    width: Math.min(label.implicitWidth + 22, body.width)
+                    height: 26
+                    radius: 7
+                    color: press.containsMouse ? Theme.a(Theme.mauve, 0.22) : Theme.a(Theme.mauve, 0.12)
+                    Text {
+                        id: label
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, button.width - 22)
+                        text: button.modelData.text
+                        elide: Text.ElideRight
+                        color: Theme.mauve
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                    }
                     MouseArea {
+                        id: press
                         anchors.fill: parent
-                        anchors.margins: -6
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: modelData.invoke()
+                        // Invoking closes the notification unless it is
+                        // resident, which stays put after its buttons.
+                        onClicked: {
+                            const act = button.modelData;
+                            if (root.notif.resident)
+                                act.invoke();
+                            else
+                                root.leave(() => act.invoke());
+                        }
                     }
                 }
             }

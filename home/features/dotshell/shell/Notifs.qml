@@ -20,7 +20,7 @@ Singleton {
     property var arrived: ({})
     property var unread: ({})
     // True while the panel is open: nothing that arrives then is unread.
-    property bool watching: false
+    readonly property bool watching: Ui.open === "Notif"
     // Notifications currently shown as toasts, newest first.
     property var toasts: []
     // When each toast leaves, by id (ms since epoch); no entry = stays.

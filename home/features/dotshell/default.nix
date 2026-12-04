@@ -23,6 +23,7 @@ in
     quickshell
     jq # weather: reads the forecast JSON
     libqalculate # launcher calculator: qalc
+    wtype # launcher emoji: types the chosen one into the window
   ];
 
   xdg.configFile."quickshell/dotshell".source = ./shell;

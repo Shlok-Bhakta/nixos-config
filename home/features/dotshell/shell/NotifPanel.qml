@@ -7,9 +7,7 @@ Panel {
     id: root
     panelWidth: 460
 
-    // Opening the panel is reading it.
-    Component.onCompleted: Notifs.watching = true
-    Component.onDestruction: Notifs.watching = false
+    // Opening the panel is reading it (Notifs.watching follows Ui.open).
 
     // Day ribbon: a column per hour of today, a row per quarter hour. A slot
     // takes the colour of the app that spoke most in it, red if any arrival

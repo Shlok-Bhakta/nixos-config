@@ -50,6 +50,9 @@ PanelWindow {
                 required property var modelData
                 Layout.fillWidth: true
                 implicitHeight: card.implicitHeight
+                // Fades up on arrival, and away with the card when clicked.
+                property real appear: 0
+                opacity: appear * card.fold
                 radius: 10
                 color: Theme.a(Theme.base, 0.96)
                 border.width: 1
@@ -59,15 +62,19 @@ PanelWindow {
                     width: parent.width
                     notif: toast.modelData
                     color: "transparent"
+                    carried: true
                 }
                 HoverHandler {
                     onHoveredChanged: Notifs.hold(toast.modelData, hovered)
                 }
                 // Arriving: slides in from the screen edge as it fades up.
-                transform: Translate { id: slide }
+                transform: [
+                    Translate { id: slide },
+                    Translate { x: card.shift }
+                ]
                 ParallelAnimation {
                     running: true
-                    NumberAnimation { target: toast; property: "opacity"; from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: toast; property: "appear"; from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
                     NumberAnimation { target: slide; property: "x"; from: 24; to: 0; duration: 200; easing.type: Easing.OutCubic }
                 }
             }

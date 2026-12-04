@@ -25,7 +25,13 @@ Panel {
     readonly property int dayOfYear: Math.round((new Date(year, month, date) - new Date(year, 0, 1)) / 86400000)
     readonly property int yearDays: new Date(year, 1, 29).getDate() === 29 ? 366 : 365
 
-    Component.onCompleted: Weather.refresh()
+    // Each opening starts on this month.
+    onShowingChanged: {
+        if (!showing)
+            return;
+        offset = 0;
+        Weather.refresh();
+    }
 
     WheelHandler {
         // On the card itself, so the margins scroll too.

@@ -14,6 +14,7 @@ let
       pkgs.libnotify
       pkgs.gnugrep
       pkgs.systemd
+      pkgs.quickshell
       config.programs.rofi.package
     ];
     text = builtins.readFile ./clipboard.sh;
