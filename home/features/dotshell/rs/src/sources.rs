@@ -85,6 +85,8 @@ pub fn clock() -> (String, u64) {
 #[derive(Default)]
 pub struct Cpu {
     last: Vec<(u64, u64)>,
+    /// Total load 0-1 from the last sample (none from the first).
+    pub total: Option<f32>,
 }
 
 impl Cpu {
@@ -93,6 +95,7 @@ impl Cpu {
         let text = fs::read_to_string("/proc/stat").ok()?;
         let mut ticks = vec![];
         let mut levels = vec![];
+        self.total = if self.last.is_empty() { None } else { Some(0.0) };
         for line in text.lines() {
             if !line.starts_with("cpu") {
                 break;
@@ -102,17 +105,20 @@ impl Cpu {
             let idle = f.get(3).unwrap_or(&0) + f.get(4).unwrap_or(&0);
             let i = ticks.len();
             ticks.push((all, idle));
-            if i == 0 {
-                continue;
-            }
             if let Some(&(was_all, was_idle)) = self.last.get(i) {
                 if all > was_all {
                     let p = 1.0 - (idle - was_idle.min(idle)) as f64 / (all - was_all) as f64;
+                    if i == 0 {
+                        self.total = Some(p as f32);
+                        continue;
+                    }
                     levels.push(if p < 0.08 { 0 } else if p < 0.3 { 1 } else if p < 0.55 { 2 } else if p < 0.8 { 3 } else if p < 0.95 { 4 } else { 5 });
                     continue;
                 }
             }
-            levels.push(0);
+            if i > 0 {
+                levels.push(0);
+            }
         }
         let first = self.last.is_empty();
         self.last = ticks;

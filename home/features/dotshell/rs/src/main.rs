@@ -11,17 +11,23 @@ mod app;
 mod art;
 mod audio;
 mod bar;
+mod body;
 mod dbus;
+mod github;
 mod grab;
 mod ipc;
 mod kbd;
+mod machine;
 mod panels;
+mod phone;
 mod shot;
 mod sources;
 mod state;
 mod theme;
 mod ui;
 mod view;
+mod weather;
+mod when;
 
 use app::App;
 use smithay_client_toolkit::reexports::{
@@ -46,6 +52,11 @@ pub struct Services {
 enum Msg {
     Fact(dbus::Fact),
     Sound(audio::Sound),
+    Weather(Option<weather::Forecast>),
+    Github(Option<String>),
+    Machine(machine::Fact),
+    Body(String),
+    Phone(phone::Phone),
 }
 
 fn main() {
@@ -82,6 +93,26 @@ fn main() {
         let _ = t.send(Msg::Sound(snd));
     });
     let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio });
+    let t = tx.clone();
+    weather::start(move |f| {
+        let _ = t.send(Msg::Weather(f));
+    });
+    let t = tx.clone();
+    github::start(&mut app.st, move |f| {
+        let _ = t.send(Msg::Github(f));
+    });
+    let t = tx.clone();
+    machine::start(&mut app.st, move |f| {
+        let _ = t.send(Msg::Machine(f));
+    });
+    let t = tx.clone();
+    body::start(move |f| {
+        let _ = t.send(Msg::Body(f));
+    });
+    let t = tx.clone();
+    phone::start(move |f| {
+        let _ = t.send(Msg::Phone(f));
+    });
 
     // First facts.
     let sys = sources::Sysfs::probe();
@@ -90,9 +121,24 @@ fn main() {
     app.st.bar.time = sources::clock().0;
     app.st.bar.brightness = sys.brightness();
     hypr_spaces(&mut app);
+    // Fetch the forecast now so the clock dropdown has it the first time it opens.
+    weather::refresh(&mut app.st);
+    weather::arm(&mut app);
+    body::arm(&mut app);
 
     h.insert_source(rx, |ev, _, app: &mut App| {
         let ChanEvent::Msg(m) = ev else { return };
+        let m = match m {
+            Msg::Weather(f) => return weather::apply(app, f),
+            Msg::Github(f) => {
+                github::apply(&mut app.st, f);
+                return app.dirty_all();
+            }
+            Msg::Machine(f) => return machine::apply(app, f),
+            Msg::Body(f) => return body::apply(app, f),
+            Msg::Phone(f) => return phone::apply(app, f),
+            m => m,
+        };
         let d = &mut app.st.bar;
         match m {
             Msg::Fact(f) => match f {
@@ -121,7 +167,9 @@ fn main() {
                 d.muted = snd.muted;
                 app.st.sound = snd;
             }
+            _ => {}
         }
+        machine::battery_seen(app);
         app.dirty_all();
     })
     .unwrap();
@@ -228,6 +276,8 @@ fn main() {
                 app.dirty_all();
             }
         }
+        // The Sys dropdown's history accumulates whether or not it is open.
+        machine::tick(app, cpu.total);
         TimeoutAction::ToDuration(Duration::from_secs(2))
     })
     .unwrap();

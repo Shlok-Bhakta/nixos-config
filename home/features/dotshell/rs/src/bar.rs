@@ -70,6 +70,11 @@ pub struct Data {
     pub media: bool,
     pub playing: bool,
     pub awake: bool,
+    /// The phone's ring: charge, ring colour, icon colour.
+    pub phone: Option<(f32, Rgba, Rgba)>,
+    /// Eaten against the day's calories (and its colour), walked against the goal.
+    pub plate: Option<(f32, Rgba)>,
+    pub walk: Option<f32>,
 }
 
 impl Default for Data {
@@ -95,6 +100,9 @@ impl Default for Data {
             media: false,
             playing: false,
             awake: false,
+            phone: None,
+            plate: None,
+            walk: None,
         }
     }
 }
@@ -199,6 +207,13 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str) -> Vec
         None => Item::Icon(art::OFFLINE, OFF, GLOW, vec![]),
     };
     items.push((net, Act::Panel("Wifi")));
+    if let Some((level, c, ic)) = d.phone {
+        items.push((Item::Ring(level, c, art::PHONE, ic), Act::Panel("Phone")));
+    }
+    if let (Some((level, c)), Some(walk)) = (d.plate, d.walk) {
+        items.push((Item::Ring(level, c, art::FORK, TEXT), Act::Panel("Body")));
+        items.push((Item::Ring(walk, TEAL, art::FOOT, TEXT), Act::Panel("Body")));
+    }
     if !d.cores.is_empty() {
         let (cols, cells) = core_cells(&d.cores);
         items.push((Item::Cores(cols, cells), Act::Panel("Sys")));

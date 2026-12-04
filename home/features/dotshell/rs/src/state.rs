@@ -10,6 +10,14 @@ pub struct State {
     pub sound: crate::audio::Sound,
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
+    pub weather: crate::weather::Weather,
+    /// GitHub contributions (the launcher shows them).
+    pub github: crate::github::Github,
+    pub machine: crate::machine::Machine,
+    pub body: crate::body::Body,
+    pub phone: crate::phone::Phone,
+    /// A fixed "now" (seconds since the epoch) for --shot; None when live.
+    pub fixed_now: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +68,13 @@ impl State {
             ],
             listeners: vec!["Firefox".into()],
         };
+        // The moment the references were taken: Friday 4 December 2026, 4 pm.
+        st.fixed_now = Some(crate::when::make(2026, 11, 4, 16) + 21 * 60);
+        crate::weather::demo(&mut st);
+        crate::github::demo(&mut st);
+        crate::machine::demo(&mut st);
+        crate::body::demo(&mut st);
+        crate::phone::demo(&mut st);
         st
     }
 }
