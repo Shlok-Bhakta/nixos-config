@@ -14,6 +14,8 @@ pub struct State {
     pub bt: crate::bt::Bt,
     /// The media player.
     pub media: crate::media::Media,
+    /// Notifications: held, toasts, quiet, the day's log.
+    pub notifs: crate::notifs::Notifs,
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
     pub weather: crate::weather::Weather,
@@ -93,6 +95,7 @@ impl State {
         crate::machine::demo(&mut st);
         crate::body::demo(&mut st);
         crate::phone::demo(&mut st);
+        st.notifs = crate::notifs::Notifs::demo();
         st
     }
 }

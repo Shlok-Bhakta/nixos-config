@@ -7,6 +7,7 @@ mod clock;
 mod kit;
 mod music;
 mod phone;
+mod notif;
 mod sound;
 mod sys;
 mod wifi;
@@ -51,6 +52,7 @@ pub fn make(name: &str, st: &mut State, fresh: bool) -> Option<Box<dyn View>> {
         "Sys" => Box::new(sys::Sys::new(st)),
         "Body" => Box::new(body::Body::new(st)),
         "Phone" => Box::new(phone::Phone::new(st)),
+        "Notif" => Box::new(notif::NotifPanel::new(st)),
         _ => return None,
     };
     Some(Box::new(PanelView::new(panel, fresh)))

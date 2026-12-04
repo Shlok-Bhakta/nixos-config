@@ -21,12 +21,15 @@ mod kbd;
 mod media;
 mod net;
 mod machine;
+mod notifs;
+mod notify;
 mod panels;
 mod phone;
 mod shot;
 mod sources;
 mod state;
 mod theme;
+mod toasts;
 mod ui;
 mod view;
 mod weather;
@@ -53,6 +56,7 @@ pub struct Services {
     pub net: async_channel::Sender<net::Ask>,
     pub bt: async_channel::Sender<bt::Ask>,
     pub media: async_channel::Sender<media::Ask>,
+    pub notify: async_channel::Sender<notify::Ask>,
 }
 
 enum Msg {
@@ -66,6 +70,7 @@ enum Msg {
     Machine(machine::Fact),
     Body(String),
     Phone(phone::Phone),
+    Notify(notify::Fact),
 }
 
 fn main() {
@@ -113,7 +118,11 @@ fn main() {
     let media = media::start(move |m| {
         let _ = t.send(Msg::Media(m));
     });
-    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, net, bt, media });
+    let t = tx.clone();
+    let notify = notify::start(move |f| {
+        let _ = t.send(Msg::Notify(f));
+    });
+    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, net, bt, media, notify });
     let t = tx.clone();
     weather::start(move |f| {
         let _ = t.send(Msg::Weather(f));
@@ -191,6 +200,10 @@ fn main() {
                 d.playing = m.playing;
                 app.st.media = m;
             }
+            Msg::Notify(f) => match f {
+                notify::Fact::Notify(n) => app.st.notifs.incoming(n, std::time::Instant::now()),
+                notify::Fact::Close(id) => app.st.notifs.close(id, notifs::CLOSED),
+            },
             // Handled above.
             _ => {}
         }
@@ -289,6 +302,8 @@ fn main() {
     h.insert_source(Timer::from_duration(Duration::from_secs(sources::clock().1)), |_, _, app: &mut App| {
         let (t, next) = sources::clock();
         app.st.bar.time = t;
+        // Ages and the day ribbon move on the minute too.
+        app.st.notifs.minute();
         app.dirty_all();
         TimeoutAction::ToDuration(Duration::from_secs(next))
     })
@@ -319,8 +334,12 @@ fn main() {
 
     // Services that work harder while their dropdown is open hear when it opens and closes.
     let mut was_open: Option<String> = None;
+    // Sleeps until something happens or a toast's clock runs out.
+    let mut wait = None;
     loop {
-        lp.dispatch(None, &mut app).expect("dispatch");
+        lp.dispatch(wait, &mut app).expect("dispatch");
+        wait = toasts::tick(&mut app);
+        // Services that work harder while their dropdown is open hear when it opens and closes.
         let open = app.st.open.as_ref().map(|o| o.panel.clone());
         if open != was_open {
             let is = |p: &Option<String>, name: &str| p.as_deref() == Some(name);

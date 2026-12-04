@@ -19,14 +19,27 @@ pub struct Style {
     pub bold: bool,
     /// Wrap to this many lines at most (1 = single line, elided).
     pub lines: usize,
+    /// Line height in px; 0 = 1.3 x size.
+    pub line: f32,
+    /// Whole-pixel advances, as Qt lays text out with hinting on.
+    pub snap: bool,
 }
 
 impl Style {
     pub fn new(size: f32, color: Rgba) -> Style {
-        Style { size, color, bold: false, lines: 1 }
+        Style { size, color, bold: false, lines: 1, line: 0.0, snap: false }
     }
     pub fn lines(mut self, n: usize) -> Style {
         self.lines = n;
+        self
+    }
+    /// Lines this tall, as Qt spaces them (the font's ascent + descent).
+    pub fn line(mut self, px: f32) -> Style {
+        self.line = px;
+        self
+    }
+    pub fn snap(mut self) -> Style {
+        self.snap = true;
         self
     }
     pub fn bold(mut self) -> Style {
@@ -51,7 +64,7 @@ impl Default for Text {
 
 impl Text {
     fn buffer(&mut self, s: &str, st: Style, max_w: Option<f32>) -> Buffer {
-        let line = (st.size * 1.3).round();
+        let line = if st.line > 0.0 { st.line } else { (st.size * 1.3).round() };
         let mut b = Buffer::new(&mut self.fs, Metrics::new(st.size, line));
         b.set_wrap(if st.lines > 1 { Wrap::WordOrGlyph } else { Wrap::None });
         b.set_ellipsize(if st.lines > 1 {
@@ -60,7 +73,13 @@ impl Text {
             Ellipsize::End(cosmic_text::EllipsizeHeightLimit::Lines(1))
         });
         b.set_size(max_w, if st.lines > 0 { Some(line * st.lines as f32) } else { None });
-        let attrs = Attrs::new().family(Family::Name(FONT)).weight(if st.bold { Weight::BOLD } else { Weight::NORMAL });
+        let mut attrs = Attrs::new().family(Family::Name(FONT)).weight(if st.bold { Weight::BOLD } else { Weight::NORMAL });
+        if st.snap {
+            // The font is monospaced, 1200/2048 em wide: spacing it out to the
+            // whole pixel before wrapping keeps lines inside their width.
+            let adv = st.size * 1200.0 / 2048.0;
+            attrs = attrs.letter_spacing((adv.round() - adv) / st.size);
+        }
         b.set_text(s, &attrs, Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fs, false);
         b
