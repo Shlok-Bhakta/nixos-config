@@ -7,6 +7,7 @@
 //   dotshell msg ...     tell the running shell something (keybinds)
 //   dotshell --bench     time one bar render
 //   dotshell --shot <what> <out.png>   draw a surface offscreen from demo data
+//   dotshell lock        lock the session (its own process and loop)
 mod app;
 mod art;
 mod audio;
@@ -24,6 +25,7 @@ mod machine;
 mod notifs;
 mod notify;
 mod launcher;
+mod lock;
 mod panels;
 mod phone;
 mod shot;
@@ -91,6 +93,9 @@ fn main() {
         if !tz.starts_with('/') && file.exists() {
             std::env::set_var("TZ", file);
         }
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("lock") {
+        std::process::exit(lock::run());
     }
 
     let conn = Connection::connect_to_env().expect("no Wayland display");

@@ -42,6 +42,13 @@ impl Kbd {
         self.logo = all & 64 != 0;
     }
 
+    /// What the keymap calls a key (Enter, Escape...), None without a keymap.
+    /// Virtual keyboards (wtype) bring keymaps of their own, so codes vary.
+    #[allow(dead_code)]
+    pub fn named(&self, code: u32) -> Option<wkb::NamedKey> {
+        self.map.as_ref().map(|m| m.named_key(code))
+    }
+
     pub fn key(&mut self, code: u32) -> Key {
         // wl_keyboard codes are evdev codes; wkb takes evdev codes too.
         let ch = self.map.as_ref().and_then(|m| m.key_char(code)).filter(|c| !c.is_control());

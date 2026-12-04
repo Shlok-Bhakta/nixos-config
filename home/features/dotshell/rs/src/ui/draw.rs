@@ -109,7 +109,7 @@ fn bloom(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, p
 }
 
 // Separable Gaussian over premultiplied RGBA.
-fn blur(pm: &mut Pixmap, sigma: f32) {
+pub fn blur(pm: &mut Pixmap, sigma: f32) {
     let r = (sigma * 3.0).ceil() as i32;
     let kernel: Vec<f32> = {
         let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();

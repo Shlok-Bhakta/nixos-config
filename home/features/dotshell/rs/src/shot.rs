@@ -1,7 +1,7 @@
 // `dotshell --shot <what> <out.png>` draws one surface offscreen from demo
 // data (State::demo), with no Wayland: for comparing against Quickshell's
 // screenshots in artifacts/refs. <what>: bar, panel:<Name>, launcher:<mode>,
-// toasts, lock.
+// toasts, lock, lock:typed.
 use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
@@ -19,6 +19,9 @@ fn icon_x(st: &mut State, text: &mut Text, name: &str) -> Option<f32> {
 }
 
 pub fn run(what: &str, out: &str) -> i32 {
+    if what == "lock" || what == "lock:typed" {
+        return crate::lock::face::shot(what, out);
+    }
     let mut st = State::demo();
     let mut text = Text::default();
     let mut view: Box<dyn View> = match what.split_once(':') {

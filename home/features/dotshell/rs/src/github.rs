@@ -67,7 +67,7 @@ pub fn start(st: &mut State, send: impl Fn(Option<String>) + std::marker::Send +
 }
 
 /// Called whenever something that shows the graph appears.
-#[allow(dead_code)] // the launcher's
+
 pub fn refresh(st: &mut State) {
     let now = when::now(st);
     let g = &mut st.github;
