@@ -22,6 +22,9 @@ fend-core = "1"
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 wayland-client = "0.31"
+# Weather over HTTPS: rustls with a pure-Rust crypto provider (no C compiler).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls-graviola = "0.4"
 
 # For iterating: optimised, but quick to link.
 [profile.fast]

@@ -8,13 +8,30 @@ use crate::view::{Cx, View};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
+/// Where a dropdown's icon sits on the demo bar.
+fn icon_x(st: &mut State, text: &mut Text, name: &str) -> Option<f32> {
+    let mut bar = crate::bar::BarView::new("DEMO".into());
+    let mut outs = vec![];
+    let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), monitor: "DEMO", screen_w: 1920.0 };
+    let mut pm = Pixmap::new(1920, crate::bar::HEIGHT)?;
+    bar.draw(&mut cx, &mut pm);
+    bar.icon_of(name)
+}
+
 pub fn run(what: &str, out: &str) -> i32 {
     let mut st = State::demo();
     let mut text = Text::default();
     let mut view: Box<dyn View> = match what.split_once(':') {
         None if what == "bar" => Box::new(crate::bar::BarView::new("DEMO".into())),
         Some(("panel", name)) => {
-            st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x: 1700.0, fresh: false });
+            // These open under their own bar icon, as in the references.
+            let x = match name {
+                "Clock" | "Sys" | "Body" | "Phone" => icon_x(&mut st, &mut text, name).unwrap_or(1700.0),
+                _ => 1700.0,
+            };
+            st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x, fresh: false });
+            let w = if name == "Clock" { 453.0 } else { 412.0 };
+            eprintln!("panel left edge: {}", (x - w / 2.0).clamp(8.0, 1920.0 - w - 8.0).round());
             match crate::panels::make(name, &mut st, false) {
                 Some(v) => v,
                 None => {

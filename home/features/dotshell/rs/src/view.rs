@@ -88,6 +88,7 @@ pub enum Out {
     Net(crate::net::Ask),
     Bt(crate::bt::Ask),
     Media(crate::media::Ask),
+    Phone(crate::phone::Ask),
     /// Something changed in State that other surfaces show.
     Changed,
 }

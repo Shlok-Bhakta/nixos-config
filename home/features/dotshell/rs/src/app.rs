@@ -275,6 +275,7 @@ impl App {
                 Out::Media(a) => {
                     let _ = self.services.media.try_send(a);
                 }
+                Out::Phone(a) => crate::phone::ask(a),
                 Out::Changed => self.dirty_all(),
             }
         }
@@ -350,6 +351,8 @@ impl App {
         match w.as_slice() {
             ["panel", "toggle", name] => self.toggle_panel(name, &focused, -1.0),
             ["panel", "close"] => self.close_kind(Kind::Panel),
+            ["phone", "answer"] => crate::phone::ask(crate::phone::Ask::Answer),
+            ["phone", "hangUp"] => crate::phone::ask(crate::phone::Ask::HangUp),
             _ => return format!("unknown command: {}", words.join(" ")),
         }
         "ok".into()

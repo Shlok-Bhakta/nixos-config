@@ -1,9 +1,14 @@
 // Dropdowns: one at a time, hanging under the bar icon that opened them. The
 // frame (glass card, the neck rising to the icon, the opening fade and
 // settle) is here; each panel only lays out its column and handles its ids.
+mod body;
 mod bt;
+mod clock;
+mod kit;
 mod music;
+mod phone;
 mod sound;
+mod sys;
 mod wifi;
 
 use crate::state::State;
@@ -42,6 +47,10 @@ pub fn make(name: &str, st: &mut State, fresh: bool) -> Option<Box<dyn View>> {
         "Wifi" => Box::new(wifi::Wifi::new(st)),
         "Bt" => Box::new(bt::Bt::new(st)),
         "Music" => Box::new(music::Music::new(st)),
+        "Clock" => Box::new(clock::Clock::new(st)),
+        "Sys" => Box::new(sys::Sys::new(st)),
+        "Body" => Box::new(body::Body::new(st)),
+        "Phone" => Box::new(phone::Phone::new(st)),
         _ => return None,
     };
     Some(Box::new(PanelView::new(panel, fresh)))
@@ -164,10 +173,10 @@ impl View for PanelView {
                 }
             }
             Pointer::Scroll { x, y, dir } => {
-                if let Some(id) = self.hit_at(x, y).map(|h| h.id.clone()) {
-                    self.panel.scroll(&id, dir, cx);
-                    cx.out.push(Out::Changed);
-                }
+                // Off any control the card itself gets it ("" id).
+                let id = self.hit_at(x, y).map(|h| h.id.clone()).unwrap_or_default();
+                self.panel.scroll(&id, dir, cx);
+                cx.out.push(Out::Changed);
             }
         }
     }
