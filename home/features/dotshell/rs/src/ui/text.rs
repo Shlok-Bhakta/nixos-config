@@ -118,3 +118,108 @@ impl Text {
         (w.ceil(), h.ceil())
     }
 }
+
+// ---- the launcher's text: coloured runs, wrapped blocks ---------------------------
+
+/// A run of text in its own colour and weight.
+pub struct Span<'a> {
+    pub text: &'a str,
+    pub color: Rgba,
+    pub bold: bool,
+}
+
+impl Text {
+    fn blend(&mut self, b: &mut Buffer, pm: &mut Pixmap, x: f32, y: f32, color: Rgba) {
+        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+        let data = pm.data_mut();
+        let base = Color::rgba(color.0, color.1, color.2, (color.3 * 255.0) as u8);
+        let (ox, oy) = (x.round() as i32, y.round() as i32);
+        b.draw(&mut self.fs, &mut self.cache, base, |gx, gy, w, h, c| {
+            let a = c.a() as u32;
+            if a == 0 {
+                return;
+            }
+            for yy in 0..h as i32 {
+                for xx in 0..w as i32 {
+                    let (px, py) = (ox + gx + xx, oy + gy + yy);
+                    if px < 0 || py < 0 || px >= pw || py >= ph {
+                        continue;
+                    }
+                    let i = ((py * pw + px) * 4) as usize;
+                    let inv = 255 - a;
+                    data[i] = ((c.r() as u32 * a + data[i] as u32 * inv) / 255) as u8;
+                    data[i + 1] = ((c.g() as u32 * a + data[i + 1] as u32 * inv) / 255) as u8;
+                    data[i + 2] = ((c.b() as u32 * a + data[i + 2] as u32 * inv) / 255) as u8;
+                    data[i + 3] = (a + data[i + 3] as u32 * inv / 255) as u8;
+                }
+            }
+        });
+    }
+
+    fn extent(b: &Buffer) -> (f32, f32) {
+        let (mut w, mut h): (f32, f32) = (0.0, 0.0);
+        for run in b.layout_runs() {
+            w = w.max(run.line_w);
+            h = run.line_top + run.line_height;
+        }
+        (w.ceil(), h.ceil())
+    }
+
+    /// Coloured runs on one line, elided at `max_w`. Measures only without a pixmap.
+    pub fn spans(&mut self, pm: Option<&mut Pixmap>, x: f32, y: f32, spans: &[Span], size: f32, max_w: Option<f32>) -> (f32, f32) {
+        let line = (size * 1.3).round();
+        let mut b = Buffer::new(&mut self.fs, Metrics::new(size, line));
+        b.set_wrap(Wrap::None);
+        b.set_ellipsize(Ellipsize::End(cosmic_text::EllipsizeHeightLimit::Lines(1)));
+        b.set_size(max_w, Some(line));
+        let attrs = Attrs::new().family(Family::Name(FONT));
+        let runs = spans.iter().map(|s| {
+            let a = attrs.clone().color(Color::rgba(s.color.0, s.color.1, s.color.2, (s.color.3 * 255.0) as u8)).weight(if s.bold { Weight::BOLD } else { Weight::NORMAL });
+            (s.text, a)
+        });
+        b.set_rich_text(runs, &attrs, Shaping::Advanced, None);
+        b.shape_until_scroll(&mut self.fs, false);
+        if let Some(pm) = pm {
+            let c = spans.first().map_or(Rgba(255, 255, 255, 1.0), |s| s.color);
+            self.blend(&mut b, pm, x, y, c);
+        }
+        Self::extent(&b)
+    }
+
+    /// Text wrapped into `w` (at any character when `anywhere`), each line
+    /// `leading` times the usual height, at most `lines` lines (0: as many as
+    /// fit in `h`), the last elided; centred lines when `center`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn block(&mut self, pm: Option<&mut Pixmap>, x: f32, y: f32, s: &str, st: Style, w: f32, h: f32, leading: f32, lines: usize, center: bool, anywhere: bool) -> (f32, f32) {
+        // Qt's natural line for the font is about 1.16 of its size.
+        let line = (st.size * 1.16 * leading).round();
+        let mut b = Buffer::new(&mut self.fs, Metrics::new(st.size, line));
+        b.set_wrap(if anywhere { Wrap::Glyph } else { Wrap::WordOrGlyph });
+        let n = if lines > 0 { lines } else { ((h / line).floor() as usize).max(1) };
+        b.set_ellipsize(Ellipsize::End(cosmic_text::EllipsizeHeightLimit::Lines(n)));
+        b.set_size(Some(w), Some(line * n as f32));
+        let attrs = Attrs::new().family(Family::Name(FONT));
+        b.set_text(s, &attrs, Shaping::Advanced, if center { Some(cosmic_text::Align::Center) } else { None });
+        b.shape_until_scroll(&mut self.fs, false);
+        if let Some(pm) = pm {
+            self.blend(&mut b, pm, x, y, st.color);
+        }
+        Self::extent(&b)
+    }
+
+    /// An emoji at `size`, in the colour emoji font as Qt picks it for a
+    /// Text with no family. Measures only without a pixmap.
+    pub fn emoji(&mut self, pm: Option<&mut Pixmap>, x: f32, y: f32, s: &str, size: f32) -> (f32, f32) {
+        // Qt sizes the bitmap strike by its ppem (109 of its 128 rows).
+        let line = size.round();
+        let mut b = Buffer::new(&mut self.fs, Metrics::new(size * 109.0 / 128.0, line));
+        b.set_wrap(Wrap::None);
+        b.set_size(None, Some(line));
+        b.set_text(s, &Attrs::new().family(Family::Name("Noto Color Emoji")), Shaping::Advanced, None);
+        b.shape_until_scroll(&mut self.fs, false);
+        if let Some(pm) = pm {
+            self.blend(&mut b, pm, x, y, Rgba(205, 214, 244, 1.0));
+        }
+        Self::extent(&b)
+    }
+}

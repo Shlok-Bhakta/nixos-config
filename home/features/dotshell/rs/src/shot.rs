@@ -23,6 +23,10 @@ pub fn run(what: &str, out: &str) -> i32 {
                 }
             }
         }
+        Some(("launcher", mode)) => {
+            st.launcher.mode = crate::launcher::Mode::parse(mode).unwrap_or_default();
+            Box::new(crate::launcher::LauncherView::new())
+        }
         _ => {
             eprintln!("unknown target {what}");
             return 1;
@@ -33,6 +37,8 @@ pub fn run(what: &str, out: &str) -> i32 {
     let now = Instant::now() + Duration::from_secs(5);
     let mut cx = Cx { st: &mut st, text: &mut text, out: &mut outs, now, monitor: "DEMO", screen_w: 1920.0 };
     let (w, h) = view.size(&mut cx);
+    // 0 is "stretch": a surface over the whole monitor.
+    let h = if h == 0 { 1080 } else { h };
     let Some(mut pm) = Pixmap::new(if w == 0 { 1920 } else { w }, h.max(1)) else { return 1 };
     view.draw(&mut cx, &mut pm);
     match pm.save_png(out) {

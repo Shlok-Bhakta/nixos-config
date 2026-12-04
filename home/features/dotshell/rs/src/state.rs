@@ -10,6 +10,10 @@ pub struct State {
     pub sound: crate::audio::Sound,
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
+    /// The launcher's lists and what outlives its window.
+    pub launcher: crate::launcher::Data,
+    /// GitHub contributions (the launcher's streak and graph).
+    pub github: crate::github::Github,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +64,8 @@ impl State {
             ],
             listeners: vec!["Firefox".into()],
         };
+        st.launcher = crate::launcher::Data::demo();
+        st.github = crate::github::Github::demo();
         st
     }
 }

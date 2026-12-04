@@ -14,7 +14,9 @@ mod bar;
 mod dbus;
 mod grab;
 mod ipc;
+mod github;
 mod kbd;
+mod launcher;
 mod panels;
 mod shot;
 mod sources;
@@ -41,11 +43,13 @@ use std::time::Duration;
 pub struct Services {
     pub bus: async_channel::Sender<dbus::Ask>,
     pub audio: std::sync::mpsc::Sender<audio::Ask>,
+    pub launcher: std::sync::mpsc::Sender<launcher::Ask>,
 }
 
 enum Msg {
     Fact(dbus::Fact),
     Sound(audio::Sound),
+    Launcher(launcher::Fact),
 }
 
 fn main() {
@@ -81,7 +85,14 @@ fn main() {
     let audio = audio::start(move |snd| {
         let _ = t.send(Msg::Sound(snd));
     });
-    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio });
+    let t = tx.clone();
+    let launcher = launcher::service::start(move |f| {
+        let _ = t.send(Msg::Launcher(f));
+    });
+    // Read the applications now, so the first open has them.
+    let _ = launcher.send(launcher::Ask::LoadApps);
+    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, launcher });
+    app.st.launcher = launcher::Data::load();
 
     // First facts.
     let sys = sources::Sysfs::probe();
@@ -121,6 +132,7 @@ fn main() {
                 d.muted = snd.muted;
                 app.st.sound = snd;
             }
+            Msg::Launcher(f) => app.st.launcher.apply(f),
         }
         app.dirty_all();
     })
