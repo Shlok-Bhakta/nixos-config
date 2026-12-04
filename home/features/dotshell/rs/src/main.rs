@@ -1,8 +1,11 @@
-// dotbar: dotshell's bar as one small native process. A layer surface per
-// monitor, drawn into shared memory on the CPU, only when something it shows
-// changes. No toolkit, no GPU context, no scripting engine.
+// dotshell: the desktop shell as one small native process. A layer surface
+// per monitor, drawn into shared memory on the CPU, only when something it
+// shows changes. Facts come from the services themselves (Hyprland's socket,
+// D-Bus, the PulseAudio protocol, kernel uevents), not from helper programs.
 mod art;
+mod audio;
 mod bar;
+mod dbus;
 mod draw;
 mod sources;
 
@@ -40,13 +43,11 @@ use smithay_client_toolkit::{
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
 use std::io::Read;
-use std::process::{Child, Command};
 use std::time::Duration;
 use tiny_skia::Pixmap;
 
 enum Msg {
-    NetPoke,
-    Net(sources::Net),
+    Fact(dbus::Fact),
     Volume(f32, bool),
 }
 
@@ -79,9 +80,8 @@ struct App {
     urgent: Vec<i64>,
     cpu: sources::Cpu,
     sys: sources::Sysfs,
-    awake: Option<Child>,
-    net_pending: bool,
-    tx: channel::Sender<Msg>,
+    bus: async_channel::Sender<dbus::Ask>,
+    audio: std::sync::mpsc::Sender<audio::Ask>,
 }
 
 impl App {
@@ -131,19 +131,12 @@ impl App {
             Act::Space(id, name) => focus_space(*id, name),
             Act::Panel(p) => panel(p),
             Act::Sun => panel("Sys"),
-            Act::Sound if button == MIDDLE => sources::spawn(&["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
+            Act::Sound if button == MIDDLE => {
+                let _ = self.audio.send(audio::Ask::ToggleMute);
+            }
             Act::Sound => panel("Sound"),
             Act::Cup => {
-                if let Some(mut c) = self.awake.take() {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                } else {
-                    self.awake = Command::new("systemd-inhibit")
-                        .args(["--what=idle", "--who=dotbar", "--why=Keep awake", "--mode=block", "sleep", "infinity"])
-                        .spawn()
-                        .ok();
-                }
-                self.data.awake = self.awake.is_some();
+                let _ = self.bus.try_send(dbus::Ask::Awake(!self.data.awake));
             }
             Act::Empty => {}
         }
@@ -162,12 +155,12 @@ impl App {
                 }
             }
             Act::Sound => {
-                let step = if dir > 0 { "5%+" } else { "5%-" };
-                sources::spawn(&["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", step]);
+                let _ = self.audio.send(audio::Ask::Step(dir as f32 * 0.05));
             }
             Act::Sun => {
-                let step = if dir > 0 { "5%+" } else { "5%-" };
-                sources::spawn(&["brightnessctl", "-q", "set", step]);
+                if self.sys.set_brightness(self.data.brightness + dir as f32 * 0.05) {
+                    self.data.brightness = self.sys.brightness();
+                }
             }
             _ => {}
         }
@@ -234,6 +227,10 @@ fn main() {
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4, &shm).expect("pool");
     let (tx, rx) = channel::channel::<Msg>();
+    let t = tx.clone();
+    let bus = dbus::start(move |f| { let _ = t.send(Msg::Fact(f)); });
+    let t = tx.clone();
+    let audio = audio::start(move |v, m| { let _ = t.send(Msg::Volume(v, m)); });
     let mut app = App {
         registry: RegistryState::new(&globals),
         seat: SeatState::new(&globals, &qh),
@@ -253,40 +250,41 @@ fn main() {
         urgent: vec![],
         cpu: sources::Cpu::default(),
         sys: sources::Sysfs::probe(),
-        awake: None,
-        net_pending: false,
-        tx: tx.clone(),
+        bus,
+        audio,
     };
 
     // First facts.
     app.spaces();
     app.data.time = sources::clock().0;
     app.cpu.sample();
-    (app.data.battery, app.data.charging) = app.sys.battery();
     app.data.brightness = app.sys.brightness();
-    (app.data.bt_present, app.data.bt_on) = sources::bluetooth();
 
     // Messages from watcher threads.
     h.insert_source(rx, |ev, _, app: &mut App| {
         if let ChanEvent::Msg(m) = ev {
             match m {
-                Msg::NetPoke => {
-                    // A reconnect prints a burst of lines; read once it goes quiet.
-                    if !app.net_pending {
-                        app.net_pending = true;
-                        let tx = app.tx.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(500));
-                            let _ = tx.send(Msg::Net(sources::net()));
-                        });
+                Msg::Fact(f) => match f {
+                    dbus::Fact::Battery { level, charging } => {
+                        app.data.battery = level;
+                        app.data.charging = charging;
                     }
-                }
-                Msg::Net(n) => {
-                    app.net_pending = false;
-                    app.data.wifi = n.wifi;
-                    app.data.wired = n.wired;
-                    app.data.vpn = n.vpn;
-                }
+                    dbus::Fact::Net { wifi, wired, vpn } => {
+                        app.data.wifi = wifi;
+                        app.data.wired = wired;
+                        app.data.vpn = vpn;
+                    }
+                    dbus::Fact::Bt { present, on, connected } => {
+                        app.data.bt_present = present;
+                        app.data.bt_on = on;
+                        app.data.bt_connected = connected;
+                    }
+                    dbus::Fact::Media { has, playing } => {
+                        app.data.media = has;
+                        app.data.playing = playing;
+                    }
+                    dbus::Fact::Awake(on) => app.data.awake = on,
+                },
                 Msg::Volume(v, m) => {
                     app.data.volume = v;
                     app.data.muted = m;
@@ -339,22 +337,22 @@ fn main() {
         }
     }
 
-    // Kernel uevents: battery and charger changes arrive as they happen.
+    // Kernel uevents: the backlight announces every change, keys included.
     if let Some(fd) = sources::uevents() {
         h.insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, fd, app: &mut App| {
             let mut buf = [0u8; 4096];
-            let mut power = false;
+            let mut light = false;
             loop {
                 let n = unsafe { libc::recv(std::os::fd::AsRawFd::as_raw_fd(&**fd), buf.as_mut_ptr() as *mut _, buf.len(), 0) };
                 if n <= 0 {
                     break;
                 }
-                if buf[..n as usize].windows(23).any(|w| w == b"SUBSYSTEM=power_supply\0") {
-                    power = true;
+                if buf[..n as usize].windows(20).any(|w| w == b"SUBSYSTEM=backlight\0") {
+                    light = true;
                 }
             }
-            if power {
-                (app.data.battery, app.data.charging) = app.sys.battery();
+            if light {
+                app.data.brightness = app.sys.brightness();
             }
             Ok(PostAction::Continue)
         })
@@ -376,39 +374,12 @@ fn main() {
         TimeoutAction::ToDuration(Duration::from_secs(2))
     })
     .unwrap();
-    // Backlight keys and rfkill do not announce themselves.
-    h.insert_source(Timer::from_duration(Duration::from_secs(5)), |_, _, app: &mut App| {
-        app.data.brightness = app.sys.brightness();
-        (app.data.bt_present, app.data.bt_on) = sources::bluetooth();
-        TimeoutAction::ToDuration(Duration::from_secs(5))
-    })
-    .unwrap();
-    // Battery as a fallback if uevents are not delivered; Wi-Fi signal drifts silently.
+    // In case a backlight driver stays quiet.
     h.insert_source(Timer::from_duration(Duration::from_secs(60)), |_, _, app: &mut App| {
-        (app.data.battery, app.data.charging) = app.sys.battery();
-        let _ = app.tx.send(Msg::NetPoke);
+        app.data.brightness = app.sys.brightness();
         TimeoutAction::ToDuration(Duration::from_secs(60))
     })
     .unwrap();
-
-    // Watchers.
-    let t = tx.clone();
-    sources::watch_lines(&["nmcli", "monitor"], move |_| { let _ = t.send(Msg::NetPoke); });
-    let _ = tx.send(Msg::NetPoke);
-    let t = tx.clone();
-    std::thread::spawn(move || {
-        if let Some((v, m)) = sources::volume() {
-            let _ = t.send(Msg::Volume(v, m));
-        }
-    });
-    let t = tx.clone();
-    sources::watch_lines(&["pactl", "subscribe"], move |line| {
-        if line.contains("sink") || line.contains("server") {
-            if let Some((v, m)) = sources::volume() {
-                let _ = t.send(Msg::Volume(v, m));
-            }
-        }
-    });
 
     loop {
         lp.dispatch(None, &mut app).expect("dispatch");

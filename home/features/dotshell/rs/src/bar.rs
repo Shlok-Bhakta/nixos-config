@@ -79,6 +79,9 @@ pub struct Data {
     pub muted: bool,
     pub bt_present: bool,
     pub bt_on: bool,
+    pub bt_connected: u32,
+    pub media: bool,
+    pub playing: bool,
     pub awake: bool,
 }
 
@@ -100,6 +103,9 @@ impl Default for Data {
             muted: false,
             bt_present: false,
             bt_on: false,
+            bt_connected: 0,
+            media: false,
+            playing: false,
             awake: false,
         }
     }
@@ -314,9 +320,13 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str) -> Vec
 
     // Status icons, right to left in reading order.
     let mut items: Vec<(Item, Act)> = vec![];
+    if d.media {
+        items.push((Item::Icon(art::NOTE, if d.playing { GREEN } else { OVERLAY1 }, GLOW, vec![]), Act::Panel("Music")));
+    }
     items.push((Item::Icon(art::CUP, if d.awake { FLAMINGO } else { OFF }, if d.awake { GLOW } else { 0.0 }, vec![]), Act::Cup));
     if d.bt_present {
-        items.push((Item::Icon(art::BT, if d.bt_on { SUBTEXT1 } else { OFF }, GLOW, vec![]), Act::Panel("Bt")));
+        let c = if !d.bt_on { OFF } else if d.bt_connected > 0 { BLUE } else { SUBTEXT1 };
+        items.push((Item::Icon(art::BT, c, GLOW, vec![]), Act::Panel("Bt")));
     }
     let net = match d.wifi {
         Some(sig) => {

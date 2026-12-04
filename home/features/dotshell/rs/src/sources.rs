@@ -3,7 +3,7 @@
 // short read when one of them says something changed.
 use crate::bar::Ws;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -152,6 +152,13 @@ impl Sysfs {
         let status = fs::read_to_string(b.join("status")).unwrap_or_default();
         (cap, status.starts_with("Charging") || status.starts_with("Full"))
     }
+    /// Writes the backlight directly (the udev rule lets the video group).
+    pub fn set_brightness(&self, v: f32) -> bool {
+        let Some(b) = &self.backlight else { return false };
+        let Some(max) = read_num(b.join("max_brightness")) else { return false };
+        let raw = (v.clamp(0.01, 1.0) * max).round() as u32;
+        fs::write(b.join("brightness"), raw.to_string()).is_ok()
+    }
     pub fn brightness(&self) -> f32 {
         let Some(b) = &self.backlight else { return -1.0 };
         match (read_num(b.join("brightness")), read_num(b.join("max_brightness"))) {
@@ -161,26 +168,7 @@ impl Sysfs {
     }
 }
 
-/// (present, on): an adapter exists, and no rfkill switch blocks it.
-pub fn bluetooth() -> (bool, bool) {
-    if !PathBuf::from("/sys/class/bluetooth/hci0").exists() {
-        return (false, false);
-    }
-    let mut on = true;
-    if let Ok(rd) = fs::read_dir("/sys/class/rfkill") {
-        for e in rd.flatten() {
-            let p = e.path();
-            if fs::read_to_string(p.join("type")).map_or(false, |t| t.trim() == "bluetooth") {
-                let soft = fs::read_to_string(p.join("soft")).unwrap_or_default();
-                let hard = fs::read_to_string(p.join("hard")).unwrap_or_default();
-                on = soft.trim() == "0" && hard.trim() == "0";
-            }
-        }
-    }
-    (true, on)
-}
-
-/// A kernel uevent socket: says when a battery or charger changes.
+/// A kernel uevent socket: says when the backlight changes.
 pub fn uevents() -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     unsafe {
@@ -197,64 +185,6 @@ pub fn uevents() -> Option<std::os::fd::OwnedFd> {
         }
         Some(std::os::fd::OwnedFd::from_raw_fd(fd))
     }
-}
-
-// ---- network ------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Net {
-    pub wifi: Option<i32>,
-    pub wired: bool,
-    pub vpn: bool,
-}
-
-pub fn net() -> Net {
-    let mut n = Net { wifi: None, wired: false, vpn: false };
-    if let Ok(o) = Command::new("nmcli").args(["-t", "-e", "no", "-f", "ACTIVE,TYPE", "connection", "show"]).stderr(Stdio::null()).output() {
-        for l in String::from_utf8_lossy(&o.stdout).lines() {
-            let f: Vec<&str> = l.split(':').collect();
-            if f.len() >= 2 && f[0] == "yes" {
-                match f[1] {
-                    "vpn" | "wireguard" => n.vpn = true,
-                    "802-3-ethernet" => n.wired = true,
-                    _ => {}
-                }
-            }
-        }
-    }
-    if let Ok(o) = Command::new("nmcli").args(["-t", "-e", "no", "-f", "ACTIVE,SIGNAL", "device", "wifi", "list", "--rescan", "no"]).stderr(Stdio::null()).output() {
-        for l in String::from_utf8_lossy(&o.stdout).lines() {
-            if let Some(rest) = l.strip_prefix("yes:") {
-                n.wifi = rest.split(':').next().and_then(|v| v.parse().ok());
-            }
-        }
-    }
-    n
-}
-
-/// Calls `poke` once per line `nmcli monitor` prints (any change).
-pub fn watch_lines(cmd: &[&str], mut poke: impl FnMut(&str) + Send + 'static) {
-    let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
-    std::thread::spawn(move || loop {
-        if let Ok(mut child) = Command::new(&cmd[0]).args(&cmd[1..]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
-            let out = child.stdout.take().unwrap();
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                poke(&line);
-            }
-            let _ = child.wait();
-        }
-        // Gone (or never there): try again later, not in a spin.
-        std::thread::sleep(std::time::Duration::from_secs(30));
-    });
-}
-
-// ---- sound ----------------------------------------------------------------------
-
-pub fn volume() -> Option<(f32, bool)> {
-    let o = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).stderr(Stdio::null()).output().ok()?;
-    let t = String::from_utf8_lossy(&o.stdout);
-    let v: f32 = t.split_whitespace().nth(1)?.parse().ok()?;
-    Some((v, t.contains("MUTED")))
 }
 
 pub fn spawn(cmd: &[&str]) {
