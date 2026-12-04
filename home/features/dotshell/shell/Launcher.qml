@@ -135,8 +135,9 @@ Scope {
     // Copied pictures are decoded once into the runtime directory, so the
     // list can show them; files for entries no longer in the history go.
     readonly property string thumbDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dotshell-clips"
-    // Bumped when the decoded pictures change, so their images reload.
-    property int thumbsAt: 0
+    // Ids whose picture is decoded and complete on disk; only these get a
+    // URL, so an image never opens a file that is missing or half written.
+    property var thumbsReady: ({})
 
     Process {
         id: history
@@ -157,13 +158,22 @@ Scope {
                 thumbs.exec(["sh", "-c", 'dir=$1; shift; mkdir -p "$dir"; '
                     + 'for f in "$dir"/*.img; do [ -e "$f" ] || continue; id=${f##*/}; id=${id%.img}; '
                     + 'case " $* " in *" $id "*) ;; *) rm -f "$f" ;; esac; done; '
-                    + 'for id in "$@"; do [ -s "$dir/$id.img" ] || cliphist decode "$id" > "$dir/$id.img" 2>/dev/null </dev/null; done', "sh", root.thumbDir].concat(ids));
+                    + 'for id in "$@"; do [ -s "$dir/$id.img" ] || { cliphist decode "$id" > "$dir/$id.tmp" 2>/dev/null </dev/null && mv -f "$dir/$id.tmp" "$dir/$id.img"; rm -f "$dir/$id.tmp"; }; '
+                    + '[ -s "$dir/$id.img" ] && echo "$id"; done', "sh", root.thumbDir].concat(ids));
             }
         }
     }
     Process {
         id: thumbs
-        onExited: root.thumbsAt++
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const ready = {};
+                for (const id of text.split("\n"))
+                    if (id !== "")
+                        ready[id] = true;
+                root.thumbsReady = ready;
+            }
+        }
     }
     // The list only has the first hundred characters of each clip; the
     // chosen one is decoded whole for the left pane.
@@ -174,19 +184,23 @@ Scope {
         if (id === peekWant)
             return;
         peekWant = id;
-        peeker.exec(["sh", "-c", 'exec cliphist decode "$1" </dev/null', "sh", id]);
+        // The reply opens with the id it answers, so a late one is dropped.
+        peeker.exec(["sh", "-c", 'printf "%s\\n" "$1"; exec cliphist decode "$1" </dev/null', "sh", id]);
     }
     Process {
         id: peeker
         stdout: StdioCollector {
             onStreamFinished: {
-                root.peekText = text.slice(0, 6000);
+                const cut = text.indexOf("\n");
+                if (cut < 0 || text.slice(0, cut) !== root.peekWant)
+                    return;
+                root.peekText = text.slice(cut + 1, cut + 1 + 6000);
                 root.peekFor = root.peekWant;
             }
         }
     }
     function thumb(clip) {
-        return clip.image && thumbsAt > 0 ? "file://" + thumbDir + "/" + clip.id + ".img" : "";
+        return clip.image && thumbsReady[clip.id] ? "file://" + thumbDir + "/" + clip.id + ".img" : "";
     }
 
     // ---- emoji ----------------------------------------------------------
@@ -361,10 +375,22 @@ Scope {
                 pick(root.modes[(i + by + root.modes.length) % root.modes.length]);
             }
             function pick(mode) {
+                if (root.mode === mode)
+                    fresh();
                 root.mode = mode;
+            }
+            // Any change of list (a tab, Tab, or a keybind while open), or a
+            // click on the list's own tab, starts it with nothing typed.
+            function fresh() {
                 input.text = "";
                 sel = 0;
                 first = 0;
+            }
+            Connections {
+                target: root
+                function onModeChanged() {
+                    win.fresh();
+                }
             }
             function enter() {
                 if (root.mode === "CALC" && answer !== null) {
@@ -910,7 +936,7 @@ Scope {
                                     gap: 3
                                     glow: row.on ? 3 : 0
                                     cells: {
-                                        if (!visible || !row.item.entry)
+                                        if (!visible || !row.item || !row.item.entry)
                                             return [];
                                         const days = Apps.days(row.item.entry.id).slice(-14), most = Math.max(1, ...days);
                                         return days.map(n => n > 0 ? String(Theme.a(row.on ? win.accent : Theme.text, 0.3 + 0.7 * n / most)) : null);

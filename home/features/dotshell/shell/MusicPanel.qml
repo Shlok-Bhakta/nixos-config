@@ -13,7 +13,7 @@ Panel {
 
     Timer {
         interval: 1000
-        running: Media.playing
+        running: root.showing && Media.playing
         repeat: true
         onTriggered: Media.poll()
     }

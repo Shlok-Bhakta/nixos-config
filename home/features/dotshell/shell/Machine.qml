@@ -39,7 +39,7 @@ Singleton {
     // [minutes since the epoch, percent], one every five minutes for a day.
     property var batteryHistory: []
 
-    // [{ name, active, sub }], system units then the user's.
+    // [{ name, active, sub }], system services then the user's.
     property var units: []
 
     // UPower when its daemon answers, else the kernel's own files.
@@ -286,8 +286,8 @@ Singleton {
     Process {
         id: lister
         command: ["sh", "-c", "command -v systemctl >/dev/null 2>&1 || exit 0; "
-            + "systemctl list-units --all --no-legend --plain 2>/dev/null; "
-            + "systemctl --user list-units --all --no-legend --plain 2>/dev/null"]
+            + "systemctl list-units --type=service --all --no-legend --plain 2>/dev/null; "
+            + "systemctl --user list-units --type=service --all --no-legend --plain 2>/dev/null"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const found = [];

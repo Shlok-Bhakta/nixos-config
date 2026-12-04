@@ -328,6 +328,7 @@ hl.define_submap("service", "reset", function()
 end)
 
 bind(mod("Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher toggle"))
+bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("qs -c dotshell ipc call launcher mode apps"))
 bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"))
 bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"))
 bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"))

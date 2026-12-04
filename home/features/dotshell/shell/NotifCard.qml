@@ -127,6 +127,7 @@ Rectangle {
                         anchors.centerIn: parent
                         width: Math.min(implicitWidth, button.width - 22)
                         text: button.modelData.text
+                        textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: Theme.mauve
                         font.family: Theme.font

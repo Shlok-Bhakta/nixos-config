@@ -118,13 +118,14 @@ Panel {
     }
 
     // The wall: one dot per systemd service, green while it runs, faint
-    // when stopped, yellow while starting, red when it failed. Failed ones sit
+    // when stopped or done (a one-shot that exited), yellow while starting,
+    // red when it failed. Failed ones sit
     // on a second grid so only they bloom.
     Label {
         visible: Machine.units.length > 0
         title: "SERVICES"
         DotText {
-            text: Machine.units.filter(u => u.active === "active").length + " ON"
+            text: Machine.units.filter(u => u.sub === "running").length + " ON"
             color: Theme.overlay1
         }
     }
@@ -133,9 +134,9 @@ Panel {
         visible: Machine.units.length > 0
         cols: 63
         glow: 0
-        cells: Machine.units.map(u => u.active === "active" ? Theme.a(Theme.green, 0.5)
+        cells: Machine.units.map(u => u.sub === "running" ? Theme.a(Theme.green, 0.5)
             : u.active === "failed" ? ""
-            : u.active === "inactive" ? null : Theme.yellow)
+            : u.active === "inactive" || u.active === "active" ? null : Theme.yellow)
         DotGrid {
             cols: wall.cols
             glow: Theme.hot
