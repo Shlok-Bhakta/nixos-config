@@ -13,6 +13,10 @@ pub fn run(what: &str, out: &str) -> i32 {
     let mut text = Text::default();
     let mut view: Box<dyn View> = match what.split_once(':') {
         None if what == "bar" => Box::new(crate::bar::BarView::new("DEMO".into())),
+        None if what == "toasts" => {
+            st.notifs.demo_toasts();
+            Box::new(crate::toasts::Toasts::new())
+        }
         Some(("panel", name)) => {
             st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x: 1700.0, fresh: false });
             match crate::panels::make(name, &mut st, false) {

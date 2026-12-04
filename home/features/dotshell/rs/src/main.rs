@@ -15,11 +15,14 @@ mod dbus;
 mod grab;
 mod ipc;
 mod kbd;
+mod notifs;
+mod notify;
 mod panels;
 mod shot;
 mod sources;
 mod state;
 mod theme;
+mod toasts;
 mod ui;
 mod view;
 
@@ -41,11 +44,13 @@ use std::time::Duration;
 pub struct Services {
     pub bus: async_channel::Sender<dbus::Ask>,
     pub audio: std::sync::mpsc::Sender<audio::Ask>,
+    pub notify: async_channel::Sender<notify::Ask>,
 }
 
 enum Msg {
     Fact(dbus::Fact),
     Sound(audio::Sound),
+    Notify(notify::Fact),
 }
 
 fn main() {
@@ -81,7 +86,11 @@ fn main() {
     let audio = audio::start(move |snd| {
         let _ = t.send(Msg::Sound(snd));
     });
-    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio });
+    let t = tx.clone();
+    let notify = notify::start(move |f| {
+        let _ = t.send(Msg::Notify(f));
+    });
+    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, notify });
 
     // First facts.
     let sys = sources::Sysfs::probe();
@@ -121,6 +130,10 @@ fn main() {
                 d.muted = snd.muted;
                 app.st.sound = snd;
             }
+            Msg::Notify(f) => match f {
+                notify::Fact::Notify(n) => app.st.notifs.incoming(n, std::time::Instant::now()),
+                notify::Fact::Close(id) => app.st.notifs.close(id, notifs::CLOSED),
+            },
         }
         app.dirty_all();
     })
@@ -216,6 +229,8 @@ fn main() {
     h.insert_source(Timer::from_duration(Duration::from_secs(sources::clock().1)), |_, _, app: &mut App| {
         let (t, next) = sources::clock();
         app.st.bar.time = t;
+        // Ages and the day ribbon move on the minute too.
+        app.st.notifs.minute();
         app.dirty_all();
         TimeoutAction::ToDuration(Duration::from_secs(next))
     })
@@ -242,8 +257,11 @@ fn main() {
     })
     .unwrap();
 
+    // Sleeps until something happens or a toast's clock runs out.
+    let mut wait = None;
     loop {
-        lp.dispatch(None, &mut app).expect("dispatch");
+        lp.dispatch(wait, &mut app).expect("dispatch");
+        wait = toasts::tick(&mut app);
         app.render();
     }
 }

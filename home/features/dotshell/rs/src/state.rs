@@ -8,6 +8,8 @@ pub struct State {
     pub bar: Data,
     /// Volumes, devices and who is listening.
     pub sound: crate::audio::Sound,
+    /// Notifications: held, toasts, quiet, the day's log.
+    pub notifs: crate::notifs::Notifs,
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
 }
@@ -60,6 +62,7 @@ impl State {
             ],
             listeners: vec!["Firefox".into()],
         };
+        st.notifs = crate::notifs::Notifs::demo();
         st
     }
 }

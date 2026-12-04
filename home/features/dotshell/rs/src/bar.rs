@@ -70,6 +70,10 @@ pub struct Data {
     pub media: bool,
     pub playing: bool,
     pub awake: bool,
+    /// The bell's bead string: six places, (app tint, critical) when filled.
+    pub beads: Vec<Option<(Rgba, bool)>>,
+    /// Do not disturb.
+    pub quiet: bool,
 }
 
 impl Default for Data {
@@ -95,6 +99,8 @@ impl Default for Data {
             media: false,
             playing: false,
             awake: false,
+            beads: vec![None; 6],
+            quiet: false,
         }
     }
 }
@@ -123,7 +129,7 @@ enum Item {
     Icon(&'static [&'static str], Rgba, f32, Vec<(char, Rgba, f32)>),
     Ring(f32, Rgba, &'static [&'static str], Rgba),
     Cores(usize, Vec<Cell>),
-    Bell,
+    Bell(Vec<Option<(Rgba, bool)>>, bool),
 }
 
 impl Item {
@@ -132,7 +138,7 @@ impl Item {
             Item::Icon(rows, ..) => icon_size(rows),
             Item::Ring(..) => (24.0, 24.0),
             Item::Cores(cols, cells) => (*cols as f32 * 4.0 - 1.0, (cells.len() / cols) as f32 * 4.0 - 1.0),
-            Item::Bell => (53.0, 20.0),
+            Item::Bell(..) => (53.0, 20.0),
         }
     }
     fn draw(&self, pm: &mut Pixmap, x: f32, y: f32) {
@@ -140,9 +146,19 @@ impl Item {
             Item::Icon(rows, c, g, slots) => icon(pm, x, y, rows, *c, *g, slots),
             Item::Ring(level, c, rows, ic) => ring(pm, x, y, *level, *c, rows, *ic),
             Item::Cores(cols, cells) => grid(pm, x, y, *cols, cells, 3.0, 1.0, GLOW, TEXT.a(0.07)),
-            Item::Bell => {
-                grid(pm, x, y + 9.0, 6, &[Cell::Ghost; 6], 3.0, 2.0, GLOW, TEXT.a(0.18));
-                icon(pm, x + 33.0, y, art::BELL, SUBTEXT1, GLOW, &[]);
+            // One bead per unread notification in its app's colour, newest
+            // by the bell, red and brighter if critical. Empty places show as
+            // faint dots so the row reads as six places to fill.
+            Item::Bell(beads, quiet) => {
+                let calm: Vec<Cell> = beads.iter().map(|b| match b {
+                    None => Cell::Ghost,
+                    Some((c, false)) => Cell::Lit(*c),
+                    Some((_, true)) => Cell::Hole,
+                }).collect();
+                let loud: Vec<Cell> = beads.iter().map(|b| if matches!(b, Some((_, true))) { Cell::Lit(RED) } else { Cell::Hole }).collect();
+                grid(pm, x, y + 9.0, 6, &calm, 3.0, 2.0, GLOW, TEXT.a(0.18));
+                grid(pm, x, y + 9.0, 6, &loud, 3.0, 2.0, 6.0, TEXT.a(0.18));
+                icon(pm, x + 33.0, y, art::BELL, if *quiet { OFF } else { SUBTEXT1 }, GLOW, &[]);
             }
         }
     }
@@ -211,7 +227,7 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str) -> Vec
         let c = if d.battery <= 0.2 && !d.charging { RED } else { GREEN };
         items.push((Item::Ring(d.battery, c, if d.charging { art::BOLT } else { art::BATTERY }, TEXT), Act::Panel("Sys")));
     }
-    items.push((Item::Bell, Act::Panel("Notif")));
+    items.push((Item::Bell(d.beads.clone(), d.quiet), Act::Panel("Notif")));
 
     let widths: Vec<f32> = items.iter().map(|(it, _)| it.size().0.ceil()).collect();
     let total: f32 = widths.iter().sum::<f32>() + 14.0 * (items.len() as f32 - 1.0);
@@ -293,6 +309,10 @@ impl View for BarView {
                 let centre = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x);
                 match a {
                     Act::Space(id, name) => cx.out.push(Out::Hypr(focus_space(id, &name))),
+                    Act::Panel("Notif") if button == BTN_MIDDLE => {
+                        cx.st.notifs.quiet = !cx.st.notifs.quiet;
+                        cx.out.push(Out::Changed);
+                    }
                     Act::Panel(p) => cx.out.push(Out::Panel(p.into(), centre)),
                     Act::Sun => cx.out.push(Out::Panel("Sys".into(), centre)),
                     Act::Sound if button == BTN_MIDDLE => cx.out.push(Out::Audio(crate::audio::Ask::ToggleMute)),
