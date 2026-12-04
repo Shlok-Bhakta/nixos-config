@@ -89,6 +89,7 @@ pub enum Out {
     Bt(crate::bt::Ask),
     Media(crate::media::Ask),
     Phone(crate::phone::Ask),
+    Launcher(crate::launcher::Ask),
     /// Something changed in State that other surfaces show.
     Changed,
 }

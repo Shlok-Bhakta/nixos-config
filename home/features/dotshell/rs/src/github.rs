@@ -23,7 +23,7 @@ impl Github {
         !self.weeks.is_empty()
     }
 
-    #[allow(dead_code)] // the launcher's
+
     /// Days in a row with a contribution, up to today. A blank today does
     /// not break it: the day is not over.
     pub fn streak(&self) -> u32 {

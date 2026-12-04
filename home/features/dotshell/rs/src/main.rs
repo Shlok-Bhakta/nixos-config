@@ -23,6 +23,7 @@ mod net;
 mod machine;
 mod notifs;
 mod notify;
+mod launcher;
 mod panels;
 mod phone;
 mod shot;
@@ -57,6 +58,7 @@ pub struct Services {
     pub bt: async_channel::Sender<bt::Ask>,
     pub media: async_channel::Sender<media::Ask>,
     pub notify: async_channel::Sender<notify::Ask>,
+    pub launcher: std::sync::mpsc::Sender<launcher::Ask>,
 }
 
 enum Msg {
@@ -71,6 +73,7 @@ enum Msg {
     Body(String),
     Phone(phone::Phone),
     Notify(notify::Fact),
+    Launcher(launcher::Fact),
 }
 
 fn main() {
@@ -122,7 +125,14 @@ fn main() {
     let notify = notify::start(move |f| {
         let _ = t.send(Msg::Notify(f));
     });
-    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, net, bt, media, notify });
+    let t = tx.clone();
+    let launcher = launcher::service::start(move |f| {
+        let _ = t.send(Msg::Launcher(f));
+    });
+    // Read the applications now, so the first open has them.
+    let _ = launcher.send(launcher::Ask::LoadApps);
+    let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, net, bt, media, notify, launcher });
+    app.st.launcher = launcher::Data::load();
     let t = tx.clone();
     weather::start(move |f| {
         let _ = t.send(Msg::Weather(f));
@@ -204,6 +214,7 @@ fn main() {
                 notify::Fact::Notify(n) => app.st.notifs.incoming(n, std::time::Instant::now()),
                 notify::Fact::Close(id) => app.st.notifs.close(id, notifs::CLOSED),
             },
+            Msg::Launcher(f) => app.st.launcher.apply(f),
             // Handled above.
             _ => {}
         }

@@ -26,6 +26,8 @@ pub struct State {
     pub phone: crate::phone::Phone,
     /// A fixed "now" (seconds since the epoch) for --shot; None when live.
     pub fixed_now: Option<i64>,
+    /// The launcher's lists and what outlives its window.
+    pub launcher: crate::launcher::Data,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +98,7 @@ impl State {
         crate::body::demo(&mut st);
         crate::phone::demo(&mut st);
         st.notifs = crate::notifs::Notifs::demo();
+        st.launcher = crate::launcher::Data::demo();
         st
     }
 }

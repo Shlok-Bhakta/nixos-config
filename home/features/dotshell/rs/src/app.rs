@@ -153,6 +153,9 @@ impl App {
     pub fn close_kind(&mut self, kind: Kind) {
         let before = self.wins.len();
         self.wins.retain(|w| w.kind != kind);
+        if self.wins.len() != before && kind == Kind::Launcher {
+            self.st.launcher.closed();
+        }
         if self.wins.len() != before && kind == Kind::Panel {
             if let Some(g) = self.grab.take() {
                 g.destroy();
@@ -276,6 +279,9 @@ impl App {
                     let _ = self.services.media.try_send(a);
                 }
                 Out::Phone(a) => crate::phone::ask(a),
+                Out::Launcher(a) => {
+                    let _ = self.services.launcher.send(a);
+                }
                 Out::Changed => self.dirty_all(),
             }
         }
@@ -353,9 +359,37 @@ impl App {
             ["panel", "close"] => self.close_kind(Kind::Panel),
             ["phone", "answer"] => crate::phone::ask(crate::phone::Ask::Answer),
             ["phone", "hangUp"] => crate::phone::ask(crate::phone::Ask::HangUp),
+            ["launcher", "toggle"] => self.launcher(None),
+            ["launcher", "mode", m] => self.launcher(Some(m)),
+            ["launcher", "close"] => self.close_kind(Kind::Launcher),
             _ => return format!("unknown command: {}", words.join(" ")),
         }
         "ok".into()
+    }
+}
+
+impl App {
+    /// `launcher toggle`, or `launcher mode <list>` to open straight into one
+    /// list (a second press of the same key closes).
+    fn launcher(&mut self, want: Option<&str>) {
+        use crate::launcher::Mode;
+        let open = self.wins.iter().any(|w| w.kind == Kind::Launcher);
+        let mode = want.and_then(Mode::parse);
+        if open && (want.is_none() || mode == Some(self.st.launcher.mode)) {
+            self.close_kind(Kind::Launcher);
+            return;
+        }
+        self.close_kind(Kind::Panel);
+        self.st.launcher.mode = mode.unwrap_or(Mode::Apps);
+        if !open {
+            // The left pane's contribution graph, at most every half hour.
+            crate::github::refresh(&mut self.st);
+            let focused = self.st.bar.focused.clone();
+            let Some(output) = self.output_named(&focused).or_else(|| self.outputs.outputs().next()) else { return };
+            self.st.launcher.closed();
+            self.open(Kind::Launcher, output, Box::new(crate::launcher::LauncherView::new()));
+        }
+        self.dirty_all();
     }
 }
 

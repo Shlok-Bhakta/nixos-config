@@ -1,0 +1,927 @@
+// The launcher's window: a scrim over the whole monitor and the sheet on it.
+// Left, a picture in dots with the commit streak over it, covered by a
+// closer look at the chosen entry when there is one; right, what is typed,
+// which list, and the list (or the emoji grid).
+use super::apps::{self, EMBLEM_N, PALETTE};
+use super::calc::{self, Answer};
+use super::{emoji, Ask, Data, Mode, MODES};
+use crate::art;
+use crate::theme::*;
+use crate::ui::dots::{self, Cell};
+use crate::ui::draw::{self, Rgba};
+use crate::ui::text::{Span, Style};
+use crate::ui::{fill, rrect, rrect_border, rrect_path};
+use crate::view::{keys, out_cubic, progress, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use std::sync::OnceLock;
+use std::time::Instant;
+use tiny_skia::{FillRule, Pixmap, PixmapPaint, Transform};
+
+const SHEET_H: f32 = 576.0;
+const RADIUS: f32 = 16.0;
+const SIDE_W: f32 = 320.0;
+const SHOWN_ROWS: usize = 10;
+const CALC_ROWS: usize = 8;
+const GRID_COLS: usize = 13;
+const GRID_ROWS: usize = 8;
+const ROW_H: f32 = 45.0;
+const TILE_H: f32 = 54.0;
+const KEY_N: u32 = 49;
+const KEY_P: u32 = 25;
+const PROMPT: &[&str] = &["#....", ".#...", "..#..", "...#.", "..#..", ".#...", "#...."];
+
+#[derive(Clone)]
+enum Act {
+    App(usize),
+    Copy(String),
+    Emoji(&'static str),
+    Power(usize),
+    Clip(String),
+}
+
+/// Every list is rows of these.
+#[derive(Clone)]
+struct Row {
+    title: String,
+    note: String,
+    lit: Vec<usize>,
+    app: Option<usize>,
+    glyph: &'static str,
+    icon: &'static [&'static str],
+    /// A picture clip whose picture is ready.
+    image: Option<String>,
+    /// A text clip.
+    clip_id: String,
+    act: Act,
+}
+
+impl Row {
+    fn new(title: String, note: String, act: Act) -> Row {
+        Row { title, note, lit: vec![], app: None, glyph: "", icon: &[], image: None, clip_id: String::new(), act }
+    }
+}
+
+const POWER_ROWS: [(&str, &str, &[&str]); 6] = [
+    ("Lock", "Super Ctrl Q", art::LOCK),
+    ("Suspend", "", art::MOON),
+    ("Log out", "Super Ctrl Shift E", art::LOGOUT),
+    ("Restart", "", art::REBOOT),
+    ("Shut down", "", art::POWER),
+    ("Hibernate", "", art::SNOW),
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HitId {
+    Row(usize),
+    Tile(usize),
+    Tab(Mode),
+    Sheet,
+}
+
+pub struct LauncherView {
+    since: Instant,
+    input: String,
+    /// Cursor position in characters.
+    cursor: usize,
+    sel: i64,
+    first: i64,
+    seen: Option<Mode>,
+    /// The chosen app's own colour.
+    tint: Rgba,
+    answer: Option<Answer>,
+    /// Where the sheet is on the surface, and its width.
+    origin: (f32, f32),
+    sheet_w: f32,
+    /// Sheet coordinates.
+    pointer: Option<(f32, f32)>,
+    hits: Vec<(f32, f32, f32, f32, HitId)>,
+}
+
+fn room(mode: Mode) -> usize {
+    match mode {
+        Mode::Emoji => GRID_COLS * GRID_ROWS,
+        Mode::Calc => CALC_ROWS,
+        _ => SHOWN_ROWS,
+    }
+}
+
+fn accent_of(mode: Mode, tint: Rgba) -> Rgba {
+    match mode {
+        Mode::Apps => tint,
+        Mode::Calc => GREEN,
+        Mode::Clip => PEACH,
+        Mode::Emoji => YELLOW,
+        Mode::Power => RED,
+    }
+}
+
+impl LauncherView {
+    pub fn new() -> LauncherView {
+        LauncherView {
+            since: Instant::now(),
+            input: String::new(),
+            cursor: 0,
+            sel: 0,
+            first: 0,
+            seen: None,
+            tint: MAUVE,
+            answer: None,
+            origin: (0.0, 0.0),
+            sheet_w: 1080.0,
+            pointer: None,
+            hits: vec![],
+        }
+    }
+
+    fn rows(&self, d: &Data) -> Vec<Row> {
+        let q = self.input.as_str();
+        match d.mode {
+            Mode::Apps => apps::search(&d.apps, &d.history, d.demo, q, 60)
+                .into_iter()
+                .map(|(i, lit)| {
+                    let e = &d.apps[i];
+                    let note = if e.generic.is_empty() { e.comment.clone() } else { e.generic.clone() };
+                    let mut r = Row::new(e.name.clone(), note, Act::App(i));
+                    r.lit = lit;
+                    r.app = Some(i);
+                    r
+                })
+                .collect(),
+            Mode::Calc => d.sums.iter().map(|s| Row::new(s.ask.clone(), format!("{}{}", if s.approx { "≈ " } else { "= " }, s.got), Act::Copy(s.got.clone()))).collect(),
+            Mode::Emoji => emoji::search(&d.emoji, q)
+                .into_iter()
+                .map(|e| {
+                    let mut r = Row::new(e.1.to_string(), e.2.to_string(), Act::Emoji(e.0));
+                    r.glyph = e.0;
+                    r
+                })
+                .collect(),
+            Mode::Power => {
+                let needle = q.trim().to_lowercase();
+                POWER_ROWS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.0.to_lowercase().contains(&needle))
+                    .map(|(i, p)| {
+                        let mut r = Row::new(p.0.into(), p.1.into(), Act::Power(i));
+                        r.icon = p.2;
+                        r
+                    })
+                    .collect()
+            }
+            Mode::Clip => {
+                let needle = q.trim().to_lowercase();
+                d.clips
+                    .iter()
+                    .filter(|c| needle.is_empty() || c.image.as_ref().map_or_else(|| c.text.to_lowercase(), |i| format!("image picture screenshot {}", i.kind.to_lowercase())).contains(&needle))
+                    .map(|c| match &c.image {
+                        Some(i) => {
+                            let dims = if i.w > 0 { format!("{}×{}", i.w, i.h) } else { String::new() };
+                            let note = [i.kind.clone(), dims, i.size.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                            let mut r = Row::new("Picture".into(), note, Act::Clip(c.id.clone()));
+                            r.image = d.ready.contains(&c.id).then(|| c.id.clone());
+                            r
+                        }
+                        None => {
+                            let mut r = Row::new(c.text.trim().to_string(), String::new(), Act::Clip(c.id.clone()));
+                            r.clip_id = c.id.clone();
+                            r
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn at(&self, n: usize) -> usize {
+        (self.sel.max(0) as usize).min(n.saturating_sub(1))
+    }
+
+    /// The first entry on show: keeps the chosen one in view. In the grid it
+    /// is always the start of a row.
+    fn keep(&mut self, mode: Mode, n: usize) {
+        let at = self.at(n) as i64;
+        if mode == Mode::Emoji {
+            let (cols, rows) = (GRID_COLS as i64, GRID_ROWS as i64);
+            let (row, top) = (at / cols, self.first / cols);
+            self.first = top.min(row).max(row - rows + 1) * cols;
+        } else {
+            self.first = self.first.min(at).max(at - room(mode) as i64 + 1);
+        }
+    }
+
+    fn step(&mut self, mode: Mode, n: usize, by: i64) {
+        if n == 0 {
+            return;
+        }
+        let at = self.at(n) as i64;
+        self.sel = if mode == Mode::Emoji { (at + by).clamp(0, n as i64 - 1) } else { (at + by).rem_euclid(n as i64) };
+    }
+
+    /// A change of list starts it with nothing typed.
+    fn fresh(&mut self) {
+        self.input.clear();
+        self.cursor = 0;
+        self.sel = 0;
+        self.first = 0;
+        self.answer = None;
+    }
+
+    fn pick(&mut self, cx: &mut Cx, mode: Mode) {
+        if cx.st.launcher.mode == mode {
+            self.fresh();
+        }
+        cx.st.launcher.mode = mode;
+        self.sync(cx);
+    }
+
+    fn turn(&mut self, cx: &mut Cx, by: i64) {
+        let i = MODES.iter().position(|m| *m == cx.st.launcher.mode).unwrap_or(0) as i64;
+        self.pick(cx, MODES[(i + by).rem_euclid(MODES.len() as i64) as usize]);
+    }
+
+    /// Catches up with the mode (a tab, Tab, or a keybind while open) and
+    /// with what the chosen row needs fetched.
+    fn sync(&mut self, cx: &mut Cx) {
+        let mode = cx.st.launcher.mode;
+        if self.seen != Some(mode) {
+            if self.seen.is_none() {
+                cx.out.push(Out::Launcher(Ask::LoadApps));
+            }
+            self.seen = Some(mode);
+            self.fresh();
+            if mode == Mode::Clip {
+                cx.out.push(Out::Launcher(Ask::Clips { held: cx.st.launcher.thumbs.keys().cloned().collect() }));
+            }
+        }
+        let rows = self.rows(&cx.st.launcher);
+        self.keep(mode, rows.len());
+        let hit = rows.get(self.at(rows.len()));
+        let d = &mut cx.st.launcher;
+        if let Some(h) = hit {
+            if mode == Mode::Clip && !h.clip_id.is_empty() && d.peek_want != h.clip_id {
+                d.peek_want = h.clip_id.clone();
+                cx.out.push(Out::Launcher(Ask::Peek(h.clip_id.clone())));
+            }
+            if let Some(id) = &h.image {
+                if d.look_want != *id {
+                    d.look_want = id.clone();
+                    cx.out.push(Out::Launcher(Ask::Look(id.clone())));
+                }
+            }
+            if mode == Mode::Apps {
+                if let Some(i) = h.app {
+                    self.tint = apps::tint(&emblem_cells(&d.apps[i]));
+                }
+            }
+        } else if mode == Mode::Apps {
+            self.tint = MAUVE;
+        }
+    }
+
+    fn typed(&mut self, cx: &mut Cx) {
+        self.sel = 0;
+        self.first = 0;
+        if cx.st.launcher.mode == Mode::Calc {
+            self.answer = calc::eval(&self.input);
+        }
+    }
+
+    fn enter(&mut self, cx: &mut Cx) {
+        let mode = cx.st.launcher.mode;
+        if mode == Mode::Calc {
+            if let Some(a) = self.answer.clone() {
+                let d = &mut cx.st.launcher;
+                d.sums.insert(0, calc::Sum { ask: self.input.trim().to_string(), got: a.text.clone(), approx: a.approx });
+                d.sums.truncate(30);
+                cx.out.push(Out::Spawn(vec!["wl-copy".into(), "--".into(), a.text]));
+                cx.out.push(Out::Close);
+                return;
+            }
+        }
+        let rows = self.rows(&cx.st.launcher);
+        if let Some(r) = rows.get(self.at(rows.len())).cloned() {
+            self.run(cx, &r);
+        }
+    }
+
+    /// Does what a row means, then closes.
+    fn run(&mut self, cx: &mut Cx, r: &Row) {
+        let d = &mut cx.st.launcher;
+        match &r.act {
+            Act::App(i) => {
+                let e = d.apps[*i].clone();
+                apps::record(&mut d.history, &e.id);
+                super::save("launcher.json", &apps::write_history(&d.history));
+                if let Some(cmd) = apps::launch_dispatch(&e) {
+                    cx.out.push(Out::Hypr(cmd));
+                }
+            }
+            Act::Copy(s) => cx.out.push(Out::Spawn(vec!["wl-copy".into(), "--".into(), s.clone()])),
+            Act::Emoji(e) => {
+                let u = d.emoji.entry(e.to_string()).or_insert((0, 0));
+                u.0 += 1;
+                u.1 = apps::now();
+                super::save("emoji.json", &emoji::write_uses(&d.emoji));
+                cx.out.push(Out::Launcher(Ask::Emoji(e.to_string())));
+            }
+            Act::Power(i) => cx.out.push(match i {
+                0 => Out::Launcher(Ask::Lock),
+                1 => Out::Launcher(Ask::Power("Suspend")),
+                2 => Out::Hypr("hl.dsp.exit()".into()),
+                3 => Out::Launcher(Ask::Power("Reboot")),
+                4 => Out::Launcher(Ask::Power("PowerOff")),
+                _ => Out::Launcher(Ask::Power("Hibernate")),
+            }),
+            Act::Clip(id) => cx.out.push(Out::Launcher(Ask::CopyClip(id.clone()))),
+        }
+        cx.out.push(Out::Close);
+    }
+
+    fn hit_at(&self, x: f32, y: f32) -> Option<HitId> {
+        self.hits.iter().rev().find(|h| x >= h.0 && x < h.0 + h.2 && y >= h.1 && y < h.1 + h.3).map(|h| h.4)
+    }
+
+    fn local(&self, x: f32, y: f32) -> (f32, f32) {
+        (x - self.origin.0, y - self.origin.1)
+    }
+
+    fn hovered(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        self.pointer.map_or(false, |(px, py)| px >= x && px < x + w && py >= y && py < y + h)
+    }
+
+    // ---- drawing ---------------------------------------------------------------
+
+    fn draw_sheet(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+        let w = self.sheet_w;
+        self.hits.clear();
+        self.hits.push((0.0, 0.0, w, SHEET_H, HitId::Sheet));
+        rrect(pm, 0.0, 0.0, w, SHEET_H, RADIUS, CRUST.a(0.96));
+        rrect_border(pm, 0.0, 0.0, w, SHEET_H, RADIUS, TEXT.a(0.1));
+        let rows = self.rows(&cx.st.launcher);
+        let mode = cx.st.launcher.mode;
+        let at = self.at(rows.len());
+        let hit = rows.get(at);
+        let accent = accent_of(mode, self.tint);
+        self.draw_side(cx, pm, hit);
+
+        // Right: what is typed, which list, and the list.
+        let mx = SIDE_W + 1.0;
+        let mw = w - mx;
+        let (pw, ph) = dots::icon_sized_size(PROMPT, 2.0, 1.0);
+        dots::icon_sized(pm, mx + 28.0, 32.0, PROMPT, 2.0, 1.0, accent, GLOW);
+        let input_y = (32.0 + ph / 2.0 - 18.0_f32).round();
+        let _ = pw;
+        self.draw_input(cx, pm, mx + 56.0, input_y, mw - 56.0 - 230.0, accent);
+
+        // The tabs, right-aligned.
+        let tab = 20.0;
+        let mut tx = mx + mw - 28.0 - (MODES.len() as f32 * tab + (MODES.len() - 1) as f32 * 22.0);
+        for m in MODES {
+            let on = m == mode;
+            let rows = match m {
+                Mode::Apps => art::APPS,
+                Mode::Calc => art::CALC,
+                Mode::Clip => art::CLIP,
+                Mode::Emoji => art::EMOJI,
+                Mode::Power => art::POWER,
+            };
+            dots::icon(pm, tx, 32.0, rows, if on { accent } else { OVERLAY0 }, if on { GLOW } else { 0.0 }, &[]);
+            self.hits.push((tx - 9.0, 32.0 - 9.0, tab + 18.0, tab + 18.0, HitId::Tab(m)));
+            tx += tab + 22.0;
+        }
+        fill(pm, mx + 28.0, 76.0, mw - 56.0, 1.0, TEXT.a(0.08));
+
+        // The calculator's answer, above its past sums.
+        let result_h = if mode == Mode::Calc { 86.0 } else { 0.0 };
+        if mode == Mode::Calc {
+            let (rx, ry, rw) = (mx + 28.0, 92.0, mw - 56.0);
+            let cy = ry + result_h / 2.0;
+            let shown = self.answer.as_ref();
+            let mut hint_w = 0.0;
+            if shown.is_some() {
+                let st = Style::new(12.0, OVERLAY1);
+                let (hw, hh) = cx.text.measure("⏎ copy", st, None);
+                cx.text.draw(pm, rx + rw - hw, cy - hh / 2.0, "⏎ copy", st, None);
+                hint_w = hw;
+            }
+            let (s, c) = match shown {
+                None => ("=".to_string(), SURFACE2),
+                Some(a) => (format!("{}{}", if a.approx { "≈ " } else { "= " }, a.text), GREEN),
+            };
+            let st = Style::new(40.0, c);
+            let lh = (40.0f32 * 1.3).round();
+            cx.text.draw(pm, rx, cy - lh / 2.0, &s, st, Some(rw - hint_w - 16.0));
+        }
+
+        if mode == Mode::Emoji {
+            self.draw_grid(cx, pm, &rows, at, mx, mw, accent);
+        } else {
+            self.draw_list(cx, pm, &rows, at, mx + 16.0, 88.0 + result_h, mw - 32.0, accent, mode);
+        }
+
+        // How far down the list the entries on show are.
+        let grid = mode == Mode::Emoji;
+        let total = if grid { rows.len().div_ceil(GRID_COLS) } else { rows.len() };
+        let fits = if grid { GRID_ROWS } else { room(mode) };
+        if total > fits {
+            let shown_from = if grid { self.first as usize / GRID_COLS } else { self.first as usize };
+            let span = if grid { GRID_ROWS as f32 * TILE_H } else { room(mode) as f32 * ROW_H };
+            let origin = if grid { 92.0 } else { 88.0 + result_h };
+            let h = (span * fits as f32 / total.max(1) as f32).max(18.0);
+            let y = origin + (span - h) * shown_from as f32 / (total - fits).max(1) as f32;
+            rrect(pm, mx + mw - 6.0 - 2.0, y, 2.0, h, 1.0, TEXT.a(0.22));
+        }
+    }
+
+    fn draw_input(&mut self, cx: &mut Cx, pm: &mut Pixmap, x: f32, y: f32, w: f32, accent: Rgba) {
+        let st = Style::new(20.0, TEXT);
+        let lh = (20.0f32 * 1.3).round();
+        let before: String = self.input.chars().take(self.cursor).collect();
+        let cur = if before.is_empty() { 0.0 } else { cx.text.measure(&before, st, None).0 };
+        // Long input scrolls to keep the cursor in sight.
+        let scroll = (cur + 2.0 - w).max(0.0);
+        if let Some(mut clip) = Pixmap::new(w.max(1.0) as u32, 36) {
+            cx.text.draw(&mut clip, -scroll, 18.0 - lh / 2.0, &self.input, st, None);
+            rrect(&mut clip, cur - scroll, 6.0, 2.0, 24.0, 1.0, accent);
+            pm.draw_pixmap(x as i32, y as i32, clip.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_list(&mut self, cx: &mut Cx, pm: &mut Pixmap, rows: &[Row], at: usize, lx: f32, ly: f32, lw: f32, accent: Rgba, mode: Mode) {
+        let counted = matches!(mode, Mode::Calc | Mode::Clip);
+        let d = &cx.st.launcher;
+        for i in 0..SHOWN_ROWS.min(room(mode)) {
+            let rank = self.first as usize + i;
+            let Some(item) = rows.get(rank) else { continue };
+            let on = rank == at;
+            let y = ly + i as f32 * ROW_H;
+            let cy = y + ROW_H / 2.0;
+            let bg = if on { accent.a(0.13) } else if self.hovered(lx, y, lw, ROW_H) { TEXT.a(0.04) } else { Rgba(0, 0, 0, 0.0) };
+            rrect(pm, lx, y, lw, ROW_H, 10.0, bg);
+            self.hits.push((lx, y, lw, ROW_H, HitId::Row(rank)));
+            if on {
+                rrect(pm, lx, cy - 13.0, 3.0, 26.0, 1.5, accent);
+            }
+            if mode == Mode::Apps {
+                if let Some(a) = item.app {
+                    emblem(pm, lx + 14.0, cy - (EMBLEM_N as f32 * 3.0) / 2.0, &emblem_cells(&d.apps[a]), if on { 3.0 } else { 0.0 }, if on { 1.0 } else { 0.8 });
+                }
+            }
+            if counted {
+                let s = format!("{:02}", rank + 1);
+                dots::text(pm, lx + 72.0 - dots::text_w(&s), cy - dots::TEXT_H / 2.0, &s, if on { accent } else { OVERLAY0 }, if on { GLOW } else { 0.0 }, 1);
+            }
+            if mode == Mode::Power && !item.icon.is_empty() {
+                let (_, ih) = dots::icon_sized_size(item.icon, 2.0, 1.0);
+                dots::icon_sized(pm, lx + 22.0, cy - ih / 2.0, item.icon, 2.0, 1.0, if on { accent } else { OVERLAY1 }, if on { GLOW } else { 0.0 });
+            }
+            let thumb = item.image.is_some();
+            if let Some(id) = &item.image {
+                rrect(pm, lx + 88.0, cy - 17.0, 56.0, 34.0, 5.0, SURFACE0);
+                if let Some(p) = d.thumbs.get(id) {
+                    crate::ui::image(pm, p, lx + 88.0, cy - 17.0, 56.0, 34.0, 0.0, 1.0);
+                }
+            }
+            let spark = mode == Mode::Apps;
+            let tx = if mode == Mode::Apps { 64.0 } else if counted { if thumb { 156.0 } else { 88.0 } } else { 56.0 };
+            let size = 15.0;
+            let lh = (size * 1.3f32).round();
+            let name: String = collapse(&item.title).chars().take(160).collect();
+            let color = if on { TEXT } else { SUBTEXT0 };
+            let chars: Vec<char> = name.chars().collect();
+            let mut runs: Vec<(String, Rgba, bool)> = vec![];
+            for (ci, ch) in chars.iter().enumerate() {
+                let lit = item.lit.contains(&ci);
+                let (c, b) = if lit { (accent, true) } else { (color, false) };
+                match runs.last_mut() {
+                    Some(r) if r.1 == c && r.2 == b => r.0.push(*ch),
+                    _ => runs.push((ch.to_string(), c, b)),
+                }
+            }
+            let spans: Vec<Span> = runs.iter().map(|r| Span { text: &r.0, color: r.1, bold: r.2 }).collect();
+            let has_note = !item.note.is_empty();
+            let max_w = lw - tx - if spark { 190.0 } else { 24.0 } - if has_note { 120.0 } else { 0.0 };
+            let (nat, _) = cx.text.spans(None, 0.0, 0.0, &spans, size, None);
+            let title_w = nat.min(max_w);
+            cx.text.spans(Some(pm), lx + tx, cy - lh / 2.0, &spans, size, Some(title_w + 1.0));
+            if has_note {
+                let nx = tx + title_w + 14.0;
+                let nw = lw - nx - if spark { 190.0 } else { 24.0 };
+                let ns = if mode == Mode::Calc { 16.0 } else { 13.0 };
+                let st = Style::new(ns, if mode == Mode::Calc { GREEN } else { OVERLAY1 });
+                let nlh = (ns * 1.3f32).round();
+                let mut x = lx + nx;
+                if mode == Mode::Power {
+                    let (w, _) = cx.text.measure(&item.note, st, Some(nw));
+                    x += nw - w;
+                }
+                cx.text.draw(pm, x, cy - nlh / 2.0, &item.note, st, Some(nw.max(1.0)));
+            }
+            // Two weeks of launches; today at the right.
+            if spark {
+                if let Some(a) = item.app {
+                    let days = apps::days(&d.history, &d.apps[a].id, d.demo);
+                    let days = &days[apps::WINDOW - 14..];
+                    let most = (*days.iter().max().unwrap_or(&0)).max(1) as f32;
+                    let base = if on { accent } else { TEXT };
+                    let cells: Vec<Cell> = days.iter().map(|&n| if n > 0 { Cell::Lit(base.a(0.3 + 0.7 * n as f32 / most)) } else { Cell::Ghost }).collect();
+                    let gw = 14.0 * 7.0 - 3.0;
+                    dots::grid(pm, lx + lw - 20.0 - gw, cy - 2.0, 14, &cells, 4.0, 3.0, if on { 3.0 } else { 0.0 }, TEXT.a(0.07));
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_grid(&mut self, cx: &mut Cx, pm: &mut Pixmap, rows: &[Row], at: usize, mx: f32, mw: f32, accent: Rgba) {
+        let cell = ((mw - 40.0) / GRID_COLS as f32).floor();
+        let gx = mx + ((mw - GRID_COLS as f32 * cell) / 2.0).round();
+        let gy = 92.0;
+        for i in 0..GRID_COLS * GRID_ROWS {
+            let rank = self.first as usize + i;
+            let (x, y) = (gx + (i % GRID_COLS) as f32 * cell, gy + (i / GRID_COLS) as f32 * TILE_H);
+            let Some(item) = rows.get(rank) else { continue };
+            let on = rank == at;
+            if on {
+                rrect(pm, x, y, cell, TILE_H, 10.0, accent.a(0.16));
+                rrect_border(pm, x, y, cell, TILE_H, 10.0, accent.a(0.5));
+            } else if self.hovered(x, y, cell, TILE_H) {
+                rrect(pm, x, y, cell, TILE_H, 10.0, TEXT.a(0.05));
+            }
+            let (w, h) = cx.text.emoji(None, 0.0, 0.0, item.glyph, 30.0);
+            cx.text.emoji(Some(pm), x + ((cell - w) / 2.0).round(), y + ((TILE_H - h) / 2.0).round(), item.glyph, 30.0);
+            self.hits.push((x, y, cell, TILE_H, HitId::Tile(rank)));
+        }
+    }
+
+    fn draw_side(&mut self, cx: &mut Cx, pm: &mut Pixmap, hit: Option<&Row>) {
+        let (sx, sy, sw, sh) = (1.0, 1.0, SIDE_W, SHEET_H - 2.0);
+        if let Some(a) = art_pane() {
+            pm.draw_pixmap(sx as i32, sy as i32, a.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        let d = &cx.st.launcher;
+        // The closer look: a copied picture, a clip in full, or the emoji at size.
+        let image = hit.and_then(|h| h.image.clone());
+        let full = hit
+            .filter(|h| !h.clip_id.is_empty() && h.clip_id == d.peek_for && (d.peek_text.chars().count() > 60 || d.peek_text.trim().contains('\n')))
+            .map(|_| d.peek_text.clone())
+            .unwrap_or_default();
+        let glyph = hit.map_or("", |h| h.glyph);
+        let look = image.is_some() || !full.is_empty() || !glyph.is_empty();
+        if !look {
+            let gh = &cx.st.github;
+            if gh.known() {
+                let (x, y) = (sx + 16.0, sy + 26.0);
+                let streak = gh.streak();
+                let lit = streak > 0;
+                let (fw, fh) = dots::icon_sized_size(art::FLAME, 3.0, 2.0);
+                let s = streak.to_string();
+                let th = 8.0 * 6.0 - 2.0;
+                let row_h = fh.max(th);
+                icon_tinted(pm, x, y + row_h - fh, art::FLAME, 3.0, 2.0, if lit { PEACH } else { OVERLAY0 }, if lit { 6.0 } else { 0.0 }, ('a', if lit { YELLOW } else { OVERLAY1 }));
+                dots::text_sized(pm, x + fw + 14.0, y + row_h - th, &s, 4.0, 2.0, TEXT, 6.0, 1);
+                // Half a year of GitHub contributions, a column a week.
+                let weeks = &gh.weeks[gh.weeks.len().saturating_sub(31)..];
+                let strength = [0.0, 0.38, 0.58, 0.8, 1.0];
+                let mut cells = vec![];
+                for day in 0..7 {
+                    for w in weeks {
+                        cells.push(match w.as_bytes().get(day) {
+                            None => Cell::Hole,
+                            Some(b'0') => Cell::Ghost,
+                            Some(l) => Cell::Lit(GREEN.a(strength[((l - b'0') as usize).min(4)])),
+                        });
+                    }
+                }
+                dots::grid(pm, x, y + row_h + 14.0, weeks.len().max(1), &cells, 6.0, 3.0, 2.0, TEXT.a(0.13));
+            }
+        } else {
+            let bg = MANTLE.a(if glyph.is_empty() { 0.97 } else { 0.82 });
+            rrect(pm, sx, sy, sw, sh, RADIUS - 1.0, bg);
+            fill(pm, sx + sw - RADIUS, sy, RADIUS, sh, bg);
+            if let Some(id) = &image {
+                if let Some((lid, p)) = &d.look {
+                    if lid == id {
+                        // Fit inside, keeping its shape.
+                        let (bx, by, bw, bh) = (sx + 16.0, sy + 16.0, sw - 32.0, sh - 64.0);
+                        let s = (bw / p.width() as f32).min(bh / p.height() as f32);
+                        let (w, h) = (p.width() as f32 * s, p.height() as f32 * s);
+                        let t = Transform::from_row(s, 0.0, 0.0, s, bx + (bw - w) / 2.0, by + (bh - h) / 2.0);
+                        let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+                        pm.draw_pixmap(0, 0, p.as_ref(), &pp, t, None);
+                    }
+                }
+                let note = hit.map_or("", |h| h.note.as_str());
+                let st = Style::new(12.0, OVERLAY1);
+                let (w, h) = cx.text.measure(note, st, Some(sw - 32.0));
+                cx.text.draw(pm, sx + 16.0 + ((sw - 32.0 - w) / 2.0).round(), sy + sh - 20.0 - h, note, st, Some(sw - 32.0));
+            }
+            if !full.is_empty() {
+                let s: String = full.chars().take(4000).collect();
+                cx.text.block(Some(pm), sx + 20.0, sy + 20.0, &s, Style::new(13.0, SUBTEXT1), sw - 40.0, sh - 40.0, 1.15, 0, false, true);
+            }
+            if !glyph.is_empty() {
+                let h = hit.unwrap();
+                let cw = sw - 40.0;
+                let (gw, gh) = cx.text.emoji(None, 0.0, 0.0, glyph, 112.0);
+                let ts = Style::new(16.0, TEXT);
+                let (_, th) = cx.text.block(None, 0.0, 0.0, &h.title, ts, cw, 0.0, 1.0, 20, true, false);
+                let ns = Style::new(12.0, OVERLAY1);
+                let (_, nh) = if h.note.is_empty() { (0.0, 0.0) } else { cx.text.block(None, 0.0, 0.0, &h.note, ns, cw, 0.0, 1.0, 3, true, false) };
+                let total = gh + 14.0 + th + 14.0 + nh;
+                let mut y = sy + ((sh - total) / 2.0).round();
+                cx.text.emoji(Some(pm), sx + ((sw - gw) / 2.0).round(), y, glyph, 112.0);
+                y += gh + 14.0;
+                cx.text.block(Some(pm), sx + 20.0, y, &h.title, ts, cw, 0.0, 1.0, 20, true, false);
+                y += th + 14.0;
+                if !h.note.is_empty() {
+                    cx.text.block(Some(pm), sx + 20.0, y, &h.note, ns, cw, 0.0, 1.0, 3, true, false);
+                }
+            }
+        }
+        fill(pm, sx + sw - 1.0, sy, 1.0, sh, TEXT.a(0.08));
+    }
+}
+
+/// Runs of white space as one space.
+fn collapse(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut gap = false;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            if !gap {
+                out.push(' ');
+            }
+            gap = true;
+        } else {
+            out.push(c);
+            gap = false;
+        }
+    }
+    out
+}
+
+/// A DotIcon with one lettered slot recoloured.
+#[allow(clippy::too_many_arguments)]
+fn icon_tinted(pm: &mut Pixmap, x: f32, y: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32, slot: (char, Rgba)) {
+    let p = dot + gap;
+    let (mut plain, mut tinted) = (vec![], vec![]);
+    for (j, r) in rows.iter().enumerate() {
+        for (i, ch) in r.chars().enumerate() {
+            let at = (x + i as f32 * p, y + j as f32 * p);
+            if ch == slot.0 {
+                tinted.push(at);
+            } else if ch != '.' {
+                plain.push(at);
+            }
+        }
+    }
+    draw::dots(pm, &plain, dot, c, glow, 1);
+    draw::dots(pm, &tinted, dot, slot.1, glow, 1);
+}
+
+fn emblem_cells(e: &apps::Entry) -> std::sync::Arc<Vec<(f32, i8)>> {
+    e.cells.clone().unwrap_or_else(|| std::sync::Arc::new(apps::identicon(&e.name, EMBLEM_N, 10)))
+}
+
+/// Emblem.qml at pitch 3: each cell a dot sized by its fill, in its palette colour.
+fn emblem(pm: &mut Pixmap, x: f32, y: f32, cells: &[(f32, i8)], glow: f32, opacity: f32) {
+    let p = 3.0f32;
+    let pad = 8.0;
+    let side = EMBLEM_N as f32 * p + 2.0 * pad;
+    let Some(mut layer) = Pixmap::new(side as u32, side as u32) else { return };
+    // (colour, size) -> dots
+    let mut groups: Vec<(i8, f32, Vec<(f32, f32)>)> = vec![];
+    for (i, &(f, c)) in cells.iter().enumerate() {
+        if c < 0 {
+            continue;
+        }
+        let s = (p * f).round().min(p - 1.0).max(1.0);
+        let o = ((p - s) / 2.0).floor();
+        let at = (pad + (i % EMBLEM_N) as f32 * p + o, pad + (i / EMBLEM_N) as f32 * p + o);
+        match groups.iter_mut().find(|g| g.0 == c && g.1 == s) {
+            Some(g) => g.2.push(at),
+            None => groups.push((c, s, vec![at])),
+        }
+    }
+    // Bloom for every colour first, so no halo lands on a crisp dot.
+    if glow > 0.0 {
+        for g in &groups {
+            draw::dots(&mut layer, &g.2, g.1, PALETTE[g.0 as usize], glow, 1);
+        }
+    }
+    for g in &groups {
+        draw::dots(&mut layer, &g.2, g.1, PALETTE[g.0 as usize], 0.0, 0);
+    }
+    let pp = PixmapPaint { opacity, ..Default::default() };
+    pm.draw_pixmap((x - pad).round() as i32, (y - pad).round() as i32, layer.as_ref(), &pp, Transform::identity(), None);
+}
+
+/// The pane's picture: DOTSHELL_ART, else the dragon.
+pub fn art_source() -> Option<Pixmap> {
+    let data = match std::env::var("DOTSHELL_ART").ok().filter(|s| !s.is_empty()) {
+        Some(p) => std::fs::read(p.trim_start_matches("file://")).ok()?,
+        None => include_bytes!("../../assets/dragon.jpg").to_vec(),
+    };
+    let img = image::load_from_memory(&data).ok()?.to_rgba8();
+    let mut pm = Pixmap::new(img.width(), img.height())?;
+    for (d, s) in pm.pixels_mut().iter_mut().zip(img.pixels()) {
+        *d = tiny_skia::ColorU8::from_rgba(s[0], s[1], s[2], s[3]).premultiply();
+    }
+    Some(pm)
+}
+
+/// Art.qml, solid, for the left pane: the picture covering it with a dot
+/// lattice cut into it, darkened over its top half, the left corners round.
+fn art_pane() -> Option<&'static Pixmap> {
+    static ART: OnceLock<Option<Pixmap>> = OnceLock::new();
+    ART.get_or_init(|| {
+        let (w, h) = (SIDE_W, SHEET_H - 2.0);
+        let src = art_source()?;
+        let mut pm = Pixmap::new(w as u32, h as u32)?;
+        let (iw, ih) = (src.width() as f32, src.height() as f32);
+        let sw = (iw / w).min(ih / h);
+        let (ox, oy) = ((iw - w * sw) * 0.5, (ih - h * sw) / 2.0);
+        let t = Transform::from_row(1.0 / sw, 0.0, 0.0, 1.0 / sw, -ox / sw, -oy / sw);
+        let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+        pm.draw_pixmap(0, 0, src.as_ref(), &pp, t, None);
+        let p = 4.0;
+        let mut gx = p - 1.0;
+        while gx < w {
+            fill(&mut pm, gx, 0.0, 1.0, h, CRUST.a(0.5));
+            gx += p;
+        }
+        let mut gy = p - 1.0;
+        while gy < h {
+            fill(&mut pm, 0.0, gy, w, 1.0, CRUST.a(0.5));
+            gy += p;
+        }
+        let shade = h * 0.5;
+        let c = |a: f32| tiny_skia::Color::from_rgba8(CRUST.0, CRUST.1, CRUST.2, (a * 255.0).round() as u8);
+        let stops = vec![tiny_skia::GradientStop::new(0.0, c(0.92)), tiny_skia::GradientStop::new(0.7, c(0.8)), tiny_skia::GradientStop::new(1.0, c(0.0))];
+        if let Some(sh) = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, 0.0), tiny_skia::Point::from_xy(0.0, shade), stops, tiny_skia::SpreadMode::Pad, Transform::identity()) {
+            let paint = tiny_skia::Paint { shader: sh, ..Default::default() };
+            if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, w, shade) {
+                pm.fill_rect(r, &paint, Transform::identity(), None);
+            }
+        }
+        // Round the left corners only: the right edge meets the list.
+        let q = RADIUS - 1.0;
+        let mut mask = tiny_skia::Mask::new(w as u32, h as u32)?;
+        if let Some(path) = rrect_path(0.0, 0.0, w + q * 2.0, h, q) {
+            mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        }
+        pm.apply_mask(&mask);
+        Some(pm)
+    })
+    .as_ref()
+}
+
+impl View for LauncherView {
+    fn spec(&self) -> Spec {
+        Spec {
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            exclusive: -1,
+            keyboard: KeyboardInteractivity::Exclusive,
+            namespace: "dotshell-launcher",
+            margin: (0, 0, 0, 0),
+        }
+    }
+
+    fn size(&mut self, _cx: &mut Cx) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+        self.sync(cx);
+        let (sw, sh) = (pm.width() as f32, pm.height() as f32);
+        self.sheet_w = 1080f32.min(sw - 48.0).max(SIDE_W + 200.0);
+        self.origin = (((sw - self.sheet_w) / 2.0).round(), ((sh - SHEET_H) * 0.4).round());
+        let opacity = progress(self.since, cx.now, 130);
+        let scale = 0.97 + 0.03 * out_cubic(progress(self.since, cx.now, 160));
+        // Scrim; a click anywhere off the sheet closes.
+        fill(pm, 0.0, 0.0, sw, sh, CRUST.a(0.35 * opacity));
+        let Some(mut sheet) = Pixmap::new(self.sheet_w as u32, SHEET_H as u32) else { return };
+        self.draw_sheet(cx, &mut sheet);
+        let (cx0, cy0) = (self.sheet_w / 2.0, SHEET_H / 2.0);
+        let t = Transform::from_translate(self.origin.0 + cx0, self.origin.1 + cy0).pre_scale(scale, scale).pre_translate(-cx0, -cy0);
+        let pp = PixmapPaint { opacity, quality: if scale < 1.0 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() };
+        pm.draw_pixmap(0, 0, sheet.as_ref(), &pp, t, None);
+    }
+
+    fn clickable(&self, x: f32, y: f32) -> bool {
+        let (x, y) = self.local(x, y);
+        matches!(self.hit_at(x, y), Some(HitId::Row(_) | HitId::Tile(_) | HitId::Tab(_)))
+    }
+
+    fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
+        match *ev {
+            Pointer::Enter(x, y) | Pointer::Motion(x, y) => self.pointer = Some(self.local(x, y)),
+            Pointer::Leave => self.pointer = None,
+            Pointer::Press { .. } => {}
+            Pointer::Release { x, y, button } => {
+                if button != BTN_LEFT {
+                    return;
+                }
+                let (x, y) = self.local(x, y);
+                match self.hit_at(x, y) {
+                    None => cx.out.push(Out::Close),
+                    Some(HitId::Tab(m)) => self.pick(cx, m),
+                    Some(HitId::Row(rank) | HitId::Tile(rank)) => {
+                        let rows = self.rows(&cx.st.launcher);
+                        if let Some(r) = rows.get(rank).cloned() {
+                            self.sel = rank as i64;
+                            self.run(cx, &r);
+                        }
+                    }
+                    Some(HitId::Sheet) => {}
+                }
+            }
+            Pointer::Scroll { x, y, dir } => {
+                // The wheel walks the list (a row of the grid at a time).
+                let (x, _) = self.local(x, y);
+                if x < SIDE_W + 1.0 || x > self.sheet_w {
+                    return;
+                }
+                let mode = cx.st.launcher.mode;
+                let n = self.rows(&cx.st.launcher).len();
+                let by = if mode == Mode::Emoji { GRID_COLS as i64 } else { 1 };
+                self.step(mode, n, -dir as i64 * by);
+                self.sync(cx);
+            }
+        }
+    }
+
+    fn key(&mut self, cx: &mut Cx, k: &Key) {
+        let mode = cx.st.launcher.mode;
+        let grid = mode == Mode::Emoji;
+        let n = self.rows(&cx.st.launcher).len();
+        let down = if grid { GRID_COLS as i64 } else { 1 };
+        let room = room(mode) as i64;
+        let c = k.ctrl;
+        match k.code {
+            keys::ESC => cx.out.push(Out::Close),
+            keys::ENTER | keys::KPENTER => self.enter(cx),
+            keys::DOWN => self.step(mode, n, down),
+            KEY_N | keys::J if c => self.step(mode, n, down),
+            keys::UP => self.step(mode, n, -down),
+            KEY_P | keys::K if c => self.step(mode, n, -down),
+            keys::RIGHT if grid => self.step(mode, n, 1),
+            keys::L if grid && c => self.step(mode, n, 1),
+            keys::LEFT if grid => self.step(mode, n, -1),
+            keys::H if grid && c => self.step(mode, n, -1),
+            keys::PAGEDOWN => self.step(mode, n, room),
+            keys::PAGEUP => self.step(mode, n, -room),
+            keys::TAB => self.turn(cx, if k.shift { -1 } else { 1 }),
+            // The rest is the text field's.
+            keys::LEFT => self.cursor = self.cursor.saturating_sub(1),
+            keys::RIGHT => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
+            keys::HOME => self.cursor = 0,
+            keys::END => self.cursor = self.input.chars().count(),
+            keys::BACKSPACE | keys::DELETE => {
+                let mut chars: Vec<char> = self.input.chars().collect();
+                let before = chars.len();
+                if k.code == keys::DELETE {
+                    if self.cursor < chars.len() {
+                        chars.remove(self.cursor);
+                    }
+                } else if c {
+                    // A word back, and the spaces before it.
+                    let mut i = self.cursor;
+                    while i > 0 && chars[i - 1] == ' ' {
+                        i -= 1;
+                    }
+                    while i > 0 && chars[i - 1] != ' ' {
+                        i -= 1;
+                    }
+                    chars.drain(i..self.cursor);
+                    self.cursor = i;
+                } else if self.cursor > 0 {
+                    chars.remove(self.cursor - 1);
+                    self.cursor -= 1;
+                }
+                if chars.len() != before {
+                    self.input = chars.into_iter().collect();
+                    self.typed(cx);
+                }
+            }
+            _ => {
+                if let Some(ch) = k.ch.filter(|_| !k.ctrl && !k.alt && !k.logo) {
+                    let mut chars: Vec<char> = self.input.chars().collect();
+                    chars.insert(self.cursor.min(chars.len()), ch);
+                    self.cursor += 1;
+                    self.input = chars.into_iter().collect();
+                    self.typed(cx);
+                }
+            }
+        }
+        self.sync(cx);
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        progress(self.since, now, 160) < 1.0
+    }
+}
