@@ -67,6 +67,8 @@ pub struct Win {
     pub dirty: bool,
     frame_pending: bool,
     pixmap: Option<Pixmap>,
+    /// What the committed frame looked like, to skip sending the same one again.
+    shown: Option<u64>,
 }
 
 pub struct App {
@@ -181,7 +183,7 @@ impl App {
         apply_spec(&layer, &spec);
         layer.set_size(asked.0, asked.1);
         layer.commit();
-        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, pixmap: None });
+        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, pixmap: None, shown: None });
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
@@ -274,6 +276,15 @@ impl App {
                     eprintln!("launcher: draw {:.1} ms, at {:.1} ms after the ask", drew.elapsed().as_secs_f64() * 1000.0, t0.elapsed().as_secs_f64() * 1000.0);
                 }
             }
+            // A redraw that came out the same (the Wi-Fi strength moved but not
+            // its glyph, say) is not sent: the compositor would recompose and
+            // re-blur under the bar for nothing.
+            let input = w.view.input();
+            let animating = w.view.animating(now);
+            let look = Some(frame_hash(pm.data(), (pw, ph), &input));
+            if !animating && look == w.shown {
+                continue;
+            }
             let Ok((buffer, canvas)) = self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Argb8888) else { continue };
             for (dst, src) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
                 dst[0] = src[2];
@@ -282,7 +293,7 @@ impl App {
                 dst[3] = src[3];
             }
             let surface = w.layer.wl_surface();
-            match w.view.input() {
+            match input {
                 Some(rects) => {
                     if let Ok(region) = Region::new(&self.compositor) {
                         for (x, y, rw, rh) in rects {
@@ -294,12 +305,13 @@ impl App {
                 None => surface.set_input_region(None),
             }
             surface.damage_buffer(0, 0, pw as i32, ph as i32);
-            if w.view.animating(now) {
+            if animating {
                 surface.frame(&self.qh, surface.clone());
                 w.frame_pending = true;
             }
             if buffer.attach_to(surface).is_ok() {
                 w.layer.commit();
+                w.shown = look;
             }
             if w.kind == Kind::Launcher {
                 if let Some(t0) = self.trace.take() {
@@ -555,6 +567,8 @@ impl LayerShellHandler for App {
             let height = if cfg.new_size.1 == 0 { w.asked.1.max(1) } else { cfg.new_size.1 };
             w.size = (width, height);
             w.configured = true;
+            // A configure wants a commit, even of the same picture.
+            w.shown = None;
             if w.kind == Kind::Launcher {
                 if let Some(t0) = self.trace {
                     eprintln!("launcher: configured {:.1} ms after the ask", t0.elapsed().as_secs_f64() * 1000.0);
@@ -863,3 +877,20 @@ delegate_pointer!(App);
 delegate_layer!(App);
 delegate_registry!(App);
 delegate_data_device!(App);
+
+/// A quick fingerprint of a frame: its pixels, size and input region.
+fn frame_hash(px: &[u8], size: (u32, u32), input: &Option<Vec<(i32, i32, i32, i32)>>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ ((size.0 as u64) << 32 | size.1 as u64);
+    let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+    let mut chunks = px.chunks_exact(8);
+    for c in &mut chunks {
+        h = mix(h, u64::from_le_bytes(c.try_into().unwrap()));
+    }
+    for &b in chunks.remainder() {
+        h = mix(h, b as u64);
+    }
+    match input {
+        None => mix(h, 1),
+        Some(rects) => rects.iter().fold(mix(h, 2), |h, r| mix(h, (r.0 as u64) << 48 ^ (r.1 as u64) << 32 ^ (r.2 as u64) << 16 ^ r.3 as u64)),
+    }
+}

@@ -295,10 +295,23 @@ impl Svc {
 }
 
 enum Ev {
-    Signal,
+    /// A signal; true when it only moves strength or bitrate.
+    Signal(bool),
     Ask(Ask),
     Tick,
+    Stale,
     Gone,
+}
+
+/// Strength and bitrate wander every few seconds; nothing else on the bar
+/// cares, so while the dropdown is closed they don't need a full read.
+fn minor(m: &zbus::Result<zbus::Message>) -> bool {
+    let Ok(m) = m else { return false };
+    if m.header().member().map(|x| x.as_str()) != Some("PropertiesChanged") {
+        return false;
+    }
+    let Ok((_, changed, gone)) = m.body().deserialize::<(String, HashMap<String, zbus::zvariant::OwnedValue>, Vec<String>)>() else { return false };
+    gone.is_empty() && changed.keys().all(|k| matches!(k.as_str(), "Strength" | "Bitrate" | "LastSeen"))
 }
 
 /// Starts the network thread. Every change goes to `send`.
@@ -314,28 +327,49 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
             svc.read(&c).await;
             send(svc.net.clone());
             let mut tick: Option<Instant> = None;
+            // A read owed to strength changes, done at most every 30 s.
+            let mut stale: Option<Instant> = None;
             loop {
                 let ev = or(
-                    or(async { signals.next().await.map_or(Ev::Gone, |_| Ev::Signal) }, async { rx.recv().await.map_or(Ev::Gone, Ev::Ask) }),
-                    async {
-                        match tick {
-                            Some(at) => {
-                                async_io::Timer::at(at).await;
-                                Ev::Tick
+                    or(async { signals.next().await.map_or(Ev::Gone, |m| Ev::Signal(minor(&m))) }, async { rx.recv().await.map_or(Ev::Gone, Ev::Ask) }),
+                    or(
+                        async {
+                            match tick {
+                                Some(at) => {
+                                    async_io::Timer::at(at).await;
+                                    Ev::Tick
+                                }
+                                None => pending().await,
                             }
-                            None => pending().await,
-                        }
-                    },
+                        },
+                        async {
+                            match stale {
+                                Some(at) => {
+                                    async_io::Timer::at(at).await;
+                                    Ev::Stale
+                                }
+                                None => pending().await,
+                            }
+                        },
+                    ),
                 )
                 .await;
                 let before = svc.net.clone();
                 match ev {
                     Ev::Gone => return,
-                    Ev::Signal => {
+                    Ev::Signal(true) if !svc.watched => {
+                        stale.get_or_insert(Instant::now() + Duration::from_secs(30));
+                    }
+                    Ev::Signal(_) => {
                         // A reconnect is a burst of signals: read once it settles.
                         async_io::Timer::after(Duration::from_millis(250)).await;
                         while futures_lite::future::poll_once(signals.next()).await.flatten().is_some() {}
                         svc.read(&c).await;
+                        stale = None;
+                    }
+                    Ev::Stale => {
+                        svc.read(&c).await;
+                        stale = None;
                     }
                     Ev::Ask(a) => svc.ask(&c, a).await,
                     Ev::Tick => svc.traffic(),
