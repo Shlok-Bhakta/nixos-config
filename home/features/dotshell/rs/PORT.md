@@ -14,6 +14,11 @@ Read the QML file you port in full before writing it.
   only where there is no API (e.g. `cliphist`, `wtype`, `ssh` for Body).
 - No polling where the service has change signals. Nothing may wake the
   process while idle that the QML did not.
+- Keys: `Key::code` is already normalised from the keymap (`Kbd::canonical`:
+  named keys and letters get their standard evdev codes, other characters
+  0x10000 + char). Match it against `view::keys`; never look a code up in a
+  keymap again. Text comes from `Key::ch`; pasted text through `View::paste`.
+- D-Bus: use the shared connections in `src/bus.rs`, never open your own.
 - Comments: short, plain, saying why (match the existing files' voice).
 - Do not touch the laptop (no ssh to thinkpad), do not push, do not edit files
   outside your worktree. Do not use Gemini models or the opencode CLI.

@@ -298,6 +298,8 @@ pub fn start(st: &mut State, send: impl Fn(Fact) + Send + Clone + 'static) {
                         .msg_type(zbus::message::Type::Signal)
                         .sender("org.freedesktop.UPower")
                         .unwrap()
+                        .path("/org/freedesktop/UPower/devices/DisplayDevice")
+                        .unwrap()
                         .interface("org.freedesktop.DBus.Properties")
                         .unwrap()
                         .member("PropertiesChanged")

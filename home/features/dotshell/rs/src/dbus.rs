@@ -44,10 +44,15 @@ pub async fn changes(c: &Connection, rule: MatchRule<'static>) -> Option<Message
     MessageStream::for_match_rule(rule, c, Some(64)).await.ok()
 }
 
-pub fn props_changed(sender: &'static str) -> MatchRule<'static> {
+/// PropertiesChanged from `sender` on `path`. The path matters: every
+/// service shares one connection, and a path filter is checked locally for
+/// sure, so one service's signals do not wake the others.
+pub fn props_changed(sender: &'static str, path: &'static str) -> MatchRule<'static> {
     MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(sender)
+        .unwrap()
+        .path(path)
         .unwrap()
         .interface("org.freedesktop.DBus.Properties")
         .unwrap()
@@ -125,7 +130,7 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
             let system = crate::bus::system();
             if let Some(sys) = system.clone() {
                 let s = send.clone();
-                ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower")], move |f| s(f), battery)).detach();
+                ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice")], move |f| s(f), battery)).detach();
             }
             // Asks from the bar.
             let mut held: Option<OwnedFd> = None;

@@ -62,13 +62,11 @@ impl Panel for Phone {
             ui.advance(TEXT_H);
             if !p.reason.is_empty() {
                 let y = ui.next(0.0);
-                let st = Style::new(12.0, OVERLAY1);
-                let (lw, _) = ui.measure(&p.reason, st, None);
+                // Wrapped, each line centred.
+                let st = Style::new(12.0, OVERLAY1).lines(4).center();
                 let w = ui.w;
-                let h = ui.measure(&p.reason, st.lines(4), Some(w)).1;
-                // One line sits centred; a longer reason wraps from the left.
-                let lx = if lw <= w { x + ((w - lw) / 2.0).round() } else { x };
-                ui.label(lx, y, &p.reason, st.lines(4), Some(w));
+                let h = ui.measure(&p.reason, st, Some(w)).1;
+                ui.label(x, y, &p.reason, st, Some(w));
                 ui.advance(h + 6.0);
             }
         }

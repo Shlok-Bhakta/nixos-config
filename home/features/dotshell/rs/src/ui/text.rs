@@ -23,11 +23,13 @@ pub struct Style {
     pub line: f32,
     /// Whole-pixel advances, as Qt lays text out with hinting on (default).
     pub snap: bool,
+    /// Each line centred in the width given (Text.AlignHCenter).
+    pub center: bool,
 }
 
 impl Style {
     pub fn new(size: f32, color: Rgba) -> Style {
-        Style { size, color, bold: false, lines: 1, line: 0.0, snap: true }
+        Style { size, color, bold: false, lines: 1, line: 0.0, snap: true, center: false }
     }
     pub fn lines(mut self, n: usize) -> Style {
         self.lines = n;
@@ -40,6 +42,10 @@ impl Style {
     }
     pub fn snap(mut self) -> Style {
         self.snap = true;
+        self
+    }
+    pub fn center(mut self) -> Style {
+        self.center = true;
         self
     }
     pub fn bold(mut self) -> Style {
@@ -85,7 +91,7 @@ impl Text {
             let adv = st.size * 1200.0 / 2048.0;
             attrs = attrs.letter_spacing((adv.round() - adv) / st.size);
         }
-        b.set_text(s, &attrs, Shaping::Advanced, None);
+        b.set_text(s, &attrs, Shaping::Advanced, if st.center { Some(cosmic_text::Align::Center) } else { None });
         b.shape_until_scroll(&mut self.fs, false);
         b
     }

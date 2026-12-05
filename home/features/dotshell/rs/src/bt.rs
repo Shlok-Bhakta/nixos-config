@@ -102,8 +102,12 @@ pub fn start(send: impl Fn(Bt) + Send + 'static) -> async_channel::Sender<Ask> {
         let ex = async_executor::LocalExecutor::new();
         futures_lite::future::block_on(ex.run(async {
             let Some(c) = crate::bus::system() else { return };
-            let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.bluez").unwrap().build();
-            let Ok(mut signals) = MessageStream::for_match_rule(rule, &c, Some(256)).await else { return };
+            // BlueZ's objects, and its object manager at "/" for devices coming
+            // and going (paths keep other services' signals out; bus.rs).
+            let objects = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.bluez").unwrap().path_namespace("/org/bluez").unwrap().build();
+            let manager = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.bluez").unwrap().path("/").unwrap().interface("org.freedesktop.DBus.ObjectManager").unwrap().build();
+            let (Ok(a), Ok(b)) = (MessageStream::for_match_rule(objects, &c, Some(256)).await, MessageStream::for_match_rule(manager, &c, Some(64)).await) else { return };
+            let mut signals = futures_lite::StreamExt::or(a, b);
             let (mut bt, mut adapter) = read(&c).await;
             send(bt.clone());
             loop {

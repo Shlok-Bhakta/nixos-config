@@ -307,7 +307,8 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
     std::thread::spawn(move || {
         futures_lite::future::block_on(async {
             let Some(c) = crate::bus::system() else { return };
-            let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(NM).unwrap().build();
+            // NetworkManager's own objects only (see bus.rs: the connection is shared).
+            let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(NM).unwrap().path_namespace("/org/freedesktop/NetworkManager").unwrap().build();
             let Ok(mut signals) = MessageStream::for_match_rule(rule, &c, Some(256)).await else { return };
             let mut svc = Svc::default();
             svc.read(&c).await;
