@@ -36,6 +36,26 @@ lto = false
 codegen-units = 16
 incremental = true
 
+# Small code for everything but what draws: D-Bus, TLS, the calculator and
+# the decoders run rarely; dots, blur and glyphs run every frame.
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.swash]
+opt-level = 3
+
+[profile.release.package.zeno]
+opt-level = 3
+
+[profile.release.package.cosmic-text]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = true
