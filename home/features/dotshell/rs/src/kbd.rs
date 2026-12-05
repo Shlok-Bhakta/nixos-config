@@ -52,6 +52,40 @@ impl Kbd {
     pub fn key(&mut self, code: u32) -> Key {
         // wl_keyboard codes are evdev codes; wkb takes evdev codes too.
         let ch = self.map.as_ref().and_then(|m| m.key_char(code)).filter(|c| !c.is_control());
-        Key { code, ch, ctrl: self.ctrl, shift: self.shift, alt: self.alt, logo: self.logo }
+        Key { code: self.canonical(code), ch, ctrl: self.ctrl, shift: self.shift, alt: self.alt, logo: self.logo }
+    }
+
+    /// The standard evdev code for what the keymap says the key is, so
+    /// Escape is Escape and Ctrl+V is the V key whatever the layout or a
+    /// virtual keyboard's own keymap (wtype, password managers) numbers it.
+    fn canonical(&self, code: u32) -> u32 {
+        use wkb::NamedKey as N;
+        let Some(m) = self.map.as_ref() else { return code };
+        let named = match m.named_key(code) {
+            N::Escape => Some(1),
+            N::Backspace => Some(14),
+            N::Tab => Some(15),
+            N::Enter => Some(28),
+            N::Home => Some(102),
+            N::ArrowUp => Some(103),
+            N::PageUp => Some(104),
+            N::ArrowLeft => Some(105),
+            N::ArrowRight => Some(106),
+            N::End => Some(107),
+            N::ArrowDown => Some(108),
+            N::PageDown => Some(109),
+            N::Insert => Some(110),
+            N::Delete => Some(111),
+            _ => None,
+        };
+        if let Some(c) = named {
+            return c;
+        }
+        const LETTERS: &[u8; 26] = &[30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44];
+        match m.level_char(code, m.active_layout_idx(), 0).map(|c| c.to_ascii_lowercase()) {
+            Some(c @ 'a'..='z') => LETTERS[(c as u8 - b'a') as usize] as u32,
+            Some(' ') => 57,
+            _ => code,
+        }
     }
 }

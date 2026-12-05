@@ -924,4 +924,19 @@ impl View for LauncherView {
     fn animating(&self, now: Instant) -> bool {
         progress(self.since, now, 160) < 1.0
     }
+
+    fn paste(&mut self, cx: &mut Cx, text: &str) {
+        // One line: newlines and tabs become spaces.
+        let add: Vec<char> = text.trim_end_matches(['\n', '\r']).chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+        if add.is_empty() {
+            return;
+        }
+        let mut chars: Vec<char> = self.input.chars().collect();
+        let at = self.cursor.min(chars.len());
+        chars.splice(at..at, add.iter().copied());
+        self.cursor = at + add.len();
+        self.input = chars.into_iter().collect();
+        self.typed(cx);
+        self.sync(cx);
+    }
 }

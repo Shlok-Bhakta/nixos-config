@@ -186,6 +186,12 @@ impl Panel for Wifi {
         }
     }
 
+    fn paste(&mut self, text: &str, _cx: &mut Cx) {
+        if let Some((_, typed)) = self.asking.as_mut() {
+            typed.extend(text.chars().filter(|c| !c.is_control()));
+        }
+    }
+
     fn key(&mut self, k: &Key, cx: &mut Cx) -> bool {
         let Some((ssid, typed)) = self.asking.as_mut() else { return false };
         match k.code {

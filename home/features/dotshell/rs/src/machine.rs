@@ -176,11 +176,13 @@ pub fn opened(st: &mut State) {
     }
 }
 
-/// Writes the backlight through sysfs, showing the new level at once.
-pub fn set_brightness(st: &mut State, v: f32) {
+/// Sets the backlight through logind, showing the new level at once.
+pub fn set_brightness(st: &mut State, out: &mut Vec<crate::view::Out>, v: f32) {
     let v = v.clamp(0.01, 1.0);
     st.bar.brightness = v;
-    crate::sources::Sysfs::probe().set_brightness(v);
+    if let Some((name, raw)) = crate::sources::Sysfs::probe().backlight_raw(v) {
+        out.push(crate::view::Out::Bus(crate::dbus::Ask::Brightness(name, raw)));
+    }
 }
 
 // ---- battery history ------------------------------------------------------------

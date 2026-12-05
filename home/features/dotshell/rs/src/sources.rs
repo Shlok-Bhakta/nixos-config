@@ -158,12 +158,13 @@ impl Sysfs {
         let status = fs::read_to_string(b.join("status")).unwrap_or_default();
         (cap, status.starts_with("Charging") || status.starts_with("Full"))
     }
-    /// Writes the backlight directly (the udev rule lets the video group).
-    pub fn set_brightness(&self, v: f32) -> bool {
-        let Some(b) = &self.backlight else { return false };
-        let Some(max) = read_num(b.join("max_brightness")) else { return false };
-        let raw = (v.clamp(0.01, 1.0) * max).round() as u32;
-        fs::write(b.join("brightness"), raw.to_string()).is_ok()
+    /// The backlight's name and the raw value for level `v`. The file is
+    /// root's; logind sets it for the session (as brightnessctl does).
+    pub fn backlight_raw(&self, v: f32) -> Option<(String, u32)> {
+        let b = self.backlight.as_ref()?;
+        let max = read_num(b.join("max_brightness"))?;
+        let name = b.file_name()?.to_string_lossy().into_owned();
+        Some((name, (v.clamp(0.01, 1.0) * max).round() as u32))
     }
     pub fn brightness(&self) -> f32 {
         let Some(b) = &self.backlight else { return -1.0 };

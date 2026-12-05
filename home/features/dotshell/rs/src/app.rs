@@ -23,6 +23,13 @@ use smithay_client_toolkit::{
         },
         protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     },
+    data_device_manager::{
+        data_device::{DataDevice, DataDeviceHandler},
+        data_offer::{DataOfferHandler, DragOffer},
+        data_source::DataSourceHandler,
+        DataDeviceManagerState, WritePipe,
+    },
+    delegate_data_device,
     seat::{
         pointer::{cursor_shape::CursorShapeManager, PointerEvent, PointerEventKind, PointerHandler},
         Capability, SeatHandler, SeatState,
@@ -82,6 +89,8 @@ pub struct App {
     kbd: Kbd,
     repeat: Option<RegistrationToken>,
     grabs: Option<grab::Manager>,
+    clipboard: Option<DataDeviceManagerState>,
+    data_device: Option<DataDevice>,
     grab: Option<grab::Grab>,
     pub wins: Vec<Win>,
     pub st: State,
@@ -113,6 +122,8 @@ impl App {
             kbd: Kbd::default(),
             repeat: None,
             grabs: globals.bind(&qh, 1..=1, ()).ok(),
+            clipboard: DataDeviceManagerState::bind(globals, &qh).ok(),
+            data_device: None,
             grab: None,
             wins: vec![],
             st: State::default(),
@@ -345,6 +356,11 @@ impl App {
 
     fn key_pressed(&mut self, k: Key) {
         let Some(s) = self.key_on.clone() else { return };
+        // Ctrl+V and Shift+Insert paste into whatever has the keyboard.
+        if (k.ctrl && k.code == 47) || (k.shift && k.code == 110) {
+            self.paste();
+            return;
+        }
         if let Some(i) = self.win_of(&s) {
             self.to_view(i, |v, cx| v.key(cx, &k));
         }
@@ -479,7 +495,8 @@ impl PointerHandler for App {
                 PointerEventKind::Release { button, .. } => Pointer::Release { x, y, button },
                 PointerEventKind::Axis { vertical, .. } => {
                     // One step per wheel notch, however the device chops it up.
-                    let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 8.0 };
+                    // Qt's angleDelta: a notch is 120, a continuous step of 10 is a notch too.
+                    let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 12.0 };
                     self.turned -= v;
                     let mut dir = 0;
                     while self.turned.abs() >= 120.0 {
@@ -521,6 +538,9 @@ impl SeatHandler for App {
         }
         if cap == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = Some(seat.get_keyboard(qh, ()));
+            if self.data_device.is_none() {
+                self.data_device = self.clipboard.as_ref().map(|m| m.get_data_device(qh, &seat));
+            }
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
@@ -588,6 +608,69 @@ impl App {
     }
 }
 
+impl App {
+    /// Reads the clipboard's text through a pipe the compositor hands to its
+    /// owner, and gives it to the focused surface when the pipe closes.
+    fn paste(&mut self) {
+        let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
+        let want = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+        let Some(mime) = offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string())) else { return };
+        let Ok(pipe) = offer.receive(mime) else { return };
+        let fd: std::os::fd::OwnedFd = pipe.into();
+        unsafe {
+            let flags = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_GETFL);
+            libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        let mut got: Vec<u8> = vec![];
+        let src = smithay_client_toolkit::reexports::calloop::generic::Generic::new(fd, smithay_client_toolkit::reexports::calloop::Interest::READ, smithay_client_toolkit::reexports::calloop::Mode::Level);
+        let _ = self.lp.insert_source(src, move |_, fd, app: &mut App| {
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = unsafe { libc::read(std::os::fd::AsRawFd::as_raw_fd(&**fd), buf.as_mut_ptr() as *mut _, buf.len()) };
+                if n > 0 {
+                    // A pasted novel is not a search; keep it bounded.
+                    if got.len() < 64 * 1024 {
+                        got.extend_from_slice(&buf[..n as usize]);
+                    }
+                    continue;
+                }
+                if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+                    return Ok(smithay_client_toolkit::reexports::calloop::PostAction::Continue);
+                }
+                break;
+            }
+            let text = String::from_utf8_lossy(&got).into_owned();
+            if let Some(i) = app.key_on.clone().and_then(|s| app.win_of(&s)) {
+                app.to_view(i, |v, cx| v.paste(cx, &text));
+                app.render();
+            }
+            Ok(smithay_client_toolkit::reexports::calloop::PostAction::Remove)
+        });
+    }
+}
+
+impl DataDeviceHandler for App {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, _: f64, _: f64, _: &wl_surface::WlSurface) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {}
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, _: f64, _: f64) {}
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {}
+}
+
+impl DataOfferHandler for App {
+    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction) {}
+    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction) {}
+}
+
+impl DataSourceHandler for App {
+    fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: Option<String>) {}
+    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: String, _: WritePipe) {}
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction) {}
+}
+
 impl Dispatch<grab::Manager, ()> for App {
     fn event(_: &mut Self, _: &grab::Manager, _: <grab::Manager as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
@@ -620,3 +703,4 @@ delegate_seat!(App);
 delegate_pointer!(App);
 delegate_layer!(App);
 delegate_registry!(App);
+delegate_data_device!(App);

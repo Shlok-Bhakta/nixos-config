@@ -124,6 +124,8 @@ pub trait View {
     fn clickable(&self, _x: f32, _y: f32) -> bool {
         false
     }
+    /// Text from the clipboard (Ctrl+V, Shift+Insert) for a focused text field.
+    fn paste(&mut self, _cx: &mut Cx, _text: &str) {}
     /// The bar answers where a dropdown's icon is.
     fn icon_of(&self, _panel: &str) -> Option<f32> {
         None

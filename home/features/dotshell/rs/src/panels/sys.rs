@@ -181,14 +181,14 @@ impl Panel for Sys {
             // The hit reaches 8px past the dots each side.
             let w = meter_w(32, 8.0, 4.0);
             let v = ((frac * (w + 16.0) - 8.0 + 4.0) / w).clamp(0.0, 1.0);
-            machine::set_brightness(cx.st, v);
+            machine::set_brightness(cx.st, cx.out, v);
         }
     }
 
     fn scroll(&mut self, id: &str, dir: i32, cx: &mut Cx) {
         if id == "drag:brightness" {
             let v = (cx.st.bar.brightness + dir as f32 * 0.05).clamp(0.0, 1.0);
-            machine::set_brightness(cx.st, v);
+            machine::set_brightness(cx.st, cx.out, v);
         }
     }
 }

@@ -353,10 +353,8 @@ impl View for BarView {
                 Some(Act::Sound) => cx.out.push(Out::Audio(crate::audio::Ask::Step(dir as f32 * 0.05))),
                 Some(Act::Panel("Music")) => cx.out.push(Out::Media(if dir > 0 { crate::media::Ask::Previous } else { crate::media::Ask::Next })),
                 Some(Act::Sun) => {
-                    let sys = crate::sources::Sysfs::probe();
-                    if sys.set_brightness(cx.st.bar.brightness + dir as f32 * 0.05) {
-                        cx.st.bar.brightness = sys.brightness();
-                    }
+                    let v = cx.st.bar.brightness + dir as f32 * 0.05;
+                    crate::machine::set_brightness(cx.st, cx.out, v);
                 }
                 _ => {}
             },

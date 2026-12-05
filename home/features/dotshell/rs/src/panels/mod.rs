@@ -39,6 +39,8 @@ pub trait Panel {
     fn animating(&self, _now: Instant) -> bool {
         false
     }
+    /// Clipboard text for a text field, if the panel has one open.
+    fn paste(&mut self, _text: &str, _cx: &mut Cx) {}
 }
 
 /// Builds the dropdown called `name`.
@@ -181,6 +183,11 @@ impl View for PanelView {
                 cx.out.push(Out::Changed);
             }
         }
+    }
+
+    fn paste(&mut self, cx: &mut Cx, text: &str) {
+        self.panel.paste(text, cx);
+        cx.out.push(Out::Changed);
     }
 
     fn key(&mut self, cx: &mut Cx, k: &Key) {

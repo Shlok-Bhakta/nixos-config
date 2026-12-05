@@ -16,6 +16,8 @@ pub enum Fact {
 #[derive(Clone, Debug)]
 pub enum Ask {
     Awake(bool),
+    /// Backlight device name and raw value, set through logind.
+    Brightness(String, u32),
 }
 
 pub type Props = HashMap<String, OwnedValue>;
@@ -138,6 +140,13 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                             }
                         }
                         send(Fact::Awake(held.is_some()));
+                    }
+                    Ask::Brightness(name, raw) => {
+                        if let Some(sys) = &system {
+                            let _ = sys
+                                .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1/session/auto", Some("org.freedesktop.login1.Session"), "SetBrightness", &("backlight", name.as_str(), raw))
+                                .await;
+                        }
                     }
                 }
             }
