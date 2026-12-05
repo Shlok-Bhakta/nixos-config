@@ -101,6 +101,12 @@ fn main() {
     if args.get(1).map(|s| s.as_str()) == Some("lock") {
         std::process::exit(lock::run());
     }
+    // One shell per display: a second would draw a second bar and could not
+    // take the command socket.
+    if std::os::unix::net::UnixStream::connect(ipc::path()).is_ok() {
+        eprintln!("dotshell is already running");
+        std::process::exit(0);
+    }
 
     let conn = Connection::connect_to_env().expect("no Wayland display");
     let (globals, queue) = registry_queue_init::<App>(&conn).expect("registry");
