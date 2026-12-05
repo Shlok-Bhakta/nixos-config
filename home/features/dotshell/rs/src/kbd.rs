@@ -85,7 +85,10 @@ impl Kbd {
         match m.level_char(code, m.active_layout_idx(), 0).map(|c| c.to_ascii_lowercase()) {
             Some(c @ 'a'..='z') => LETTERS[(c as u8 - b'a') as usize] as u32,
             Some(' ') => 57,
-            _ => code,
+            // Any other character key: out of the way of the named keys
+            // (wtype numbers its keys from 1, which is Escape).
+            Some(c) => 0x1_0000 | c as u32,
+            None => code,
         }
     }
 }
