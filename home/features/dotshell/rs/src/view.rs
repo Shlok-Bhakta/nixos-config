@@ -32,7 +32,6 @@ pub enum Pointer {
 }
 
 pub const BTN_LEFT: u32 = 0x110;
-pub const BTN_RIGHT: u32 = 0x111;
 pub const BTN_MIDDLE: u32 = 0x112;
 
 /// A key press (and its repeats). `code` is the evdev code.
@@ -77,8 +76,6 @@ pub enum Out {
     ClosePanel,
     /// Open or close a dropdown under x on this monitor.
     Panel(String, f32),
-    /// Switch from this dropdown to another (no fresh fade).
-    SwitchPanel(String),
     /// Run a program, detached.
     Spawn(Vec<String>),
     /// A Hyprland dispatch (Lua expression).
@@ -105,8 +102,7 @@ pub struct Cx<'a> {
     pub text: &'a mut Text,
     pub out: &'a mut Vec<Out>,
     pub now: Instant,
-    /// The monitor this surface is on, and its width.
-    pub monitor: &'a str,
+    /// The size of the monitor this surface is on.
     pub screen_w: f32,
     pub screen_h: f32,
 }

@@ -172,7 +172,7 @@ impl App {
         // The first commit must carry a size (and placement).
         let mut outs = vec![];
         let asked = {
-            let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut outs, now: Instant::now(), monitor: &monitor, screen_w, screen_h };
+            let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut outs, now: Instant::now(), screen_w, screen_h };
             view.size(&mut cx)
         };
         let spec = view.spec();
@@ -239,7 +239,7 @@ impl App {
             }
             let (st, text) = (&mut self.st, &mut self.text);
             let w = &mut self.wins[i];
-            let mut cx = Cx { st, text, out: &mut outs, now, monitor: &w.monitor, screen_w: w.screen_w, screen_h: w.screen_h };
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: w.screen_w, screen_h: w.screen_h };
             // Placement and size first; a change waits for the compositor's configure.
             let spec = w.view.spec();
             if spec != w.spec {
@@ -324,11 +324,6 @@ impl App {
                     let monitor = self.pointer_monitor().unwrap_or_else(|| self.st.bar.focused.clone());
                     self.toggle_panel(&name, &monitor, x);
                 }
-                Out::SwitchPanel(name) => {
-                    if let Some(o) = self.st.open.clone() {
-                        self.toggle_panel(&name, &o.monitor, -1.0);
-                    }
-                }
                 Out::Spawn(cmd) => crate::sources::spawn(&cmd.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
                 Out::Hypr(cmd) => crate::sources::dispatch(&cmd),
                 Out::Bus(a) => {
@@ -410,7 +405,7 @@ impl App {
         {
             let (st, text) = (&mut self.st, &mut self.text);
             let w = &mut self.wins[i];
-            let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), monitor: &w.monitor, screen_w: w.screen_w, screen_h: w.screen_h };
+            let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), screen_w: w.screen_w, screen_h: w.screen_h };
             f(w.view.as_mut(), &mut cx);
             w.dirty = true;
         }

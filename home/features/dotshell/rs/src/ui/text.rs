@@ -70,10 +70,6 @@ impl Style {
         self.center = true;
         self
     }
-    pub fn bold(mut self) -> Style {
-        self.bold = true;
-        self
-    }
 }
 
 impl Default for Text {
@@ -91,11 +87,6 @@ impl Default for Text {
 }
 
 impl Text {
-    /// Drops cached glyph images (they come back as text is drawn again).
-    pub fn forget(&mut self) {
-        self.cache = SwashCache::new();
-    }
-
     fn buffer(&mut self, s: &str, st: Style, max_w: Option<f32>) -> Buffer {
         let line = if st.line > 0.0 { st.line } else { (st.size * 1.3).round() };
         let mut b = Buffer::new(&mut self.fs, Metrics::new(st.size, line));

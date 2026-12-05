@@ -42,8 +42,8 @@ pub fn search(uses: &Uses, query: &str) -> Vec<&'static Emoji> {
         out.extend(LIST.iter().filter(|e| !recent.iter().any(|(c, _)| c.as_str() == e.0)));
         return out;
     }
-    // Every word must match; a name that starts with the first word beats
-    // one that only contains it, and keywords come last.
+    // Every word must match; an exact name wins, a name that starts with the
+    // first word beats one that only contains it, and keywords come last.
     let mut hits: Vec<(i32, u64, usize)> = vec![];
     for (i, e) in LIST.iter().enumerate() {
         let mut score = 0;
@@ -60,6 +60,10 @@ pub fn search(uses: &Uses, query: &str) -> Vec<&'static Emoji> {
             }
         }
         if score >= 0 {
+            // The emoji called exactly what was typed comes first: "fire" is 🔥.
+            if e.1 == q {
+                score = -1;
+            }
             hits.push((score, uses.get(e.0).map_or(0, |u| u.0), i));
         }
     }

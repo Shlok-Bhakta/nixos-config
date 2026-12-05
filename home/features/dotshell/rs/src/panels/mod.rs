@@ -121,7 +121,7 @@ impl View for PanelView {
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
         self.place(cx);
         let w = self.panel.width();
-        let mut ui = Ui::new(None, cx.text, PAD, 0.0, w - 2.0 * PAD, None, None);
+        let mut ui = Ui::new(None, cx.text, PAD, 0.0, w - 2.0 * PAD, None);
         self.panel.ui(&mut ui, cx.st);
         self.height = ui.y + 2.0 * PAD;
         (w as u32, (TOP + NECK + self.height + 1.0).ceil() as u32)
@@ -148,7 +148,7 @@ impl View for PanelView {
                 rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, BASE.a(0.96));
                 rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
                 neck(&mut layer, self.point - self.x, w);
-                let mut ui = Ui::new(Some(&mut layer), cx.text, PAD, card_y + PAD, w - 2.0 * PAD, self.pointer, self.pressed.clone());
+                let mut ui = Ui::new(Some(&mut layer), cx.text, PAD, card_y + PAD, w - 2.0 * PAD, self.pointer);
                 ui.anim = Some(&mut self.tweens);
                 ui.now = cx.now;
                 self.panel.ui(&mut ui, cx.st);

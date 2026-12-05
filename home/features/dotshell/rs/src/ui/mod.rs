@@ -103,7 +103,6 @@ pub struct Ui<'a> {
     pub spacing: f32,
     pub hits: Vec<Hit>,
     pub pointer: Option<(f32, f32)>,
-    pub pressed: Option<String>,
     /// Hover fades and switch slides; without it values jump (measuring).
     pub anim: Option<&'a mut anim::Tweens>,
     pub now: std::time::Instant,
@@ -111,8 +110,8 @@ pub struct Ui<'a> {
 }
 
 impl<'a> Ui<'a> {
-    pub fn new(pm: Option<&'a mut Pixmap>, text: &'a mut Text, x: f32, y: f32, w: f32, pointer: Option<(f32, f32)>, pressed: Option<String>) -> Ui<'a> {
-        Ui { pm, text, x, y, w, spacing: 10.0, hits: vec![], pointer, pressed, anim: None, now: std::time::Instant::now(), first: true }
+    pub fn new(pm: Option<&'a mut Pixmap>, text: &'a mut Text, x: f32, y: f32, w: f32, pointer: Option<(f32, f32)>) -> Ui<'a> {
+        Ui { pm, text, x, y, w, spacing: 10.0, hits: vec![], pointer, anim: None, now: std::time::Instant::now(), first: true }
     }
 
     /// `target` reached over `ms` on Hyprland's curve, kept under `key`.
@@ -144,10 +143,6 @@ impl<'a> Ui<'a> {
 
     pub fn hovered(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
         self.pointer.map_or(false, |(px, py)| px >= x && px < x + w && py >= y && py < y + h)
-    }
-
-    pub fn is_pressed(&self, id: &str) -> bool {
-        self.pressed.as_deref() == Some(id)
     }
 
     /// Runs `f` on the pixmap when drawing.
