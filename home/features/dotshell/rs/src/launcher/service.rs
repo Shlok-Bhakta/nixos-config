@@ -145,13 +145,13 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
 }
 
 async fn logind(method: &str) {
-    let Ok(c) = zbus::Connection::system().await else { return };
+    let Some(c) = crate::bus::system() else { return };
     // Interactive, as systemctl is: polkit may ask.
     let _ = c.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), method, &(true,)).await;
 }
 
 async fn pause_players() {
-    let Ok(c) = zbus::Connection::session().await else { return };
+    let Some(c) = crate::bus::session() else { return };
     let Ok(m) = c.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ListNames", &()).await else { return };
     let names: Vec<String> = m.body().deserialize().unwrap_or_default();
     for n in names.iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {

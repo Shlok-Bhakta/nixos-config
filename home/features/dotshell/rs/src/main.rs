@@ -13,6 +13,7 @@ mod art;
 mod audio;
 mod bar;
 mod bt;
+mod bus;
 mod body;
 mod dbus;
 mod github;
@@ -105,6 +106,8 @@ fn main() {
     let h = lp.handle();
     WaylandSource::new(conn.clone(), queue).insert(h.clone()).expect("wayland source");
 
+    // One connection per bus, shared by every service.
+    bus::open();
     let (tx, rx) = channel::channel::<Msg>();
     let t = tx.clone();
     let bus = dbus::start(move |f| {

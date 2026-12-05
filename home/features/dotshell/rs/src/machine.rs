@@ -289,8 +289,8 @@ pub fn start(st: &mut State, send: impl Fn(Fact) + Send + Clone + 'static) {
     std::thread::spawn(move || {
         let ex = async_executor::LocalExecutor::new();
         futures_lite::future::block_on(ex.run(async {
-            let system = Connection::system().await.ok();
-            let session = Connection::session().await.ok();
+            let system = crate::bus::system();
+            let session = crate::bus::session();
             if let Some(sys) = system.clone() {
                 let s = send.clone();
                 ex.spawn(async move {

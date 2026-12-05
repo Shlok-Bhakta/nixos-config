@@ -125,16 +125,15 @@ pub fn start(send: impl Fn(Fact) + Send + Sync + 'static) -> async_channel::Send
     std::thread::spawn(move || {
         futures_lite::future::block_on(async {
             let server = Server { send: Box::new(send), next: AtomicU32::new(1) };
-            let built = async {
-                zbus::connection::Builder::session()?.serve_at(PATH, server)?.name(IFACE)?.build().await
+            let Some(conn) = crate::bus::session() else { return };
+            let served = async {
+                conn.object_server().at(PATH, server).await?;
+                conn.request_name(IFACE).await
             };
-            let conn: zbus::Connection = match built.await {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("dotshell: no notification server: {e}");
-                    return;
-                }
-            };
+            if let Err(e) = served.await {
+                eprintln!("dotshell: no notification server: {e}");
+                return;
+            }
             let Ok(e) = SignalEmitter::new(&conn, PATH) else { return };
             while let Ok(ask) = rx.recv().await {
                 let r = match ask {

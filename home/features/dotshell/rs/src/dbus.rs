@@ -122,7 +122,7 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
     std::thread::spawn(move || {
         let ex = async_executor::LocalExecutor::new();
         futures_lite::future::block_on(ex.run(async {
-            let system = Connection::system().await.ok();
+            let system = crate::bus::system();
             if let Some(sys) = system.clone() {
                 let s = send.clone();
                 ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower")], move |f| s(f), battery)).detach();

@@ -174,6 +174,26 @@ impl App {
             self.st.open = None;
             self.dirty_all();
         }
+        if self.wins.len() != before && matches!(kind, Kind::Panel | Kind::Launcher) {
+            self.shrink();
+        }
+    }
+
+    /// After a big surface goes: give back its buffers, its glyphs and the
+    /// heap it used. The bar's next frame comes from a fresh, small pool.
+    fn shrink(&mut self) {
+        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher)) {
+            return;
+        }
+        if let Ok(p) = SlotPool::new(1920 * 64 * 4, &self.shm) {
+            self.pool = p;
+            self.dirty_all();
+        }
+        self.text.forget();
+        #[cfg(target_env = "gnu")]
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 
     pub fn dirty_all(&mut self) {

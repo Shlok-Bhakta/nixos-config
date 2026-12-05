@@ -101,7 +101,7 @@ pub fn start(send: impl Fn(Bt) + Send + 'static) -> async_channel::Sender<Ask> {
     std::thread::spawn(move || {
         let ex = async_executor::LocalExecutor::new();
         futures_lite::future::block_on(ex.run(async {
-            let Ok(c) = Connection::system().await else { return };
+            let Some(c) = crate::bus::system() else { return };
             let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.bluez").unwrap().build();
             let Ok(mut signals) = MessageStream::for_match_rule(rule, &c, Some(256)).await else { return };
             let (mut bt, mut adapter) = read(&c).await;

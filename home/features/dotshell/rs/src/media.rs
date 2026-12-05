@@ -117,7 +117,7 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
     let (tx, rx) = async_channel::unbounded::<Ask>();
     std::thread::spawn(move || {
         futures_lite::future::block_on(async {
-            let Ok(c) = Connection::session().await else { return };
+            let Some(c) = crate::bus::session() else { return };
             let owners = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender("org.freedesktop.DBus").unwrap()
                 .member("NameOwnerChanged").unwrap().arg0ns("org.mpris.MediaPlayer2").unwrap().build();
             // Property changes and Seeked, from any player.

@@ -21,13 +21,13 @@ pub struct Style {
     pub lines: usize,
     /// Line height in px; 0 = 1.3 x size.
     pub line: f32,
-    /// Whole-pixel advances, as Qt lays text out with hinting on.
+    /// Whole-pixel advances, as Qt lays text out with hinting on (default).
     pub snap: bool,
 }
 
 impl Style {
     pub fn new(size: f32, color: Rgba) -> Style {
-        Style { size, color, bold: false, lines: 1, line: 0.0, snap: false }
+        Style { size, color, bold: false, lines: 1, line: 0.0, snap: true }
     }
     pub fn lines(mut self, n: usize) -> Style {
         self.lines = n;
@@ -63,6 +63,11 @@ impl Default for Text {
 }
 
 impl Text {
+    /// Drops cached glyph images (they come back as text is drawn again).
+    pub fn forget(&mut self) {
+        self.cache = SwashCache::new();
+    }
+
     fn buffer(&mut self, s: &str, st: Style, max_w: Option<f32>) -> Buffer {
         let line = if st.line > 0.0 { st.line } else { (st.size * 1.3).round() };
         let mut b = Buffer::new(&mut self.fs, Metrics::new(st.size, line));
