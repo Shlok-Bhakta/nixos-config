@@ -264,6 +264,16 @@ impl View for Toasts {
 /// only while it has something to show. Returns how long the loop may sleep.
 pub fn tick(app: &mut App) -> Option<Duration> {
     let now = Instant::now();
+    // Dialogs past their time close as expired (and answer 2, below).
+    let late: Vec<u32> = app.dialogs.iter().filter(|(_, (_, at))| *at <= now).map(|(id, _)| *id).collect();
+    for id in late {
+        if app.st.notifs.get(id).is_some() {
+            app.st.notifs.close(id, crate::notifs::EXPIRED);
+        } else {
+            app.answer(id, 2);
+        }
+    }
+    let next_dialog = app.dialogs.values().map(|(_, at)| at.saturating_duration_since(now)).min();
     let focused = app.st.bar.focused.clone();
     let open = app.st.open.clone();
     let watching = open.as_ref().map_or(false, |o| o.panel == "Notif");
@@ -312,5 +322,6 @@ pub fn tick(app: &mut App) -> Option<Duration> {
     if changed {
         app.dirty_all();
     }
-    app.st.notifs.next_wake().map(|t| t.saturating_duration_since(now))
+    let toast = app.st.notifs.next_wake().map(|t| t.saturating_duration_since(now));
+    [toast, next_dialog].into_iter().flatten().min()
 }

@@ -94,7 +94,8 @@ pub struct App {
     grab: Option<grab::Grab>,
     pub wins: Vec<Win>,
     /// Questions from `dotshell dialog`, by toast id, waiting for an answer.
-    pub dialogs: std::collections::HashMap<u32, std::os::unix::net::UnixStream>,
+    /// (asker, when it times out)
+    pub dialogs: std::collections::HashMap<u32, (std::os::unix::net::UnixStream, Instant)>,
     next_dialog: u32,
     pub st: State,
     pub text: Text,
@@ -413,14 +414,16 @@ impl App {
             timeout: (q["timeout"].as_u64().unwrap_or(60) * 1000) as i32,
             tag: None,
         };
-        self.dialogs.insert(id, stream);
+        // A toast's own timeout only hides it; the dialog keeps its own clock.
+        let secs = q["timeout"].as_u64().unwrap_or(60);
+        self.dialogs.insert(id, (stream, Instant::now() + std::time::Duration::from_secs(secs)));
         self.st.notifs.incoming(n, Instant::now());
         self.dirty_all();
     }
 
     /// Tells a dialog's asker how it ended (tether-dialog's exit codes).
     pub fn answer(&mut self, id: u32, code: i32) {
-        if let Some(s) = self.dialogs.remove(&id) {
+        if let Some((s, _)) = self.dialogs.remove(&id) {
             crate::ipc::reply(&s, &code.to_string());
         }
     }
