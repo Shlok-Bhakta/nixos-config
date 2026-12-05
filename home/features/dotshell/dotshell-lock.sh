@@ -6,6 +6,17 @@ runtime=${XDG_RUNTIME_DIR:-/tmp}
 dotshell=${DOTSHELL_BIN:-dotshell}
 marker=$runtime/dotshell-locked
 
+# Run in a scope of our own. Started by hypridle, the lock would live in
+# hypridle's cgroup, and restarting hypridle (a home-manager switch does)
+# would kill it and leave Hyprland's "lock screen died" screen. If the scope
+# can't be made, lock from here anyway.
+if [ -z "${DOTSHELL_LOCK_SCOPED:-}" ] && command -v systemd-run >/dev/null; then
+  export DOTSHELL_LOCK_SCOPED=1
+  if systemd-run --user --scope --quiet --collect --unit="dotshell-lock-$$" -- "$0" "$@"; then
+    exit 0
+  fi
+fi
+
 # One locker at a time. The lock is held until the lock screen exits.
 exec 9>"$runtime/dotshell-lock.flock"
 flock -n 9 || exit 0
