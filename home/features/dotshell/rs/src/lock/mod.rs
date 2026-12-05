@@ -268,13 +268,11 @@ impl Locker {
         if self.face.leaving || self.face.checking {
             return;
         }
-        // By the keymap's name for the key, as Qt does; evdev codes only without one.
-        use wkb::NamedKey as N;
-        let named = self.kbd.named(k.code);
-        let is = |n: N, codes: &[u32]| named.map_or(codes.contains(&k.code), |m| m == n);
-        if is(N::Enter, &[keys::ENTER, keys::KPENTER]) {
+        // Key codes are already the keymap's meaning (Kbd::canonical).
+        let is = |codes: &[u32]| codes.contains(&k.code);
+        if is(&[keys::ENTER, keys::KPENTER]) {
             self.submit();
-        } else if is(N::Backspace, &[keys::BACKSPACE]) {
+        } else if is(&[keys::BACKSPACE]) {
             if k.ctrl {
                 self.wipe();
             } else {
@@ -287,7 +285,7 @@ impl Locker {
                 self.secret.truncate(keep);
                 self.set_secret_len();
             }
-        } else if is(N::Escape, &[keys::ESC]) {
+        } else if is(&[keys::ESC]) {
             self.wipe();
         } else if let Some(c) = k.ch {
             if !k.ctrl && !k.alt && c as u32 >= 32 && c as u32 != 127 && self.secret.len() + 4 <= self.secret.capacity() {
