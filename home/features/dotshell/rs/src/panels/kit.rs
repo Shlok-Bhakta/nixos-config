@@ -84,8 +84,9 @@ pub fn rule(ui: &mut Ui) {
 pub fn list_row(ui: &mut Ui, id: &str, name: &str, note: &str, on: bool, clickable: bool, trailing: f32) -> (f32, f32, f32, f32) {
     let y = ui.next(0.0);
     let (x, w, h) = (ui.x, ui.w, 36.0);
-    let hot = ui.hovered(x, y, w, h);
-    let bg = if on { MAUVE.a(0.14) } else if hot && clickable { TEXT.a(0.05) } else { Rgba(0, 0, 0, 0.0) };
+    let hot = ui.hovered(x, y, w, h) && clickable;
+    let lit = ui.ease(&format!("hover:{id}:{y}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
+    let bg = if on { MAUVE.a(0.14) } else { TEXT.a(0.05 * lit) };
     ui.paint(|pm, _| rrect(pm, x, y, w, h, 8.0, bg));
     let ny = y + (h - 18.0) / 2.0 + 1.0;
     let (nw, _) = ui.label(x + 11.0, ny, name, Style::new(14.0, TEXT), Some(190.0));

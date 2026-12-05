@@ -49,6 +49,7 @@ pub enum Kind {
     Panel,
     Toasts,
     Launcher,
+    Tip,
 }
 
 pub struct Win {
@@ -58,6 +59,7 @@ pub struct Win {
     pub output: wl_output::WlOutput,
     pub monitor: String,
     pub screen_w: f32,
+    pub screen_h: f32,
     spec: Spec,
     asked: (u32, u32),
     size: (u32, u32),
@@ -91,11 +93,20 @@ pub struct App {
     grabs: Option<grab::Manager>,
     clipboard: Option<DataDeviceManagerState>,
     data_device: Option<DataDevice>,
-    grab: Option<grab::Grab>,
+    /// What we put on the clipboard, while we own it.
+    copied: Option<(smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource, String)>,
+    /// The latest input serial, which setting the selection needs.
+    serial: u32,
+    /// The focus grab and the surface kind it closes when cleared.
+    grab: Option<(grab::Grab, Kind)>,
     pub wins: Vec<Win>,
     /// Questions from `dotshell dialog`, by toast id, waiting for an answer.
     /// (asker, when it times out)
     pub dialogs: std::collections::HashMap<u32, (std::os::unix::net::UnixStream, Instant)>,
+    /// A timed note under the bar, and the timer that takes it away.
+    tip_timer: Option<RegistrationToken>,
+    /// DOTSHELL_TRACE: when the launcher was asked for, to time its first frame.
+    trace: Option<Instant>,
     next_dialog: u32,
     pub st: State,
     pub text: Text,
@@ -128,9 +139,13 @@ impl App {
             grabs: globals.bind(&qh, 1..=1, ()).ok(),
             clipboard: DataDeviceManagerState::bind(globals, &qh).ok(),
             data_device: None,
+            copied: None,
+            serial: 0,
             grab: None,
             wins: vec![],
             dialogs: Default::default(),
+            tip_timer: None,
+            trace: None,
             next_dialog: 0,
             st: State::default(),
             text: Text::default(),
@@ -151,11 +166,13 @@ impl App {
     /// Creates a surface for `view` on `output`.
     pub fn open(&mut self, kind: Kind, output: wl_output::WlOutput, mut view: Box<dyn View>) {
         let monitor = self.monitor_of(&output);
-        let screen_w = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1920.0, |s| s.0 as f32);
+        let size = self.outputs.info(&output).and_then(|i| i.logical_size);
+        let screen_w = size.map_or(1920.0, |s| s.0 as f32);
+        let screen_h = size.map_or(1080.0, |s| s.1 as f32);
         // The first commit must carry a size (and placement).
         let mut outs = vec![];
         let asked = {
-            let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut outs, now: Instant::now(), monitor: &monitor, screen_w };
+            let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut outs, now: Instant::now(), monitor: &monitor, screen_w, screen_h };
             view.size(&mut cx)
         };
         let spec = view.spec();
@@ -164,7 +181,7 @@ impl App {
         apply_spec(&layer, &spec);
         layer.set_size(asked.0, asked.1);
         layer.commit();
-        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, pixmap: None });
+        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, pixmap: None });
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
@@ -173,10 +190,12 @@ impl App {
         if self.wins.len() != before && kind == Kind::Launcher {
             self.st.launcher.closed();
         }
-        if self.wins.len() != before && kind == Kind::Panel {
-            if let Some(g) = self.grab.take() {
+        if self.wins.len() != before && self.grab.as_ref().map_or(false, |g| g.1 == kind) {
+            if let Some((g, _)) = self.grab.take() {
                 g.destroy();
             }
+        }
+        if self.wins.len() != before && kind == Kind::Panel {
             self.st.open = None;
             self.dirty_all();
         }
@@ -195,7 +214,8 @@ impl App {
             self.pool = p;
             self.dirty_all();
         }
-        self.text.forget();
+        // (The glyph cache stays: dropping it made every launcher open
+        // rasterise its text and emoji again.)
         #[cfg(target_env = "gnu")]
         unsafe {
             libc::malloc_trim(0);
@@ -219,7 +239,7 @@ impl App {
             }
             let (st, text) = (&mut self.st, &mut self.text);
             let w = &mut self.wins[i];
-            let mut cx = Cx { st, text, out: &mut outs, now, monitor: &w.monitor, screen_w: w.screen_w };
+            let mut cx = Cx { st, text, out: &mut outs, now, monitor: &w.monitor, screen_w: w.screen_w, screen_h: w.screen_h };
             // Placement and size first; a change waits for the compositor's configure.
             let spec = w.view.spec();
             if spec != w.spec {
@@ -246,8 +266,14 @@ impl App {
             }
             let Some(pm) = w.pixmap.as_mut() else { continue };
             pm.fill(tiny_skia::Color::TRANSPARENT);
+            let drew = Instant::now();
             w.view.draw(&mut cx, pm);
             w.dirty = false;
+            if w.kind == Kind::Launcher {
+                if let Some(t0) = self.trace {
+                    eprintln!("launcher: draw {:.1} ms, at {:.1} ms after the ask", drew.elapsed().as_secs_f64() * 1000.0, t0.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
             let Ok((buffer, canvas)) = self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Argb8888) else { continue };
             for (dst, src) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
                 dst[0] = src[2];
@@ -274,6 +300,11 @@ impl App {
             }
             if buffer.attach_to(surface).is_ok() {
                 w.layer.commit();
+            }
+            if w.kind == Kind::Launcher {
+                if let Some(t0) = self.trace.take() {
+                    eprintln!("launcher: first frame committed {:.1} ms after the ask", t0.elapsed().as_secs_f64() * 1000.0);
+                }
             }
         }
         self.handle(outs, None);
@@ -320,6 +351,8 @@ impl App {
                     let _ = self.services.launcher.send(a);
                 }
                 Out::Changed => self.dirty_all(),
+                Out::Copy(text) => self.copy(text),
+                Out::Tip(what) => self.tip(what),
             }
         }
     }
@@ -347,23 +380,24 @@ impl App {
             crate::phone::ask(crate::phone::Ask::Refresh);
         }
         self.open(Kind::Panel, output, view);
-        self.grab_panel();
+        self.grab_for(Kind::Panel);
         self.dirty_all();
     }
 
-    fn grab_panel(&mut self) {
-        if let Some(g) = self.grab.take() {
+    /// A click anywhere but the bar and this surface closes it.
+    fn grab_for(&mut self, kind: Kind) {
+        if let Some((g, _)) = self.grab.take() {
             g.destroy();
         }
         let Some(m) = &self.grabs else { return };
         let g = m.create_grab(&self.qh, ());
         for w in &self.wins {
-            if matches!(w.kind, Kind::Bar | Kind::Panel) {
+            if w.kind == Kind::Bar || w.kind == kind {
                 g.add_surface(w.layer.wl_surface());
             }
         }
         g.commit();
-        self.grab = Some(g);
+        self.grab = Some((g, kind));
     }
 
     fn win_of(&self, s: &wl_surface::WlSurface) -> Option<usize> {
@@ -376,7 +410,7 @@ impl App {
         {
             let (st, text) = (&mut self.st, &mut self.text);
             let w = &mut self.wins[i];
-            let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), monitor: &w.monitor, screen_w: w.screen_w };
+            let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), monitor: &w.monitor, screen_w: w.screen_w, screen_h: w.screen_h };
             f(w.view.as_mut(), &mut cx);
             w.dirty = true;
         }
@@ -392,6 +426,32 @@ impl App {
         }
         if let Some(i) = self.win_of(&s) {
             self.to_view(i, |v, cx| v.key(cx, &k));
+        }
+    }
+
+    /// Shows a note under the bar, or hides it. A timed note outlives hover.
+    fn tip(&mut self, what: Option<(String, f32, Option<u64>)>) {
+        let Some((text, x, ms)) = what else {
+            if self.tip_timer.is_none() {
+                self.close_kind(Kind::Tip);
+            }
+            return;
+        };
+        if let Some(t) = self.tip_timer.take() {
+            self.lp.remove(t);
+        }
+        self.close_kind(Kind::Tip);
+        let monitor = self.pointer_monitor().unwrap_or_else(|| self.st.bar.focused.clone());
+        let Some(output) = self.output_named(&monitor).or_else(|| self.outputs.outputs().next()) else { return };
+        let until = ms.map(|m| Instant::now() + Duration::from_millis(m));
+        self.open(Kind::Tip, output, Box::new(crate::tip::TipView::new(text, x, until)));
+        if let Some(m) = ms {
+            let t = self.lp.insert_source(Timer::from_duration(Duration::from_millis(m)), |_, _, app: &mut App| {
+                app.tip_timer = None;
+                app.close_kind(Kind::Tip);
+                TimeoutAction::Drop
+            });
+            self.tip_timer = t.ok();
         }
     }
 
@@ -463,6 +523,9 @@ impl App {
             return;
         }
         self.close_kind(Kind::Panel);
+        if std::env::var_os("DOTSHELL_TRACE").is_some() {
+            self.trace = Some(Instant::now());
+        }
         self.st.launcher.mode = mode.unwrap_or(Mode::Apps);
         if !open {
             // The left pane's contribution graph, at most every half hour.
@@ -471,6 +534,7 @@ impl App {
             let Some(output) = self.output_named(&focused).or_else(|| self.outputs.outputs().next()) else { return };
             self.st.launcher.closed();
             self.open(Kind::Launcher, output, Box::new(crate::launcher::LauncherView::new()));
+            self.grab_for(Kind::Launcher);
         }
         self.dirty_all();
     }
@@ -496,6 +560,11 @@ impl LayerShellHandler for App {
             let height = if cfg.new_size.1 == 0 { w.asked.1.max(1) } else { cfg.new_size.1 };
             w.size = (width, height);
             w.configured = true;
+            if w.kind == Kind::Launcher {
+                if let Some(t0) = self.trace {
+                    eprintln!("launcher: configured {:.1} ms after the ask", t0.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
             w.dirty = true;
         }
     }
@@ -558,7 +627,10 @@ impl PointerHandler for App {
                     Pointer::Leave
                 }
                 PointerEventKind::Motion { .. } => Pointer::Motion(x, y),
-                PointerEventKind::Press { button, .. } => Pointer::Press { x, y, button },
+                PointerEventKind::Press { button, serial, .. } => {
+                    self.serial = serial;
+                    Pointer::Press { x, y, button }
+                }
                 PointerEventKind::Release { button, .. } => Pointer::Release { x, y, button },
                 PointerEventKind::Axis { vertical, .. } => {
                     // One step per wheel notch, however the device chops it up.
@@ -641,7 +713,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 app.kbd.rate = rate;
                 app.kbd.delay = delay;
             }
-            E::Key { key, state, .. } => {
+            E::Key { key, state, serial, .. } => {
+                app.serial = serial;
                 app.stop_repeat();
                 if state == WEnum::Value(wl_keyboard::KeyState::Pressed) {
                     let k = app.kbd.key(key);
@@ -716,6 +789,16 @@ impl App {
     }
 }
 
+impl App {
+    /// Offers `text` as the clipboard, from this process (no wl-copy).
+    fn copy(&mut self, text: String) {
+        let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
+        let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]);
+        source.set_selection(dd, self.serial);
+        self.copied = Some((source, text));
+    }
+}
+
 impl DataDeviceHandler for App {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, _: f64, _: f64, _: &wl_surface::WlSurface) {}
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {}
@@ -731,8 +814,21 @@ impl DataOfferHandler for App {
 
 impl DataSourceHandler for App {
     fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: Option<String>) {}
-    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: String, _: WritePipe) {}
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
+    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: String, mut fd: WritePipe) {
+        use std::io::Write;
+        if let Some((s, text)) = &self.copied {
+            if s.inner() == source {
+                // Small text; a blocking write to the reader's pipe is fine.
+                let _ = fd.write_all(text.as_bytes());
+            }
+        }
+    }
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {
+        // Someone else owns the clipboard now.
+        if self.copied.as_ref().map_or(false, |(s, _)| s.inner() == source) {
+            self.copied = None;
+        }
+    }
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
     fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
     fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction) {}
@@ -744,8 +840,9 @@ impl Dispatch<grab::Manager, ()> for App {
 
 impl Dispatch<grab::Grab, ()> for App {
     fn event(app: &mut Self, _: &grab::Grab, event: grab::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let grab::Event::Cleared = event {
-            app.close_kind(Kind::Panel);
+        let grab::Event::Cleared = event;
+        if let Some((_, kind)) = app.grab.as_ref().map(|g| (0, g.1)) {
+            app.close_kind(kind);
         }
     }
 }

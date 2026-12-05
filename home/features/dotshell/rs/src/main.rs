@@ -34,6 +34,7 @@ mod shot;
 mod sources;
 mod state;
 mod theme;
+mod tip;
 mod toasts;
 mod ui;
 mod view;
@@ -316,7 +317,8 @@ fn main() {
                 }
                 light |= buf[..n as usize].windows(20).any(|w| w == b"SUBSYSTEM=backlight\0");
             }
-            if light {
+            // Not while our own change is still echoing back (scrolling would jitter).
+            if light && !held(app) {
                 app.st.bar.brightness = sources::Sysfs::probe().brightness();
                 app.dirty_all();
             }
@@ -348,10 +350,18 @@ fn main() {
         TimeoutAction::ToDuration(Duration::from_secs(2))
     })
     .unwrap();
+    // Every few minutes one thing on the bar gives a little hop.
+    h.insert_source(Timer::from_duration(Duration::from_secs(150)), |_, _, app: &mut App| {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
+        app.st.jolt = Some((n % 97, std::time::Instant::now()));
+        app.dirty_all();
+        TimeoutAction::ToDuration(Duration::from_secs(150 + (n % 150) as u64))
+    })
+    .unwrap();
     // In case a backlight driver stays quiet.
     h.insert_source(Timer::from_duration(Duration::from_secs(60)), move |_, _, app: &mut App| {
         let b = sys.brightness();
-        if b != app.st.bar.brightness {
+        if b != app.st.bar.brightness && !held(app) {
             app.st.bar.brightness = b;
             app.dirty_all();
         }
@@ -380,6 +390,11 @@ fn main() {
         }
         app.render();
     }
+}
+
+/// Our own backlight change is still settling.
+fn held(app: &App) -> bool {
+    app.st.brightness_held.map_or(false, |t| t.elapsed() < Duration::from_millis(1500))
 }
 
 fn hypr_spaces(app: &mut App) {

@@ -12,7 +12,7 @@ use tiny_skia::Pixmap;
 fn icon_x(st: &mut State, text: &mut Text, name: &str) -> Option<f32> {
     let mut bar = crate::bar::BarView::new("DEMO".into());
     let mut outs = vec![];
-    let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), monitor: "DEMO", screen_w: 1920.0 };
+    let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), monitor: "DEMO", screen_w: 1920.0, screen_h: 1080.0 };
     let mut pm = Pixmap::new(1920, crate::bar::HEIGHT)?;
     bar.draw(&mut cx, &mut pm);
     bar.icon_of(name)
@@ -59,12 +59,23 @@ pub fn run(what: &str, out: &str) -> i32 {
     let mut outs = vec![];
     // Far enough in the future that opening animations have finished.
     let now = Instant::now() + Duration::from_secs(5);
-    let mut cx = Cx { st: &mut st, text: &mut text, out: &mut outs, now, monitor: "DEMO", screen_w: 1920.0 };
+    let mut cx = Cx { st: &mut st, text: &mut text, out: &mut outs, now, monitor: "DEMO", screen_w: 1920.0, screen_h: 1080.0 };
     let (w, h) = view.size(&mut cx);
     // 0 is "stretch": a surface over the whole monitor.
     let h = if h == 0 { 1080 } else { h };
     let Some(mut pm) = Pixmap::new(if w == 0 { 1920 } else { w }, h.max(1)) else { return 1 };
+    let first = Instant::now();
     view.draw(&mut cx, &mut pm);
+    // DOTSHELL_BENCH=n: draw n more times and report (first frame apart).
+    if let Some(n) = std::env::var("DOTSHELL_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
+        let ms0 = first.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        for _ in 0..n {
+            pm.fill(tiny_skia::Color::TRANSPARENT);
+            view.draw(&mut cx, &mut pm);
+        }
+        eprintln!("{what}: first {ms0:.1} ms, then {:.2} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / n.max(1) as f64);
+    }
     match pm.save_png(out) {
         Ok(_) => 0,
         Err(e) => {

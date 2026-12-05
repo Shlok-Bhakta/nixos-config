@@ -15,7 +15,7 @@ mod wifi;
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::{rrect, rrect_border, Hit, Ui};
-use crate::view::{out_cubic, progress, Cx, Key, Out, Pointer, Spec, View, keys};
+use crate::view::{out_cubic, Cx, Key, Out, Pointer, Spec, View, keys};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
 use tiny_skia::{FillRule, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
@@ -67,7 +67,11 @@ const PAD: f32 = 16.0;
 pub struct PanelView {
     panel: Box<dyn Panel>,
     fresh: bool,
-    since: Instant,
+    /// The first frame on screen; the intro runs from there.
+    since: Option<Instant>,
+    tweens: crate::ui::anim::Tweens,
+    /// The card as drawn, reused while the intro only moves and fades it.
+    intro: Option<Pixmap>,
     height: f32,
     x: f32,
     point: f32,
@@ -78,7 +82,7 @@ pub struct PanelView {
 
 impl PanelView {
     fn new(panel: Box<dyn Panel>, fresh: bool) -> PanelView {
-        PanelView { panel, fresh, since: Instant::now(), height: 120.0, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None }
+        PanelView { panel, fresh, since: None, tweens: Default::default(), intro: None, height: 120.0, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None }
     }
 
     fn place(&mut self, cx: &Cx) {
@@ -125,22 +129,39 @@ impl View for PanelView {
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
         let w = self.panel.width();
-        let t_fade = if self.fresh { progress(self.since, cx.now, 140) } else { 1.0 };
-        let t_move = progress(self.since, cx.now, if self.fresh { 180 } else { 100 });
-        let opacity = if self.fresh { out_cubic(t_fade) } else { 1.0 };
-        let settle = (if self.fresh { -6.0 } else { -2.0 }) * (1.0 - out_cubic(t_move));
+        use crate::ui::anim::{hypr, t};
+        let since = *self.since.get_or_insert(cx.now);
+        // Opening: a quick fade, then it drops into place on Hyprland's curve
+        // (a hair past, and back). A switch swaps at once and only settles.
+        let opacity = if self.fresh { out_cubic(t(since, cx.now, 90)) } else { 1.0 };
+        let settle = (if self.fresh { -10.0 } else { -3.0 }) * (1.0 - hypr(t(since, cx.now, if self.fresh { 220 } else { 140 })));
 
-        // Draw at full opacity into a layer, then lay it down faded.
-        let mut layer = Pixmap::new(pm.width(), pm.height()).unwrap();
-        let card_y = TOP + NECK;
-        rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, BASE.a(0.96));
-        rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
-        neck(&mut layer, self.point - self.x, w);
-        let mut ui = Ui::new(Some(&mut layer), cx.text, PAD, card_y + PAD + settle, w - 2.0 * PAD, self.pointer, self.pressed.clone());
-        self.panel.ui(&mut ui, cx.st);
-        self.hits = ui.hits;
+        // Draw at full opacity into a layer, then lay it down faded. While the
+        // intro runs and nothing was touched, the card drawn first is reused.
+        let moving = t(since, cx.now, if self.fresh { 220 } else { 140 }) < 1.0;
+        let (pw, ph) = (pm.width(), pm.height());
+        let layer = match self.intro.take().filter(|l| moving && l.width() == pw && l.height() == ph) {
+            Some(l) => l,
+            None => {
+                let mut layer = Pixmap::new(pm.width(), pm.height()).unwrap();
+                let card_y = TOP + NECK;
+                rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, BASE.a(0.96));
+                rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
+                neck(&mut layer, self.point - self.x, w);
+                let mut ui = Ui::new(Some(&mut layer), cx.text, PAD, card_y + PAD, w - 2.0 * PAD, self.pointer, self.pressed.clone());
+                ui.anim = Some(&mut self.tweens);
+                ui.now = cx.now;
+                self.panel.ui(&mut ui, cx.st);
+                self.hits = ui.hits;
+                layer
+            }
+        };
         let pp = PixmapPaint { opacity, ..Default::default() };
-        pm.draw_pixmap(0, 0, layer.as_ref(), &pp, Transform::identity(), None);
+        // The whole card (neck too) drops in.
+        pm.draw_pixmap(0, settle.round() as i32, layer.as_ref(), &pp, Transform::identity(), None);
+        if moving {
+            self.intro = Some(layer);
+        }
     }
 
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
@@ -152,6 +173,8 @@ impl View for PanelView {
     }
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
+        // Touched: draw it afresh (hover, presses), intro or not.
+        self.intro = None;
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 self.pointer = Some((x, y));
@@ -186,18 +209,20 @@ impl View for PanelView {
     }
 
     fn paste(&mut self, cx: &mut Cx, text: &str) {
+        self.intro = None;
         self.panel.paste(text, cx);
         cx.out.push(Out::Changed);
     }
 
     fn key(&mut self, cx: &mut Cx, k: &Key) {
+        self.intro = None;
         if !self.panel.key(k, cx) && k.code == keys::ESC {
             cx.out.push(Out::ClosePanel);
         }
     }
 
     fn animating(&self, now: Instant) -> bool {
-        progress(self.since, now, 180) < 1.0 || self.panel.animating(now)
+        self.since.map_or(false, |s| crate::ui::anim::t(s, now, 220) < 1.0) || self.tweens.busy(now) || self.panel.animating(now)
     }
 }
 

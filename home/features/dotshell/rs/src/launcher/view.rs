@@ -11,7 +11,7 @@ use crate::ui::dots::{self, Cell};
 use crate::ui::draw::{self, Rgba};
 use crate::ui::text::{Span, Style};
 use crate::ui::{fill, rrect, rrect_border, rrect_path};
-use crate::view::{keys, out_cubic, progress, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
+use crate::view::{keys, out_cubic, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -79,7 +79,10 @@ enum HitId {
 }
 
 pub struct LauncherView {
-    since: Instant,
+    /// The first frame on screen; the intro runs from there.
+    since: Option<Instant>,
+    /// The sheet as drawn, reused while the intro only scales and fades it.
+    intro: Option<Pixmap>,
     input: String,
     /// Cursor position in characters.
     cursor: usize,
@@ -91,6 +94,8 @@ pub struct LauncherView {
     answer: Option<Answer>,
     /// Where the sheet is on the surface, and its width.
     origin: (f32, f32),
+    /// Top margin: the sheet sits 40% of the way down the screen.
+    top: f32,
     sheet_w: f32,
     /// Sheet coordinates.
     pointer: Option<(f32, f32)>,
@@ -118,7 +123,8 @@ fn accent_of(mode: Mode, tint: Rgba) -> Rgba {
 impl LauncherView {
     pub fn new() -> LauncherView {
         LauncherView {
-            since: Instant::now(),
+            since: None,
+            intro: None,
             input: String::new(),
             cursor: 0,
             sel: 0,
@@ -127,6 +133,7 @@ impl LauncherView {
             tint: MAUVE,
             answer: None,
             origin: (0.0, 0.0),
+            top: 0.0,
             sheet_w: 1080.0,
             pointer: None,
             hits: vec![],
@@ -294,7 +301,7 @@ impl LauncherView {
                 let d = &mut cx.st.launcher;
                 d.sums.insert(0, calc::Sum { ask: self.input.trim().to_string(), got: a.text.clone(), approx: a.approx });
                 d.sums.truncate(30);
-                cx.out.push(Out::Spawn(vec!["wl-copy".into(), "--".into(), a.text]));
+                cx.out.push(Out::Copy(a.text));
                 cx.out.push(Out::Close);
                 return;
             }
@@ -317,13 +324,14 @@ impl LauncherView {
                     cx.out.push(Out::Hypr(cmd));
                 }
             }
-            Act::Copy(s) => cx.out.push(Out::Spawn(vec!["wl-copy".into(), "--".into(), s.clone()])),
+            Act::Copy(s) => cx.out.push(Out::Copy(s.clone())),
             Act::Emoji(e) => {
                 let u = d.emoji.entry(e.to_string()).or_insert((0, 0));
                 u.0 += 1;
                 u.1 = apps::now();
                 super::save("emoji.json", &emoji::write_uses(&d.emoji));
-                cx.out.push(Out::Launcher(Ask::Emoji(e.to_string())));
+                // Onto the clipboard only, never typed.
+                cx.out.push(Out::Copy(e.to_string()));
             }
             Act::Power(i) => cx.out.push(match i {
                 0 => Out::Launcher(Ask::Lock),
@@ -782,34 +790,48 @@ fn art_pane() -> Option<&'static Pixmap> {
 impl View for LauncherView {
     fn spec(&self) -> Spec {
         Spec {
+            // Only the sheet: Hyprland centres it across and dims the rest
+            // (dim_around on this namespace), so a frame is the sheet alone.
             layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            anchor: Anchor::TOP,
             exclusive: -1,
             keyboard: KeyboardInteractivity::Exclusive,
             namespace: "dotshell-launcher",
-            margin: (0, 0, 0, 0),
+            margin: (self.top as i32, 0, 0, 0),
         }
     }
 
-    fn size(&mut self, _cx: &mut Cx) -> (u32, u32) {
-        (0, 0)
+    fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
+        self.sheet_w = 1080f32.min(cx.screen_w - 48.0).max(SIDE_W + 200.0).round();
+        self.top = ((cx.screen_h - SHEET_H) * 0.4).round().max(0.0);
+        (self.sheet_w as u32, SHEET_H as u32)
     }
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+        use crate::ui::anim::{hypr, t};
         self.sync(cx);
-        let (sw, sh) = (pm.width() as f32, pm.height() as f32);
-        self.sheet_w = 1080f32.min(sw - 48.0).max(SIDE_W + 200.0);
-        self.origin = (((sw - self.sheet_w) / 2.0).round(), ((sh - SHEET_H) * 0.4).round());
-        let opacity = progress(self.since, cx.now, 130);
-        let scale = 0.97 + 0.03 * out_cubic(progress(self.since, cx.now, 160));
-        // Scrim; a click anywhere off the sheet closes.
-        fill(pm, 0.0, 0.0, sw, sh, CRUST.a(0.35 * opacity));
-        let Some(mut sheet) = Pixmap::new(self.sheet_w as u32, SHEET_H as u32) else { return };
-        self.draw_sheet(cx, &mut sheet);
-        let (cx0, cy0) = (self.sheet_w / 2.0, SHEET_H / 2.0);
-        let t = Transform::from_translate(self.origin.0 + cx0, self.origin.1 + cy0).pre_scale(scale, scale).pre_translate(-cx0, -cy0);
-        let pp = PixmapPaint { opacity, quality: if scale < 1.0 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() };
-        pm.draw_pixmap(0, 0, sheet.as_ref(), &pp, t, None);
+        let since = *self.since.get_or_insert(cx.now);
+        // A quick fade while it drops into place on Hyprland's curve: whole
+        // pixel shifts only (scaling a sheet this size costs a frame's time).
+        let opacity = out_cubic(t(since, cx.now, 100));
+        let drop = -12.0 * (1.0 - hypr(t(since, cx.now, 220)));
+        if opacity >= 1.0 && drop.abs() < 0.5 {
+            // Settled: straight onto the surface.
+            self.draw_sheet(cx, pm);
+            return;
+        }
+        let (pw, ph) = (pm.width(), pm.height());
+        let sheet = match self.intro.take().filter(|s| s.width() == pw && s.height() == ph) {
+            Some(s) => s,
+            None => {
+                let Some(mut s) = Pixmap::new(pw, ph) else { return };
+                self.draw_sheet(cx, &mut s);
+                s
+            }
+        };
+        let pp = PixmapPaint { opacity, ..Default::default() };
+        pm.draw_pixmap(0, drop.round() as i32, sheet.as_ref(), &pp, Transform::identity(), None);
+        self.intro = Some(sheet);
     }
 
     fn clickable(&self, x: f32, y: f32) -> bool {
@@ -818,6 +840,7 @@ impl View for LauncherView {
     }
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
+        self.intro = None;
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => self.pointer = Some(self.local(x, y)),
             Pointer::Leave => self.pointer = None,
@@ -828,7 +851,7 @@ impl View for LauncherView {
                 }
                 let (x, y) = self.local(x, y);
                 match self.hit_at(x, y) {
-                    None => cx.out.push(Out::Close),
+                    None => {}
                     Some(HitId::Tab(m)) => self.pick(cx, m),
                     Some(HitId::Row(rank) | HitId::Tile(rank)) => {
                         let rows = self.rows(&cx.st.launcher);
@@ -856,6 +879,7 @@ impl View for LauncherView {
     }
 
     fn key(&mut self, cx: &mut Cx, k: &Key) {
+        self.intro = None;
         let mode = cx.st.launcher.mode;
         let grid = mode == Mode::Emoji;
         let n = self.rows(&cx.st.launcher).len();
@@ -922,10 +946,11 @@ impl View for LauncherView {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        progress(self.since, now, 160) < 1.0
+        self.since.map_or(false, |s| crate::ui::anim::t(s, now, 220) < 1.0)
     }
 
     fn paste(&mut self, cx: &mut Cx, text: &str) {
+        self.intro = None;
         // One line: newlines and tabs become spaces.
         let add: Vec<char> = text.trim_end_matches(['\n', '\r']).chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect();
         if add.is_empty() {

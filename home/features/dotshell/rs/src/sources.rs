@@ -141,22 +141,14 @@ fn read_num(p: PathBuf) -> Option<f32> {
 }
 
 pub struct Sysfs {
-    battery: Option<PathBuf>,
     backlight: Option<PathBuf>,
 }
 
 impl Sysfs {
     pub fn probe() -> Sysfs {
         Sysfs {
-            battery: first_dir("/sys/class/power_supply", "BAT", "capacity"),
             backlight: first_dir("/sys/class/backlight", "", "max_brightness"),
         }
-    }
-    pub fn battery(&self) -> (f32, bool) {
-        let Some(b) = &self.battery else { return (-1.0, false) };
-        let cap = read_num(b.join("capacity")).map_or(-1.0, |c| c / 100.0);
-        let status = fs::read_to_string(b.join("status")).unwrap_or_default();
-        (cap, status.starts_with("Charging") || status.starts_with("Full"))
     }
     /// The backlight's name and the raw value for level `v`. The file is
     /// root's; logind sets it for the session (as brightnessctl does).

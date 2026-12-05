@@ -1,6 +1,7 @@
 // Drawing and layout for every surface. Surfaces are drawn whole whenever
 // something they show changes (immediate mode); the expensive part, the dot
 // bloom, is cached per widget look where it repeats.
+pub mod anim;
 pub mod dots;
 pub mod draw;
 pub mod text;
@@ -103,12 +104,24 @@ pub struct Ui<'a> {
     pub hits: Vec<Hit>,
     pub pointer: Option<(f32, f32)>,
     pub pressed: Option<String>,
+    /// Hover fades and switch slides; without it values jump (measuring).
+    pub anim: Option<&'a mut anim::Tweens>,
+    pub now: std::time::Instant,
     first: bool,
 }
 
 impl<'a> Ui<'a> {
     pub fn new(pm: Option<&'a mut Pixmap>, text: &'a mut Text, x: f32, y: f32, w: f32, pointer: Option<(f32, f32)>, pressed: Option<String>) -> Ui<'a> {
-        Ui { pm, text, x, y, w, spacing: 10.0, hits: vec![], pointer, pressed, first: true }
+        Ui { pm, text, x, y, w, spacing: 10.0, hits: vec![], pointer, pressed, anim: None, now: std::time::Instant::now(), first: true }
+    }
+
+    /// `target` reached over `ms` on Hyprland's curve, kept under `key`.
+    pub fn ease(&mut self, key: &str, target: f32, ms: u64) -> f32 {
+        let now = self.now;
+        match self.anim.as_deref_mut() {
+            Some(a) => a.get(key, target, now, ms),
+            None => target,
+        }
     }
 
     /// Starts the next item: adds the spacing unless it is the first.
@@ -183,7 +196,8 @@ impl<'a> Ui<'a> {
         let y = self.next(0.0);
         let (x, w, h) = (self.x, self.w, 36.0);
         let hot = clickable && self.hovered(x, y, w, h);
-        let bg = if on { MAUVE.a(0.14) } else if hot { TEXT.a(0.05) } else { Rgba(0, 0, 0, 0.0) };
+        let lit = self.ease(&format!("hover:{id}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
+        let bg = if on { MAUVE.a(0.14) } else { TEXT.a(0.05 * lit) };
         self.paint(|pm, _| rrect(pm, x, y, w, h, 8.0, bg));
         let ny = y + (h - 18.0) / 2.0 + 1.0;
         let (nw, _) = self.label(x + 11.0, ny, name, Style::new(14.0, TEXT), Some(190.0));
@@ -199,9 +213,13 @@ impl<'a> Ui<'a> {
 
     /// Toggle.qml at (x, y).
     pub fn toggle(&mut self, id: &str, x: f32, y: f32, on: bool, tint: Rgba) {
+        // The knob slides over, overshooting a hair, and takes the colour as it goes.
+        let k = self.ease(&format!("toggle:{id}"), if on { 1.0 } else { 0.0 }, 160);
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k.clamp(0.0, 1.0)).round() as u8;
+        let c = Rgba(mix(OVERLAY0.0, tint.0), mix(OVERLAY0.1, tint.1), mix(OVERLAY0.2, tint.2), 1.0);
         self.paint(|pm, _| {
             rrect(pm, x, y, 34.0, 18.0, 6.0, TEXT.a(0.08));
-            rrect(pm, x + if on { 18.0 } else { 2.0 }, y + 2.0, 14.0, 14.0, 4.0, if on { tint } else { OVERLAY0 });
+            rrect(pm, x + 2.0 + 16.0 * k, y + 2.0, 14.0, 14.0, 4.0, c);
         });
         self.hit(x - 6.0, y - 6.0, 46.0, 30.0, id);
     }

@@ -121,6 +121,11 @@ fn clock() -> (String, String, u64) {
 }
 
 pub fn run() -> i32 {
+    // Its own process name, so nothing aimed at the shell (pkill -x dotshell,
+    // a restart) can take the lock screen down with it.
+    unsafe {
+        libc::prctl(libc::PR_SET_NAME, c"dotshell-lock".as_ptr() as libc::c_ulong, 0, 0, 0);
+    }
     let Ok(conn) = Connection::connect_to_env() else {
         eprintln!("dotshell lock: no Wayland display");
         return 1;

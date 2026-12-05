@@ -16,6 +16,10 @@ pub struct State {
     pub media: crate::media::Media,
     /// Notifications: held, toasts, quiet, the day's log.
     pub notifs: crate::notifs::Notifs,
+    /// The bar's idle hop: which thing, since when.
+    pub jolt: Option<(usize, std::time::Instant)>,
+    /// Our own backlight change, while its echo is still due (ignore readings).
+    pub brightness_held: Option<std::time::Instant>,
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
     pub weather: crate::weather::Weather,

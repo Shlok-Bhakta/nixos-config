@@ -99,11 +99,15 @@ hl.config({
     rounding = 12,
     active_opacity = 1.0,
     inactive_opacity = 1.0,
+    -- Glassy behind the bar and dropdowns. Battery turns blur off altogether
+    -- (thinkpad-power-monitor), so the cost is only paid on AC.
     blur = {
       enabled = true,
-      size = 3,
-      passes = 1,
-      vibrancy = 0.1696,
+      size = 6,
+      passes = 3,
+      vibrancy = 0.22,
+      noise = 0.012,
+      popups = true,
     },
   },
   dwindle = {
@@ -395,6 +399,13 @@ hl.layer_rule({
   blur = true,
   blur_popups = true,
   ignore_alpha = 0.3,
+})
+
+-- The launcher is only its sheet; Hyprland dims the rest of the screen.
+hl.layer_rule({
+  name = "dotshell-launcher-dim",
+  match = { namespace = "^dotshell-launcher$" },
+  dim_around = true,
 })
 
 hl.window_rule({

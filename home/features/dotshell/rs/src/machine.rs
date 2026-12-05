@@ -180,6 +180,7 @@ pub fn opened(st: &mut State) {
 pub fn set_brightness(st: &mut State, out: &mut Vec<crate::view::Out>, v: f32) {
     let v = v.clamp(0.01, 1.0);
     st.bar.brightness = v;
+    st.brightness_held = Some(std::time::Instant::now());
     if let Some((name, raw)) = crate::sources::Sysfs::probe().backlight_raw(v) {
         out.push(crate::view::Out::Bus(crate::dbus::Ask::Brightness(name, raw)));
     }

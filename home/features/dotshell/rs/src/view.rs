@@ -90,6 +90,11 @@ pub enum Out {
     Media(crate::media::Ask),
     Phone(crate::phone::Ask),
     Launcher(crate::launcher::Ask),
+    /// Put this text on the clipboard (the App owns the selection).
+    Copy(String),
+    /// A little note under the bar at x: shown while asked (None hides),
+    /// or for so many ms.
+    Tip(Option<(String, f32, Option<u64>)>),
     /// Something changed in State that other surfaces show.
     Changed,
 }
@@ -103,6 +108,7 @@ pub struct Cx<'a> {
     /// The monitor this surface is on, and its width.
     pub monitor: &'a str,
     pub screen_w: f32,
+    pub screen_h: f32,
 }
 
 pub trait View {

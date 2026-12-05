@@ -1,11 +1,11 @@
 // The launcher's work away from the main thread: reading the applications,
 // the clipboard history and its pictures, and doing what a chosen row means
-// (copying, typing, the power actions). cliphist is the clipboard store and
-// wl-copy / wtype the only way to reach the clipboard and the focused
-// window, so those are run; logind and MPRIS are spoken to over D-Bus.
+// (copying clips, the power actions). cliphist is the clipboard store, and a
+// clip goes back through wl-copy with its own type; logind and MPRIS are
+// spoken to over D-Bus. Plain text is copied by the App itself.
 use super::apps::{self, Cells, Entry};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +23,6 @@ pub enum Ask {
     /// A picture clip at the left pane's size.
     Look(String),
     CopyClip(String),
-    /// Copy an emoji and type it into the window underneath.
-    Emoji(String),
     /// Pause the players and lock.
     Lock,
     /// A logind Manager method: Suspend, Hibernate, Reboot, PowerOff.
@@ -114,19 +112,6 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                             let _ = Command::new("wl-copy").stdin(Stdio::from(out)).stdout(Stdio::null()).stderr(Stdio::null()).status();
                         }
                         let _ = dec.wait();
-                    });
-                }
-                Ask::Emoji(e) => {
-                    std::thread::spawn(move || {
-                        if let Ok(mut c) = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                            if let Some(mut i) = c.stdin.take() {
-                                let _ = i.write_all(e.as_bytes());
-                            }
-                            let _ = c.wait();
-                        }
-                        // Type it once the launcher has given focus back.
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                        let _ = Command::new("wtype").arg("--").arg(&e).stdout(Stdio::null()).stderr(Stdio::null()).status();
                     });
                 }
                 Ask::Lock => {

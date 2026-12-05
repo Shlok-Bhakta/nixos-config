@@ -82,6 +82,39 @@ pub fn dots(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32
 }
 
 // Canvas shadowBlur b is a Gaussian with sigma b / 2.
+/// The bloom of one dot, cached per size, colour, glow and quarter-pixel
+/// offset. Blur is linear and dots never overlap, so stamping these and
+/// adding them up is the blur of the whole set, at a fraction of the work.
+fn glow_sprite(size: f32, c: Rgba, glow: f32, fx: u8, fy: u8) -> Option<Pixmap> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    type Key = (u32, u32, u32, u8, u8);
+    thread_local! {
+        static CACHE: RefCell<HashMap<Key, Pixmap>> = RefCell::new(HashMap::new());
+    }
+    let key = (size.to_bits(), u32::from_be_bytes([c.0, c.1, c.2, (c.3 * 255.0) as u8]), glow.to_bits(), fx, fy);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(p) = cache.get(&key) {
+            return Some(p.clone());
+        }
+        if cache.len() > 768 {
+            cache.clear();
+        }
+        let sigma = glow / 2.0;
+        let pad = (sigma * 3.0).ceil() + 1.0;
+        let side = (size + 2.0 * pad + 1.0).ceil() as u32;
+        let mut sp = Pixmap::new(side, side)?;
+        let (ox, oy) = (pad + fx as f32 / 4.0, pad + fy as f32 / 4.0);
+        if let Some(path) = dots_path(&[(ox, oy)], size) {
+            sp.fill_path(&path, &paint_of(c), FillRule::Winding, Transform::identity(), None);
+        }
+        blur(&mut sp, sigma);
+        cache.insert(key, sp.clone());
+        Some(sp)
+    })
+}
+
 fn bloom(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, passes: u32) {
     let sigma = glow / 2.0;
     let pad = (sigma * 3.0).ceil() as i32 + 1;
@@ -94,14 +127,16 @@ fn bloom(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, p
     }
     let ox = x0.floor() as i32 - pad;
     let oy = y0.floor() as i32 - pad;
-    let w = (x1.ceil() as i32 - ox + pad) as u32;
-    let h = (y1.ceil() as i32 - oy + pad) as u32;
+    let w = (x1.ceil() as i32 - ox + pad + 2) as u32;
+    let h = (y1.ceil() as i32 - oy + pad + 2) as u32;
     let Some(mut tmp) = Pixmap::new(w, h) else { return };
-    let shifted: Vec<(f32, f32)> = cells.iter().map(|&(x, y)| (x - ox as f32, y - oy as f32)).collect();
-    if let Some(path) = dots_path(&shifted, size) {
-        tmp.fill_path(&path, &paint_of(c), FillRule::Winding, Transform::identity(), None);
+    let add = PixmapPaint { opacity: 1.0, blend_mode: BlendMode::Plus, quality: tiny_skia::FilterQuality::Nearest };
+    for &(x, y) in cells {
+        let (fx, fy) = (((x - x.floor()) * 4.0).round() as u8 % 4, ((y - y.floor()) * 4.0).round() as u8 % 4);
+        let Some(sp) = glow_sprite(size, c, glow, fx, fy) else { continue };
+        // The sprite's dot sits `pad` in from its corner.
+        tmp.draw_pixmap(x.floor() as i32 - ox - pad, y.floor() as i32 - oy - pad, sp.as_ref(), &add, Transform::identity(), None);
     }
-    blur(&mut tmp, sigma);
     let pp = PixmapPaint { opacity: 1.0, blend_mode: BlendMode::SourceOver, quality: tiny_skia::FilterQuality::Nearest };
     for _ in 0..passes {
         pm.draw_pixmap(ox, oy, tmp.as_ref(), &pp, Transform::identity(), None);

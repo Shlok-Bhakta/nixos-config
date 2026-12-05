@@ -10,6 +10,28 @@ pub const FONT: &str = "CaskaydiaCove Nerd Font";
 pub struct Text {
     fs: FontSystem,
     cache: SwashCache,
+    /// Shaped layouts by text and style: shaping is most of a label's cost,
+    /// and the same labels come back frame after frame.
+    layouts: std::collections::HashMap<LayoutKey, Buffer>,
+}
+
+/// What shaping depends on (colour is applied when drawing, so it is not here).
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LayoutKey {
+    text: String,
+    size: u32,
+    bold: bool,
+    lines: usize,
+    line: u32,
+    snap: bool,
+    center: bool,
+    max_w: Option<u32>,
+}
+
+impl LayoutKey {
+    fn new(s: &str, st: Style, max_w: Option<f32>) -> LayoutKey {
+        LayoutKey { text: s.to_string(), size: st.size.to_bits(), bold: st.bold, lines: st.lines, line: st.line.to_bits(), snap: st.snap, center: st.center, max_w: max_w.map(f32::to_bits) }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -64,7 +86,7 @@ impl Default for Text {
                 fs.db_mut().load_fonts_dir(d);
             }
         }
-        Text { fs, cache: SwashCache::new() }
+        Text { fs, cache: SwashCache::new(), layouts: Default::default() }
     }
 }
 
@@ -96,9 +118,23 @@ impl Text {
         b
     }
 
+    /// The shaped layout for this text, from the cache when it has been seen.
+    fn layout(&mut self, s: &str, st: Style, max_w: Option<f32>) -> LayoutKey {
+        let key = LayoutKey::new(s, st, max_w);
+        if !self.layouts.contains_key(&key) {
+            if self.layouts.len() > 600 {
+                self.layouts.clear();
+            }
+            let b = self.buffer(s, st, max_w);
+            self.layouts.insert(key.clone(), b);
+        }
+        key
+    }
+
     /// Width and height the text takes.
     pub fn measure(&mut self, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
-        let b = self.buffer(s, st, max_w);
+        let key = self.layout(s, st, max_w);
+        let b = &self.layouts[&key];
         let mut w: f32 = 0.0;
         let mut h: f32 = 0.0;
         for run in b.layout_runs() {
@@ -113,7 +149,8 @@ impl Text {
         if s.is_empty() {
             return (0.0, 0.0);
         }
-        let mut b = self.buffer(s, st, max_w);
+        let key = self.layout(s, st, max_w);
+        let b = self.layouts.get_mut(&key).unwrap();
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
         let data = pm.data_mut();
         let base = Color::rgba(st.color.0, st.color.1, st.color.2, (st.color.3 * 255.0) as u8);

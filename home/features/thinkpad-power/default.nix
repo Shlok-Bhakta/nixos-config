@@ -167,7 +167,7 @@ in
   # AC: lock 10m, screen off 12m, sleep 30m.
   services.hypridle.settings = {
     general = {
-      after_sleep_cmd = "hyprctl dispatch dpms on";
+      after_sleep_cmd = "hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'";
     };
     listener = lib.mkForce [
       {
@@ -176,8 +176,8 @@ in
       }
       {
         timeout = 150;
-        on-timeout = "${onBattery} && hyprctl dispatch dpms off";
-        on-resume = "hyprctl dispatch dpms on";
+        on-timeout = "${onBattery} && hyprctl dispatch 'hl.dsp.dpms({ action = \"off\" })'";
+        on-resume = "hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'";
       }
       {
         timeout = 300;
@@ -189,8 +189,8 @@ in
       }
       {
         timeout = 720;
-        on-timeout = "hyprctl dispatch dpms off";
-        on-resume = "hyprctl dispatch dpms on";
+        on-timeout = "hyprctl dispatch 'hl.dsp.dpms({ action = \"off\" })'";
+        on-resume = "hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'";
       }
       {
         timeout = 1800;
