@@ -1,13 +1,54 @@
 # Tether: links the iPhone to this machine. Calls, messages and notifications
-# come over Bluetooth; clipboard and files over Wi-Fi. dotshell's phone icon
-# reads the daemon's socket. The phone side is the "Tether - Linux Companion"
-# app; pair once with `tether --bt-setup`, then `tether-gtk`.
-{ config, inputs, ... }:
+# come over Bluetooth; clipboard and files over Wi-Fi. The phone side is the
+# "Tether - Linux Companion" app.
+#
+# Only the daemon runs here. dotshell is its face: the Phone dropdown shows the
+# phone, picks the tailnet device to dial and pairs; questions come up as
+# dotshell toasts. The GTK app and its pairing dialog are swapped for stand-ins
+# that hand over to dotshell, so nothing GTK ever opens.
+{
+  config,
+  inputs,
+  pkgs,
+  ...
+}:
+let
+  # Run as the daemon's children: find dotshell in the user's profile.
+  findDotshell = ''
+    for d in /etc/profiles/per-user/"''${USER:-$(id -un)}"/bin "$HOME"/.nix-profile/bin; do
+      [ -x "$d/dotshell" ] && dotshell="$d/dotshell" && break
+    done
+  '';
+  # Clicking a phone notification opened tether-gtk; open the dropdown instead.
+  gtk = pkgs.writeShellScript "tether-gtk" ''
+    ${findDotshell}
+    [ -n "''${dotshell:-}" ] && exec "$dotshell" msg panel open Phone
+    exit 1
+  '';
+  # Same arguments and exit codes as tether-dialog; 3 (unanswered) without
+  # dotshell leaves the request pending for the dropdown to accept.
+  dialog = pkgs.writeShellScript "tether-dialog" ''
+    ${findDotshell}
+    [ -n "''${dotshell:-}" ] && exec "$dotshell" dialog "$@"
+    exit 3
+  '';
+  # The daemon looks for tether-dialog beside its own binary first, so the
+  # stand-ins replace the real ones inside the package.
+  tether = inputs.tether.packages.${pkgs.stdenv.hostPlatform.system}.tether.overrideAttrs (old: {
+    postFixup = (old.postFixup or "") + ''
+      rm -f $out/bin/tether-gtk $out/bin/.tether-gtk-wrapped $out/bin/tether-dialog $out/bin/.tether-dialog-wrapped
+      rm -f $out/share/applications/*.desktop
+      cp ${gtk} $out/bin/tether-gtk
+      cp ${dialog} $out/bin/tether-dialog
+    '';
+  });
+in
 {
   imports = [ inputs.tether.nixosModules.default ];
 
   programs.tether = {
     enable = true;
+    package = tether;
     bluetooth.enable = true;
     wifi.enable = true;
     # mDNS plus TCP 5134, so the phone can find and reach the daemon.

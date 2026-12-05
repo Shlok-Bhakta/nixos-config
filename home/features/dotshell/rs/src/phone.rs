@@ -45,6 +45,47 @@ pub struct File {
     pub path: String,
 }
 
+/// A Tether peer: paired, or asking to be.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Peer {
+    pub name: String,
+    pub fingerprint: String,
+}
+
+/// An iPhone or iPad on the tailnet.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TsPeer {
+    pub label: String,
+    pub ip: String,
+    pub online: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BtDev {
+    pub address: String,
+    pub name: String,
+    pub apple: bool,
+}
+
+/// How the phone is reached, and what it takes to reach it (tether-gtk's
+/// devices page, kept to the essentials).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Reach {
+    /// The Wi-Fi link's path: "tailscale", "lan", or "" when there is none.
+    pub via: String,
+    pub paired: Vec<Peer>,
+    pub pending: Vec<Peer>,
+    pub tailnet: Vec<TsPeer>,
+    /// The tailnet device we dial (its DNS label), "" for none.
+    pub chosen: String,
+    pub bt_bonded: bool,
+    pub bt_devices: Vec<BtDev>,
+    /// Bluetooth pairing as it goes, for display.
+    pub bt_step: String,
+    /// A code to compare before pairing, and the operation it belongs to.
+    pub bt_code: Option<(String, String)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Phone {
     /// The daemon is there; the phone is within reach of it.
@@ -63,6 +104,7 @@ pub struct Phone {
     pub alerts: Vec<Alert>,
     pub threads: Vec<Thread>,
     pub files: Vec<File>,
+    pub reach: Reach,
 }
 
 impl Default for Phone {
@@ -79,6 +121,7 @@ impl Default for Phone {
             alerts: vec![],
             threads: vec![],
             files: vec![],
+            reach: Reach::default(),
         }
     }
 }
@@ -104,6 +147,15 @@ pub enum Ask {
     Hear(bool),
     Dismiss(Value),
     ShareClipboard,
+    /// The dropdown opened: look around now (tailnet, daemon, a dial).
+    Refresh,
+    Accept(String),
+    Forget(String),
+    /// Dial this tailnet device ("" for none); remembered.
+    Choose(String),
+    BtScan,
+    BtPair(String),
+    BtConfirm(bool),
 }
 
 enum Ev {
@@ -154,6 +206,65 @@ struct Link {
     phone: Phone,
     /// When to ask for the notifications again (a burst of changes settles first).
     relist: Option<Instant>,
+    /// When to dial the chosen tailnet device next (only while there is no Wi-Fi link).
+    dial: Option<Instant>,
+}
+
+/// Tailscale's addresses: 100.64.0.0/10 and its IPv6 range.
+fn on_tailnet(addr: &str) -> bool {
+    let a = addr.trim_start_matches('[');
+    if a.starts_with("fd7a:115c:a1e0") {
+        return true;
+    }
+    let mut it = a.split(['.', ':']).take(2).map(|p| p.parse::<u8>().unwrap_or(0));
+    matches!((it.next(), it.next()), (Some(100), Some(b)) if (64..128).contains(&b))
+}
+
+/// The iPhones and iPads on the tailnet, from tailscaled's local API (its
+/// socket answers ordinary users for status).
+fn tailnet() -> Vec<TsPeer> {
+    use std::io::Read;
+    let sock = ["/var/run/tailscale/tailscaled.sock", "/run/tailscale/tailscaled.sock"].into_iter().find_map(|p| UnixStream::connect(p).ok());
+    let Some(mut s) = sock else { return vec![] };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    if s.write_all(b"GET /localapi/v0/status HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n").is_err() {
+        return vec![];
+    }
+    let mut body = Vec::new();
+    let _ = s.read_to_end(&mut body);
+    let body = String::from_utf8_lossy(&body);
+    let Some(json) = body.split_once("\r\n\r\n").map(|(_, b)| b) else { return vec![] };
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let mut out: Vec<TsPeer> = v["Peer"]
+        .as_object()
+        .map(|m| m.values().collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| matches!(p["OS"].as_str(), Some("iOS")))
+        .map(|p| TsPeer {
+            // iPhones call themselves "localhost"; the DNS name is the useful one.
+            label: p["DNSName"].as_str().unwrap_or("").split('.').next().unwrap_or("").to_string(),
+            ip: p["TailscaleIPs"][0].as_str().unwrap_or("").to_string(),
+            online: p["Online"].as_bool().unwrap_or(false),
+        })
+        .filter(|p| !p.label.is_empty() && !p.ip.is_empty())
+        .collect();
+    out.sort_by(|a, b| b.online.cmp(&a.online).then(a.label.cmp(&b.label)));
+    out
+}
+
+fn load_chosen() -> String {
+    crate::when::state_path("phone.json")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["tailscale"].as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+fn save_chosen(label: &str) {
+    if let Some(p) = crate::when::state_path("phone.json") {
+        let _ = std::fs::write(p, json!({ "tailscale": label }).to_string());
+    }
 }
 
 impl Link {
@@ -178,17 +289,102 @@ impl Link {
                 self.phone.alerts.retain(|a| a.uid != uid);
             }
             Ask::ShareClipboard => self.send(json!({ "command": "clipboard_send" })),
+            Ask::Refresh => {
+                self.phone.reach.tailnet = tailnet();
+                for c in ["state_snapshot", "bt_status"] {
+                    self.send(json!({ "command": c }));
+                }
+                self.dial_now();
+            }
+            Ask::Accept(fp) => self.send(json!({ "command": "accept_device", "fingerprint": fp })),
+            Ask::Forget(fp) => self.send(json!({ "command": "forget_device", "fingerprint": fp })),
+            Ask::Choose(label) => {
+                save_chosen(&label);
+                self.phone.reach.chosen = label;
+                self.dial_now();
+            }
+            Ask::BtScan => {
+                self.phone.reach.bt_step = "Looking for the phone".into();
+                self.send(json!({ "command": "bt_list_devices" }));
+            }
+            Ask::BtPair(addr) => {
+                self.phone.reach.bt_step = "Pairing".into();
+                self.send(json!({ "command": "bt_pair", "address": addr, "operation_id": "dotshell" }));
+            }
+            Ask::BtConfirm(yes) => {
+                if let Some((_, op)) = self.phone.reach.bt_code.take() {
+                    self.send(json!({ "command": "bt_pair_confirm", "operation_id": op, "accept": yes }));
+                }
+            }
         }
     }
 
+    /// Asks the daemon to dial the chosen tailnet device, if it is online and
+    /// there is no Wi-Fi link yet; again in 30 s while there is none. The
+    /// phone only listens while the Tether app is open, so most knocks fail
+    /// quietly until it is. The daemon's own mDNS covers the local network.
+    fn dial_now(&mut self) {
+        self.dial = None;
+        let r = &mut self.phone.reach;
+        if r.chosen.is_empty() || !r.via.is_empty() {
+            return;
+        }
+        r.tailnet = tailnet();
+        if let Some(p) = r.tailnet.iter().find(|p| p.label == r.chosen && p.online).cloned() {
+            self.send(json!({ "command": "pair_request", "host": p.ip, "port": 5134, "device_name": p.label }));
+        }
+        self.dial = Some(Instant::now() + Duration::from_secs(30));
+    }
+
     fn take(&mut self, m: &Value) {
+        self.read(m);
+        // The Wi-Fi link went: start knocking on the tailnet again.
+        let r = &self.phone.reach;
+        if r.via.is_empty() && !r.chosen.is_empty() && self.dial.is_none() {
+            self.dial = Some(Instant::now() + Duration::from_secs(5));
+        }
+    }
+
+    fn read(&mut self, m: &Value) {
         let p = &mut self.phone;
         match m["command"].as_str().unwrap_or("") {
             "state_snapshot" => {
-                p.wifi = list(&m["connected_clients"]).iter().any(|c| truthy(&c["paired"]));
+                let clients = list(&m["connected_clients"]);
+                p.wifi = clients.iter().any(|c| truthy(&c["paired"]));
+                p.reach.via = clients
+                    .iter()
+                    .find(|c| truthy(&c["paired"]))
+                    .map(|c| if on_tailnet(&text(&c["address"])) { "tailscale" } else { "lan" }.to_string())
+                    .unwrap_or_default();
+                let peer = |d: &Value| Peer {
+                    name: [text(&d["device_name"]), text(&d["name"]), text(&d["address"])].into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
+                    fingerprint: text(&d["fingerprint"]),
+                };
+                p.reach.paired = list(&m["paired_devices"]).iter().map(peer).collect();
+                p.reach.pending = list(&m["pending_pairs"]).iter().map(peer).collect();
                 p.files = list(&m["recent_received_files"]).iter().take(3).map(|f| File { filename: text(&f["filename"]), path: text(&f["path"]) }).collect();
             }
-            "client_connected" | "client_disconnected" | "pair_accepted" => self.send(json!({ "command": "state_snapshot" })),
+            "client_connected" | "client_disconnected" | "pair_accepted" | "pair_rejected" | "pair_request_received" | "pair_pending" | "accept_device_result" | "forget_device_result" => {
+                self.send(json!({ "command": "state_snapshot" }))
+            }
+            "bt_status" => p.reach.bt_bonded = truthy(&m["capability"]["bonded_device_present"]),
+            "bt_devices" => {
+                p.reach.bt_devices = list(&m["devices"])
+                    .iter()
+                    .map(|d| BtDev { address: text(&d["address"]), name: text(&d["name"]), apple: truthy(&d["apple_nearby"]) || text(&d["name"]).contains("iPhone") })
+                    .filter(|d| !d.address.is_empty())
+                    .collect();
+                p.reach.bt_devices.sort_by(|a, b| b.apple.cmp(&a.apple));
+                p.reach.bt_step = if p.reach.bt_devices.is_empty() { "No phone in range".into() } else { String::new() };
+            }
+            "bt_pair_progress" => p.reach.bt_step = [text(&m["detail"]), text(&m["step"])].into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
+            "bt_pair_confirm_request" => p.reach.bt_code = Some((text(&m["code"]), text(&m["operation_id"]))),
+            "bt_pair_result" => {
+                p.reach.bt_code = None;
+                p.reach.bt_step = if truthy(&m["success"]) { String::new() } else { text(&m["message"]) };
+                p.reach.bt_devices.clear();
+                self.send(json!({ "command": "bt_status" }));
+            }
             "bt_connection_changed" => {
                 p.near = truthy(&m["classic_connected"]) || truthy(&m["le_connected"]);
                 p.battery = m["battery"].as_f64().map_or(-1.0, |b| (b / 100.0) as f32);
@@ -268,18 +464,34 @@ pub fn start(send: impl Fn(Phone) + std::marker::Send + 'static) {
                     });
                     phone.present = true;
                     send(phone.clone());
-                    let mut link = Link { out: s, phone: phone.clone(), relist: None };
+                    let mut link = Link { out: s, phone: phone.clone(), relist: None, dial: None };
+                    if link.phone.reach.chosen.is_empty() {
+                        link.phone.reach.chosen = load_chosen();
+                    }
+                    // The snapshot says whether there is a link; dial shortly if not.
+                    link.dial = Some(Instant::now() + Duration::from_secs(3));
                     // Subscribing answers with the snapshot and the link state.
-                    for c in ["subscribe", "bt_list_calls", "bt_list_notifications", "bt_list_threads"] {
+                    for c in ["subscribe", "bt_status", "bt_list_calls", "bt_list_notifications", "bt_list_threads"] {
                         link.send(json!({ "command": c }));
                     }
                     loop {
-                        let ev = match link.relist {
+                        let next = [link.relist, link.dial].into_iter().flatten().min();
+                        let ev = match next {
                             Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                                 Ok(ev) => ev,
                                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                                    link.relist = None;
-                                    link.send(json!({ "command": "bt_list_notifications" }));
+                                    let now = Instant::now();
+                                    if link.relist.map_or(false, |t| t <= now) {
+                                        link.relist = None;
+                                        link.send(json!({ "command": "bt_list_notifications" }));
+                                    }
+                                    if link.dial.map_or(false, |t| t <= now) {
+                                        let before = link.phone.clone();
+                                        link.dial_now();
+                                        if link.phone != before {
+                                            send(link.phone.clone());
+                                        }
+                                    }
                                     continue;
                                 }
                                 Err(_) => return,

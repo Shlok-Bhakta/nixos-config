@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const EXPIRED: u32 = 1;
 pub const DISMISSED: u32 = 2;
 pub const CLOSED: u32 = 3;
+/// Toast ids at or above this are ours (dotshell dialog), never the bus's.
+pub const DIALOG: u32 = 0x8000_0000;
 
 /// The click-to-dismiss exit: slide 48 px right, then fold away.
 pub const SLIDE_MS: u64 = 140;

@@ -5,6 +5,7 @@
 //
 //   dotshell             run the shell
 //   dotshell msg ...     tell the running shell something (keybinds)
+//   dotshell dialog ...  ask a yes/no question as a toast (tether-dialog's stand-in)
 //   dotshell --bench     time one bar render
 //   dotshell --shot <what> <out.png>   draw a surface offscreen from demo data
 //   dotshell lock        lock the session (its own process and loop)
@@ -83,6 +84,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("msg") => std::process::exit(ipc::send(&args[2..])),
+        Some("dialog") => std::process::exit(ipc::dialog(&args[2..])),
         Some("--bench") => return bar::bench(),
         Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
         _ => {}
@@ -235,7 +237,13 @@ fn main() {
     if let Some(listener) = ipc::listen() {
         h.insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, l, app: &mut App| {
             while let Ok((stream, _)) = l.accept() {
-                if let Some(words) = ipc::read(&stream) {
+                if let Some(line) = ipc::read(&stream) {
+                    // A dialog answers later, when it is answered.
+                    if let Some(q) = line.strip_prefix("dialog ") {
+                        app.dialog(q, stream);
+                        continue;
+                    }
+                    let words: Vec<String> = line.split_whitespace().map(String::from).collect();
                     let reply = app.command(&words);
                     ipc::reply(&stream, &reply);
                 }

@@ -38,12 +38,35 @@ pub fn listen() -> Option<UnixListener> {
 }
 
 /// Reads one command line from a fresh connection.
-pub fn read(stream: &UnixStream) -> Option<Vec<String>> {
+pub fn read(stream: &UnixStream) -> Option<String> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok()?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).ok()?;
-    Some(line.split_whitespace().map(String::from).collect())
+    Some(line.trim_end().to_string())
+}
+
+/// `dotshell dialog --title T --body B --accept A --reject R --timeout S`:
+/// tether-dialog's arguments and exit codes, asked as a dotshell toast.
+/// 0 accepted, 1 rejected, 2 timed out, 3 not answered (nothing to ask with).
+pub fn dialog(args: &[String]) -> i32 {
+    let mut q = serde_json::json!({ "title": "", "body": "", "accept": "Accept", "reject": "Reject", "timeout": 60 });
+    let mut it = args.iter();
+    while let Some(k) = it.next() {
+        let Some(v) = it.next() else { break };
+        match k.as_str() {
+            "--title" | "--body" | "--accept" | "--reject" => q[&k[2..]] = serde_json::Value::String(v.clone()),
+            "--timeout" => q["timeout"] = serde_json::json!(v.parse::<u64>().unwrap_or(60)),
+            _ => {}
+        }
+    }
+    let Ok(mut s) = UnixStream::connect(path()) else { return 3 };
+    if writeln!(s, "dialog {q}").is_err() {
+        return 3;
+    }
+    let mut reply = String::new();
+    let _ = BufReader::new(s).read_line(&mut reply);
+    reply.trim().parse().unwrap_or(3)
 }
 
 pub fn reply(mut stream: &UnixStream, text: &str) {

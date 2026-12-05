@@ -15,11 +15,79 @@ use std::time::Instant;
 pub struct Phone {
     /// Since when the card has been breathing.
     ringing: Option<Instant>,
+    /// Showing how the phone is reached instead (the link page).
+    linking: bool,
 }
 
 impl Phone {
     pub fn new(_: &mut State) -> Phone {
-        Phone { ringing: None }
+        Phone { ringing: None, linking: false }
+    }
+
+    /// How the phone is reached: the Wi-Fi link's path, the tailnet device to
+    /// dial, pairing requests and paired peers, and Bluetooth.
+    fn reach(&mut self, ui: &mut Ui, st: &State) {
+        let p = &st.phone;
+        let r = &p.reach;
+        let x = ui.x;
+        let (state, c) = match (r.via.as_str(), p.near) {
+            ("tailscale", _) => ("TAILSCALE", GREEN),
+            ("lan", _) => ("WI-FI", BLUE),
+            (_, true) => ("BLUETOOTH", BLUE),
+            _ => ("NONE", OVERLAY1),
+        };
+        section(ui, 0.0, "LINK", &[], TEXT, &[R::Text(state.into(), c, GLOW)]);
+
+        section(ui, 10.0, "TAILSCALE", &[], OVERLAY1, &[]);
+        if r.tailnet.is_empty() {
+            list_row(ui, "", "No iPhone on the tailnet", "", false, false, 0.0);
+        }
+        for (i, t) in r.tailnet.iter().enumerate() {
+            let chosen = t.label == r.chosen;
+            let (rx, ry, rw, rh) = list_row(ui, &format!("ts{i}"), &t.label, if t.online { "online" } else { "offline" }, chosen, true, if chosen { 20.0 } else { 0.0 });
+            if chosen {
+                let (iw, ih) = icon_sized_size(art::CHECK, 2.0, 1.0);
+                ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - iw, ry + (rh - ih) / 2.0, art::CHECK, 2.0, 1.0, GREEN, GLOW));
+            }
+        }
+
+        if !r.pending.is_empty() {
+            section(ui, 10.0, "WANTS TO PAIR", &[], PEACH, &[]);
+            for (i, d) in r.pending.iter().enumerate() {
+                list_row(ui, &format!("accept{i}"), &d.name, "click to accept", false, true, 0.0);
+            }
+        }
+        if !r.paired.is_empty() {
+            section(ui, 10.0, "PAIRED", &[], OVERLAY1, &[]);
+            for (i, d) in r.paired.iter().enumerate() {
+                let (rx, ry, rw, rh) = list_row(ui, "", &d.name, "", false, false, 14.0);
+                ui.icon_button(&format!("forget{i}"), rx + rw - 11.0 - 14.0, ry + (rh - 14.0) / 2.0, art::CLOSE, OVERLAY1);
+            }
+        }
+
+        section(ui, 10.0, "BLUETOOTH", &[], OVERLAY1, &[R::Text(if r.bt_bonded { "PAIRED".into() } else { "NONE".into() }, if r.bt_bonded { GREEN } else { OVERLAY1 }, GLOW)]);
+        if let Some((code, _)) = &r.bt_code {
+            let (rx, ry, rw, rh) = list_row(ui, "", &format!("Same code on the phone? {code}"), "", true, false, 50.0);
+            let by = ry + (rh - 14.0) / 2.0;
+            ui.icon_button("btno", rx + rw - 11.0 - 14.0, by, art::CLOSE, RED);
+            ui.icon_button("btyes", rx + rw - 11.0 - 14.0 - 28.0, by, art::CHECK, GREEN);
+        }
+        if !r.bt_step.is_empty() {
+            list_row(ui, "", &r.bt_step, "", false, false, 0.0);
+        }
+        if !r.bt_bonded && r.bt_code.is_none() {
+            if r.bt_devices.is_empty() {
+                list_row(ui, "btscan", "Pair over Bluetooth", "", false, true, 0.0);
+            }
+            for (i, d) in r.bt_devices.iter().enumerate().take(5) {
+                list_row(ui, &format!("btpair{i}"), if d.name.is_empty() { &d.address } else { &d.name }, if d.apple { "iPhone nearby" } else { "" }, false, true, 0.0);
+            }
+        }
+
+        let y = ui.footer();
+        let (ow, oh) = icon_sized_size(art::OPEN, 2.0, 1.0);
+        ui.icon_button("link", x + ui.w - 4.0 - ow, y, art::OPEN, SUBTEXT0);
+        ui.advance(oh);
     }
 }
 
@@ -41,6 +109,9 @@ fn breath(since: Instant) -> f32 {
 
 impl Panel for Phone {
     fn ui(&mut self, ui: &mut Ui, st: &State) {
+        if self.linking {
+            return self.reach(ui, st);
+        }
         let p = &st.phone;
         let x = ui.x;
         let ringing = p.ringing();
@@ -187,21 +258,35 @@ impl Panel for Phone {
         if p.wifi {
             ui.icon_button("share", x + 4.0, y + ((h - sh) / 2.0).round(), art::SHARE, SUBTEXT0);
         }
-        ui.icon_button("open", x + ui.w - 4.0 - ow, y + ((h - oh) / 2.0).round(), art::OPEN, SUBTEXT0);
+        ui.icon_button("link", x + ui.w - 4.0 - ow, y + ((h - oh) / 2.0).round(), art::OPEN, SUBTEXT0);
         ui.advance(h);
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {
         let p = &cx.st.phone;
-        let tether = || Out::Spawn(vec!["tether-gtk".into()]);
+        let r = &p.reach;
+        let pick = |prefix: &str| id.strip_prefix(prefix).and_then(|i| i.parse::<usize>().ok());
         let out = match id {
+            "link" => {
+                self.linking = !self.linking;
+                if self.linking {
+                    Some(Out::Phone(Ask::Refresh))
+                } else {
+                    None
+                }
+            }
+            "btscan" => Some(Out::Phone(Ask::BtScan)),
+            "btyes" => Some(Out::Phone(Ask::BtConfirm(true))),
+            "btno" => Some(Out::Phone(Ask::BtConfirm(false))),
+            _ if pick("ts").is_some() => r.tailnet.get(pick("ts").unwrap()).map(|t| Out::Phone(Ask::Choose(if t.label == r.chosen { String::new() } else { t.label.clone() }))),
+            _ if pick("accept").is_some() => r.pending.get(pick("accept").unwrap()).map(|d| Out::Phone(Ask::Accept(d.fingerprint.clone()))),
+            _ if pick("forget").is_some() => r.paired.get(pick("forget").unwrap()).map(|d| Out::Phone(Ask::Forget(d.fingerprint.clone()))),
+            _ if pick("btpair").is_some() => r.bt_devices.get(pick("btpair").unwrap()).map(|d| Out::Phone(Ask::BtPair(d.address.clone()))),
             "answer" => Some(Out::Phone(Ask::Answer)),
             "hangup" => Some(Out::Phone(Ask::HangUp)),
             "here" => Some(Out::Phone(Ask::Hear(true))),
             "there" => Some(Out::Phone(Ask::Hear(false))),
             "share" => Some(Out::Phone(Ask::ShareClipboard)),
-            "open" => Some(tether()),
-            _ if id.starts_with("thread") => Some(tether()),
             _ => {
                 if let Some(a) = id.strip_prefix("dismiss").and_then(|i| i.parse::<usize>().ok()).and_then(|i| p.alerts.get(i)) {
                     Some(Out::Phone(Ask::Dismiss(a.uid.clone())))

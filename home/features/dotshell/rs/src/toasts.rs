@@ -273,9 +273,19 @@ pub fn tick(app: &mut App) -> Option<Duration> {
     let nf = &mut app.st.notifs;
     let mut changed = nf.sync(watching, covered, now);
     changed |= nf.reap(now);
-    for a in nf.outbox.drain(..) {
-        let _ = app.services.notify.try_send(a);
+    let outbox: Vec<_> = nf.outbox.drain(..).collect();
+    for a in outbox {
+        use crate::notify::Ask;
+        match a {
+            // Our dialogs answer their asker, not the bus.
+            Ask::Action(id, key) if id >= crate::notifs::DIALOG => app.answer(id, if key == "accept" { 0 } else { 1 }),
+            Ask::Closed(id, why) if id >= crate::notifs::DIALOG => app.answer(id, if why == crate::notifs::EXPIRED { 2 } else { 3 }),
+            a => {
+                let _ = app.services.notify.try_send(a);
+            }
+        }
     }
+    let nf = &mut app.st.notifs;
     let beads = nf.beads();
     if app.st.bar.beads != beads || app.st.bar.quiet != nf.quiet {
         app.st.bar.beads = beads;

@@ -93,6 +93,9 @@ pub struct App {
     data_device: Option<DataDevice>,
     grab: Option<grab::Grab>,
     pub wins: Vec<Win>,
+    /// Questions from `dotshell dialog`, by toast id, waiting for an answer.
+    pub dialogs: std::collections::HashMap<u32, std::os::unix::net::UnixStream>,
+    next_dialog: u32,
     pub st: State,
     pub text: Text,
     pub services: crate::Services,
@@ -126,6 +129,8 @@ impl App {
             data_device: None,
             grab: None,
             wins: vec![],
+            dialogs: Default::default(),
+            next_dialog: 0,
             st: State::default(),
             text: Text::default(),
             services,
@@ -337,6 +342,9 @@ impl App {
         self.wins.retain(|w| w.kind != Kind::Panel);
         self.st.open = Some(Open { panel: name.clone(), monitor: monitor.to_string(), x, fresh });
         let Some(view) = crate::panels::make(&name, &mut self.st, fresh) else { return };
+        if name == "Phone" {
+            crate::phone::ask(crate::phone::Ask::Refresh);
+        }
         self.open(Kind::Panel, output, view);
         self.grab_panel();
         self.dirty_all();
@@ -386,6 +394,37 @@ impl App {
         }
     }
 
+    /// A question from `dotshell dialog`: a toast with the two answers as
+    /// buttons. The asker's connection is answered when the toast is.
+    pub fn dialog(&mut self, json: &str, stream: std::os::unix::net::UnixStream) {
+        let Ok(q) = serde_json::from_str::<serde_json::Value>(json) else { return };
+        let s = |k: &str| q[k].as_str().unwrap_or("").to_string();
+        self.next_dialog += 1;
+        let id = crate::notifs::DIALOG | self.next_dialog;
+        let n = crate::notify::Notif {
+            id,
+            app: "Tether".into(),
+            summary: s("title"),
+            body: s("body"),
+            actions: vec![("accept".into(), s("accept")), ("reject".into(), s("reject"))],
+            critical: false,
+            resident: false,
+            transient: false,
+            timeout: (q["timeout"].as_u64().unwrap_or(60) * 1000) as i32,
+            tag: None,
+        };
+        self.dialogs.insert(id, stream);
+        self.st.notifs.incoming(n, Instant::now());
+        self.dirty_all();
+    }
+
+    /// Tells a dialog's asker how it ended (tether-dialog's exit codes).
+    pub fn answer(&mut self, id: u32, code: i32) {
+        if let Some(s) = self.dialogs.remove(&id) {
+            crate::ipc::reply(&s, &code.to_string());
+        }
+    }
+
     /// A command from `dotshell msg`.
     pub fn command(&mut self, words: &[String]) -> String {
         let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
@@ -393,6 +432,11 @@ impl App {
         match w.as_slice() {
             ["panel", "toggle", name] => self.toggle_panel(name, &focused, -1.0),
             ["panel", "close"] => self.close_kind(Kind::Panel),
+            ["panel", "open", name] => {
+                if self.st.open.as_ref().map_or(true, |o| !o.panel.eq_ignore_ascii_case(name)) {
+                    self.toggle_panel(name, &focused, -1.0);
+                }
+            }
             ["phone", "answer"] => crate::phone::ask(crate::phone::Ask::Answer),
             ["phone", "hangUp"] => crate::phone::ask(crate::phone::Ask::HangUp),
             ["launcher", "toggle"] => self.launcher(None),
