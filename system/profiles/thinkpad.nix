@@ -27,6 +27,7 @@ in
     ../features/fingerprint
     ../features/ios-devices
     ../features/tpm-unlock
+    ../features/boot-splash
     ../features/thinkpad-power-profiles
   ];
 

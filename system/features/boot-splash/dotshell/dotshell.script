@@ -1,0 +1,160 @@
+# dotshell's boot splash: a round cluster of dots rippling out from the middle,
+# a row of small dots filling with boot progress, and, if the TPM can't unlock
+# the disks, a dot lock with one dot per typed character.
+
+Window.SetBackgroundTopColor(0.067, 0.067, 0.106);    # Catppuccin Mocha crust
+Window.SetBackgroundBottomColor(0.067, 0.067, 0.106);
+
+cx = Window.GetX() + Window.GetWidth() / 2;
+cy = Window.GetY() + Window.GetHeight() / 2 - 30;
+
+dot = Image("dot.png");
+small = Image("dot-small.png");
+key = Image("dot-key.png");
+lockdot = Image("dot-lock.png");
+
+# The cluster: grid points within a circle, 22 px apart.
+SPACING = 22;
+RADIUS = 4.6;
+n = 0;
+for (gy = -5; gy <= 5; gy++) {
+  for (gx = -5; gx <= 5; gx++) {
+    d = Math.Sqrt(gx * gx + gy * gy);
+    if (d <= RADIUS) {
+      s = Sprite(dot);
+      s.SetPosition(cx + gx * SPACING - dot.GetWidth() / 2, cy + gy * SPACING - dot.GetHeight() / 2, 1);
+      s.SetOpacity(0);
+      cluster[n] = s;
+      dist[n] = d;
+      n++;
+    }
+  }
+}
+count = n;
+
+# Boot progress under it.
+STEPS = 21;
+row_y = cy + RADIUS * SPACING + 54;
+for (i = 0; i < STEPS; i++) {
+  p = Sprite(small);
+  p.SetPosition(cx + (i - (STEPS - 1) / 2) * 12 - small.GetWidth() / 2, row_y - small.GetHeight() / 2, 1);
+  p.SetOpacity(0.12);
+  progress_dots[i] = p;
+}
+
+t = 0;
+dim = 1;          # the cluster fades back while a passphrase is asked
+dim_to = 1;
+shown = 0;        # a short fade-in at the start
+asking = 0;       # a passphrase prompt is up
+last_progress = 0;
+
+fun refresh() {
+  global.t += 1 / 50;
+  global.shown = Math.Min(1, global.shown + 1 / 25);
+  global.dim += (global.dim_to - global.dim) * 0.15;
+  for (i = 0; i < global.count; i++) {
+    w = 0.5 + 0.5 * Math.Sin(global.t * 3.2 - global.dist[i] * 1.15);
+    o = 0.16 + 0.84 * w * w * w;
+    global.cluster[i].SetOpacity(o * global.dim * global.shown);
+  }
+}
+Plymouth.SetRefreshFunction(refresh);
+
+fun boot_progress(duration, progress) {
+  global.last_progress = progress;
+  if (global.asking) return;
+  lit = Math.Int(progress * STEPS + 0.5);
+  for (i = 0; i < STEPS; i++) {
+    if (i < lit) {
+      global.progress_dots[i].SetOpacity(0.9 * global.dim);
+    } else {
+      global.progress_dots[i].SetOpacity(0.12 * global.dim);
+    }
+  }
+}
+Plymouth.SetBootProgressFunction(boot_progress);
+
+# ---- Passphrase -----------------------------------------------------------
+
+# The dot font's lock glyph, from dotshell (art::LOCK).
+lock_rows[0] = ".###.";
+lock_rows[1] = ".#.#.";
+lock_rows[2] = "#####";
+lock_rows[3] = "#####";
+lock_rows[4] = "#####";
+nl = 0;
+for (r = 0; r < 5; r++) {
+  for (c = 0; c < 5; c++) {
+    if (lock_rows[r].CharAt(c) == "#") {
+      l = Sprite(lockdot);
+      l.SetPosition(cx + (c - 2) * 7 - lockdot.GetWidth() / 2, row_y - 46 + r * 7 - lockdot.GetHeight() / 2, 2);
+      l.SetOpacity(0);
+      lock[nl] = l;
+      nl++;
+    }
+  }
+}
+lock_count = nl;
+
+MAX_KEYS = 32;
+for (i = 0; i < MAX_KEYS; i++) {
+  k = Sprite(key);
+  k.SetOpacity(0);
+  keys[i] = k;
+}
+prompt_sprite = Sprite();
+prompt_sprite.SetOpacity(0);
+
+fun show_lock(on) {
+  for (i = 0; i < global.lock_count; i++) global.lock[i].SetOpacity(on);
+}
+
+fun display_password(prompt, bullets) {
+  global.asking = 1;
+  global.dim_to = 0.25;
+  for (i = 0; i < STEPS; i++) global.progress_dots[i].SetOpacity(0);
+  show_lock(1);
+  img = Image.Text(prompt, 0.65, 0.68, 0.78, 1);
+  global.prompt_sprite.SetImage(img);
+  global.prompt_sprite.SetPosition(cx - img.GetWidth() / 2, row_y + 26, 2);
+  global.prompt_sprite.SetOpacity(1);
+  shown_keys = Math.Min(bullets, MAX_KEYS);
+  for (i = 0; i < MAX_KEYS; i++) {
+    if (i < shown_keys) {
+      global.keys[i].SetPosition(cx + (i - (shown_keys - 1) / 2) * 14 - key.GetWidth() / 2, row_y - key.GetHeight() / 2, 2);
+      global.keys[i].SetOpacity(1);
+    } else {
+      global.keys[i].SetOpacity(0);
+    }
+  }
+}
+Plymouth.SetDisplayPasswordFunction(display_password);
+
+fun display_normal() {
+  global.asking = 0;
+  global.dim_to = 1;
+  show_lock(0);
+  global.prompt_sprite.SetOpacity(0);
+  for (i = 0; i < MAX_KEYS; i++) global.keys[i].SetOpacity(0);
+  boot_progress(0, global.last_progress);
+}
+Plymouth.SetDisplayNormalFunction(display_normal);
+
+# ---- Messages (fsck and the like) -----------------------------------------
+
+message_sprite = Sprite();
+message_sprite.SetOpacity(0);
+
+fun message(text) {
+  img = Image.Text(text, 0.5, 0.53, 0.63, 1);
+  global.message_sprite.SetImage(img);
+  global.message_sprite.SetPosition(cx - img.GetWidth() / 2, Window.GetY() + Window.GetHeight() - 60, 2);
+  global.message_sprite.SetOpacity(1);
+}
+Plymouth.SetMessageFunction(message);
+
+fun quit() {
+  for (i = 0; i < global.count; i++) global.cluster[i].SetOpacity(0);
+}
+Plymouth.SetQuitFunction(quit);
