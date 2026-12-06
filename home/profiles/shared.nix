@@ -40,7 +40,6 @@ in
     ../features/helium
     ../features/hyprland
     ../features/lazyvim
-    ../features/nextcloud
     ../features/obs-studio
     ../features/ripgrep
     ../features/ssh

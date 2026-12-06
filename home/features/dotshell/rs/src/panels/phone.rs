@@ -44,17 +44,22 @@ impl Phone {
         }
         for (i, t) in r.tailnet.iter().enumerate() {
             let chosen = t.label == r.chosen;
-            let (rx, ry, rw, rh) = list_row(ui, &format!("ts{i}"), &t.label, if t.online { "online" } else { "offline" }, chosen, true, if chosen { 20.0 } else { 0.0 });
+            let (rx, ry, rw, rh) = list_row(ui, &format!("ts{i}"), &t.label, "", chosen, true, 0.0);
+            // Reachable or not, as a bead; the chosen one gets a check beside it.
+            let bx = rx + rw - 11.0 - 7.0;
+            bead(ui, bx, ry + (rh - 7.0) / 2.0, t.online);
             if chosen {
                 let (iw, ih) = icon_sized_size(art::CHECK, 2.0, 1.0);
-                ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - iw, ry + (rh - ih) / 2.0, art::CHECK, 2.0, 1.0, GREEN, GLOW));
+                ui.paint(|pm, _| icon_sized(pm, bx - 10.0 - iw, ry + (rh - ih) / 2.0, art::CHECK, 2.0, 1.0, GREEN, GLOW));
             }
         }
 
         if !r.pending.is_empty() {
             section(ui, 10.0, "WANTS TO PAIR", &[], PEACH, &[]);
             for (i, d) in r.pending.iter().enumerate() {
-                list_row(ui, &format!("accept{i}"), &d.name, "click to accept", false, true, 0.0);
+                let (rx, ry, rw, rh) = list_row(ui, &format!("accept{i}"), &d.name, "", false, true, 14.0);
+                let (iw, ih) = icon_sized_size(art::CHECK, 2.0, 1.0);
+                ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - iw, ry + (rh - ih) / 2.0, art::CHECK, 2.0, 1.0, PEACH, GLOW));
             }
         }
         if !r.paired.is_empty() {
@@ -65,7 +70,13 @@ impl Phone {
             }
         }
 
-        section(ui, 10.0, "BLUETOOTH", &[], OVERLAY1, &[R::Text(if r.bt_bonded { "PAIRED".into() } else { "NONE".into() }, if r.bt_bonded { GREEN } else { OVERLAY1 }, GLOW)]);
+        section(ui, 10.0, "BLUETOOTH", &[], OVERLAY1, &[]);
+        if r.bt_bonded {
+            let (rx, ry, rw, rh) = list_row(ui, "", if p.near { "Paired, connected" } else { "Paired" }, "", false, false, 7.0);
+            bead(ui, rx + rw - 11.0 - 7.0, ry + (rh - 7.0) / 2.0, p.near);
+            let (rx, ry, rw, rh) = list_row(ui, "", "Phone sound on the laptop", "", false, false, 34.0);
+            ui.toggle("audio", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, r.audio_here, MAUVE);
+        }
         if let Some((code, _)) = &r.bt_code {
             let (rx, ry, rw, rh) = list_row(ui, "", &format!("Same code on the phone? {code}"), "", true, false, 50.0);
             let by = ry + (rh - 14.0) / 2.0;
@@ -80,7 +91,7 @@ impl Phone {
                 list_row(ui, "btscan", "Pair over Bluetooth", "", false, true, 0.0);
             }
             for (i, d) in r.bt_devices.iter().enumerate().take(5) {
-                list_row(ui, &format!("btpair{i}"), if d.name.is_empty() { &d.address } else { &d.name }, if d.apple { "iPhone nearby" } else { "" }, false, true, 0.0);
+                list_row(ui, &format!("btpair{i}"), &d.name, "", false, true, 0.0);
             }
         }
 
@@ -89,6 +100,17 @@ impl Phone {
         ui.icon_button("link", x + ui.w - 4.0 - ow, y, art::OPEN, SUBTEXT0);
         ui.advance(oh);
     }
+}
+
+/// A round status bead: lit green when reachable, a hollow ring when not.
+fn bead(ui: &mut Ui, x: f32, y: f32, on: bool) {
+    ui.paint(|pm, _| {
+        if on {
+            crate::ui::draw::dots(pm, &[(x, y)], 7.0, GREEN, GLOW, 1);
+        } else {
+            rrect_border(pm, x, y, 7.0, 7.0, 3.5, OVERLAY0);
+        }
+    });
 }
 
 /// IconButton.qml at any dot size: brighter under the pointer.
@@ -276,6 +298,7 @@ impl Panel for Phone {
                 }
             }
             "btscan" => Some(Out::Phone(Ask::BtScan)),
+            "audio" => Some(Out::Phone(Ask::PhoneAudio(!r.audio_here))),
             "btyes" => Some(Out::Phone(Ask::BtConfirm(true))),
             "btno" => Some(Out::Phone(Ask::BtConfirm(false))),
             _ if pick("ts").is_some() => r.tailnet.get(pick("ts").unwrap()).map(|t| Out::Phone(Ask::Choose(if t.label == r.chosen { String::new() } else { t.label.clone() }))),

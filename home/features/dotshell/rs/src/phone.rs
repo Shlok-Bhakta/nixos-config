@@ -58,6 +58,8 @@ pub struct TsPeer {
     pub label: String,
     pub ip: String,
     pub online: bool,
+    /// Offline for over a month.
+    pub stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -78,6 +80,8 @@ pub struct Reach {
     pub tailnet: Vec<TsPeer>,
     /// The tailnet device we dial (its DNS label), "" for none.
     pub chosen: String,
+    /// The phone's sound and mic come to the laptop (Tether's phone audio route).
+    pub audio_here: bool,
     pub bt_bonded: bool,
     pub bt_devices: Vec<BtDev>,
     /// Bluetooth pairing as it goes, for display.
@@ -145,6 +149,8 @@ pub enum Ask {
     HangUp,
     /// Where the call is heard: here (true) or on the phone.
     Hear(bool),
+    /// Phone sound on the laptop or kept on the phone, from now on.
+    PhoneAudio(bool),
     Dismiss(Value),
     ShareClipboard,
     /// The dropdown opened: look around now (tailnet, daemon, a dial).
@@ -246,11 +252,33 @@ fn tailnet() -> Vec<TsPeer> {
             label: p["DNSName"].as_str().unwrap_or("").split('.').next().unwrap_or("").to_string(),
             ip: p["TailscaleIPs"][0].as_str().unwrap_or("").to_string(),
             online: p["Online"].as_bool().unwrap_or(false),
+            stale: !p["Online"].as_bool().unwrap_or(false) && days_ago(p["LastSeen"].as_str().unwrap_or("")) > 30,
         })
-        .filter(|p| !p.label.is_empty() && !p.ip.is_empty())
+        // Phones not seen in a month are old installs, not choices.
+        .filter(|p| !p.label.is_empty() && !p.ip.is_empty() && !p.stale)
         .collect();
     out.sort_by(|a, b| b.online.cmp(&a.online).then(a.label.cmp(&b.label)));
     out
+}
+
+/// A Bluetooth name worth showing: not empty and not the address spelled out.
+fn named(n: &str) -> bool {
+    let hex = n.chars().filter(|c| c.is_ascii_hexdigit()).count();
+    !n.is_empty() && !(n.len() == 17 && hex == 12)
+}
+
+/// Days since an RFC 3339 time ("2024-12-01T..."); 0 if it can't be read.
+fn days_ago(t: &str) -> i64 {
+    let num = |r: std::ops::Range<usize>| t.get(r).and_then(|s| s.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d)) = (num(0..4), num(5..7), num(8..10)) else { return 0 };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let then = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86400);
+    now - then
 }
 
 fn load_chosen() -> String {
@@ -284,6 +312,10 @@ impl Link {
             Ask::Answer => self.call_action("answer"),
             Ask::HangUp => self.call_action("hangup"),
             Ask::Hear(here) => self.call_action(if here { "audio_here" } else { "audio_phone" }),
+            Ask::PhoneAudio(here) => {
+                self.phone.reach.audio_here = here;
+                self.send(json!({ "command": "bt_set_phone_audio", "route": if here { "here" } else { "phone" } }));
+            }
             Ask::Dismiss(uid) => {
                 self.send(json!({ "command": "bt_notification_action", "uid": uid, "action": "negative" }));
                 self.phone.alerts.retain(|a| a.uid != uid);
@@ -304,8 +336,10 @@ impl Link {
                 self.dial_now();
             }
             Ask::BtScan => {
-                self.phone.reach.bt_step = "Looking for the phone".into();
-                self.send(json!({ "command": "bt_list_devices" }));
+                // A 20 s discovery; devices come in as bt_devices while it runs.
+                self.phone.reach.bt_devices.clear();
+                self.phone.reach.bt_step = "Open Settings › Bluetooth on the phone".into();
+                self.send(json!({ "command": "bt_scan" }));
             }
             Ask::BtPair(addr) => {
                 self.phone.reach.bt_step = "Pairing".into();
@@ -367,15 +401,28 @@ impl Link {
             "client_connected" | "client_disconnected" | "pair_accepted" | "pair_rejected" | "pair_request_received" | "pair_pending" | "accept_device_result" | "forget_device_result" => {
                 self.send(json!({ "command": "state_snapshot" }))
             }
-            "bt_status" => p.reach.bt_bonded = truthy(&m["capability"]["bonded_device_present"]),
+            "bt_status" => {
+                p.reach.bt_bonded = truthy(&m["capability"]["bonded_device_present"]);
+                // "auto" sends it here whenever the phone offers, which is what surprised.
+                p.reach.audio_here = matches!(text(&m["phone_audio"]).as_str(), "here" | "auto");
+            }
             "bt_devices" => {
+                // Only phones that say their name: an iPhone does while its
+                // Bluetooth settings are open; otherwise it is an anonymous
+                // address nobody could pick out.
                 p.reach.bt_devices = list(&m["devices"])
                     .iter()
                     .map(|d| BtDev { address: text(&d["address"]), name: text(&d["name"]), apple: truthy(&d["apple_nearby"]) || text(&d["name"]).contains("iPhone") })
-                    .filter(|d| !d.address.is_empty())
+                    .filter(|d| !d.address.is_empty() && named(&d.name) && (d.apple || d.name.contains("iPad")))
                     .collect();
-                p.reach.bt_devices.sort_by(|a, b| b.apple.cmp(&a.apple));
-                p.reach.bt_step = if p.reach.bt_devices.is_empty() { "No phone in range".into() } else { String::new() };
+                if !p.reach.bt_devices.is_empty() {
+                    p.reach.bt_step.clear();
+                }
+            }
+            "bt_scan_result" => {
+                if p.reach.bt_devices.is_empty() {
+                    p.reach.bt_step = "Not found: open Settings › Bluetooth on the phone and scan again".into();
+                }
             }
             "bt_pair_progress" => p.reach.bt_step = [text(&m["detail"]), text(&m["step"])].into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
             "bt_pair_confirm_request" => p.reach.bt_code = Some((text(&m["code"]), text(&m["operation_id"]))),
