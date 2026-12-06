@@ -5,10 +5,13 @@
     ./hardware-configuration.nix
     ../../system/profiles/shared.nix
     ../../system/profiles/thinkpad.nix
+    ../../system/features/limine
   ];
 
   networking.hostName = "shlokthinkpad";
 
+  # Limine (system/features/limine) forces this off; dropping that import
+  # brings systemd-boot back.
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
 
