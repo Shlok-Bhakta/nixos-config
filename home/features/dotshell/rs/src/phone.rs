@@ -37,6 +37,29 @@ pub struct Thread {
     pub name: String,
     pub preview: String,
     pub unread: bool,
+    /// False for group threads MAP can't reply to; `why` says so.
+    pub repliable: bool,
+    pub why: String,
+}
+
+/// One message in the open conversation.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Message {
+    pub handle: String,
+    pub body: String,
+    pub outgoing: bool,
+    pub read: bool,
+}
+
+/// The conversation open in the dropdown.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Convo {
+    pub thread: String,
+    /// Oldest first.
+    pub messages: Vec<Message>,
+    /// A send on its way, or why the last one failed.
+    pub sending: bool,
+    pub error: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -84,6 +107,8 @@ pub struct Reach {
     pub audio_here: bool,
     /// The bonded phone's Bluetooth address.
     pub bt_addr: String,
+    /// The bonded phone's name.
+    pub bt_name: String,
     pub bt_bonded: bool,
     pub bt_devices: Vec<BtDev>,
     /// Bluetooth pairing as it goes, for display.
@@ -103,6 +128,8 @@ pub struct Phone {
     /// 0..5 bars, and who provides them.
     pub signal: i32,
     pub carrier: String,
+    /// Something to switch on at the phone (messages or contacts not allowed).
+    pub hint: String,
     /// What the daemon says about the link, written for display.
     pub reason: String,
     pub calls: Vec<Call>,
@@ -111,6 +138,7 @@ pub struct Phone {
     pub threads: Vec<Thread>,
     pub files: Vec<File>,
     pub reach: Reach,
+    pub convo: Option<Convo>,
 }
 
 impl Default for Phone {
@@ -123,11 +151,13 @@ impl Default for Phone {
             signal: 0,
             carrier: String::new(),
             reason: String::new(),
+            hint: String::new(),
             calls: vec![],
             alerts: vec![],
             threads: vec![],
             files: vec![],
             reach: Reach::default(),
+            convo: None,
         }
     }
 }
@@ -155,6 +185,10 @@ pub enum Ask {
     PhoneAudio(bool),
     Dismiss(Value),
     ShareClipboard,
+    /// Open a conversation (its messages come back), or close it with "".
+    Open(String),
+    /// Reply in the open conversation.
+    Reply(String),
     /// The dropdown opened: look around now (tailnet, daemon, a dial).
     Refresh,
     Accept(String),
@@ -323,6 +357,22 @@ impl Link {
     fn act(&mut self, a: Ask) {
         match a {
             Ask::Answer => self.call_action("answer"),
+            Ask::Open(thread) => {
+                if thread.is_empty() {
+                    self.phone.convo = None;
+                } else {
+                    self.phone.convo = Some(Convo { thread: thread.clone(), ..Default::default() });
+                    self.send(json!({ "command": "bt_list_messages", "thread": thread }));
+                }
+            }
+            Ask::Reply(body) => {
+                if let Some(c) = self.phone.convo.as_mut() {
+                    c.sending = true;
+                    c.error.clear();
+                    let thread = c.thread.clone();
+                    self.send(json!({ "command": "bt_send_message", "thread": thread, "body": body, "operation_id": "dotshell" }));
+                }
+            }
             Ask::HangUp => self.call_action("hangup"),
             Ask::Hear(here) => self.call_action(if here { "audio_here" } else { "audio_phone" }),
             Ask::PhoneAudio(here) => {
@@ -336,7 +386,7 @@ impl Link {
             Ask::ShareClipboard => self.send(json!({ "command": "clipboard_send" })),
             Ask::Refresh => {
                 self.phone.reach.tailnet = tailnet();
-                for c in ["state_snapshot", "bt_status"] {
+                for c in ["state_snapshot", "bt_status", "bt_list_devices"] {
                     self.send(json!({ "command": c }));
                 }
                 self.dial_now();
@@ -421,6 +471,9 @@ impl Link {
                 p.reach.audio_here = matches!(text(&m["phone_audio"]).as_str(), "here" | "auto");
             }
             "bt_devices" => {
+                if let Some(d) = list(&m["devices"]).iter().find(|d| truthy(&d["paired"]) && (p.reach.bt_addr.is_empty() || text(&d["address"]) == p.reach.bt_addr)) {
+                    p.reach.bt_name = text(&d["name"]);
+                }
                 // Only phones that say their name: an iPhone does while its
                 // Bluetooth settings are open; otherwise it is an anonymous
                 // address nobody could pick out.
@@ -455,6 +508,9 @@ impl Link {
                 p.signal = if truthy(calls) && truthy(&calls["available"]) { calls["signal"].as_f64().unwrap_or(0.0) as i32 } else { 0 };
                 p.carrier = if truthy(calls) { text(&calls["operator"]) } else { String::new() };
                 p.reason = text(&m["link_reason"]);
+                // A permission off on the phone: the daemon's own sentence says where.
+                let off = |k: &str| text(&m[k]) == "forbidden";
+                p.hint = if p.near && (off("map_error") || off("pbap_error")) { text(&m["profile_reason"]) } else { String::new() };
             }
             "bt_calls" => {
                 p.calls = list(&m["calls"])
@@ -489,11 +545,51 @@ impl Link {
             "bt_threads" => {
                 p.threads = list(&m["threads"])
                     .iter()
-                    .take(4)
-                    .map(|t| Thread { thread: text(&t["thread"]), name: text(&t["name"]), preview: text(&t["preview"]), unread: truthy(&t["unread"]) })
+                    .take(5)
+                    .map(|t| Thread {
+                        thread: text(&t["thread"]),
+                        name: text(&t["name"]),
+                        preview: text(&t["preview"]),
+                        unread: truthy(&t["unread"]),
+                        repliable: t["repliable"].as_bool().unwrap_or(true),
+                        why: text(&t["reply_reason"]),
+                    })
                     .collect();
             }
-            "bt_message" | "bt_message_read" => self.send(json!({ "command": "bt_list_threads" })),
+            "bt_messages" => {
+                let thread = text(&m["thread"]);
+                let mut marks = vec![];
+                if let Some(c) = p.convo.as_mut().filter(|c| c.thread == thread) {
+                    c.messages = list(&m["messages"])
+                        .iter()
+                        .map(|x| Message { handle: text(&x["handle"]), body: text(&x["body"]), outgoing: truthy(&x["outgoing"]), read: truthy(&x["read"]) })
+                        .collect();
+                    // Oldest first, whatever order they came in.
+                    let ts: Vec<i64> = list(&m["messages"]).iter().map(|x| x["timestamp"].as_i64().unwrap_or(0)).collect();
+                    let mut idx: Vec<usize> = (0..c.messages.len()).collect();
+                    idx.sort_by_key(|&i| ts[i]);
+                    c.messages = idx.into_iter().map(|i| c.messages[i].clone()).collect();
+                    // Seen here is read on the phone too.
+                    marks = c.messages.iter().filter(|x| !x.outgoing && !x.read && !x.handle.is_empty()).map(|x| x.handle.clone()).collect();
+                }
+                for h in marks {
+                    self.send(json!({ "command": "bt_mark_read", "handle": h, "read": true }));
+                }
+            }
+            "bt_send_result" => {
+                if let Some(c) = self.phone.convo.as_mut() {
+                    c.sending = false;
+                    if !truthy(&m["success"]) {
+                        c.error = Some(text(&m["message"])).filter(|e| !e.is_empty()).unwrap_or_else(|| "Not sent".into());
+                    }
+                }
+            }
+            "bt_message" | "bt_message_read" => {
+                self.send(json!({ "command": "bt_list_threads" }));
+                if let Some(t) = self.phone.convo.as_ref().map(|c| c.thread.clone()) {
+                    self.send(json!({ "command": "bt_list_messages", "thread": t }));
+                }
+            }
             "file_received" => {
                 p.files.insert(0, File { filename: text(&m["filename"]), path: text(&m["path"]) });
                 p.files.truncate(3);
@@ -658,12 +754,26 @@ pub fn demo(st: &mut State) {
         alert(2, "Chase", "Chase", "You made a $12.48 purchase at H-E-B."),
         alert(3, "Calendar", "Dentist", "Tomorrow at 9:30 AM"),
     ];
-    let thread = |t: &str, name: &str, preview: &str, unread: bool| Thread { thread: t.into(), name: name.into(), preview: preview.into(), unread };
+    let thread = |t: &str, name: &str, preview: &str, unread: bool| Thread { thread: t.into(), name: name.into(), preview: preview.into(), unread, repliable: true, why: String::new() };
     p.threads = vec![
         thread("a", "Mom", "Call me when you land", true),
         thread("b", "Arjun", "bro the build finally passed", true),
         thread("c", "+1 844 555 0110", "Your code is 481 220", false),
     ];
+    if std::env::var_os("DOTSHELL_SHOT_CONVO").is_some() {
+        let m = |body: &str, outgoing: bool| Message { handle: String::new(), body: body.into(), outgoing, read: true };
+        p.convo = Some(Convo {
+            thread: "b".into(),
+            messages: vec![
+                m("did the deploy go through", true),
+                m("bro the build finally passed", false),
+                m("the bar is so much faster now, like actually instant. whatever you did to the launcher worked", false),
+                m("lets go", true),
+            ],
+            sending: false,
+            error: String::new(),
+        });
+    }
     p.files = vec![File { filename: "IMG_4471.HEIC".into(), path: "/home/shlok/Downloads/IMG_4471.HEIC".into() }];
     rings(st);
 }

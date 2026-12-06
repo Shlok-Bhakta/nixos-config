@@ -1,7 +1,29 @@
 // Generated from dotshell's Glyphs.js and Icons.js.
 #![allow(dead_code)]
-pub fn glyph(c: char) -> [u8; 8] {
+/// Typographic and accented characters as the plain ones the dot font has:
+/// iPhones name themselves "Shlok’s iPhone" with a curly apostrophe.
+fn fold(c: char) -> char {
     match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{2032}' | '\u{02BC}' | '`' | '\u{00B4}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{2033}' => '"',
+        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' => '-',
+        '\u{2026}' | '\u{00B7}' | '\u{2022}' => '.',
+        '\u{00A0}' | '\u{2009}' | '\u{202F}' => ' ',
+        'À'..='Å' | 'à'..='å' => 'A',
+        'Ç' | 'ç' => 'C',
+        'È'..='Ë' | 'è'..='ë' => 'E',
+        'Ì'..='Ï' | 'ì'..='ï' => 'I',
+        'Ñ' | 'ñ' => 'N',
+        'Ò'..='Ö' | 'Ø' | 'ò'..='ö' | 'ø' => 'O',
+        'Ù'..='Ü' | 'ù'..='ü' => 'U',
+        'Ý' | 'ý' | 'ÿ' => 'Y',
+        'ß' => 'S',
+        c => c,
+    }
+}
+
+pub fn glyph(c: char) -> [u8; 8] {
+    match fold(c) {
         ' ' => [0, 0, 0, 0, 0, 0, 0, 0],
         '!' => [8, 8, 8, 8, 8, 8, 0, 8],
         '"' => [20, 20, 20, 0, 0, 0, 0, 0],

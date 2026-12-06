@@ -17,12 +17,14 @@ pub struct Phone {
     ringing: Option<Instant>,
     /// Showing how the phone is reached instead (the link page).
     linking: bool,
+    /// The reply being typed in an open conversation.
+    draft: String,
 }
 
 impl Phone {
     pub fn new(_: &mut State) -> Phone {
         // (DOTSHELL_SHOT_LINK: --shot draws the link page.)
-        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some() }
+        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some(), draft: String::new() }
     }
 
     /// How the phone is reached: the Wi-Fi link's path, the tailnet device to
@@ -75,7 +77,8 @@ impl Phone {
 
         section(ui, 10.0, "BLUETOOTH", &[], OVERLAY1, &[]);
         if r.bt_bonded {
-            let (rx, ry, rw, rh) = list_row(ui, "", if p.near { "Paired, connected" } else { "Paired" }, "", false, false, 7.0);
+            let name = if r.bt_name.is_empty() { "Paired" } else { r.bt_name.as_str() };
+            let (rx, ry, rw, rh) = list_row(ui, "", name, "", false, false, 7.0);
             bead(ui, rx + rw - 11.0 - 7.0, ry + (rh - 7.0) / 2.0, p.near);
             let (rx, ry, rw, rh) = list_row(ui, "", "Phone audio on laptop", "", false, false, 34.0);
             ui.toggle("audio", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, r.audio_here, MAUVE);
@@ -96,6 +99,98 @@ impl Phone {
             for (i, d) in r.bt_devices.iter().enumerate().take(5) {
                 list_row(ui, &format!("btpair{i}"), &d.name, "", false, true, 0.0);
             }
+        }
+    }
+}
+
+impl Phone {
+    /// A conversation: who, the latest messages as bubbles, and a reply line.
+    fn convo(&mut self, ui: &mut Ui, st: &State) {
+        let p = &st.phone;
+        let Some(c) = &p.convo else { return };
+        let x = ui.x;
+        let w = ui.w;
+        let t = p.threads.iter().find(|t| t.thread == c.thread);
+        let name = t.map_or(c.thread.as_str(), |t| t.name.as_str());
+
+        let y = ui.next(0.0);
+        let (bw, bh) = icon_sized_size(art::BACK, 2.0, 1.0);
+        let h = 22.0f32.max(bh);
+        button(ui, "back", x + 2.0, y + ((h - bh) / 2.0).round(), art::BACK, 2.0, 1.0, SUBTEXT0);
+        ui.label(x + 2.0 + bw + 14.0, y + (h - 20.0) / 2.0, name, Style::new(16.0, TEXT), Some(w - bw - 30.0));
+        ui.advance(h);
+
+        // The newest messages that fit, oldest at the top.
+        const ROOM: f32 = 380.0;
+        const BUBBLE: f32 = 280.0;
+        let st_body = Style::new(13.0, TEXT).lines(8);
+        let mut shown = vec![];
+        let mut used = 0.0;
+        for m in c.messages.iter().rev() {
+            let (tw, th) = ui.measure(&m.body, st_body, Some(BUBBLE - 24.0));
+            let bh = th + 14.0;
+            if used + bh + 6.0 > ROOM && !shown.is_empty() {
+                break;
+            }
+            used += bh + 6.0;
+            shown.push((m, tw, bh));
+        }
+        shown.reverse();
+        let top = ui.next(4.0);
+        let mut by = top;
+        if shown.is_empty() {
+            ui.label(x, by + 8.0, "…", Style::new(14.0, OVERLAY1), None);
+            used = 36.0;
+        }
+        for (m, tw, bh) in shown {
+            let bw = (tw + 24.0).min(BUBBLE);
+            let bx = if m.outgoing { x + w - bw } else { x };
+            let (bg, edge) = if m.outgoing { (MAUVE.a(0.20), MAUVE.a(0.30)) } else { (TEXT.a(0.06), TEXT.a(0.10)) };
+            ui.paint(|pm, _| {
+                rrect(pm, bx, by, bw, bh, 12.0, bg);
+                rrect_border(pm, bx, by, bw, bh, 12.0, edge);
+            });
+            ui.label(bx + 12.0, by + 7.0, &m.body, st_body, Some(BUBBLE - 24.0));
+            by += bh + 6.0;
+        }
+        ui.advance(used);
+
+        if !c.error.is_empty() {
+            let y = ui.next(0.0);
+            let (_, eh) = ui.label(x, y, &c.error, Style::new(12.0, RED).lines(2), Some(w));
+            ui.advance(eh);
+        }
+
+        // The reply line, or why there can't be one (some group threads).
+        let y = ui.next(6.0);
+        if t.map_or(true, |t| t.repliable) {
+            let fh = 38.0;
+            ui.paint(|pm, _| {
+                rrect(pm, x, y, w, fh, 10.0, TEXT.a(0.05));
+                rrect_border(pm, x, y, w, fh, 10.0, MAUVE.a(0.35));
+            });
+            let ty = y + (fh - 18.0) / 2.0 + 1.0;
+            let (tw, _) = if c.sending {
+                ui.label(x + 12.0, ty, "Sending…", Style::new(14.0, OVERLAY1), None)
+            } else if self.draft.is_empty() {
+                ui.label(x + 17.0, ty, "Message", Style::new(14.0, OVERLAY0), None);
+                (0.0, 0.0)
+            } else {
+                // The end of a long draft stays in view.
+                let tail: String = { let n = self.draft.chars().count(); self.draft.chars().skip(n.saturating_sub(48)).collect() };
+                ui.label(x + 12.0, ty, &tail, Style::new(14.0, TEXT), Some(w - 30.0))
+            };
+            if !c.sending {
+                let cx = x + 12.0 + tw + 1.0;
+                ui.paint(|pm, _| crate::ui::fill(pm, cx, y + 10.0, 2.0, fh - 20.0, MAUVE));
+            }
+            ui.hit(x, y, w, fh, "draft");
+            ui.advance(fh);
+        } else {
+            let why = t.map_or("", |t| t.why.as_str());
+            let why = if why.is_empty() { "Replies to this group go from the phone" } else { why };
+            let (_, wh) = ui.label(x, y, why, Style::new(12.0, OVERLAY1).lines(3), Some(w));
+            ui.advance(wh);
         }
     }
 }
@@ -148,6 +243,9 @@ fn breath(since: Instant) -> f32 {
 
 impl Panel for Phone {
     fn ui(&mut self, ui: &mut Ui, st: &State) {
+        if st.phone.convo.is_some() {
+            return self.convo(ui, st);
+        }
         if self.linking {
             return self.reach(ui, st);
         }
@@ -185,6 +283,20 @@ impl Panel for Phone {
                 ui.label(x, y, &p.reason, st, Some(w));
                 ui.advance(h + 6.0);
             }
+        }
+
+        // A switch to flip on the phone, in its words: that's the fix.
+        if !p.hint.is_empty() {
+            let y = ui.next(0.0);
+            let w = ui.w;
+            let st = Style::new(12.0, PEACH).lines(3);
+            let h = ui.measure(&p.hint, st, Some(w - 24.0)).1 + 16.0;
+            ui.paint(|pm, _| {
+                rrect(pm, x, y, w, h, 10.0, PEACH.a(0.08));
+                rrect_border(pm, x, y, w, h, 10.0, PEACH.a(0.25));
+            });
+            ui.label(x + 12.0, y + 8.0, &p.hint, st, Some(w - 24.0));
+            ui.advance(h);
         }
 
         // Charge as a number and a row of dots; signal as five rising bars.
@@ -318,6 +430,12 @@ impl Panel for Phone {
                 }
             }
             "btscan" => Some(Out::Phone(Ask::BtScan)),
+            "back" => {
+                self.draft.clear();
+                Some(Out::Phone(Ask::Open(String::new())))
+            }
+            "draft" => None,
+            _ if pick("thread").is_some() => p.threads.get(pick("thread").unwrap()).map(|t| Out::Phone(Ask::Open(t.thread.clone()))),
             "audio" => Some(Out::Phone(Ask::PhoneAudio(!r.audio_here))),
             "btyes" => Some(Out::Phone(Ask::BtConfirm(true))),
             "btno" => Some(Out::Phone(Ask::BtConfirm(false))),
@@ -348,5 +466,53 @@ impl Panel for Phone {
 
     fn animating(&self, _: Instant) -> bool {
         self.ringing.is_some()
+    }
+
+    fn paste(&mut self, text: &str, cx: &mut Cx) {
+        if cx.st.phone.convo.is_some() {
+            self.draft.extend(text.chars().filter(|c| !c.is_control()));
+        }
+    }
+
+    fn key(&mut self, k: &crate::view::Key, cx: &mut Cx) -> bool {
+        use crate::view::keys;
+        // Typing goes to the reply while a conversation is open.
+        if cx.st.phone.convo.is_none() {
+            if k.code == keys::ESC && self.linking {
+                self.linking = false;
+                cx.out.push(Out::Changed);
+                return true;
+            }
+            return false;
+        }
+        match k.code {
+            keys::ESC => {
+                self.draft.clear();
+                cx.out.push(Out::Phone(Ask::Open(String::new())));
+            }
+            keys::ENTER | keys::KPENTER => {
+                let body = self.draft.trim().to_string();
+                if !body.is_empty() && !cx.st.phone.convo.as_ref().map_or(true, |c| c.sending) {
+                    self.draft.clear();
+                    cx.out.push(Out::Phone(Ask::Reply(body)));
+                }
+            }
+            keys::BACKSPACE => {
+                if k.ctrl {
+                    // A word at a time.
+                    let t = self.draft.trim_end().len();
+                    let cut = self.draft[..t].rfind(' ').map_or(0, |i| i + 1);
+                    self.draft.truncate(cut);
+                } else {
+                    self.draft.pop();
+                }
+            }
+            _ => match k.ch {
+                Some(c) if !c.is_control() && !k.ctrl && !k.logo => self.draft.push(c),
+                _ => return false,
+            },
+        }
+        cx.out.push(Out::Changed);
+        true
     }
 }
