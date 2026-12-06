@@ -15,6 +15,36 @@ let
     meta.mainProgram = "dotshell";
   };
 
+  # The iPhone's screen in a window (./mirror): separate so the shell never
+  # carries tokio or the device stack. winit loads Wayland and xkbcommon at
+  # run time; ffmpeg decodes the stream.
+  dotmirror = pkgs.rustPlatform.buildRustPackage {
+    pname = "dotmirror";
+    version = "0.1.0";
+    src = ./mirror;
+    cargoLock = {
+      lockFile = ./mirror/Cargo.lock;
+      allowBuiltinFetchGit = true;
+    };
+    nativeBuildInputs = with pkgs; [
+      cmake # aws-lc-sys, under rustls
+      perl
+      makeWrapper
+    ];
+    doCheck = false;
+    postFixup = ''
+      wrapProgram $out/bin/dotmirror \
+        --prefix LD_LIBRARY_PATH : ${
+          pkgs.lib.makeLibraryPath [
+            pkgs.wayland
+            pkgs.libxkbcommon
+          ]
+        } \
+        --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.ffmpeg ]}
+    '';
+    meta.mainProgram = "dotmirror";
+  };
+
   # hyprlock stays as the fallback if the lock screen can't start or dies.
   lock = pkgs.writeShellApplication {
     name = "dotshell-lock";
@@ -31,6 +61,7 @@ in
 {
   home.packages = with pkgs; [
     dotshell
+    dotmirror
     lock
     wtype # launcher emoji: types the chosen one into the window
     wl-clipboard # launcher: copies results, emoji and clips

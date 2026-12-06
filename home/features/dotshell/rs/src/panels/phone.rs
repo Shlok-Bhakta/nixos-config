@@ -408,6 +408,13 @@ impl Panel for Phone {
             }
         }
 
+        // The phone's screen in a window (dotmirror), whenever it is reachable.
+        if p.near || p.wifi || p.reach.tailnet.iter().any(|t| t.online && t.label == p.reach.chosen) {
+            let (lw, lh) = icon_sized_size(art::PHONE, 2.0, 1.0);
+            let (rx, ry, rw, rh) = list_row(ui, "mirror", "Phone screen", "", false, true, lw);
+            ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - lw, ry + ((rh - lh) / 2.0).round(), art::PHONE, 2.0, 1.0, SUBTEXT0, GLOW));
+        }
+
         // Over the Wi-Fi link: hand the phone this computer's clipboard.
         if p.wifi {
             let (cw, ch) = icon_sized_size(art::CLIP, 2.0, 1.0);
@@ -435,6 +442,17 @@ impl Panel for Phone {
                 Some(Out::Phone(Ask::Open(String::new())))
             }
             "draft" => None,
+            "mirror" => {
+                // Over the network with the pairing record saved at setup;
+                // otherwise dotmirror finds the phone through usbmuxd (USB).
+                let mut cmd = vec!["dotmirror".to_string()];
+                let pairing = crate::when::state_path("iphone.plist").filter(|p| p.exists());
+                if let (Some(pf), Some(t)) = (pairing, r.tailnet.iter().find(|t| t.online && t.label == r.chosen)) {
+                    cmd.extend(["--host".into(), t.ip.clone(), "--pairing".into(), pf.to_string_lossy().into_owned()]);
+                }
+                cx.out.push(Out::ClosePanel);
+                Some(Out::Spawn(cmd))
+            }
             _ if pick("thread").is_some() => p.threads.get(pick("thread").unwrap()).map(|t| Out::Phone(Ask::Open(t.thread.clone()))),
             "audio" => Some(Out::Phone(Ask::PhoneAudio(!r.audio_here))),
             "btyes" => Some(Out::Phone(Ask::BtConfirm(true))),

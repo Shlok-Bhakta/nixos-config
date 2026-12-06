@@ -1,0 +1,18 @@
+[package]
+name = "dotmirror"
+version = "0.1.0"
+edition = "2024"
+
+# The iPhone's screen in a window, with touch and keys: CoreDevice's display
+# service (iOS 27, Developer Mode) through idevice. Separate from dotshell so
+# the shell never carries tokio or the device stack.
+[dependencies]
+idevice = { git = "https://github.com/jkcoxson/idevice", rev = "49e95846aede47a819177fcd51fcfbf92f1087a1", features = ["full"] }
+tokio = { version = "1.43", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+winit = "0.30"
+softbuffer = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

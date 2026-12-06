@@ -408,6 +408,14 @@ hl.layer_rule({
   dim_around = true,
 })
 
+-- dotmirror (the iPhone's screen) floats, phone-shaped, in the middle.
+hl.window_rule({
+  name = "dotmirror-float",
+  match = { class = "^dotmirror$" },
+  float = true,
+  center = true,
+})
+
 hl.window_rule({
   name = "suppress-maximize-events",
   match = { class = ".*" },
