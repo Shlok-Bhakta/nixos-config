@@ -13,7 +13,11 @@ let
 
   meshHost = hostname: user: {
     inherit hostname user;
-    identityFile = "~/.ssh/id_ed25519";
+    # The homelab key where there is one (crabcake), else the machine's own.
+    identityFile = [
+      "~/.ssh/id_ed25519"
+      "~/.ssh/homelab_ed25519"
+    ];
     identitiesOnly = true;
     extraOptions.StrictHostKeyChecking = "accept-new";
   };
@@ -31,12 +35,12 @@ in
       };
 
       # Tailscale hosts.
-      "macbook shloks-macbook-air" = meshHost "100.126.23.125" "shlok";
+      "macbook shloks-macbook-air ios-reference-mac" = meshHost "100.126.23.125" "shlok";
       "crabcake" = meshHost "100.100.163.102" "crabcake";
       "kiwi" = meshHost "100.88.30.127" "shlok";
       "thinkpad shlokthinkpad" = meshHost "100.111.119.76" "shlok";
       # The TV console (MSI GE76).
-      "guac" = meshHost "100.78.121.16" "shlok";
+      "guac raider shloklapnix" = meshHost "100.78.121.16" "shlok";
 
       # Steam Deck (SteamOS). Tailscale SSH is off on it (the tailnet ACL puts
       # Tailscale SSH in browser-check mode), so this hits the Deck's sshd.

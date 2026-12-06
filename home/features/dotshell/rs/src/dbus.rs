@@ -113,6 +113,10 @@ async fn battery(c: Connection) -> Option<Fact> {
     Some(Fact::Battery { level, charging: state == 1 || state == 4 })
 }
 
+fn awake_marker() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("dotshell-awake"))
+}
+
 async fn inhibit(c: &Connection) -> Option<OwnedFd> {
     let m = c
         .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &("idle", "dotshell", "Keep awake", "block"))
@@ -132,8 +136,16 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                 let s = send.clone();
                 ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice")], move |f| s(f), battery)).detach();
             }
-            // Asks from the bar.
+            // Asks from the bar. Coffee outlives a restart of the shell (an
+            // update restarts it) through a marker in the runtime directory,
+            // which a reboot clears.
             let mut held: Option<OwnedFd> = None;
+            if awake_marker().map_or(false, |m| m.exists()) {
+                if let Some(sys) = &system {
+                    held = inhibit(sys).await;
+                }
+                send(Fact::Awake(held.is_some()));
+            }
             while let Ok(ask) = rx.recv().await {
                 match ask {
                     Ask::Awake(on) => {
@@ -143,6 +155,9 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                             if let Some(sys) = &system {
                                 held = inhibit(sys).await;
                             }
+                        }
+                        if let Some(m) = awake_marker() {
+                            let _ = if held.is_some() { std::fs::write(&m, b"") } else { std::fs::remove_file(&m) };
                         }
                         send(Fact::Awake(held.is_some()));
                     }
