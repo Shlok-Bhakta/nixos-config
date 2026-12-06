@@ -21,7 +21,8 @@ pub struct Phone {
 
 impl Phone {
     pub fn new(_: &mut State) -> Phone {
-        Phone { ringing: None, linking: false }
+        // (DOTSHELL_SHOT_LINK: --shot draws the link page.)
+        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some() }
     }
 
     /// How the phone is reached: the Wi-Fi link's path, the tailnet device to
@@ -30,13 +31,15 @@ impl Phone {
         let p = &st.phone;
         let r = &p.reach;
         let x = ui.x;
-        let (state, c) = match (r.via.as_str(), p.near) {
-            ("tailscale", _) => ("TAILSCALE", GREEN),
-            ("lan", _) => ("WI-FI", BLUE),
-            (_, true) => ("BLUETOOTH", BLUE),
-            _ => ("NONE", OVERLAY1),
-        };
-        section(ui, 0.0, "LINK", &[], TEXT, &[R::Text(state.into(), c, GLOW)]);
+        // A way back where the title would be, then how the phone is reached
+        // now, as the same two glyphs the main page shows.
+        let y = ui.next(0.0);
+        let (bw, bh) = icon_sized_size(art::BACK, 2.0, 1.0);
+        let h = TEXT_H.max(bh);
+        button(ui, "link", x + 2.0, y + ((h - bh) / 2.0).round(), art::BACK, 2.0, 1.0, SUBTEXT0);
+        ui.paint(|pm, _| text(pm, x + 2.0 + bw + 12.0, y + ((h - TEXT_H) / 2.0).round(), "LINK", TEXT, GLOW, 1));
+        links(ui, y, h, p.wifi, p.near, false);
+        ui.advance(h);
 
         section(ui, 10.0, "TAILSCALE", &[], OVERLAY1, &[]);
         if r.tailnet.is_empty() {
@@ -74,7 +77,7 @@ impl Phone {
         if r.bt_bonded {
             let (rx, ry, rw, rh) = list_row(ui, "", if p.near { "Paired, connected" } else { "Paired" }, "", false, false, 7.0);
             bead(ui, rx + rw - 11.0 - 7.0, ry + (rh - 7.0) / 2.0, p.near);
-            let (rx, ry, rw, rh) = list_row(ui, "", "Phone sound on the laptop", "", false, false, 34.0);
+            let (rx, ry, rw, rh) = list_row(ui, "", "Phone audio on laptop", "", false, false, 34.0);
             ui.toggle("audio", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, r.audio_here, MAUVE);
         }
         if let Some((code, _)) = &r.bt_code {
@@ -94,11 +97,25 @@ impl Phone {
                 list_row(ui, &format!("btpair{i}"), &d.name, "", false, true, 0.0);
             }
         }
+    }
+}
 
-        let y = ui.footer();
-        let (ow, oh) = icon_sized_size(art::OPEN, 2.0, 1.0);
-        ui.icon_button("link", x + ui.w - 4.0 - ow, y, art::OPEN, SUBTEXT0);
-        ui.advance(oh);
+/// The Wi-Fi link and Bluetooth as glyphs at the right of a row: lit when
+/// up, faint when not. With `open`, they lead to the link page.
+fn links(ui: &mut Ui, y: f32, h: f32, wifi: bool, near: bool, open: bool) {
+    let w_on = if wifi { GREEN } else { OVERLAY0.a(0.6) };
+    let b_on = if near { BLUE } else { OVERLAY0.a(0.6) };
+    let mut items = vec![
+        R::Icon(art::WIFI, 2.0, 1.0, w_on, vec![('a', w_on, GLOW), ('b', w_on, GLOW), ('c', w_on, GLOW)]),
+        R::Icon(art::BT, 2.0, 1.0, b_on, vec![]),
+    ];
+    if open {
+        items.push(R::Icon(art::GEAR, 2.0, 1.0, SUBTEXT0, vec![]));
+    }
+    let start = super::kit::right(ui, y, h, 12.0, &items);
+    if open {
+        let (x1, w) = (start - 8.0, ui.x + ui.w - start + 16.0);
+        ui.hit(x1, y - 6.0, w, h + 12.0, "link");
     }
 }
 
@@ -141,11 +158,17 @@ impl Panel for Phone {
             self.ringing = ringing.then(Instant::now);
         }
 
-        let mut carrier = vec![];
+        // The phone and its carrier on the left; on the right, how it is
+        // linked (Wi-Fi, Bluetooth) and the way to the link page.
+        let y = ui.next(0.0);
+        let (pw, ph) = icon_sized_size(art::PHONE, 3.0, 1.0);
+        ui.paint(|pm, _| icon_sized(pm, x, y, art::PHONE, 3.0, 1.0, TEXT, GLOW));
         if !p.carrier.is_empty() {
-            carrier.push(R::Text(p.carrier.chars().take(8).collect(), OVERLAY1, 0.0));
+            let c: String = p.carrier.chars().take(10).collect();
+            ui.paint(|pm, _| text(pm, x + pw + 12.0, y + ((ph - TEXT_H) / 2.0).round(), &c.to_uppercase(), OVERLAY1, 0.0, 1));
         }
-        section(ui, 0.0, "", art::PHONE, TEXT, &carrier);
+        links(ui, y, ph, p.wifi, p.near, true);
+        ui.advance(ph);
 
         // Away: say so and stop.
         if !p.near && !p.wifi {
@@ -273,15 +296,12 @@ impl Panel for Phone {
             }
         }
 
-        let y = ui.footer();
-        let (_, sh) = icon_sized_size(art::SHARE, 2.0, 1.0);
-        let (ow, oh) = icon_sized_size(art::OPEN, 2.0, 1.0);
-        let h = if p.wifi { sh.max(oh) } else { oh };
+        // Over the Wi-Fi link: hand the phone this computer's clipboard.
         if p.wifi {
-            ui.icon_button("share", x + 4.0, y + ((h - sh) / 2.0).round(), art::SHARE, SUBTEXT0);
+            let (cw, ch) = icon_sized_size(art::CLIP, 2.0, 1.0);
+            let (rx, ry, rw, rh) = list_row(ui, "share", "Send clipboard to phone", "", false, true, cw);
+            ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - cw, ry + ((rh - ch) / 2.0).round(), art::CLIP, 2.0, 1.0, SUBTEXT0, GLOW));
         }
-        ui.icon_button("link", x + ui.w - 4.0 - ow, y + ((h - oh) / 2.0).round(), art::OPEN, SUBTEXT0);
-        ui.advance(h);
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {

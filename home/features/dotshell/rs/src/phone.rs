@@ -82,6 +82,8 @@ pub struct Reach {
     pub chosen: String,
     /// The phone's sound and mic come to the laptop (Tether's phone audio route).
     pub audio_here: bool,
+    /// The bonded phone's Bluetooth address.
+    pub bt_addr: String,
     pub bt_bonded: bool,
     pub bt_devices: Vec<BtDev>,
     /// Bluetooth pairing as it goes, for display.
@@ -261,6 +263,17 @@ fn tailnet() -> Vec<TsPeer> {
     out
 }
 
+/// The phone's charge to the percent from BlueZ (org.bluez.Battery1), if it has one.
+fn exact_battery(addr: &str) -> Option<f32> {
+    if addr.is_empty() {
+        return None;
+    }
+    let c = crate::bus::system()?;
+    let path = format!("/org/bluez/hci0/dev_{}", addr.replace(':', "_"));
+    let pct: u8 = futures_lite::future::block_on(crate::dbus::get(&c, "org.bluez", &path, "org.bluez.Battery1", "Percentage"))?;
+    Some(pct as f32 / 100.0)
+}
+
 /// A Bluetooth name worth showing: not empty and not the address spelled out.
 fn named(n: &str) -> bool {
     let hex = n.chars().filter(|c| c.is_ascii_hexdigit()).count();
@@ -403,6 +416,7 @@ impl Link {
             }
             "bt_status" => {
                 p.reach.bt_bonded = truthy(&m["capability"]["bonded_device_present"]);
+                p.reach.bt_addr = text(&m["device_address"]);
                 // "auto" sends it here whenever the phone offers, which is what surprised.
                 p.reach.audio_here = matches!(text(&m["phone_audio"]).as_str(), "here" | "auto");
             }
@@ -434,7 +448,9 @@ impl Link {
             }
             "bt_connection_changed" => {
                 p.near = truthy(&m["classic_connected"]) || truthy(&m["le_connected"]);
-                p.battery = m["battery"].as_f64().map_or(-1.0, |b| (b / 100.0) as f32);
+                // Hands-free reports charge in tenths; BlueZ's battery
+                // service, when the phone offers it over LE, to the percent.
+                p.battery = exact_battery(&p.reach.bt_addr).or(m["battery"].as_f64().map(|b| b as f32 / 100.0)).unwrap_or(-1.0);
                 let calls = &m["calls"];
                 p.signal = if truthy(calls) && truthy(&calls["available"]) { calls["signal"].as_f64().unwrap_or(0.0) as i32 } else { 0 };
                 p.carrier = if truthy(calls) { text(&calls["operator"]) } else { String::new() };
@@ -630,6 +646,12 @@ pub fn demo(st: &mut State) {
     p.battery = 0.64;
     p.signal = 4;
     p.carrier = "T-Mobile".into();
+    p.reach.via = "tailscale".into();
+    p.reach.chosen = "shlok-iphone-16".into();
+    p.reach.tailnet = vec![TsPeer { label: "shlok-iphone-16".into(), ip: "100.120.110.4".into(), online: true, stale: false }, TsPeer { label: "ipad-pro".into(), ip: "100.107.212.74".into(), online: false, stale: false }];
+    p.reach.paired = vec![Peer { name: "iPhone".into(), fingerprint: "10:08".into() }];
+    p.reach.bt_bonded = true;
+    p.reach.audio_here = false;
     let alert = |uid: i64, app: &str, title: &str, body: &str| Alert { uid: json!(uid), app: app.into(), title: title.into(), body: body.into() };
     p.alerts = vec![
         alert(1, "Duolingo", "Duolingo", "Your streak is waiting. Five minutes is all it takes."),
