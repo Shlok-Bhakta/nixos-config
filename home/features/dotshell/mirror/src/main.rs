@@ -269,6 +269,18 @@ async fn ensure_ddi(provider: &dyn IdeviceProvider) -> Result<(), String> {
     mounter.mount_personalized(provider, image, trust, &manifest, None, chip).await.map_err(|e| format!("mounting the disk image: {e:?}"))
 }
 
+const DISPLAY_SERVICE: &str = "com.apple.coredevice.displayservice";
+
+/// CoreDevice's tunnel and the services list (RSD) at its far end.
+async fn tunnel(provider: &dyn IdeviceProvider) -> Result<(idevice::tcp::handle::AdapterHandle, RsdHandshake), String> {
+    let core = CoreDeviceProxy::connect(provider).await.map_err(|e| format!("CoreDevice: {e:?} (Developer Mode on?)"))?;
+    let rsd_port = core.tunnel_info().server_rsd_port;
+    let mut adapter = core.create_software_tunnel().map_err(|e| format!("tunnel: {e:?}"))?.to_async_handle();
+    let rsd = adapter.connect(rsd_port).await.map_err(|e| format!("RSD: {e:?}"))?;
+    let handshake = RsdHandshake::new(rsd).await.map_err(|e| format!("RSD handshake: {e:?}"))?;
+    Ok((adapter, handshake))
+}
+
 /// The device side: tunnel, screen stream into ffmpeg, frames out, input in.
 async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake>, mut rx: mpsc::UnboundedReceiver<Input>) -> Result<(), String> {
     // On a cable: (re)do the setup, so Wi-Fi works next time. It is quick
@@ -292,11 +304,22 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
         }
     })?;
     shared.lock().unwrap().status = "Connecting…".into(); let _ = wake.send_event(Wake::Frame);
-    let core = CoreDeviceProxy::connect(&*provider).await.map_err(|e| format!("CoreDevice: {e:?} (Developer Mode on?)"))?;
-    let rsd_port = core.tunnel_info().server_rsd_port;
-    let mut adapter = core.create_software_tunnel().map_err(|e| format!("tunnel: {e:?}"))?.to_async_handle();
-    let rsd = adapter.connect(rsd_port).await.map_err(|e| format!("RSD: {e:?}"))?;
-    let mut handshake = RsdHandshake::new(rsd).await.map_err(|e| format!("RSD handshake: {e:?}"))?;
+    let (mut adapter, mut handshake) = tunnel(&*provider).await?;
+    // The screen service comes with the disk image. An older one (from an
+    // older Xcode) may be mounted: swap in ours once and look again.
+    if !handshake.services.contains_key(DISPLAY_SERVICE) {
+        shared.lock().unwrap().status = "Updating the phone's developer image…".into();
+        let _ = wake.send_event(Wake::Frame);
+        drop(adapter);
+        let mut mounter = ImageMounter::connect(&*provider).await.map_err(|e| format!("image mounter: {e:?}"))?;
+        let _ = mounter.unmount_image("/System/Developer").await;
+        drop(mounter);
+        ensure_ddi(&*provider).await?;
+        (adapter, handshake) = tunnel(&*provider).await?;
+        if !handshake.services.contains_key(DISPLAY_SERVICE) {
+            return Err("This iPhone has no screen service with the disk image in ~/.local/share/dotmirror/iOS_DDI. It needs the one from a newer Xcode.".into());
+        }
+    }
 
     let mut session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
     let video = session.video_udp;
