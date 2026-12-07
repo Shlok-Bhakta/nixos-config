@@ -67,4 +67,21 @@ in
   # The package ships the user unit; this starts it at login.
   systemd.packages = [ config.programs.tether.package ];
   systemd.user.services.tetherd.wantedBy = [ "default.target" ];
+
+  # The laptop is never the iPhone's headset. With the hands-free roles
+  # registered, iOS treats the laptop as a Bluetooth headset and sends calls,
+  # Siri and dictation through the laptop's microphone, whatever Tether's
+  # phone-audio choice (that only moves music). Without them the phone keeps
+  # its own mic; music can still play here. Headphones paired to the laptop
+  # use the gateway roles (hfp_ag, hsp_ag), which stay.
+  services.pipewire.wireplumber.extraConfig."51-not-a-headset" = {
+    "monitor.bluez.properties"."bluez5.roles" = [
+      "a2dp_sink"
+      "a2dp_source"
+      "bap_sink"
+      "bap_source"
+      "hfp_ag"
+      "hsp_ag"
+    ];
+  };
 }

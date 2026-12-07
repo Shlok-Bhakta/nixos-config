@@ -10,7 +10,8 @@ let
       rm "$legacy_config"
     fi
 
-    exec /etc/profiles/per-user/shlok/bin/start-hyprland
+    # Hyprland's startup log goes to the journal, not over the boot splash.
+    exec ${pkgs.systemd}/bin/systemd-cat -t hyprland /etc/profiles/per-user/shlok/bin/start-hyprland
   '';
 in
 {

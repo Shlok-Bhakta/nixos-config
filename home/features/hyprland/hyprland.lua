@@ -115,7 +115,11 @@ hl.config({
   },
   misc = {
     force_default_wallpaper = 0,
-    disable_hyprland_logo = false,
+    -- The boot splash hands straight to Hyprland: its first frames are plain
+    -- crust like the splash, with no logo or splash text.
+    disable_hyprland_logo = true,
+    disable_splash_rendering = true,
+    background_color = "rgb(11111b)",
     -- If the lock screen dies, dotshell-lock hands the lock to hyprlock.
     allow_session_lock_restore = true,
   },

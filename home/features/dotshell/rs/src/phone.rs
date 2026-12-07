@@ -49,6 +49,8 @@ pub struct Message {
     pub body: String,
     pub outgoing: bool,
     pub read: bool,
+    /// Seconds since the epoch (0 if the phone didn't say).
+    pub when: i64,
 }
 
 /// The conversation open in the dropdown.
@@ -297,6 +299,47 @@ fn tailnet() -> Vec<TsPeer> {
     out
 }
 
+/// The WirePlumber drop-in that lets the iPhone use the laptop as its headset.
+/// The system config leaves the hands-free roles out, so without this file
+/// calls, Siri and dictation always keep the phone's own microphone.
+fn headset_dropin() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(base.join("wireplumber/wireplumber.conf.d/zz-dotshell-phone-headset.conf"))
+}
+
+const HFP_AG: &str = "0000111f-0000-1000-8000-00805f9b34fb";
+
+/// Lets the phone use the laptop as its headset, or stops it: writes or
+/// removes the drop-in, restarts WirePlumber to apply it, and (on) asks the
+/// phone for the hands-free link straight away.
+fn set_headset(on: bool, addr: String) {
+    let Some(f) = headset_dropin() else { return };
+    let _ = if on {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        std::fs::write(
+            &f,
+            "# Written by dotshell (Phone > Link > Phone audio on laptop): the iPhone may\n\
+             # use this laptop as its Bluetooth headset, calls and microphone included.\n\
+             monitor.bluez.properties = {\n  bluez5.roles = [ a2dp_sink a2dp_source bap_sink bap_source hsp_hs hsp_ag hfp_hf hfp_ag ]\n}\n",
+        )
+    } else {
+        std::fs::remove_file(&f)
+    };
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("systemctl").args(["--user", "try-restart", "wireplumber"]).status();
+        if !on || addr.is_empty() {
+            return;
+        }
+        // WirePlumber needs a moment to register the hands-free profile again.
+        std::thread::sleep(Duration::from_secs(3));
+        let Some(c) = crate::bus::system() else { return };
+        let path = format!("/org/bluez/hci0/dev_{}", addr.replace(':', "_"));
+        let _ = futures_lite::future::block_on(c.call_method(Some("org.bluez"), path.as_str(), Some("org.bluez.Device1"), "ConnectProfile", &(HFP_AG,)));
+    });
+}
+
 /// The phone's charge to the percent from BlueZ (org.bluez.Battery1), if it has one.
 fn exact_battery(addr: &str) -> Option<f32> {
     if addr.is_empty() {
@@ -377,7 +420,10 @@ impl Link {
             Ask::Hear(here) => self.call_action(if here { "audio_here" } else { "audio_phone" }),
             Ask::PhoneAudio(here) => {
                 self.phone.reach.audio_here = here;
+                // Music follows Tether's route; calls and the mic follow the
+                // headset role, which only exists while the drop-in does.
                 self.send(json!({ "command": "bt_set_phone_audio", "route": if here { "here" } else { "phone" } }));
+                set_headset(here, self.phone.reach.bt_addr.clone());
             }
             Ask::Dismiss(uid) => {
                 self.send(json!({ "command": "bt_notification_action", "uid": uid, "action": "negative" }));
@@ -467,8 +513,7 @@ impl Link {
             "bt_status" => {
                 p.reach.bt_bonded = truthy(&m["capability"]["bonded_device_present"]);
                 p.reach.bt_addr = text(&m["device_address"]);
-                // "auto" sends it here whenever the phone offers, which is what surprised.
-                p.reach.audio_here = matches!(text(&m["phone_audio"]).as_str(), "here" | "auto");
+                p.reach.audio_here = headset_dropin().map_or(false, |f| f.exists());
             }
             "bt_devices" => {
                 if let Some(d) = list(&m["devices"]).iter().find(|d| truthy(&d["paired"]) && (p.reach.bt_addr.is_empty() || text(&d["address"]) == p.reach.bt_addr)) {
@@ -562,13 +607,15 @@ impl Link {
                 if let Some(c) = p.convo.as_mut().filter(|c| c.thread == thread) {
                     c.messages = list(&m["messages"])
                         .iter()
-                        .map(|x| Message { handle: text(&x["handle"]), body: text(&x["body"]), outgoing: truthy(&x["outgoing"]), read: truthy(&x["read"]) })
+                        .map(|x| {
+                            // Seconds or milliseconds, depending on who wrote it down.
+                            let t = x["timestamp"].as_i64().unwrap_or(0);
+                            let when = if t > 100_000_000_000 { t / 1000 } else { t };
+                            Message { handle: text(&x["handle"]), body: text(&x["body"]), outgoing: truthy(&x["outgoing"]), read: truthy(&x["read"]), when }
+                        })
                         .collect();
                     // Oldest first, whatever order they came in.
-                    let ts: Vec<i64> = list(&m["messages"]).iter().map(|x| x["timestamp"].as_i64().unwrap_or(0)).collect();
-                    let mut idx: Vec<usize> = (0..c.messages.len()).collect();
-                    idx.sort_by_key(|&i| ts[i]);
-                    c.messages = idx.into_iter().map(|i| c.messages[i].clone()).collect();
+                    c.messages.sort_by_key(|x| x.when);
                     // Seen here is read on the phone too.
                     marks = c.messages.iter().filter(|x| !x.outgoing && !x.read && !x.handle.is_empty()).map(|x| x.handle.clone()).collect();
                 }
@@ -761,14 +808,17 @@ pub fn demo(st: &mut State) {
         thread("c", "+1 844 555 0110", "Your code is 481 220", false),
     ];
     if std::env::var_os("DOTSHELL_SHOT_CONVO").is_some() {
-        let m = |body: &str, outgoing: bool| Message { handle: String::new(), body: body.into(), outgoing, read: true };
+        let t0 = st.fixed_now.unwrap_or(1_796_500_000) - 26 * 3600;
+        let m = |body: &str, outgoing: bool, mins: i64| Message { handle: String::new(), body: body.into(), outgoing, read: true, when: t0 + mins * 60 };
         p.convo = Some(Convo {
             thread: "b".into(),
             messages: vec![
-                m("did the deploy go through", true),
-                m("bro the build finally passed", false),
-                m("the bar is so much faster now, like actually instant. whatever you did to the launcher worked", false),
-                m("lets go", true),
+                m("you coming tonight?", false, 0),
+                m("ya after the gym", true, 3),
+                m("did the deploy go through", true, 1500),
+                m("bro the build finally passed", false, 1502),
+                m("the bar is so much faster now, like actually instant. whatever you did to the launcher worked", false, 1503),
+                m("lets go", true, 1504),
             ],
             sending: false,
             error: String::new(),

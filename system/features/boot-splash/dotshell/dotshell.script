@@ -25,6 +25,7 @@ for (gy = -5; gy <= 5; gy++) {
       s.SetPosition(cx + gx * SPACING - dot.GetWidth() / 2, cy + gy * SPACING - dot.GetHeight() / 2, 1);
       s.SetOpacity(0);
       cluster[n] = s;
+      home_y[n] = cy + gy * SPACING - dot.GetHeight() / 2;
       dist[n] = d;
       n++;
     }
@@ -32,13 +33,23 @@ for (gy = -5; gy <= 5; gy++) {
 }
 count = n;
 
+# The boot menu's wallpaper has this same cluster lower down (centre at 860 of
+# 1080). The dots appear there, so they carry on from the menu, then glide up.
+lift = Window.GetY() + Window.GetHeight() * 860 / 1080 - cy;
+
+fun ease(x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  return x * x * (3 - 2 * x);
+}
+
 # Boot progress under it.
 STEPS = 21;
 row_y = cy + RADIUS * SPACING + 54;
 for (i = 0; i < STEPS; i++) {
   p = Sprite(small);
   p.SetPosition(cx + (i - (STEPS - 1) / 2) * 12 - small.GetWidth() / 2, row_y - small.GetHeight() / 2, 1);
-  p.SetOpacity(0.12);
+  p.SetOpacity(0);
   progress_dots[i] = p;
 }
 
@@ -48,30 +59,37 @@ dim_to = 1;
 shown = 0;        # a short fade-in at the start
 asking = 0;       # a passphrase prompt is up
 last_progress = 0;
+lit = 0;          # progress dots lit
+settled = 0;      # 0 at the menu's position, 1 home
 
 fun refresh() {
   global.t += 1 / 50;
   global.shown = Math.Min(1, global.shown + 1 / 25);
   global.dim += (global.dim_to - global.dim) * 0.15;
+  global.settled = ease((global.t - 0.3) / 0.9);
+  off = global.lift * (1 - global.settled);
   for (i = 0; i < global.count; i++) {
     w = 0.5 + 0.5 * Math.Sin(global.t * 3.2 - global.dist[i] * 1.15);
     o = 0.16 + 0.84 * w * w * w;
+    global.cluster[i].SetY(global.home_y[i] + off);
     global.cluster[i].SetOpacity(o * global.dim * global.shown);
+  }
+  # The progress row fades in as the cluster arrives.
+  if (global.asking == 0) {
+    for (i = 0; i < STEPS; i++) {
+      if (i < global.lit) {
+        global.progress_dots[i].SetOpacity(0.9 * global.dim * global.settled);
+      } else {
+        global.progress_dots[i].SetOpacity(0.12 * global.dim * global.settled);
+      }
+    }
   }
 }
 Plymouth.SetRefreshFunction(refresh);
 
 fun boot_progress(duration, progress) {
   global.last_progress = progress;
-  if (global.asking) return;
-  lit = Math.Int(progress * STEPS + 0.5);
-  for (i = 0; i < STEPS; i++) {
-    if (i < lit) {
-      global.progress_dots[i].SetOpacity(0.9 * global.dim);
-    } else {
-      global.progress_dots[i].SetOpacity(0.12 * global.dim);
-    }
-  }
+  global.lit = Math.Int(progress * STEPS + 0.5);
 }
 Plymouth.SetBootProgressFunction(boot_progress);
 
@@ -137,7 +155,6 @@ fun display_normal() {
   show_lock(0);
   global.prompt_sprite.SetOpacity(0);
   for (i = 0; i < MAX_KEYS; i++) global.keys[i].SetOpacity(0);
-  boot_progress(0, global.last_progress);
 }
 Plymouth.SetDisplayNormalFunction(display_normal);
 

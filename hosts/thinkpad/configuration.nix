@@ -14,6 +14,9 @@
   # brings systemd-boot back.
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
+  # The graphics driver in the initrd, so the boot splash is on screen from the
+  # start instead of appearing only once the disks are unlocked.
+  boot.initrd.kernelModules = [ "i915" ];
 
   # TPM unseals these the way BitLocker does. Passphrase remains a fallback slot.
   boot.initrd.luks.devices = {
