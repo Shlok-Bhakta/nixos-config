@@ -46,9 +46,14 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-/// Decoded frames are this box; the phone's picture sits centred in it.
-const FW: u32 = 480;
+/// Decoded frames are this square box; the phone's picture sits centred in
+/// it, upright or on its side, padded with PAD (which the picture is found by,
+/// and which is never drawn).
+const FW: u32 = 1040;
 const FH: u32 = 1040;
+const PAD: u32 = 0x00ff_00ff;
+/// The window's long side to begin with.
+const LONG: u32 = 1040;
 /// Catppuccin Mocha crust, around the picture.
 const CRUST: u32 = 0x0011_111b;
 /// Mocha subtext0, for the status line.
@@ -110,7 +115,8 @@ enum Input {
 #[derive(Default)]
 struct Shared {
     frame: Option<Vec<u32>>,
-    source: Option<(u32, u32)>,
+    /// Where the picture is in the frame box: x, y, width, height.
+    content: Option<(u32, u32, u32, u32)>,
     status: String,
 }
 
@@ -153,7 +159,7 @@ fn main() {
         });
     }
 
-    let mut app = App { window: None, surface: None, shared, tx, pointer: (0.0, 0.0), down: false, size: (FW, FH) };
+    let mut app = App { window: None, surface: None, shared, tx, pointer: (0.0, 0.0), down: false, size: (LONG * 6 / 13, LONG), landscape: None };
     let _ = event_loop.run_app(&mut app);
 }
 
@@ -343,14 +349,16 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
         }
     }
 
-    // ffmpeg: Annex-B HEVC in, fixed-size BGRA frames out. Decoded in
-    // software: the phone's picture (1328x2896 on a 16 Pro Max) is taller
-    // than Intel's HEVC decoders take, and a failed keyframe there leaves
-    // nothing to decode after it.
+    // ffmpeg: Annex-B HEVC in, fixed-size RGB frames out.
     let mut ff = Command::new("ffmpeg")
-        .args(["-loglevel", "info", "-hide_banner", "-fflags", "nobuffer", "-flags", "low_delay", "-threads", "0", "-f", "hevc", "-i", "pipe:0"])
-        .args(["-vf", &format!("scale={FW}:{FH}:force_original_aspect_ratio=decrease:flags=bicubic,pad={FW}:{FH}:(ow-iw)/2:(oh-ih)/2:color=0x11111b")])
-        .args(["-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"])
+        .args(["-loglevel", "info", "-hide_banner", "-fflags", "nobuffer", "-flags", "low_delay"])
+        // Decoded and scaled on the GPU, handed over as RGB: a fraction of
+        // the CPU that decoding in software takes.
+        .args(["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi", "-f", "hevc", "-i", "pipe:0"])
+        .args(["-vf", &format!("scale_vaapi=w={FW}:h={FH}:force_original_aspect_ratio=decrease:format=rgb0,hwdownload,format=rgb0,pad={FW}:{FH}:(ow-iw)/2:(oh-ih)/2:color=0x{PAD:06x}")])
+        // Every frame as it comes: the stream's timestamps would have ffmpeg
+        // dropping all but the odd one to keep a constant rate.
+        .args(["-fps_mode", "passthrough", "-pix_fmt", "rgb0", "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -360,25 +368,15 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
     let mut ff_out = ff.stdout.take().unwrap();
     let ff_err = ff.stderr.take().unwrap();
 
-    // The phone's picture size, from ffmpeg's description of the input.
-    {
-        let shared = shared.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(ff_err).lines().map_while(Result::ok) {
-                if std::env::var_os("DOTMIRROR_DEBUG").is_some() {
-                    eprintln!("ffmpeg: {line}");
-                }
-                if line.contains("Video: hevc") {
-                    if let Some(size) = line.split([',', ' ']).find_map(|t| {
-                        let (w, h) = t.split_once('x')?;
-                        Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
-                    }) {
-                        shared.lock().unwrap().source = Some(size);
-                    }
-                }
+    // ffmpeg's own account, for DOTMIRROR_DEBUG.
+    std::thread::spawn(move || {
+        let debug = std::env::var_os("DOTMIRROR_DEBUG").is_some();
+        for line in BufReader::new(ff_err).lines().map_while(Result::ok) {
+            if debug {
+                eprintln!("ffmpeg: {line}");
             }
-        });
-    }
+        }
+    });
     // Frames out.
     {
         let shared = shared.clone();
@@ -386,10 +384,12 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
         std::thread::spawn(move || {
             let mut buf = vec![0u8; (FW * FH * 4) as usize];
             while ff_out.read_exact(&mut buf).is_ok() {
-                let px: Vec<u32> = buf.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], 0])).collect();
+                let px: Vec<u32> = buf.chunks_exact(4).map(|c| u32::from_le_bytes([c[2], c[1], c[0], 0])).collect();
+                let content = find_picture(&px);
                 {
                     let mut s = shared.lock().unwrap();
                     s.frame = Some(px);
+                    s.content = content;
                     s.status.clear();
                 }
                 if wake.send_event(Wake::Frame).is_err() {
@@ -467,6 +467,27 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
 }
 
 /// 0..1 to the digitizer's 0..65535.
+/// The picture's rectangle in the frame box: from the middle row and column,
+/// where the padding stops.
+fn find_picture(px: &[u32]) -> Option<(u32, u32, u32, u32)> {
+    let at = |x: u32, y: u32| px[(y * FW + x) as usize];
+    let solid = |c: u32| {
+        // Magenta, not black (dark mode is black to the edge); scaling
+        // blurs the border a little, hence the slack.
+        let (r, g, b) = ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
+        !(r > 200 && g < 60 && b > 200)
+    };
+    let (my, mx) = (FH / 2, FW / 2);
+    let x0 = (0..FW).find(|&x| solid(at(x, my)))?;
+    let x1 = (0..FW).rev().find(|&x| solid(at(x, my)))?;
+    let y0 = (0..FH).find(|&y| solid(at(mx, y)))?;
+    let y1 = (0..FH).rev().find(|&y| solid(at(mx, y)))?;
+    // A picture with dark edges along the middle reads small; only trust
+    // the padded axis (one of the two spans is the full box).
+    let (w, h) = (x1 + 1 - x0, y1 + 1 - y0);
+    Some(if w >= h { (0, y0, FW, h) } else { (x0, 0, w, FH) })
+}
+
 fn norm(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
@@ -490,27 +511,46 @@ struct App {
     pointer: (f64, f64),
     down: bool,
     size: (u32, u32),
+    /// Which way the picture was last laid out.
+    landscape: Option<bool>,
 }
 
 impl App {
-    /// Where the frame box sits in the window: scale and offset.
-    fn fit(&self) -> (f32, f32, f32) {
-        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let k = (w / FW as f32).min(h / FH as f32);
-        (k, (w - FW as f32 * k) / 2.0, (h - FH as f32 * k) / 2.0)
+    /// The picture's rectangle in the frame box (the whole box until known).
+    fn content(&self) -> (u32, u32, u32, u32) {
+        self.shared.lock().unwrap().content.unwrap_or((0, 0, FW, FH))
     }
 
-    /// The pointer in the phone's own 0..1 coordinates, if it is on the picture.
+    /// Where the picture sits in the window: scale and offset.
+    fn fit(&self) -> (f32, f32, f32) {
+        let (_, _, cw, ch) = self.content();
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let k = (w / cw as f32).min(h / ch as f32);
+        (k, (w - cw as f32 * k) / 2.0, (h - ch as f32 * k) / 2.0)
+    }
+
+    /// The pointer in the picture's own 0..1 coordinates, if it is on it.
     fn on_phone(&self) -> Option<(f32, f32)> {
+        let (_, _, cw, ch) = self.content();
         let (k, ox, oy) = self.fit();
-        let (fx, fy) = ((self.pointer.0 as f32 - ox) / k, (self.pointer.1 as f32 - oy) / k);
-        let (sw, sh) = self.shared.lock().unwrap().source?;
-        // The picture inside the frame box (ffmpeg letterboxes it).
-        let s = (FW as f32 / sw as f32).min(FH as f32 / sh as f32);
-        let (pw, ph) = (sw as f32 * s, sh as f32 * s);
-        let (px, py) = ((FW as f32 - pw) / 2.0, (FH as f32 - ph) / 2.0);
-        let (u, v) = ((fx - px) / pw, (fy - py) / ph);
+        let (u, v) = ((self.pointer.0 as f32 - ox) / k / cw as f32, (self.pointer.1 as f32 - oy) / k / ch as f32);
         ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some((u, v))
+    }
+
+    /// Turns the window with the phone: same long side, the picture's shape.
+    fn follow_rotation(&mut self) {
+        let (_, _, cw, ch) = self.content();
+        let landscape = cw > ch;
+        if Some(landscape) == self.landscape {
+            return;
+        }
+        self.landscape = Some(landscape);
+        let Some(win) = &self.window else { return };
+        let scale = win.scale_factor();
+        let long = (self.size.0.max(self.size.1) as f64 / scale).max(LONG as f64 / 2.0);
+        let short = long * cw.min(ch) as f64 / cw.max(ch) as f64;
+        let (w, h) = if landscape { (long, short) } else { (short, long) };
+        let _ = win.request_inner_size(LogicalSize::new(w, h));
     }
 
     fn draw(&mut self) {
@@ -523,21 +563,22 @@ impl App {
         }
         let Ok(mut buf) = surface.buffer_mut() else { return };
         let shared = self.shared.lock().unwrap();
+        let (cx, cy, cw, ch) = shared.content.unwrap_or((0, 0, FW, FH));
         match &shared.frame {
             Some(frame) => {
-                // Nearest-neighbour into the window, crust around it.
+                // Nearest-neighbour from the picture's rectangle, crust around it.
                 let (k, ox, oy) = fit;
                 for y in 0..h {
                     let fy = ((y as f32 - oy) / k) as i32;
                     let row = &mut buf[(y * w) as usize..((y + 1) * w) as usize];
-                    if fy < 0 || fy >= FH as i32 {
+                    if fy < 0 || fy >= ch as i32 {
                         row.fill(CRUST);
                         continue;
                     }
-                    let src = &frame[(fy as u32 * FW) as usize..((fy as u32 + 1) * FW) as usize];
+                    let line = (cy + fy as u32) * FW;
                     for (x, px) in row.iter_mut().enumerate() {
                         let fx = ((x as f32 - ox) / k) as i32;
-                        *px = if fx < 0 || fx >= FW as i32 { CRUST } else { src[fx as usize] };
+                        *px = if fx < 0 || fx >= cw as i32 { CRUST } else { frame[(line + cx + fx as u32) as usize] };
                     }
                 }
             }
@@ -556,7 +597,7 @@ impl ApplicationHandler<Wake> for App {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("iPhone").with_inner_size(LogicalSize::new(FW, FH)).with_min_inner_size(LogicalSize::new(FW / 3, FH / 3));
+        let attrs = Window::default_attributes().with_title("iPhone").with_inner_size(LogicalSize::new(LONG * 6 / 13, LONG)).with_min_inner_size(LogicalSize::new(160, 160));
         #[cfg(target_os = "linux")]
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
@@ -573,6 +614,7 @@ impl ApplicationHandler<Wake> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, ev: Wake) {
         match ev {
             Wake::Frame => {
+                self.follow_rotation();
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }

@@ -82,7 +82,10 @@ pub async fn start_screen_media_stream(
     // video streams share it.
     let client_session_id = uuid::Uuid::new_v4();
 
-    // Start the audio stream first to establish the screen-sharing session.
+    // Device Hub starts an audio stream first; video stands on its own, and
+    // nothing here plays the phone's sound, so the audio leg is opt-in
+    // (DOTMIRROR_AUDIO=1) rather than holding the phone's audio for nothing.
+    let with_audio = std::env::var("DOTMIRROR_AUDIO").map_or(false, |v| v == "1");
     let audio_call_id = uuid::Uuid::new_v4().to_string().to_uppercase();
     let audio_offer = build_screen_audio_offer(&audio_call_id, &call_info)
         .map_err(|e| format!("audio offer build failed: {e:?}"))?;
@@ -95,11 +98,13 @@ pub async fn start_screen_media_stream(
         CLIENT_SUPPORTED_FEATURES,
         client_session_id,
     );
-    client
-        .start_media_stream(audio_params)
-        .await
-        .map_err(|e| format!("audio startMediaStream failed: {e:?}"))?;
-    log!("audio stream started (session {client_session_id})");
+    if with_audio {
+        client
+            .start_media_stream(audio_params)
+            .await
+            .map_err(|e| format!("audio startMediaStream failed: {e:?}"))?;
+        log!("audio stream started (session {client_session_id})");
+    }
 
     // Start the video stream on the same session.
     let call_id = uuid::Uuid::new_v4().to_string().to_uppercase();
