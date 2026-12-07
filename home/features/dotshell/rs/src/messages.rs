@@ -129,7 +129,8 @@ fn running() -> bool {
     if comm.trim() != "dotshell-messag" && comm.trim() != "dotshell-messages" {
         return false;
     }
-    let _ = std::process::Command::new("hyprctl").args(["dispatch", "focuswindow", "class:^(dotshell-messages)$"]).output();
+    // Hyprland's Lua config takes Lua for dispatch.
+    let _ = std::process::Command::new("hyprctl").args(["dispatch", r#"hl.dsp.focus({ window = "class:^(dotshell-messages)$" })"#]).output();
     true
 }
 
