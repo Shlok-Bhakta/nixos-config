@@ -84,6 +84,8 @@ in
           INTEL_GPU_BOOST_FREQ_ON_AC = 1150;
           INTEL_GPU_BOOST_FREQ_ON_BAT = 600;
 
+          # No effect on this T480s: the FADT says ASPM is unsupported, so the
+          # kernel leaves link power to the BIOS and refuses policy changes.
           PCIE_ASPM_ON_AC = "default";
           PCIE_ASPM_ON_BAT = "powersupersave";
           RUNTIME_PM_ON_AC = "on";
