@@ -21,7 +21,15 @@ let
   dotmirror = pkgs.rustPlatform.buildRustPackage {
     pname = "dotmirror";
     version = "0.1.0";
-    src = ./mirror;
+    # The crate borrows dotshell's dot font (rs/src/art.rs) for its status line.
+    src = pkgs.lib.fileset.toSource {
+      root = ./.;
+      fileset = pkgs.lib.fileset.unions [
+        ./mirror
+        ./rs/src/art.rs
+      ];
+    };
+    sourceRoot = "source/mirror";
     cargoLock = {
       lockFile = ./mirror/Cargo.lock;
       allowBuiltinFetchGit = true;

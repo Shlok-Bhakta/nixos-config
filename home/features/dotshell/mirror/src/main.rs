@@ -13,6 +13,9 @@
 // It is mounted on connect when missing (it stays until the phone restarts),
 // from Xcode's copy in ~/.local/share/dotmirror/iOS_DDI (Xcode puts it in
 // /Library/Developer/DeveloperDiskImages/iOS_DDI on a Mac).
+// dotshell's dot font, for the status while there's no picture yet.
+#[path = "../../rs/src/art.rs"]
+mod art;
 mod stream;
 
 use idevice::{
@@ -48,6 +51,52 @@ const FW: u32 = 480;
 const FH: u32 = 1040;
 /// Catppuccin Mocha crust, around the picture.
 const CRUST: u32 = 0x0011_111b;
+/// Mocha subtext0, for the status line.
+const SUBTEXT: u32 = 0x00a6_adc8;
+
+/// Draws `s` in the dot font (uppercase, 2 px dots on a 3 px pitch, as on
+/// the bar), word-wrapped and centred in a `w`x`h` buffer.
+fn dot_text(buf: &mut [u32], w: u32, h: u32, s: &str, color: u32) {
+    const PITCH: u32 = 3;
+    const CELL: u32 = 7 * PITCH;
+    let per_line = ((w.saturating_sub(48)) / CELL).max(8) as usize;
+    let mut lines: Vec<String> = vec![];
+    for word in s.to_uppercase().split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if l.chars().count() + 1 + word.chars().count() <= per_line => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    let line_h = 8 * PITCH + 12;
+    let total = lines.len() as u32 * line_h;
+    let mut y0 = h.saturating_sub(total) / 2;
+    for line in lines {
+        let n = line.chars().count() as u32;
+        let lw = (n * 7).saturating_sub(2) * PITCH;
+        let x0 = w.saturating_sub(lw) / 2;
+        for (i, ch) in line.chars().enumerate() {
+            for (gy, row) in art::glyph(ch).iter().enumerate() {
+                for gx in 0..7u32 {
+                    if row >> gx & 1 == 0 {
+                        continue;
+                    }
+                    let px = (x0 + (i as u32 * 7 + gx).saturating_sub(1) * PITCH) as usize;
+                    let py = (y0 + gy as u32 * PITCH) as usize;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (x, y) = (px + dx, py + dy);
+                        if x < w as usize && y < h as usize {
+                            buf[y * w as usize + x] = color;
+                        }
+                    }
+                }
+            }
+        }
+        y0 += line_h;
+    }
+}
 
 /// What the window asks of the phone.
 enum Input {
@@ -226,7 +275,7 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
     // once done, and the first time it asks the phone to trust this laptop.
     if usb_phone().await.is_some() {
         if !home().join(".local/state/dotshell/iphone.plist").exists() {
-            shared.lock().unwrap().status = "Setting up: tap Trust on the phone if it asks".into();
+            shared.lock().unwrap().status = "Setting up: tap Trust on the phone if it asks".into(); let _ = wake.send_event(Wake::Frame);
             let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", "Setting up: tap Trust on the phone if it asks"]).status();
         }
         setup().await?;
@@ -242,7 +291,7 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
             e
         }
     })?;
-    shared.lock().unwrap().status = "Connecting…".into();
+    shared.lock().unwrap().status = "Connecting…".into(); let _ = wake.send_event(Wake::Frame);
     let core = CoreDeviceProxy::connect(&*provider).await.map_err(|e| format!("CoreDevice: {e:?} (Developer Mode on?)"))?;
     let rsd_port = core.tunnel_info().server_rsd_port;
     let mut adapter = core.create_software_tunnel().map_err(|e| format!("tunnel: {e:?}"))?.to_async_handle();
@@ -256,7 +305,7 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut touch = UniversalHidServiceClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("touch: {e:?}"))?;
     let mut keys = IndigoHidClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("keys: {e:?}"))?;
-    shared.lock().unwrap().status = "Waiting for the picture…".into();
+    shared.lock().unwrap().status = "Waiting for the picture…".into(); let _ = wake.send_event(Wake::Frame);
 
     // ffmpeg: Annex-B HEVC in, fixed-size BGRA frames out.
     let mut ff = Command::new("ffmpeg")
@@ -430,7 +479,10 @@ impl App {
                     }
                 }
             }
-            None => buf.fill(CRUST),
+            None => {
+                buf.fill(CRUST);
+                dot_text(&mut buf, w, h, &shared.status, SUBTEXT);
+            }
         }
         drop(shared);
         let _ = buf.present();
