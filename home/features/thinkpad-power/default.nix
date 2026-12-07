@@ -82,6 +82,7 @@ let
     runtimeInputs = [
       pkgs.brightnessctl
       pkgs.coreutils
+      pkgs.systemd
       hyprlandPkg
       awwwPkg
     ];
@@ -163,22 +164,28 @@ let
       wait_for_awww
       apply set-brightness
 
+      # Wait for power_supply uevents instead of polling. Each read of
+      # AC/online is an embedded controller transaction (about two ACPI
+      # interrupts), and reading it every two seconds was most of the idle
+      # SCI rate. The minute timeout is a safety net and repairs a Hyprland
+      # reload or awww restart.
+      exec {events}< <(udevadm monitor --udev --subsystem-match=power_supply)
       prev="$(get_ac)"
-      reconcile_ticks=0
       while true; do
-        sleep 2
+        if read -r -t 60 _ <&"$events"; then
+          # A plug sends a burst (AC, battery, USB-C ports). Let it settle.
+          sleep 1
+          while read -r -t 0.2 _ <&"$events"; do :; done
+        elif [ "$?" -le 128 ]; then
+          # Not a timeout: udevadm is gone. systemd restarts the service.
+          exit 1
+        fi
         current="$(get_ac)"
-        reconcile_ticks=$((reconcile_ticks + 1))
         if [ "$current" != "$prev" ]; then
           apply set-brightness
           prev="$current"
-          reconcile_ticks=0
-        elif [ "$reconcile_ticks" -ge 30 ]; then
-          # Repairs a Hyprland reload or awww restart; otherwise does nothing.
-          if ! in_place "$current"; then
-            apply keep-brightness
-          fi
-          reconcile_ticks=0
+        elif ! in_place "$current"; then
+          apply keep-brightness
         fi
       done
     '';
