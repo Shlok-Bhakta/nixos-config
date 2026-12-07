@@ -572,12 +572,12 @@ impl Panel for Phone {
             }
             "draft" => None,
             "mirror" => {
-                // Over the network with the pairing record saved at setup;
-                // otherwise dotmirror finds the phone through usbmuxd (USB).
+                // dotmirror takes the cable if there is one, else finds the
+                // phone on Wi-Fi; the tailnet address is where to try when
+                // Bonjour doesn't see it (away from home).
                 let mut cmd = vec!["dotmirror".to_string()];
-                let pairing = crate::when::state_path("iphone.plist").filter(|p| p.exists());
-                if let (Some(pf), Some(t)) = (pairing, r.tailnet.iter().find(|t| t.online && t.label == r.chosen)) {
-                    cmd.extend(["--host".into(), t.ip.clone(), "--pairing".into(), pf.to_string_lossy().into_owned()]);
+                if let Some(t) = r.tailnet.iter().find(|t| t.online && t.label == r.chosen) {
+                    cmd.extend(["--host".into(), t.ip.clone()]);
                 }
                 cx.out.push(Out::ClosePanel);
                 Some(Out::Spawn(cmd))
