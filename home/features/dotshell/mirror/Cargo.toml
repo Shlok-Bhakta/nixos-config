@@ -13,6 +13,9 @@ uuid = { version = "1", features = ["v4"] }
 plist = "1.7"
 winit = "0.30"
 softbuffer = "0.4"
+# A socket that shares the mDNS port with avahi, to find the phone on Wi-Fi
+# (already in the tree through tokio).
+socket2 = { version = "0.6", features = ["all"] }
 
 [profile.release]
 lto = "thin"

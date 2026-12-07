@@ -688,6 +688,7 @@ version = "0.1.0"
 dependencies = [
  "idevice",
  "plist",
+ "socket2",
  "softbuffer",
  "tokio",
  "uuid",
