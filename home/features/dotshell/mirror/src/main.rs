@@ -349,6 +349,9 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
         let shared = shared.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(ff_err).lines().map_while(Result::ok) {
+                if std::env::var_os("DOTMIRROR_DEBUG").is_some() {
+                    eprintln!("ffmpeg: {line}");
+                }
                 if line.contains("Video: hevc") {
                     if let Some(size) = line.split([',', ' ']).find_map(|t| {
                         let (w, h) = t.split_once('x')?;
@@ -390,16 +393,25 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
     });
 
     let mut depack = HevcDepacketizer::new();
+    let debug = std::env::var_os("DOTMIRROR_DEBUG").is_some();
+    let (mut pkts, mut bytes, mut last) = (0u64, 0u64, std::time::Instant::now());
     loop {
         tokio::select! {
             dg = video.recv() => {
-                let Ok(dg) = dg else { break };
+                let Ok(dg) = dg else { eprintln!("dotmirror: video socket closed"); break };
+                pkts += 1;
                 if let Some(pkt) = RtpPacket::parse(&dg.data) {
                     depack.push(pkt.sequence_number, pkt.timestamp, pkt.payload);
                     let out = depack.take_output();
+                    bytes += out.len() as u64;
                     if !out.is_empty() && vtx.send(out).is_err() {
+                        eprintln!("dotmirror: decoder input closed");
                         break;
                     }
+                }
+                if debug && last.elapsed() > Duration::from_secs(2) {
+                    eprintln!("dotmirror: {pkts} packets, {bytes} bytes to the decoder");
+                    last = std::time::Instant::now();
                 }
             }
             ask = rx.recv() => {
