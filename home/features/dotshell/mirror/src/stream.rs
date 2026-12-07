@@ -26,6 +26,8 @@ const CLIENT_SUPPORTED_FEATURES: u64 = 140;
 pub struct ScreenMediaStream {
     pub client: DisplayServiceClient<Box<dyn ReadWrite>>,
     /// Audio RTP receiver socket (kept bound for the lifetime of the stream).
+    /// Unread, but held: the session is the audio leg plus the video.
+    #[allow(dead_code)]
     pub audio_udp: UdpSocketHandle,
     /// Video RTP receiver socket — the HEVC stream.
     pub video_udp: UdpSocketHandle,

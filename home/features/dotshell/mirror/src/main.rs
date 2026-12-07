@@ -271,6 +271,28 @@ async fn ensure_ddi(provider: &dyn IdeviceProvider) -> Result<(), String> {
 
 const DISPLAY_SERVICE: &str = "com.apple.coredevice.displayservice";
 
+/// RTP in, Annex-B HEVC out to the decoder, until the stream ends.
+async fn read_video(video: idevice::tcp::handle::UdpSocketHandle, vtx: std::sync::mpsc::Sender<Vec<u8>>) {
+    let debug = std::env::var_os("DOTMIRROR_DEBUG").is_some();
+    let mut depack = HevcDepacketizer::new();
+    let (mut pkts, mut bytes, mut last) = (0u64, 0u64, std::time::Instant::now());
+    while let Ok(dg) = video.recv().await {
+        pkts += 1;
+        if let Some(pkt) = RtpPacket::parse(&dg.data) {
+            depack.push(pkt.sequence_number, pkt.timestamp, pkt.payload);
+            let out = depack.take_output();
+            bytes += out.len() as u64;
+            if !out.is_empty() && vtx.send(out).is_err() {
+                break;
+            }
+        }
+        if debug && last.elapsed() > Duration::from_secs(2) {
+            eprintln!("dotmirror: {pkts} packets, {bytes} bytes to the decoder");
+            last = std::time::Instant::now();
+        }
+    }
+}
+
 /// CoreDevice's tunnel and the services list (RSD) at its far end.
 async fn tunnel(provider: &dyn IdeviceProvider) -> Result<(idevice::tcp::handle::AdapterHandle, RsdHandshake), String> {
     let core = CoreDeviceProxy::connect(provider).await.map_err(|e| format!("CoreDevice: {e:?} (Developer Mode on?)"))?;
@@ -321,18 +343,12 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
         }
     }
 
-    let mut session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
-    let video = session.video_udp;
-    let _audio = session.audio_udp;
-    // Input only lands while the stream runs (dtuhidd's gate).
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut touch = UniversalHidServiceClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("touch: {e:?}"))?;
-    let mut keys = IndigoHidClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("keys: {e:?}"))?;
-    shared.lock().unwrap().status = "Waiting for the picture…".into(); let _ = wake.send_event(Wake::Frame);
-
-    // ffmpeg: Annex-B HEVC in, fixed-size BGRA frames out.
+    // ffmpeg: Annex-B HEVC in, fixed-size BGRA frames out. Decoded in
+    // software: the phone's picture (1328x2896 on a 16 Pro Max) is taller
+    // than Intel's HEVC decoders take, and a failed keyframe there leaves
+    // nothing to decode after it.
     let mut ff = Command::new("ffmpeg")
-        .args(["-loglevel", "info", "-hide_banner", "-fflags", "nobuffer", "-flags", "low_delay", "-hwaccel", "auto", "-f", "hevc", "-i", "pipe:0"])
+        .args(["-loglevel", "info", "-hide_banner", "-fflags", "nobuffer", "-flags", "low_delay", "-threads", "0", "-f", "hevc", "-i", "pipe:0"])
         .args(["-vf", &format!("scale={FW}:{FH}:force_original_aspect_ratio=decrease:flags=bicubic,pad={FW}:{FH}:(ow-iw)/2:(oh-ih)/2:color=0x11111b")])
         .args(["-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::piped())
@@ -392,26 +408,37 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
         }
     });
 
-    let mut depack = HevcDepacketizer::new();
-    let debug = std::env::var_os("DOTMIRROR_DEBUG").is_some();
-    let (mut pkts, mut bytes, mut last) = (0u64, 0u64, std::time::Instant::now());
+    // The first picture is the keyframe everything after builds on, and it
+    // comes straight away: be reading before asking for the stream.
+    let mut session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
+    let mut reader = tokio::spawn(read_video(session.video_udp, vtx.clone()));
+    // Input only lands while the stream runs (dtuhidd's gate).
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut touch = UniversalHidServiceClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("touch: {e:?}"))?;
+    let mut keys = IndigoHidClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("keys: {e:?}"))?;
+    shared.lock().unwrap().status = "Waiting for the picture…".into(); let _ = wake.send_event(Wake::Frame);
+
+    // If the keyframe still went missing, nothing will ever decode: ask
+    // for the stream again, which starts with a fresh one.
+    let mut since = std::time::Instant::now();
+    let mut restarts = 0;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
-            dg = video.recv() => {
-                let Ok(dg) = dg else { eprintln!("dotmirror: video socket closed"); break };
-                pkts += 1;
-                if let Some(pkt) = RtpPacket::parse(&dg.data) {
-                    depack.push(pkt.sequence_number, pkt.timestamp, pkt.payload);
-                    let out = depack.take_output();
-                    bytes += out.len() as u64;
-                    if !out.is_empty() && vtx.send(out).is_err() {
-                        eprintln!("dotmirror: decoder input closed");
-                        break;
-                    }
-                }
-                if debug && last.elapsed() > Duration::from_secs(2) {
-                    eprintln!("dotmirror: {pkts} packets, {bytes} bytes to the decoder");
-                    last = std::time::Instant::now();
+            _ = &mut reader => {
+                eprintln!("dotmirror: the video stopped");
+                break;
+            }
+            _ = tick.tick() => {
+                let blank = shared.lock().unwrap().frame.is_none();
+                if blank && restarts < 3 && since.elapsed() > Duration::from_secs(4) {
+                    restarts += 1;
+                    eprintln!("dotmirror: no picture yet; restarting the stream ({restarts})");
+                    reader.abort();
+                    let _ = session.client.stop_media_stream().await;
+                    session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
+                    reader = tokio::spawn(read_video(session.video_udp, vtx.clone()));
+                    since = std::time::Instant::now();
                 }
             }
             ask = rx.recv() => {
