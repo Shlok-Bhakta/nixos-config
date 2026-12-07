@@ -23,12 +23,15 @@ pub struct Phone {
     back: usize,
     /// The dropdown's height on its last page, which a conversation keeps.
     height: f32,
+    /// Showing every conversation, scrolled `skip` rows down.
+    all: bool,
+    skip: usize,
 }
 
 impl Phone {
     pub fn new(_: &mut State) -> Phone {
         // (DOTSHELL_SHOT_LINK: --shot draws the link page.)
-        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some(), draft: String::new(), back: 0, height: 0.0 }
+        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some(), draft: String::new(), back: 0, height: 0.0, all: false, skip: 0 }
     }
 
     /// How the phone is reached: the Wi-Fi link's path, the tailnet device to
@@ -301,7 +304,51 @@ fn breath(since: Instant) -> f32 {
     0.7 * if t < 650 { e } else { 1.0 - e }
 }
 
+/// Conversations on the main page; the rest are a row away.
+const SHOWN: usize = 6;
+
 impl Phone {
+    /// Conversations, newest first: `max` of them from `from`, and (with
+    /// `more`) a row for the rest.
+    fn chats(&mut self, ui: &mut Ui, st: &State, from: usize, max: usize, more: bool) {
+        let p = &st.phone;
+        if p.threads.is_empty() {
+            return;
+        }
+        let mut items = vec![];
+        if p.unread() > 0 {
+            items.push(R::text(p.unread().to_string(), BLUE));
+        }
+        section(ui, 10.0, "", art::BUBBLE, OVERLAY1, &items);
+        let from = from.min(p.threads.len().saturating_sub(max));
+        for (i, t) in p.threads.iter().enumerate().skip(from).take(max) {
+            let (rx, ry, rw, rh) = list_row(ui, &format!("thread{i}"), &t.name, &t.preview, false, true, if t.unread { 6.0 } else { 0.0 });
+            // Unread: a blue bead, like the bell's.
+            if t.unread {
+                ui.paint(|pm, _| rrect(pm, rx + rw - 11.0 - 6.0, ry + (rh - 6.0) / 2.0, 6.0, 6.0, 2.0, BLUE));
+            }
+        }
+        if more && p.threads.len() > max {
+            let more = p.threads.len() - max;
+            list_row(ui, "allchats", &format!("{more} more conversations"), "", false, true, 0.0);
+        }
+    }
+
+    /// Every conversation, the wheel going down the list.
+    fn all_chats(&mut self, ui: &mut Ui, st: &State) {
+        let x = ui.x;
+        let y = ui.next(0.0);
+        let (bw, bh) = icon_sized_size(art::BACK, 2.0, 1.0);
+        let h = TEXT_H.max(bh);
+        button(ui, "back", x + 2.0, y + ((h - bh) / 2.0).round(), art::BACK, 2.0, 1.0, SUBTEXT0);
+        ui.paint(|pm, _| text(pm, x + 2.0 + bw + 12.0, y + ((h - TEXT_H) / 2.0).round(), "MESSAGES", TEXT, GLOW, 1));
+        ui.advance(h);
+        // As many rows as the dropdown's height holds.
+        let rows = (((self.height - h - 40.0) / 52.0).floor() as usize).clamp(6, 14);
+        self.skip = self.skip.min(st.phone.threads.len().saturating_sub(rows));
+        self.chats(ui, st, self.skip, rows, false);
+    }
+
     /// Switched off: the phone, faint, and the switch.
     fn switched_off(&mut self, ui: &mut Ui, _st: &State) {
         let x = ui.x;
@@ -312,6 +359,8 @@ impl Phone {
         ui.advance(ph);
         let (rx, ry, rw, rh) = list_row(ui, "", "Phone link", "", false, false, 34.0);
         ui.toggle("power", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, false, MAUVE);
+        // iMessage comes from the Mac, phone or not.
+        self.chats(ui, _st, 0, SHOWN, true);
     }
 
     /// The phone at a glance: battery, a call, messages, alerts, files.
@@ -438,20 +487,7 @@ impl Phone {
             ui.advance(h);
         }
 
-        if !p.threads.is_empty() {
-            let mut items = vec![];
-            if p.unread() > 0 {
-                items.push(R::text(p.unread().to_string(), BLUE));
-            }
-            section(ui, 10.0, "", art::BUBBLE, OVERLAY1, &items);
-            for (i, t) in p.threads.iter().enumerate() {
-                let (rx, ry, rw, rh) = list_row(ui, &format!("thread{i}"), &t.name, &t.preview, false, true, if t.unread { 6.0 } else { 0.0 });
-                // Unread: a blue bead, like the bell's.
-                if t.unread {
-                    ui.paint(|pm, _| rrect(pm, rx + rw - 11.0 - 6.0, ry + (rh - 6.0) / 2.0, 6.0, 6.0, 2.0, BLUE));
-                }
-            }
-        }
+        self.chats(ui, st, 0, SHOWN, true);
 
         if !p.alerts.is_empty() {
             section(ui, 10.0, "", art::BELL, OVERLAY1, &[]);
@@ -498,6 +534,10 @@ impl Panel for Phone {
             return self.convo(ui, st);
         }
         let y0 = ui.y;
+        if self.all {
+            // Keeps the height it opened at; not measured.
+            return self.all_chats(ui, st);
+        }
         if st.phone.off {
             self.switched_off(ui, st);
         } else if self.linking {
@@ -513,6 +553,8 @@ impl Panel for Phone {
         if id == "msgs" || id == "newest" {
             // Up goes back in time.
             self.back = if dir > 0 { self.back + 1 } else { self.back.saturating_sub(1) };
+        } else if self.all && id.starts_with("thread") {
+            self.skip = if dir > 0 { self.skip.saturating_sub(1) } else { self.skip + 1 };
         }
     }
 
@@ -532,7 +574,17 @@ impl Panel for Phone {
             "btscan" => Some(Out::Phone(Ask::BtScan)),
             "back" => {
                 self.draft.clear();
-                Some(Out::Phone(Ask::Open(String::new())))
+                if p.convo.is_some() {
+                    Some(Out::Phone(Ask::Open(String::new())))
+                } else {
+                    self.all = false;
+                    None
+                }
+            }
+            "allchats" => {
+                self.all = true;
+                self.skip = 0;
+                None
             }
             "draft" => None,
             "mirror" => {

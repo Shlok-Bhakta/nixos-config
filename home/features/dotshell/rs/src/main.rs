@@ -19,6 +19,7 @@ mod body;
 mod dbus;
 mod github;
 mod grab;
+mod imsg;
 mod ipc;
 mod kbd;
 mod media;
@@ -77,6 +78,7 @@ enum Msg {
     Machine(machine::Fact),
     Body(String),
     Phone(phone::Phone),
+    Imsg(imsg::Imsg),
     Notify(notify::Fact),
     Launcher(launcher::Fact),
 }
@@ -170,6 +172,10 @@ fn main() {
     phone::start(move |f| {
         let _ = t.send(Msg::Phone(f));
     });
+    let t = tx.clone();
+    imsg::start(move |f| {
+        let _ = t.send(Msg::Imsg(f));
+    });
 
     // First facts.
     let sys = sources::Sysfs::probe();
@@ -194,6 +200,11 @@ fn main() {
             Msg::Machine(f) => return machine::apply(app, f),
             Msg::Body(f) => return body::apply(app, f),
             Msg::Phone(f) => return phone::apply(app, f),
+            Msg::Imsg(f) => {
+                app.st.imsg = f;
+                phone::merge(&mut app.st);
+                return app.dirty_all();
+            }
             m => m,
         };
         let d = &mut app.st.bar;

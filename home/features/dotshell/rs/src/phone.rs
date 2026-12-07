@@ -217,6 +217,12 @@ enum Ev {
 static TX: OnceLock<mpsc::Sender<Ev>> = OnceLock::new();
 
 pub fn ask(a: Ask) {
+    // With the Mac set up, conversations are iMessage's, phone or not.
+    match a {
+        Ask::Open(chat) if crate::imsg::on() => return crate::imsg::open(chat),
+        Ask::Reply(body) if crate::imsg::on() => return crate::imsg::reply(body),
+        _ => {}
+    }
     if let Some(tx) = TX.get() {
         let _ = tx.send(Ev::Ask(a));
     }
@@ -312,6 +318,22 @@ fn off_marker() -> Option<std::path::PathBuf> {
 
 fn is_off() -> bool {
     off_marker().map_or(false, |f| f.exists())
+}
+
+/// The phone link is switched off.
+pub fn switched_off() -> bool {
+    is_off()
+}
+
+/// iMessage from the Mac, when it's there, stands in for the phone's own
+/// message list and conversation (which need the phone near and MAP allowed).
+pub fn merge(st: &mut State) {
+    if crate::imsg::on() && (st.imsg.up || !st.imsg.threads.is_empty()) {
+        st.phone.threads = st.imsg.threads.clone();
+        st.phone.convo = st.imsg.convo.clone();
+        st.phone.hint.clear();
+    }
+    rings(st);
 }
 
 /// Switches the phone link off (stop the daemon, block the phone in BlueZ so
@@ -834,7 +856,7 @@ pub fn start(send: impl Fn(Phone) + std::marker::Send + 'static) {
 pub fn apply(app: &mut App, p: Phone) {
     let was = app.st.phone.ringing();
     app.st.phone = p;
-    rings(&mut app.st);
+    merge(&mut app.st);
     // A call coming in drops the panel open by itself, on the screen in use.
     if app.st.phone.ringing() && !was && app.st.open.as_ref().map_or(true, |o| o.panel != "Phone") {
         let monitor = app.st.bar.focused.clone();
@@ -850,8 +872,9 @@ pub fn apply(app: &mut App, p: Phone) {
 pub fn rings(st: &mut State) {
     let p = &st.phone;
     if p.off {
-        // A dim phone, no ring: there, to switch back on, and nothing more.
-        st.bar.phone = Some((0.0, OFF, OFF));
+        // A dim phone, no ring: there to switch back on, blue while
+        // messages (from the Mac) are unread.
+        st.bar.phone = Some((0.0, OFF, if p.unread() > 0 { BLUE } else { OFF }));
         return;
     }
     st.bar.phone = p.present.then(|| {
