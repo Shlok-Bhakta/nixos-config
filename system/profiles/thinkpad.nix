@@ -89,7 +89,11 @@ in
           RUNTIME_PM_ON_AC = "on";
           RUNTIME_PM_ON_BAT = "auto";
 
-          MEM_SLEEP_ON_AC = "s2idle";
+          # Deep on AC too. TLP only picks the mode when the charger changes,
+          # so a lid closed while plugged in stayed in s2idle after unplugging.
+          # s2idle only saves power if the package reaches C10/S0ix, which the
+          # LPIT counters show this T480s not doing; S3 measured 0.36 W.
+          MEM_SLEEP_ON_AC = "deep";
           MEM_SLEEP_ON_BAT = "deep";
 
           WIFI_PWR_ON_AC = "off";
