@@ -47,6 +47,11 @@ impl Phone {
         links(ui, y, h, p.wifi, p.near, false);
         ui.advance(h);
 
+        // The whole thing off, for when the phone isn't wanted: saves the
+        // daemon, the Bluetooth chatter and the polling.
+        let (rx, ry, rw, rh) = list_row(ui, "", "Phone link", "", false, false, 34.0);
+        ui.toggle("power", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, true, MAUVE);
+
         section(ui, 10.0, "TAILSCALE", &[], OVERLAY1, &[]);
         if r.tailnet.is_empty() {
             list_row(ui, "", "No iPhone on the tailnet", "", false, false, 0.0);
@@ -297,6 +302,18 @@ fn breath(since: Instant) -> f32 {
 }
 
 impl Phone {
+    /// Switched off: the phone, faint, and the switch.
+    fn switched_off(&mut self, ui: &mut Ui, _st: &State) {
+        let x = ui.x;
+        let y = ui.next(0.0);
+        let (pw, ph) = icon_sized_size(art::PHONE, 3.0, 1.0);
+        ui.paint(|pm, _| icon_sized(pm, x, y, art::PHONE, 3.0, 1.0, OVERLAY0, 0.0));
+        ui.paint(|pm, _| text(pm, x + pw + 12.0, y + ((ph - TEXT_H) / 2.0).round(), "OFF", OVERLAY1, 0.0, 1));
+        ui.advance(ph);
+        let (rx, ry, rw, rh) = list_row(ui, "", "Phone link", "", false, false, 34.0);
+        ui.toggle("power", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, false, MAUVE);
+    }
+
     /// The phone at a glance: battery, a call, messages, alerts, files.
     fn home(&mut self, ui: &mut Ui, st: &State) {
         let p = &st.phone;
@@ -481,7 +498,9 @@ impl Panel for Phone {
             return self.convo(ui, st);
         }
         let y0 = ui.y;
-        if self.linking {
+        if st.phone.off {
+            self.switched_off(ui, st);
+        } else if self.linking {
             self.reach(ui, st);
         } else {
             self.home(ui, st);
@@ -536,6 +555,10 @@ impl Panel for Phone {
                 p.threads.get(pick("thread").unwrap()).map(|t| Out::Phone(Ask::Open(t.thread.clone())))
             }
             "audio" => Some(Out::Phone(Ask::PhoneAudio(!r.audio_here))),
+            "power" => {
+                self.linking = false;
+                Some(Out::Phone(Ask::Power(p.off)))
+            }
             "btyes" => Some(Out::Phone(Ask::BtConfirm(true))),
             "btno" => Some(Out::Phone(Ask::BtConfirm(false))),
             _ if pick("ts").is_some() => r.tailnet.get(pick("ts").unwrap()).map(|t| Out::Phone(Ask::Choose(if t.label == r.chosen { String::new() } else { t.label.clone() }))),

@@ -66,7 +66,12 @@ in
 
   # The package ships the user unit; this starts it at login.
   systemd.packages = [ config.programs.tether.package ];
-  systemd.user.services.tetherd.wantedBy = [ "default.target" ];
+  systemd.user.services.tetherd = {
+    wantedBy = [ "default.target" ];
+    # dotshell's Phone link switch: off leaves this marker, and the daemon
+    # stays down (across logins too) until it's switched back on.
+    unitConfig.ConditionPathExists = "!%h/.local/state/dotshell/phone-off";
+  };
 
   # The laptop is never the iPhone's headset. With the hands-free roles
   # registered, iOS treats the laptop as a Bluetooth headset and sends calls,

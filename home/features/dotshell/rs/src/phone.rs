@@ -121,6 +121,8 @@ pub struct Reach {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Phone {
+    /// Switched off: no daemon, no Bluetooth to the phone, nothing polled.
+    pub off: bool,
     /// The daemon is there; the phone is within reach of it.
     pub present: bool,
     pub near: bool,
@@ -146,6 +148,7 @@ pub struct Phone {
 impl Default for Phone {
     fn default() -> Self {
         Phone {
+            off: false,
             present: false,
             near: false,
             wifi: false,
@@ -185,6 +188,8 @@ pub enum Ask {
     Hear(bool),
     /// Phone sound on the laptop or kept on the phone, from now on.
     PhoneAudio(bool),
+    /// The whole phone link on or off.
+    Power(bool),
     Dismiss(Value),
     ShareClipboard,
     /// Open a conversation (its messages come back), or close it with "".
@@ -299,6 +304,51 @@ fn tailnet() -> Vec<TsPeer> {
     out
 }
 
+/// Present while the phone link is switched off; holds the phone's Bluetooth
+/// address, blocked meanwhile. The tetherd unit won't start while it exists.
+fn off_marker() -> Option<std::path::PathBuf> {
+    crate::when::state_path("phone-off")
+}
+
+fn is_off() -> bool {
+    off_marker().map_or(false, |f| f.exists())
+}
+
+/// Switches the phone link off (stop the daemon, block the phone in BlueZ so
+/// it can't keep the radio busy) or back on. Blocking BlueZ lives across
+/// reboots, as does the marker.
+fn power(on: bool, addr: &str) {
+    let Some(f) = off_marker() else { return };
+    let addr = if on { std::fs::read_to_string(&f).unwrap_or_default().trim().to_string() } else { addr.to_string() };
+    if on {
+        let _ = std::fs::remove_file(&f);
+    } else {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(&f, &addr);
+    }
+    let systemctl = |verb: &str| {
+        let _ = std::process::Command::new("systemctl").args(["--user", verb, "tetherd.service"]).status();
+    };
+    if !on {
+        systemctl("stop");
+    }
+    if !addr.is_empty() {
+        if let Some(c) = crate::bus::system() {
+            let path = format!("/org/bluez/hci0/dev_{}", addr.replace(':', "_"));
+            let _ = futures_lite::future::block_on(c.call_method(
+                Some("org.bluez"),
+                path.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "Set",
+                &("org.bluez.Device1", "Blocked", zbus::zvariant::Value::from(!on)),
+            ));
+        }
+    }
+    if on {
+        systemctl("start");
+    }
+}
+
 /// The WirePlumber drop-in that lets the iPhone use the laptop as its headset.
 /// The system config leaves the hands-free roles out, so without this file
 /// calls, Siri and dictation always keep the phone's own microphone.
@@ -399,6 +449,8 @@ impl Link {
 
     fn act(&mut self, a: Ask) {
         match a {
+            // Off is handled by the thread; on is what's already the case.
+            Ask::Power(_) => {}
             Ask::Answer => self.call_action("answer"),
             Ask::Open(thread) => {
                 if thread.is_empty() {
@@ -655,6 +707,25 @@ pub fn start(send: impl Fn(Phone) + std::marker::Send + 'static) {
         // Kept across connections: what the phone said last stays on show.
         let mut phone = Phone::default();
         loop {
+            // Switched off: show that, and wait for the switch.
+            if is_off() {
+                phone = Phone { off: true, reach: phone.reach.clone(), ..Phone::default() };
+                send(phone.clone());
+                loop {
+                    match rx.recv() {
+                        Ok(Ev::Ask(Ask::Power(true))) => {
+                            power(true, "");
+                            phone.off = false;
+                            send(phone.clone());
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(_) => return,
+                    }
+                }
+                // The daemon takes a moment to open its socket.
+                std::thread::sleep(Duration::from_millis(800));
+            }
             if let Ok(s) = UnixStream::connect(path()) {
                 gen += 1;
                 if let Ok(read) = s.try_clone() {
@@ -709,6 +780,10 @@ pub fn start(send: impl Fn(Phone) + std::marker::Send + 'static) {
                         };
                         let before = link.phone.clone();
                         match ev {
+                            Ev::Ask(Ask::Power(false)) => {
+                                power(false, &link.phone.reach.bt_addr);
+                                break;
+                            }
                             Ev::Ask(a) => link.act(a),
                             // The daemon also answers a bare "OK" to some commands.
                             Ev::Line(g, line) if g == gen && line.starts_with('{') => {
@@ -730,6 +805,9 @@ pub fn start(send: impl Fn(Phone) + std::marker::Send + 'static) {
                     phone.wifi = false;
                     phone.calls.clear();
                     send(phone.clone());
+                    if is_off() {
+                        continue;
+                    }
                 }
             }
             // No daemon yet, or it went away: knock again in five seconds
@@ -742,6 +820,10 @@ pub fn start(send: impl Fn(Phone) + std::marker::Send + 'static) {
                 }
                 match rx.recv_timeout(left) {
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Ok(Ev::Ask(Ask::Power(false))) => {
+                        power(false, &phone.reach.bt_addr);
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -767,6 +849,11 @@ pub fn apply(app: &mut App, p: Phone) {
 /// unread messages, dim when it is out of reach.
 pub fn rings(st: &mut State) {
     let p = &st.phone;
+    if p.off {
+        // A dim phone, no ring: there, to switch back on, and nothing more.
+        st.bar.phone = Some((0.0, OFF, OFF));
+        return;
+    }
     st.bar.phone = p.present.then(|| {
         let icon = if p.ringing() {
             GREEN
