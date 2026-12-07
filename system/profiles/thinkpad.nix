@@ -84,12 +84,18 @@ in
           INTEL_GPU_BOOST_FREQ_ON_AC = 1150;
           INTEL_GPU_BOOST_FREQ_ON_BAT = 600;
 
+          # No effect on this T480s: the FADT says ASPM is unsupported, so the
+          # kernel leaves link power to the BIOS and refuses policy changes.
           PCIE_ASPM_ON_AC = "default";
           PCIE_ASPM_ON_BAT = "powersupersave";
           RUNTIME_PM_ON_AC = "on";
           RUNTIME_PM_ON_BAT = "auto";
 
-          MEM_SLEEP_ON_AC = "s2idle";
+          # Deep on AC too. TLP only picks the mode when the charger changes,
+          # so a lid closed while plugged in stayed in s2idle after unplugging.
+          # s2idle only saves power if the package reaches C10/S0ix, which the
+          # LPIT counters show this T480s not doing; S3 measured 0.36 W.
+          MEM_SLEEP_ON_AC = "deep";
           MEM_SLEEP_ON_BAT = "deep";
 
           WIFI_PWR_ON_AC = "off";

@@ -24,8 +24,10 @@ let
 
   getAc = ''
     get_ac() {
+      local online
+      # A read builtin, not cat: the monitor asks every two seconds.
       for supply in /sys/class/power_supply/*; do
-        if [ -f "$supply/online" ] && [ "$(cat "$supply/online" 2>/dev/null)" = "1" ]; then
+        if [ -f "$supply/online" ] && read -r online < "$supply/online" 2>/dev/null && [ "$online" = "1" ]; then
           echo 1
           return
         fi
@@ -80,6 +82,7 @@ let
     runtimeInputs = [
       pkgs.brightnessctl
       pkgs.coreutils
+      pkgs.systemd
       hyprlandPkg
       awwwPkg
     ];
@@ -125,6 +128,30 @@ let
         fi
       }
 
+      # True when Hyprland and every awww output already match the profile.
+      # Reloading the wallpaper unconditionally restarted the GIF (with a fade
+      # of up to four seconds at 30 fps) or reloaded the PNG every minute.
+      in_place() {
+        local want image resolved opt query line key
+        if [ "$1" = "1" ]; then
+          want=true
+          image="${wallpaperGif}"
+        else
+          want=false
+          image="${wallpaperStatic}"
+        fi
+        for key in animations:enabled decoration:blur:enabled decoration:shadow:enabled; do
+          opt="$(hyprctl getoption "$key" -j)" || return 1
+          [[ "$opt" == *"\"bool\": $want"* ]] || return 1
+        done
+        [ -f "$image" ] || return 0
+        resolved="$(readlink -f "$image")"
+        query="$(awww query)" || return 1
+        while IFS= read -r line; do
+          [ -z "$line" ] || [[ "$line" == *"image: $resolved"* ]] || return 1
+        done <<< "$query"
+      }
+
       apply() {
         if [ "$(get_ac)" = "1" ]; then
           apply_ac "$1" || echo "Failed to fully apply AC desktop settings" >&2
@@ -137,19 +164,28 @@ let
       wait_for_awww
       apply set-brightness
 
+      # Wait for power_supply uevents instead of polling. Each read of
+      # AC/online is an embedded controller transaction (about two ACPI
+      # interrupts), and reading it every two seconds was most of the idle
+      # SCI rate. The minute timeout is a safety net and repairs a Hyprland
+      # reload or awww restart.
+      exec {events}< <(udevadm monitor --udev --subsystem-match=power_supply)
       prev="$(get_ac)"
-      reconcile_ticks=0
       while true; do
-        sleep 2
+        if read -r -t 60 _ <&"$events"; then
+          # A plug sends a burst (AC, battery, USB-C ports). Let it settle.
+          sleep 1
+          while read -r -t 0.2 _ <&"$events"; do :; done
+        elif [ "$?" -le 128 ]; then
+          # Not a timeout: udevadm is gone. systemd restarts the service.
+          exit 1
+        fi
         current="$(get_ac)"
-        reconcile_ticks=$((reconcile_ticks + 1))
         if [ "$current" != "$prev" ]; then
           apply set-brightness
           prev="$current"
-          reconcile_ticks=0
-        elif [ "$reconcile_ticks" -ge 30 ]; then
+        elif ! in_place "$current"; then
           apply keep-brightness
-          reconcile_ticks=0
         fi
       done
     '';
