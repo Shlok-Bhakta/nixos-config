@@ -74,4 +74,17 @@ in
     wtype # launcher emoji: types the chosen one into the window
     wl-clipboard # launcher: copies results, emoji and clips
   ];
+
+  # iMessage in a window (dotshell messages), from the launcher too.
+  xdg.desktopEntries.dotshell-messages = {
+    name = "Messages";
+    genericName = "iMessage";
+    exec = "dotshell messages";
+    terminal = false;
+    categories = [
+      "Network"
+      "InstantMessaging"
+    ];
+    icon = "org.gnome.Polari";
+  };
 }

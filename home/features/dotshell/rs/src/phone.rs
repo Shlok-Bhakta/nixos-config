@@ -40,6 +40,8 @@ pub struct Thread {
     /// False for group threads MAP can't reply to; `why` says so.
     pub repliable: bool,
     pub why: String,
+    /// When the last message was, seconds since the epoch (0 if unknown).
+    pub when: i64,
 }
 
 /// One message in the open conversation.
@@ -672,6 +674,7 @@ impl Link {
                         unread: truthy(&t["unread"]),
                         repliable: t["repliable"].as_bool().unwrap_or(true),
                         why: text(&t["reply_reason"]),
+                        when: 0,
                     })
                     .collect();
             }
@@ -919,7 +922,7 @@ pub fn demo(st: &mut State) {
         alert(2, "Chase", "Chase", "You made a $12.48 purchase at H-E-B."),
         alert(3, "Calendar", "Dentist", "Tomorrow at 9:30 AM"),
     ];
-    let thread = |t: &str, name: &str, preview: &str, unread: bool| Thread { thread: t.into(), name: name.into(), preview: preview.into(), unread, repliable: true, why: String::new() };
+    let thread = |t: &str, name: &str, preview: &str, unread: bool| Thread { thread: t.into(), name: name.into(), preview: preview.into(), unread, repliable: true, why: String::new(), when: 0 };
     p.threads = vec![
         thread("a", "Mom", "Call me when you land", true),
         thread("b", "Arjun", "bro the build finally passed", true),

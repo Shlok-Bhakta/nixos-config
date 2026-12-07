@@ -32,6 +32,38 @@ enum Ev {
 }
 
 static TX: OnceLock<mpsc::Sender<Ev>> = OnceLock::new();
+/// This process announces new messages (the shell does; the Messages app,
+/// which shows them, doesn't).
+static ANNOUNCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Also lists more conversations: the Messages app shows them all, the
+/// dropdown only the latest.
+pub fn quiet() {
+    ANNOUNCE.store(false, std::sync::atomic::Ordering::Relaxed);
+    LIMIT.store(150, std::sync::atomic::Ordering::Relaxed);
+}
+
+static LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(30);
+
+/// Conversations opened here, by when their last message was: the Mac can
+/// only mark messages read through BlueBubbles' Private API, so "seen" is
+/// kept on this side (shared by the shell and the Messages app).
+fn seen() -> HashMap<String, i64> {
+    crate::when::state_path("imsg-seen.json")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn mark_seen(chat: &str, when: i64) {
+    let mut s = seen();
+    if s.get(chat).map_or(true, |&w| w < when) {
+        s.insert(chat.to_string(), when);
+        if let Some(p) = crate::when::state_path("imsg-seen.json") {
+            let _ = std::fs::write(p, serde_json::to_string(&s).unwrap_or_default());
+        }
+    }
+}
 
 struct Cfg {
     url: String,
@@ -107,9 +139,31 @@ impl Api {
     }
 }
 
+/// A handle without the tag Messages adds to filtered texts ("(smsfp)").
+fn bare(addr: &str) -> &str {
+    addr.split('(').next().unwrap_or(addr).trim()
+}
+
+/// A handle as Messages shows one it has no name for: US numbers as
+/// (386) 382-0076, others as they come.
+fn pretty(addr: &str) -> String {
+    let a = bare(addr);
+    let d: String = a.chars().filter(|c| c.is_ascii_digit()).collect();
+    let us = match d.len() {
+        11 if d.starts_with('1') && (a.starts_with('+') || a.starts_with('1')) => Some(&d[1..]),
+        10 if !a.starts_with('+') => Some(&d[..]),
+        _ => None,
+    };
+    match us {
+        Some(n) if !a.contains('@') => format!("({}) {}-{}", &n[..3], &n[3..6], &n[6..]),
+        _ => a.to_string(),
+    }
+}
+
 /// The last ten digits of a phone number, or an email lowercased: how
 /// contacts and chat handles are matched.
 fn key(addr: &str) -> String {
+    let addr = bare(addr);
     if addr.contains('@') {
         return addr.to_lowercase();
     }
@@ -170,10 +224,10 @@ fn chat_name(c: &Value, names: &HashMap<String, String>) -> String {
         .unwrap_or_default()
         .iter()
         .filter_map(|p| p["address"].as_str())
-        .map(|a| names.get(&key(a)).cloned().unwrap_or_else(|| a.to_string()))
+        .map(|a| names.get(&key(a)).cloned().unwrap_or_else(|| pretty(a)))
         .collect();
     match people.len() {
-        0 => c["chatIdentifier"].as_str().unwrap_or("").to_string(),
+        0 => pretty(c["chatIdentifier"].as_str().unwrap_or("")),
         1 => people[0].clone(),
         _ => {
             // First names, as Messages shows a group with no name.
@@ -184,9 +238,11 @@ fn chat_name(c: &Value, names: &HashMap<String, String>) -> String {
 }
 
 fn threads(api: &Api, names: &HashMap<String, String>) -> Option<Vec<Thread>> {
-    let data = api.post("chat/query", &json!({ "limit": 30, "offset": 0, "sort": "lastmessage", "with": ["lastMessage", "participants"] })).ok()?;
-    Some(
-        data.as_array()?
+    let limit = LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    let data = api.post("chat/query", &json!({ "limit": limit, "offset": 0, "sort": "lastmessage", "with": ["lastMessage", "participants"] })).ok()?;
+    let seen = seen();
+    let mut out: Vec<Thread> = data
+        .as_array()?
             .iter()
             .filter(|c| !c["lastMessage"].is_null())
             .map(|c| {
@@ -200,10 +256,16 @@ fn threads(api: &Api, names: &HashMap<String, String>) -> Option<Vec<Thread>> {
                     unread: !from_me && last["dateRead"].as_i64().map_or(true, |d| d == 0) && !reaction(last),
                     repliable: true,
                     why: String::new(),
+                    when: last["dateCreated"].as_i64().unwrap_or(0) / 1000,
                 }
             })
-            .collect(),
-    )
+            .collect();
+    for t in &mut out {
+        if seen.get(&t.thread).map_or(false, |&w| w >= t.when) {
+            t.unread = false;
+        }
+    }
+    Some(out)
 }
 
 fn message(m: &Value) -> Option<Message> {
@@ -233,7 +295,7 @@ fn messages(api: &Api, chat: &str) -> Option<Vec<Message>> {
 /// A toast for a message that came in, when nothing else will announce it
 /// (with the phone link on, the iPhone's own notification comes over).
 fn announce(name: &str, text: &str) {
-    if !crate::phone::switched_off() {
+    if !ANNOUNCE.load(std::sync::atomic::Ordering::Relaxed) || !crate::phone::switched_off() {
         return;
     }
     let Some(c) = crate::bus::session() else { return };
@@ -280,6 +342,10 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         st.convo = None;
                     } else {
                         st.convo = Some(Convo { thread: chat.clone(), ..Default::default() });
+                        if let Some(t) = st.threads.iter_mut().find(|t| t.thread == chat) {
+                            mark_seen(&chat, t.when);
+                            t.unread = false;
+                        }
                         send(st.clone());
                         if let (Some(c), Some(m)) = (st.convo.as_mut(), messages(&api, &chat)) {
                             c.messages = m;
@@ -317,6 +383,8 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                     }
                     if let Some(m) = msg.as_ref() {
                         if let Some(c) = st.convo.as_mut().filter(|c| c.thread == chat) {
+                            // Open here: it's been seen.
+                            mark_seen(&chat, m["dateCreated"].as_i64().unwrap_or(0) / 1000);
                             if let Some(m) = message(m) {
                                 match c.messages.iter_mut().find(|x| x.handle == m.handle) {
                                     Some(x) => *x = m,

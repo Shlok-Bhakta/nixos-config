@@ -6,7 +6,7 @@ mod bt;
 mod clock;
 mod kit;
 mod music;
-mod phone;
+pub(crate) mod phone;
 mod notif;
 mod sound;
 mod sys;

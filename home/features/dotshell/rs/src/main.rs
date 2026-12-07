@@ -29,6 +29,7 @@ mod notifs;
 mod notify;
 mod launcher;
 mod lock;
+mod messages;
 mod panels;
 mod phone;
 mod shot;
@@ -102,6 +103,9 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("lock") {
         std::process::exit(lock::run());
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("messages") {
+        std::process::exit(messages::run(&args[2..]));
     }
     // One shell per display: a second would draw a second bar and could not
     // take the command socket.
