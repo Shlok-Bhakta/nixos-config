@@ -3,11 +3,22 @@
 // frames the window shows. The pointer touches, the wheel swipes, keys type,
 // Escape or a right click is the home button.
 //
-//   dotmirror                          the first phone usbmuxd knows (USB, or
-//                                      a Wi-Fi paired one)
-//   dotmirror --host IP --pairing F    over the network with a pairing file
-//   dotmirror --setup                  once, with the phone on a cable: trust,
-//                                      save the pairing record, allow Wi-Fi
+//   dotmirror                  the phone on a cable if there is one, else
+//                              over the network (RemotePairing, found with
+//                              Bonjour, as Xcode does)
+//   dotmirror --host IP        also try the phone at IP (say its tailnet
+//                              address) when Bonjour doesn't find it, on
+//                              --port N or the port it last answered on
+//   dotmirror --remote-pairing F   a RemotePairing record other than
+//                              ~/.local/state/dotshell/iphone-remote.plist
+//   dotmirror --setup          once, with the phone on a cable: trust, save
+//                              the pairing records, allow Wi-Fi
+//   dotmirror --discover       where the phone is on the network and
+//                              whether it answers (pairs nothing)
+//
+// --pairing F (lockdown's record) is still accepted and ignored: the phone
+// won't run CoreDevice's tunnel over a lockdown connection on Wi-Fi, so the
+// network route needs RemotePairing's own record, made on the cable.
 //
 // The screen stream needs Apple's developer disk image mounted on the phone.
 // It is mounted on connect when missing (it stays until the phone restarts),
@@ -17,6 +28,7 @@
 #[path = "../../rs/src/art.rs"]
 mod art;
 mod stream;
+mod wireless;
 
 use idevice::{
     IdeviceService, RsdService,
@@ -27,12 +39,15 @@ use idevice::{
     core_device_proxy::CoreDeviceProxy,
     lockdown::LockdownClient,
     mobile_image_mounter::ImageMounter,
-    pairing_file::PairingFile,
-    provider::{IdeviceProvider, TcpProvider},
+    provider::IdeviceProvider,
+    remote_pairing::RpPairingFile,
     rsd::RsdHandshake,
+    tcp::handle::AdapterHandle,
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::num::NonZeroU32;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -131,11 +146,20 @@ enum Wake {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let (host, pairing) = (flag("--host"), flag("--pairing"));
+    let opts = Opts {
+        host: flag("--host"),
+        port: flag("--port").and_then(|p| p.parse().ok()),
+        record: flag("--remote-pairing").map(PathBuf::from).unwrap_or_else(wireless::record_path),
+    };
+    if args.iter().any(|a| a == "--discover") {
+        let host = opts.host.as_deref().and_then(|h| h.parse().ok());
+        tokio::runtime::Runtime::new().expect("tokio").block_on(wireless::report(&opts.record, host, opts.port));
+        return;
+    }
     if args.iter().any(|a| a == "--setup") {
         let rt = tokio::runtime::Runtime::new().expect("tokio");
-        match rt.block_on(setup()) {
-            Ok(path) => println!("dotmirror: set up. Pairing record in {path}; the phone takes Wi-Fi connections now."),
+        match rt.block_on(setup(&opts.record)) {
+            Ok(path) => println!("dotmirror: set up. Pairing records in {path} and {}; the phone takes Wi-Fi connections now.", opts.record.display()),
             Err(e) => {
                 eprintln!("dotmirror: {e}");
                 std::process::exit(1);
@@ -154,7 +178,7 @@ fn main() {
         let proxy = proxy.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().expect("tokio");
-            if let Err(e) = rt.block_on(phone(host, pairing, shared.clone(), proxy.clone(), rx)) {
+            if let Err(e) = rt.block_on(phone(opts, shared.clone(), proxy.clone(), rx)) {
                 eprintln!("dotmirror: {e}");
                 shared.lock().unwrap().status = e;
             }
@@ -166,21 +190,36 @@ fn main() {
     let _ = event_loop.run_app(&mut app);
 }
 
-/// The phone on a cable if there is one (it's quicker and needs no setup),
-/// else over the network with the pairing record.
-async fn provider(host: Option<String>, pairing: Option<String>) -> Result<Box<dyn IdeviceProvider>, String> {
-    if let Some(dev) = usb_phone().await {
-        return Ok(Box::new(dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "dotmirror")));
+/// What the command line asks.
+struct Opts {
+    host: Option<String>,
+    port: Option<u16>,
+    /// The RemotePairing record, for Wi-Fi.
+    record: PathBuf,
+}
+
+/// How the phone is reached. Both give the same tunnel and service list.
+enum Route {
+    Usb(Box<dyn IdeviceProvider>),
+    /// RemotePairing at this address, proved with this record.
+    Wifi(SocketAddr, RpPairingFile),
+}
+
+/// The tunnel along `route`, and on Wi-Fi the control connection it was
+/// opened on, kept as long as the tunnel.
+async fn open(route: &mut Route) -> Result<(AdapterHandle, RsdHandshake, Option<wireless::Control>), String> {
+    match route {
+        Route::Usb(provider) => tunnel(&**provider).await.map(|(a, h)| (a, h, None)),
+        Route::Wifi(addr, record) => wireless::tunnel(*addr, record).await.map(|(a, h, c)| (a, h, Some(c))).map_err(|f| f.message()),
     }
-    if let (Some(host), Some(pairing)) = (host, pairing) {
-        let addr = host.parse().map_err(|e| format!("bad host: {e}"))?;
-        let pairing_file = PairingFile::read_from_file(&pairing).map_err(|e| format!("pairing file: {e:?}"))?;
-        return Ok(Box::new(TcpProvider { addr, scope_id: None, pairing_file, label: "dotmirror".into() }));
-    }
-    let mut mux = UsbmuxdConnection::default().await.map_err(|e| format!("usbmuxd: {e:?}"))?;
-    let devs = mux.get_devices().await.map_err(|e| format!("usbmuxd: {e:?}"))?;
-    let dev = devs.into_iter().next().ok_or("No iPhone: plug it in once, or pass --host and --pairing")?;
-    Ok(Box::new(dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "dotmirror")))
+}
+
+/// Says something while the window has no picture: in the window and as a
+/// notification, since it may need a hand on the phone.
+fn tell(shared: &Mutex<Shared>, wake: &EventLoopProxy<Wake>, s: &str) {
+    shared.lock().unwrap().status = s.into();
+    let _ = wake.send_event(Wake::Frame);
+    let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", s]).status();
 }
 
 fn home() -> std::path::PathBuf {
@@ -192,10 +231,28 @@ async fn usb_phone() -> Option<idevice::usbmuxd::UsbmuxdDevice> {
     mux.get_devices().await.ok()?.into_iter().find(|d| d.connection_type == Connection::Usb)
 }
 
+/// Once, over USB: lockdown's part of `setup`, then RemotePairing's (for
+/// Wi-Fi) through the USB tunnel. The phone may ask to trust twice.
+async fn setup(record: &std::path::Path) -> Result<String, String> {
+    let path = setup_lockdown().await?;
+    let dev = usb_phone().await.ok_or("The iPhone went away from USB")?;
+    let provider = dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "dotmirror");
+    let (mut adapter, handshake) = tunnel(&provider).await?;
+    let say = |s: &str| {
+        println!("dotmirror: {s}");
+        let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", s]).status();
+    };
+    wireless::pair_over_usb(&mut adapter, &handshake, &provider, record, &say).await.map_err(|e| format!("pairing for Wi-Fi: {e}"))?;
+    if let Some(r) = wireless::read_record(record) {
+        wireless::remember_addr(&r).await;
+    }
+    Ok(path)
+}
+
 /// Once, over USB: pair (the phone asks Trust This Computer?), keep the
 /// record where dotshell looks, let lockdown take Wi-Fi connections, and
 /// mount the disk image.
-async fn setup() -> Result<String, String> {
+async fn setup_lockdown() -> Result<String, String> {
     let mut mux = UsbmuxdConnection::default().await.map_err(|e| format!("usbmuxd: {e:?}"))?;
     let dev = mux
         .get_devices()
@@ -252,15 +309,54 @@ async fn ensure_ddi(provider: &dyn IdeviceProvider) -> Result<(), String> {
     if mounter.lookup_image("Personalized").await.is_ok() {
         return Ok(());
     }
-    let dir = home().join(".local/share/dotmirror/iOS_DDI/Restore");
-    let manifest = std::fs::read(dir.join("BuildManifest.plist")).map_err(|_| format!("no disk image in {} (copy Xcode's iOS_DDI there)", dir.display()))?;
+    let manifest = ddi_manifest()?;
     // The image and trust cache the manifest names for this phone's chip.
     let mut ld = LockdownClient::connect(provider).await.map_err(|e| format!("lockdown: {e:?}"))?;
     let pf = provider.get_pairing_file().await.map_err(|e| format!("pairing file: {e:?}"))?;
     ld.start_session(&pf).await.map_err(|e| format!("session: {e:?}"))?;
     let chip = ld.get_value(Some("UniqueChipID"), None).await.ok().and_then(|v| v.as_unsigned_integer()).ok_or("no UniqueChipID")?;
     let ap = ld.get_value(Some("ChipID"), None).await.ok().and_then(|v| v.as_unsigned_integer());
-    let bm: plist::Dictionary = plist::from_bytes(&manifest).map_err(|e| format!("BuildManifest: {e}"))?;
+    let (image, trust) = ddi_pick(&manifest, ap)?;
+    // Apple signs the image for this one phone, so this needs the internet.
+    mounter.mount_personalized(provider, image, trust, &manifest, None, chip).await.map_err(|e| format!("mounting the disk image: {e:?}"))
+}
+
+/// The same through the tunnel, for Wi-Fi, where there's no lockdown to
+/// go through: mounts ours, first taking down an older one if it's there
+/// (this is only called when the screen service is missing).
+async fn ddi_over_tunnel(adapter: &mut AdapterHandle, handshake: &mut RsdHandshake) -> Result<(), String> {
+    let manifest = ddi_manifest()?;
+    let mut mounter = ImageMounter::connect_rsd(adapter, handshake).await.map_err(|e| format!("image mounter: {e:?}"))?;
+    if mounter.lookup_image("Personalized").await.is_ok() {
+        let _ = mounter.unmount_image("/System/Developer").await;
+        mounter = ImageMounter::connect_rsd(adapter, handshake).await.map_err(|e| format!("image mounter: {e:?}"))?;
+    }
+    // The phone tells RSD its chip; lockdown's tunnelled twin knows too.
+    let prop = |k: &str| handshake.properties.get(k).and_then(|v| v.as_unsigned_integer());
+    let (mut chip, mut ap) = (prop("UniqueChipID"), prop("ChipID"));
+    if chip.is_none() {
+        let mut ld = LockdownClient::connect_rsd(adapter, handshake).await.map_err(|e| format!("lockdown: {e:?}"))?;
+        chip = ld.get_value(Some("UniqueChipID"), None).await.ok().and_then(|v| v.as_unsigned_integer());
+        ap = ap.or(ld.get_value(Some("ChipID"), None).await.ok().and_then(|v| v.as_unsigned_integer()));
+    }
+    let chip = chip.ok_or("no UniqueChipID")?;
+    let (image, trust) = ddi_pick(&manifest, ap)?;
+    mounter.mount_personalized_rsd(adapter, handshake, image, trust, &manifest, None, chip).await.map_err(|e| format!("mounting the disk image: {e:?}"))
+}
+
+fn ddi_dir() -> std::path::PathBuf {
+    home().join(".local/share/dotmirror/iOS_DDI/Restore")
+}
+
+fn ddi_manifest() -> Result<Vec<u8>, String> {
+    let dir = ddi_dir();
+    std::fs::read(dir.join("BuildManifest.plist")).map_err(|_| format!("no disk image in {} (copy Xcode's iOS_DDI there)", dir.display()))
+}
+
+/// The image and trust cache the manifest names for the phone's chip.
+fn ddi_pick(manifest: &[u8], ap: Option<u64>) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let dir = ddi_dir();
+    let bm: plist::Dictionary = plist::from_bytes(manifest).map_err(|e| format!("BuildManifest: {e}"))?;
     let ids = bm.get("BuildIdentities").and_then(|v| v.as_array()).ok_or("BuildManifest: no identities")?;
     let path_of = |id: &plist::Value, key: &str| -> Option<String> {
         id.as_dictionary()?.get("Manifest")?.as_dictionary()?.get(key)?.as_dictionary()?.get("Info")?.as_dictionary()?.get("Path")?.as_string().map(str::to_string)
@@ -274,8 +370,7 @@ async fn ensure_ddi(provider: &dyn IdeviceProvider) -> Result<(), String> {
     let trust = path_of(id, "LoadableTrustCache").ok_or("BuildManifest: no LoadableTrustCache")?;
     let image = std::fs::read(dir.join(&image)).map_err(|e| format!("{image}: {e}"))?;
     let trust = std::fs::read(dir.join(&trust)).map_err(|e| format!("{trust}: {e}"))?;
-    // Apple signs the image for this one phone, so this needs the internet.
-    mounter.mount_personalized(provider, image, trust, &manifest, None, chip).await.map_err(|e| format!("mounting the disk image: {e:?}"))
+    Ok((image, trust))
 }
 
 const DISPLAY_SERVICE: &str = "com.apple.coredevice.displayservice";
@@ -313,40 +408,94 @@ async fn tunnel(provider: &dyn IdeviceProvider) -> Result<(idevice::tcp::handle:
 }
 
 /// The device side: tunnel, screen stream into ffmpeg, frames out, input in.
-async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake>, mut rx: mpsc::UnboundedReceiver<Input>) -> Result<(), String> {
-    // On a cable: (re)do the setup, so Wi-Fi works next time. It is quick
-    // once done, and the first time it asks the phone to trust this laptop.
-    if usb_phone().await.is_some() {
-        if !home().join(".local/state/dotshell/iphone.plist").exists() {
-            shared.lock().unwrap().status = "Setting up: tap Trust on the phone if it asks".into(); let _ = wake.send_event(Wake::Frame);
-            let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", "Setting up: tap Trust on the phone if it asks"]).status();
+async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake>, mut rx: mpsc::UnboundedReceiver<Input>) -> Result<(), String> {
+    // A Wi-Fi tunnel is made while finding the phone; it's used as is.
+    let mut link = None;
+    let mut route = match usb_phone().await {
+        // On a cable: (re)do the setup, so Wi-Fi works next time. It is quick
+        // once done, and the first time it asks the phone to trust this laptop.
+        Some(dev) => {
+            if !home().join(".local/state/dotshell/iphone.plist").exists() {
+                shared.lock().unwrap().status = "Setting up: tap Trust on the phone if it asks".into(); let _ = wake.send_event(Wake::Frame);
+                let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", "Setting up: tap Trust on the phone if it asks"]).status();
+            }
+            setup_lockdown().await?;
+            let provider: Box<dyn IdeviceProvider> = Box::new(dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "dotmirror"));
+            shared.lock().unwrap().status = "Preparing the phone…".into();
+            let _ = wake.send_event(Wake::Frame);
+            ensure_ddi(&*provider).await?;
+            Route::Usb(provider)
         }
-        setup().await?;
-    }
-    let wifi = host.is_some();
-    let provider = provider(host, pairing).await?;
-    shared.lock().unwrap().status = "Preparing the phone…".into();
-    let _ = wake.send_event(Wake::Frame);
-    ensure_ddi(&*provider).await.map_err(|e| {
-        if wifi && (e.contains("ConnectionReset") || e.contains("BrokenPipe") || e.contains("ConnectionRefused")) {
-            "The phone turned down the Wi-Fi connection. Plug it in with a cable once and open Phone screen again.".to_string()
-        } else {
-            e
+        // Over the network: RemotePairing with the record made on the cable.
+        None => {
+            let Some(mut record) = wireless::read_record(&opts.record) else {
+                return Err("Wireless isn't set up: plug the phone in once and open Phone screen".into());
+            };
+            let host = match &opts.host {
+                Some(h) => Some(h.parse::<IpAddr>().map_err(|e| format!("bad --host {h}: {e}"))?),
+                None => None,
+            };
+            shared.lock().unwrap().status = "Looking for the phone on Wi-Fi…".into();
+            let _ = wake.send_event(Wake::Frame);
+            let addrs = wireless::candidates(&record, host, opts.port).await;
+            if addrs.is_empty() {
+                return Err("Can't find the phone on Wi-Fi. Keep it unlocked and on the same network as this laptop, or plug it in.".into());
+            }
+            shared.lock().unwrap().status = "Connecting over Wi-Fi…".into();
+            let _ = wake.send_event(Wake::Frame);
+            let (addr, (a, h, c)) = wireless::tunnel_any(&addrs, &mut record).await.map_err(|f| f.message())?;
+            link = Some((a, h, Some(c)));
+            Route::Wifi(addr, record)
         }
-    })?;
+    };
     shared.lock().unwrap().status = "Connecting…".into(); let _ = wake.send_event(Wake::Frame);
-    let (mut adapter, mut handshake) = tunnel(&*provider).await?;
+    // On Wi-Fi, `_control` is the connection the tunnel was asked for on:
+    // held, not used.
+    let (mut adapter, mut handshake, mut _control) = match link {
+        Some(l) => l,
+        None => open(&mut route).await?,
+    };
+    // On the cable, keep RemotePairing's trust (Wi-Fi's) up to date. Not
+    // having it only costs Wi-Fi, so it doesn't stop the screen.
+    if let Route::Usb(provider) = &route {
+        let say = |s: &str| tell(&shared, &wake, s);
+        match wireless::pair_over_usb(&mut adapter, &handshake, &**provider, &opts.record, &say).await {
+            Ok(()) => {
+                if let Some(record) = wireless::read_record(&opts.record) {
+                    tokio::spawn(async move { wireless::remember_addr(&record).await });
+                }
+            }
+            Err(e) => {
+                eprintln!("dotmirror: pairing for Wi-Fi: {e}");
+                let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", &format!("Phone screen works on the cable, but Wi-Fi isn't set up: {e}")]).status();
+            }
+        }
+        shared.lock().unwrap().status = "Connecting…".into(); let _ = wake.send_event(Wake::Frame);
+    }
     // The screen service comes with the disk image. An older one (from an
-    // older Xcode) may be mounted: swap in ours once and look again.
+    // older Xcode) may be mounted: swap in ours once and look again. On
+    // Wi-Fi it may also be missing outright (the phone restarted since).
     if !handshake.services.contains_key(DISPLAY_SERVICE) {
-        shared.lock().unwrap().status = "Updating the phone's developer image…".into();
-        let _ = wake.send_event(Wake::Frame);
-        drop(adapter);
-        let mut mounter = ImageMounter::connect(&*provider).await.map_err(|e| format!("image mounter: {e:?}"))?;
-        let _ = mounter.unmount_image("/System/Developer").await;
-        drop(mounter);
-        ensure_ddi(&*provider).await?;
-        (adapter, handshake) = tunnel(&*provider).await?;
+        match &route {
+            Route::Usb(provider) => {
+                shared.lock().unwrap().status = "Updating the phone's developer image…".into();
+                let _ = wake.send_event(Wake::Frame);
+                drop(adapter);
+                let mut mounter = ImageMounter::connect(&**provider).await.map_err(|e| format!("image mounter: {e:?}"))?;
+                let _ = mounter.unmount_image("/System/Developer").await;
+                drop(mounter);
+                ensure_ddi(&**provider).await?;
+            }
+            Route::Wifi(..) => {
+                // The image goes across the network, so this takes a while.
+                shared.lock().unwrap().status = "Preparing the phone: sending the developer image…".into();
+                let _ = wake.send_event(Wake::Frame);
+                ddi_over_tunnel(&mut adapter, &mut handshake).await?;
+                drop(adapter);
+                drop(_control);
+            }
+        }
+        (adapter, handshake, _control) = open(&mut route).await?;
         if !handshake.services.contains_key(DISPLAY_SERVICE) {
             return Err("This iPhone has no screen service with the disk image in ~/.local/share/dotmirror/iOS_DDI. It needs the one from a newer Xcode.".into());
         }
