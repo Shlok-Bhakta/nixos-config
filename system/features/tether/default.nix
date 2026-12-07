@@ -50,18 +50,15 @@ in
     enable = true;
     package = tether;
     bluetooth.enable = true;
+    # No car-kit class: iOS shares messages and contacts only with A/V
+    # Hands-Free devices, but then treats the laptop as a headset and sends
+    # every app's microphone (calls, dictation) to it, where nothing answers.
+    # Messages and contacts come from the Mac (BlueBubbles) instead; the
+    # Bluetooth link keeps notifications (ANCS), battery and the rest.
+    bluetooth.adapters = [ ];
     wifi.enable = true;
     # mDNS plus TCP 5134, so the phone can find and reach the daemon.
     wifi.openFirewall = true;
-  };
-
-  # The adapter's class resets whenever the adapter comes back (rfkill, a
-  # resume, a USB re-enumeration), not only when bluetoothd restarts. Tie the
-  # class unit to the adapter itself so it runs again each time hci0 appears.
-  systemd.services."tether-btclass@hci0" = rec {
-    bindsTo = [ "sys-subsystem-bluetooth-devices-hci0.device" ];
-    after = bindsTo;
-    wantedBy = bindsTo;
   };
 
   # The package ships the user unit; this starts it at login.

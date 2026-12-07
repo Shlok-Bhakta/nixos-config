@@ -773,6 +773,14 @@ pub fn start(send: impl Fn(Phone) + std::marker::Send + 'static) {
                     for c in ["subscribe", "bt_status", "bt_list_calls", "bt_list_notifications", "bt_list_threads"] {
                         link.send(json!({ "command": c }));
                     }
+                    // With iMessage from the Mac, the phone isn't asked for
+                    // messages or contacts (without the car-kit class it
+                    // refuses, and the daemon would keep asking).
+                    if crate::imsg::on() {
+                        for profile in ["map", "pbap"] {
+                            link.send(json!({ "command": "bt_hold", "profile": profile, "held": true }));
+                        }
+                    }
                     loop {
                         let next = [link.relist, link.dial].into_iter().flatten().min();
                         let ev = match next {

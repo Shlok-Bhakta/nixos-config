@@ -117,6 +117,9 @@ struct Shared {
     frame: Option<Vec<u32>>,
     /// Where the picture is in the frame box: x, y, width, height.
     content: Option<(u32, u32, u32, u32)>,
+    /// The decoder lost a reference frame: the picture won't move again
+    /// until a keyframe comes.
+    broken: bool,
     status: String,
 }
 
@@ -368,15 +371,22 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
     let mut ff_out = ff.stdout.take().unwrap();
     let ff_err = ff.stderr.take().unwrap();
 
-    // ffmpeg's own account, for DOTMIRROR_DEBUG.
-    std::thread::spawn(move || {
-        let debug = std::env::var_os("DOTMIRROR_DEBUG").is_some();
-        for line in BufReader::new(ff_err).lines().map_while(Result::ok) {
-            if debug {
-                eprintln!("ffmpeg: {line}");
+    // ffmpeg's own account: printed for DOTMIRROR_DEBUG, and watched for a
+    // lost reference frame (a dropped packet), which freezes the picture.
+    {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let debug = std::env::var_os("DOTMIRROR_DEBUG").is_some();
+            for line in BufReader::new(ff_err).lines().map_while(Result::ok) {
+                if debug {
+                    eprintln!("ffmpeg: {line}");
+                }
+                if line.contains("Could not find ref") {
+                    shared.lock().unwrap().broken = true;
+                }
             }
-        }
-    });
+        });
+    }
     // Frames out.
     {
         let shared = shared.clone();
@@ -430,10 +440,22 @@ async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<
                 break;
             }
             _ = tick.tick() => {
-                let blank = shared.lock().unwrap().frame.is_none();
-                if blank && restarts < 3 && since.elapsed() > Duration::from_secs(4) {
-                    restarts += 1;
-                    eprintln!("dotmirror: no picture yet; restarting the stream ({restarts})");
+                // No picture yet, or a lost frame has stopped it: the stream
+                // starts again with a keyframe. (The phone would send one on
+                // an RTCP request; this doesn't speak RTCP.)
+                let (blank, broken) = {
+                    let mut s = shared.lock().unwrap();
+                    let b = s.broken;
+                    s.broken = false;
+                    (s.frame.is_none(), b)
+                };
+                let stuck = blank && restarts < 3 && since.elapsed() > Duration::from_secs(4);
+                let lost = broken && !blank && since.elapsed() > Duration::from_secs(2);
+                if stuck || lost {
+                    if stuck {
+                        restarts += 1;
+                    }
+                    eprintln!("dotmirror: {}; restarting the stream", if stuck { "no picture yet" } else { "lost a frame" });
                     reader.abort();
                     let _ = session.client.stop_media_stream().await;
                     session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
