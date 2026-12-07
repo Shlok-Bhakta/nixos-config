@@ -687,6 +687,7 @@ name = "dotmirror"
 version = "0.1.0"
 dependencies = [
  "idevice",
+ "plist",
  "softbuffer",
  "tokio",
  "uuid",

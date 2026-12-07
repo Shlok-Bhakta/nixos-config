@@ -40,7 +40,7 @@ let
             pkgs.libxkbcommon
           ]
         } \
-        --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.ffmpeg ]}
+        --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.ffmpeg pkgs.libnotify ]}
     '';
     meta.mainProgram = "dotmirror";
   };

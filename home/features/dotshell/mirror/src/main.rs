@@ -6,6 +6,13 @@
 //   dotmirror                          the first phone usbmuxd knows (USB, or
 //                                      a Wi-Fi paired one)
 //   dotmirror --host IP --pairing F    over the network with a pairing file
+//   dotmirror --setup                  once, with the phone on a cable: trust,
+//                                      save the pairing record, allow Wi-Fi
+//
+// The screen stream needs Apple's developer disk image mounted on the phone.
+// It is mounted on connect when missing (it stays until the phone restarts),
+// from Xcode's copy in ~/.local/share/dotmirror/iOS_DDI (Xcode puts it in
+// /Library/Developer/DeveloperDiskImages/iOS_DDI on a Mac).
 mod stream;
 
 use idevice::{
@@ -15,10 +22,12 @@ use idevice::{
         hid::{ButtonState, IndigoHidClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient},
     },
     core_device_proxy::CoreDeviceProxy,
+    lockdown::LockdownClient,
+    mobile_image_mounter::ImageMounter,
     pairing_file::PairingFile,
     provider::{IdeviceProvider, TcpProvider},
     rsd::RsdHandshake,
-    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
+    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU32;
@@ -65,6 +74,17 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (host, pairing) = (flag("--host"), flag("--pairing"));
+    if args.iter().any(|a| a == "--setup") {
+        let rt = tokio::runtime::Runtime::new().expect("tokio");
+        match rt.block_on(setup()) {
+            Ok(path) => println!("dotmirror: set up. Pairing record in {path}; the phone takes Wi-Fi connections now."),
+            Err(e) => {
+                eprintln!("dotmirror: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     let event_loop = EventLoop::<Wake>::with_user_event().build().expect("no display");
     let proxy = event_loop.create_proxy();
@@ -88,7 +108,12 @@ fn main() {
     let _ = event_loop.run_app(&mut app);
 }
 
+/// The phone on a cable if there is one (it's quicker and needs no setup),
+/// else over the network with the pairing record.
 async fn provider(host: Option<String>, pairing: Option<String>) -> Result<Box<dyn IdeviceProvider>, String> {
+    if let Some(dev) = usb_phone().await {
+        return Ok(Box::new(dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "dotmirror")));
+    }
     if let (Some(host), Some(pairing)) = (host, pairing) {
         let addr = host.parse().map_err(|e| format!("bad host: {e}"))?;
         let pairing_file = PairingFile::read_from_file(&pairing).map_err(|e| format!("pairing file: {e:?}"))?;
@@ -100,9 +125,124 @@ async fn provider(host: Option<String>, pairing: Option<String>) -> Result<Box<d
     Ok(Box::new(dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "dotmirror")))
 }
 
+fn home() -> std::path::PathBuf {
+    std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default()
+}
+
+async fn usb_phone() -> Option<idevice::usbmuxd::UsbmuxdDevice> {
+    let mut mux = UsbmuxdConnection::default().await.ok()?;
+    mux.get_devices().await.ok()?.into_iter().find(|d| d.connection_type == Connection::Usb)
+}
+
+/// Once, over USB: pair (the phone asks Trust This Computer?), keep the
+/// record where dotshell looks, let lockdown take Wi-Fi connections, and
+/// mount the disk image.
+async fn setup() -> Result<String, String> {
+    let mut mux = UsbmuxdConnection::default().await.map_err(|e| format!("usbmuxd: {e:?}"))?;
+    let dev = mux
+        .get_devices()
+        .await
+        .map_err(|e| format!("usbmuxd: {e:?}"))?
+        .into_iter()
+        .find(|d| d.connection_type == Connection::Usb)
+        .ok_or("No iPhone on USB: plug it in with a cable and unlock it")?;
+    let provider = dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "dotmirror");
+    let mut ld = LockdownClient::connect(&provider).await.map_err(|e| format!("lockdown: {e:?}"))?;
+
+    // The record usbmuxd already holds, if the phone still honours it;
+    // otherwise pair afresh, which puts Trust This Computer? on the phone.
+    let known = match provider.get_pairing_file().await {
+        Ok(pf) if ld.start_session(&pf).await.is_ok() => Some(pf),
+        _ => None,
+    };
+    let pf = match known {
+        Some(pf) => pf,
+        None => {
+            println!("dotmirror: tap Trust on the phone and enter its passcode");
+            let mut ld2 = LockdownClient::connect(&provider).await.map_err(|e| format!("lockdown: {e:?}"))?;
+            let buid = mux.get_buid().await.map_err(|e| format!("usbmuxd: {e:?}"))?;
+            let mut pf = ld2.pair(uuid::Uuid::new_v4().to_string().to_uppercase(), buid, Some("dotmirror")).await.map_err(|e| format!("pairing (did you tap Trust?): {e:?}"))?;
+            pf.udid = Some(dev.udid.clone());
+            mux.save_pair_record(&dev.udid, pf.clone().serialize().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("usbmuxd: {e:?}"))?;
+            ld = LockdownClient::connect(&provider).await.map_err(|e| format!("lockdown: {e:?}"))?;
+            ld.start_session(&pf).await.map_err(|e| format!("session: {e:?}"))?;
+            pf
+        }
+    };
+    ld.set_value("EnableWifiConnections", plist::Value::Boolean(true), Some("com.apple.mobile.wireless_lockdown"))
+        .await
+        .map_err(|e| format!("allowing Wi-Fi connections: {e:?}"))?;
+
+    let dir = home().join(".local/state/dotshell");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("iphone.plist");
+    let mut pf = pf;
+    pf.udid = pf.udid.or(Some(dev.udid.clone()));
+    std::fs::write(&path, pf.serialize().map_err(|e| format!("{e:?}"))?).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    ensure_ddi(&provider).await?;
+    Ok(path.display().to_string())
+}
+
+/// Mounts the developer disk image unless one is mounted already.
+async fn ensure_ddi(provider: &dyn IdeviceProvider) -> Result<(), String> {
+    let mut mounter = ImageMounter::connect(provider).await.map_err(|e| format!("image mounter: {e:?}"))?;
+    if mounter.lookup_image("Personalized").await.is_ok() {
+        return Ok(());
+    }
+    let dir = home().join(".local/share/dotmirror/iOS_DDI/Restore");
+    let manifest = std::fs::read(dir.join("BuildManifest.plist")).map_err(|_| format!("no disk image in {} (copy Xcode's iOS_DDI there)", dir.display()))?;
+    // The image and trust cache the manifest names for this phone's chip.
+    let mut ld = LockdownClient::connect(provider).await.map_err(|e| format!("lockdown: {e:?}"))?;
+    let pf = provider.get_pairing_file().await.map_err(|e| format!("pairing file: {e:?}"))?;
+    ld.start_session(&pf).await.map_err(|e| format!("session: {e:?}"))?;
+    let chip = ld.get_value(Some("UniqueChipID"), None).await.ok().and_then(|v| v.as_unsigned_integer()).ok_or("no UniqueChipID")?;
+    let ap = ld.get_value(Some("ChipID"), None).await.ok().and_then(|v| v.as_unsigned_integer());
+    let bm: plist::Dictionary = plist::from_bytes(&manifest).map_err(|e| format!("BuildManifest: {e}"))?;
+    let ids = bm.get("BuildIdentities").and_then(|v| v.as_array()).ok_or("BuildManifest: no identities")?;
+    let path_of = |id: &plist::Value, key: &str| -> Option<String> {
+        id.as_dictionary()?.get("Manifest")?.as_dictionary()?.get(key)?.as_dictionary()?.get("Info")?.as_dictionary()?.get("Path")?.as_string().map(str::to_string)
+    };
+    let chip_of = |id: &plist::Value| -> Option<u64> {
+        let s = id.as_dictionary()?.get("ApChipID")?.as_string()?;
+        u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+    };
+    let id = ids.iter().find(|id| ap.is_some() && chip_of(id) == ap).or_else(|| ids.iter().find(|id| path_of(id, "PersonalizedDMG").is_some())).ok_or("BuildManifest: no image for this phone")?;
+    let image = path_of(id, "PersonalizedDMG").ok_or("BuildManifest: no PersonalizedDMG")?;
+    let trust = path_of(id, "LoadableTrustCache").ok_or("BuildManifest: no LoadableTrustCache")?;
+    let image = std::fs::read(dir.join(&image)).map_err(|e| format!("{image}: {e}"))?;
+    let trust = std::fs::read(dir.join(&trust)).map_err(|e| format!("{trust}: {e}"))?;
+    // Apple signs the image for this one phone, so this needs the internet.
+    mounter.mount_personalized(provider, image, trust, &manifest, None, chip).await.map_err(|e| format!("mounting the disk image: {e:?}"))
+}
+
 /// The device side: tunnel, screen stream into ffmpeg, frames out, input in.
 async fn phone(host: Option<String>, pairing: Option<String>, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake>, mut rx: mpsc::UnboundedReceiver<Input>) -> Result<(), String> {
+    // On a cable: (re)do the setup, so Wi-Fi works next time. It is quick
+    // once done, and the first time it asks the phone to trust this laptop.
+    if usb_phone().await.is_some() {
+        if !home().join(".local/state/dotshell/iphone.plist").exists() {
+            shared.lock().unwrap().status = "Setting up: tap Trust on the phone if it asks".into();
+            let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", "Setting up: tap Trust on the phone if it asks"]).status();
+        }
+        setup().await?;
+    }
+    let wifi = host.is_some();
     let provider = provider(host, pairing).await?;
+    shared.lock().unwrap().status = "Preparing the phone…".into();
+    let _ = wake.send_event(Wake::Frame);
+    ensure_ddi(&*provider).await.map_err(|e| {
+        if wifi && (e.contains("ConnectionReset") || e.contains("BrokenPipe") || e.contains("ConnectionRefused")) {
+            "The phone turned down the Wi-Fi connection. Plug it in with a cable once and open Phone screen again.".to_string()
+        } else {
+            e
+        }
+    })?;
+    shared.lock().unwrap().status = "Connecting…".into();
     let core = CoreDeviceProxy::connect(&*provider).await.map_err(|e| format!("CoreDevice: {e:?} (Developer Mode on?)"))?;
     let rsd_port = core.tunnel_info().server_rsd_port;
     let mut adapter = core.create_software_tunnel().map_err(|e| format!("tunnel: {e:?}"))?.to_async_handle();
@@ -324,7 +464,10 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             Wake::Gone => {
-                eprintln!("dotmirror: {}", self.shared.lock().unwrap().status);
+                // The window would just vanish; say why where it'll be seen.
+                let why = self.shared.lock().unwrap().status.clone();
+                eprintln!("dotmirror: {why}");
+                let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", &why]).status();
                 el.exit();
             }
         }
