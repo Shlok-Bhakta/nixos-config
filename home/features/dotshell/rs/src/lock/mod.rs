@@ -195,13 +195,17 @@ pub fn run() -> i32 {
         lk.message(m);
     })
     .ok();
-    // Clock: wake on the minute.
-    h.insert_source(Timer::from_duration(Duration::from_secs(next)), |_, _, lk: &mut Locker| {
+    // Clock: check every couple of seconds, redraw on the minute. Timers stop
+    // while the machine sleeps, so waiting a whole minute would show the time
+    // it went to sleep for up to a minute after waking.
+    h.insert_source(Timer::from_duration(Duration::from_secs(next.min(2))), |_, _, lk: &mut Locker| {
         let (time, date, next) = clock();
-        lk.face.time = time;
-        lk.face.date = date;
-        lk.dirty_all();
-        TimeoutAction::ToDuration(Duration::from_secs(next))
+        if time != lk.face.time || date != lk.face.date {
+            lk.face.time = time;
+            lk.face.date = date;
+            lk.dirty_all();
+        }
+        TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))
     })
     .ok();
 

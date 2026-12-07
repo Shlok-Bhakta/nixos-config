@@ -333,14 +333,18 @@ fn main() {
         .unwrap();
     }
 
-    // Clock: wake on the minute.
-    h.insert_source(Timer::from_duration(Duration::from_secs(sources::clock().1)), |_, _, app: &mut App| {
+    // Clock: check every couple of seconds, redraw on the minute. Timers stop
+    // while the machine sleeps, so waiting a whole minute would show the time
+    // it went to sleep for up to a minute after waking.
+    h.insert_source(Timer::from_duration(Duration::from_secs(sources::clock().1.min(2))), |_, _, app: &mut App| {
         let (t, next) = sources::clock();
-        app.st.bar.time = t;
-        // Ages and the day ribbon move on the minute too.
-        app.st.notifs.minute();
-        app.dirty_all();
-        TimeoutAction::ToDuration(Duration::from_secs(next))
+        if t != app.st.bar.time {
+            app.st.bar.time = t;
+            // Ages and the day ribbon move on the minute too.
+            app.st.notifs.minute();
+            app.dirty_all();
+        }
+        TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))
     })
     .unwrap();
     // Processor glyph: changes only when a thread changes step.
