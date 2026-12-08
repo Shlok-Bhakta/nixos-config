@@ -172,6 +172,18 @@ fn main() {
         return;
     }
 
+    // One mirror at a time: launching another brings the open one forward.
+    // The lock goes with the process, however it ends.
+    let lock_path = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("dotmirror.lock");
+    let _lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).ok().and_then(|f| match f.try_lock() {
+        Ok(()) => Some(f),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            // Hyprland's Lua config takes Lua for dispatch.
+            let _ = Command::new("hyprctl").args(["dispatch", r#"hl.dsp.focus({ window = "class:^(dotmirror)$" })"#]).output();
+            std::process::exit(0);
+        }
+        Err(_) => None,
+    });
     let event_loop = EventLoop::<Wake>::with_user_event().build().expect("no display");
     let proxy = event_loop.create_proxy();
     let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), ..Default::default() }));
