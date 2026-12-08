@@ -13,9 +13,10 @@ small = Image("dot-small.png");
 key = Image("dot-key.png");
 lockdot = Image("dot-lock.png");
 
-# The palette: PALETTE picks the two tones of the logo's alternating lambdas,
-# or "six" for one Catppuccin accent per lambda.
-PALETTE = "blue-lavender";
+# The palette, picked at random each time: two tones for the logo's
+# alternating lambdas, or "six" for one Catppuccin accent per lambda.
+names[0] = "blue-lavender"; names[1] = "mauve-blue"; names[2] = "sapphire-blue"; names[3] = "six";
+PALETTE = names[Math.Int(Math.Random() * 4) % 4];
 if (PALETTE == "mauve-blue") { tone_img[0] = Image("flake-mauve.png"); tone_img[1] = Image("flake-blue.png"); }
 else if (PALETTE == "sapphire-blue") { tone_img[0] = Image("flake-sapphire.png"); tone_img[1] = Image("flake-blue.png"); }
 else { tone_img[0] = Image("flake-blue.png"); tone_img[1] = Image("flake-lavender.png"); }
