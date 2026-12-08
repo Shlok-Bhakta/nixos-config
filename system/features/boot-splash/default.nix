@@ -24,7 +24,7 @@ let
     cat > $dir/dotshell.plymouth <<PLY
     [Plymouth Theme]
     Name=dotshell
-    Description=Rippling dots, Catppuccin Mocha
+    Description=The NixOS snowflake in pulsing dots, Catppuccin Mocha
     ModuleName=script
 
     [script]
