@@ -97,6 +97,12 @@ fn marker() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("dotshell-locked")
 }
 
+/// Left once a password has unlocked this boot. $XDG_RUNTIME_DIR is a tmpfs
+/// made fresh each boot.
+fn password_seen() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("dotshell-password-seen")
+}
+
 fn wallpaper() -> Option<image::RgbaImage> {
     let path = std::env::var("DOTSHELL_WALL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{}/.config/hypr/wallpaper.gif", std::env::var("HOME").unwrap_or_default()));
     // A gif shows its first frame, as QML's Image does.
@@ -339,6 +345,7 @@ impl Locker {
         let now = Instant::now();
         self.face.set_checking(false, now);
         if ok {
+            let _ = std::fs::File::create(password_seen());
             self.unlock();
             return;
         }
@@ -481,7 +488,12 @@ impl SessionLockHandler for Locker {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         // dotshell-lock waits for this file to know the lock really holds.
         let _ = std::fs::File::create(marker());
-        let _ = self.bus.try_send(finger::Ask::Listen);
+        // The first unlock after boot takes the password, as on a phone:
+        // only the password opens the login keyring (see keyring.rs), so
+        // apps don't ask for it later. The fingerprint works from then on.
+        if password_seen().exists() {
+            let _ = self.bus.try_send(finger::Ask::Listen);
+        }
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         // Refused (another locker) or ended by the compositor.
