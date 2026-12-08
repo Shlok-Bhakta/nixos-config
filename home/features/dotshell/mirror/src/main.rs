@@ -124,6 +124,8 @@ enum Input {
     Swipe(f32, f32, f32),
     Key(u64, bool),
     Home,
+    /// The window closed (or we were told to stop): hang up first.
+    Quit,
 }
 
 /// The latest decoded frame and the phone's own picture size.
@@ -136,6 +138,8 @@ struct Shared {
     /// until a keyframe comes.
     broken: bool,
     status: String,
+    /// Closing on purpose: no "went away" notice.
+    closing: bool,
 }
 
 enum Wake {
@@ -172,12 +176,22 @@ fn main() {
     let proxy = event_loop.create_proxy();
     let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), ..Default::default() }));
     let (tx, rx) = mpsc::unbounded_channel::<Input>();
+    let quit = tx.clone();
 
     {
         let shared = shared.clone();
         let proxy = proxy.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().expect("tokio");
+            // Killed (pkill, logout): hang up like a window close would.
+            {
+                let shared = shared.clone();
+                rt.spawn(async move {
+                    let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else { return };
+                    term.recv().await;
+                    hang_up(&shared, &quit);
+                });
+            }
             if let Err(e) = rt.block_on(phone(opts, shared.clone(), proxy.clone(), rx)) {
                 eprintln!("dotmirror: {e}");
                 shared.lock().unwrap().status = e;
@@ -188,6 +202,19 @@ fn main() {
 
     let mut app = App { window: None, surface: None, shared, tx, pointer: (0.0, 0.0), down: false, size: (LONG * 6 / 13, LONG), landscape: None };
     let _ = event_loop.run_app(&mut app);
+}
+
+/// Ends the screen session before leaving. The phone treats screen sharing
+/// as a call; left open, it keeps the microphone (dictation, voice memos)
+/// after the window is gone. The stream loop stops the media stream on Quit;
+/// if it isn't there yet (still connecting), leave after a moment anyway.
+fn hang_up(shared: &Arc<Mutex<Shared>>, tx: &mpsc::UnboundedSender<Input>) {
+    shared.lock().unwrap().closing = true;
+    let _ = tx.send(Input::Quit);
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        std::process::exit(0);
+    });
 }
 
 /// What the command line asks.
@@ -615,6 +642,7 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
             ask = rx.recv() => {
                 let Some(ask) = ask else { break };
                 let r = match ask {
+                    Input::Quit => break,
                     Input::Touch(on, x, y) => touch.send_touchscreen(if on { TOUCHSCREEN_STATE_CONTACT } else { TOUCHSCREEN_STATE_RELEASE }, norm(x), norm(y), None).await,
                     Input::Swipe(x, y, dy) => swipe(&mut touch, x, y, dy).await,
                     Input::Key(usage, down) => keys.send_keyboard(usage, if down { ButtonState::Down } else { ButtonState::Up }).await,
@@ -791,6 +819,10 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             Wake::Gone => {
+                if self.shared.lock().unwrap().closing {
+                    el.exit();
+                    return;
+                }
                 // The window would just vanish; say why where it'll be seen.
                 let why = self.shared.lock().unwrap().status.clone();
                 eprintln!("dotmirror: {why}");
@@ -800,9 +832,14 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
+    fn window_event(&mut self, _el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         match ev {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => {
+                if let Some(w) = &self.window {
+                    w.set_visible(false);
+                }
+                hang_up(&self.shared, &self.tx);
+            }
             WindowEvent::Resized(s) => {
                 self.size = (s.width, s.height);
                 if let Some(w) = &self.window {
