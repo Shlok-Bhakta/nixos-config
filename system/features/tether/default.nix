@@ -70,20 +70,23 @@ in
     unitConfig.ConditionPathExists = "!%h/.local/state/dotshell/phone-off";
   };
 
-  # The laptop is never the iPhone's headset. With the hands-free roles
-  # registered, iOS treats the laptop as a Bluetooth headset and sends calls,
-  # Siri and dictation through the laptop's microphone, whatever Tether's
-  # phone-audio choice (that only moves music). Without them the phone keeps
-  # its own mic; music can still play here. Headphones paired to the laptop
-  # use the gateway roles (hfp_ag, hsp_ag), which stay.
+  # The laptop is never the iPhone's speaker or headset unless dotshell's
+  # "Phone audio on laptop" switch (Phone > Link) says so. With the sink role
+  # (a2dp_sink) the iPhone sends all its sound here; with the hands-free roles
+  # (hfp_hf, hsp_hs) calls, Siri and dictation use the laptop's mic. The switch
+  # writes a user drop-in that adds them back; without it the laptop only
+  # offers the roles headphones need: sending audio (a2dp_source) and being
+  # their gateway (hfp_ag, hsp_ag).
   services.pipewire.wireplumber.extraConfig."51-not-a-headset" = {
     "monitor.bluez.properties"."bluez5.roles" = [
-      "a2dp_sink"
       "a2dp_source"
-      "bap_sink"
-      "bap_source"
       "hfp_ag"
       "hsp_ag"
     ];
   };
+
+  # LE Audio needs ISO channels, which this adapter (Intel 8265) lacks, yet
+  # BlueZ still advertised Microphone Control, Audio Input Control and Volume
+  # Control to the phone. Leave those plugins out so nothing reads as a mic.
+  hardware.bluetooth.disabledPlugins = [ "bap" "bass" "csip" "gmap" "micp" "tmap" "vcp" "mcp" "ccp" ];
 }

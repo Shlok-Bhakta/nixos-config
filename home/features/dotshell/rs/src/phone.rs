@@ -373,9 +373,9 @@ fn power(on: bool, addr: &str) {
     }
 }
 
-/// The WirePlumber drop-in that lets the iPhone use the laptop as its headset.
-/// The system config leaves the hands-free roles out, so without this file
-/// calls, Siri and dictation always keep the phone's own microphone.
+/// The WirePlumber drop-in that lets the iPhone use the laptop as its speaker
+/// and headset. The system config leaves the sink and hands-free roles out, so
+/// without this file the phone keeps its own speaker and microphone.
 fn headset_dropin() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -395,8 +395,8 @@ fn set_headset(on: bool, addr: String) {
         std::fs::write(
             &f,
             "# Written by dotshell (Phone > Link > Phone audio on laptop): the iPhone may\n\
-             # use this laptop as its Bluetooth headset, calls and microphone included.\n\
-             monitor.bluez.properties = {\n  bluez5.roles = [ a2dp_sink a2dp_source bap_sink bap_source hsp_hs hsp_ag hfp_hf hfp_ag ]\n}\n",
+             # use this laptop as its Bluetooth speaker and headset, calls and microphone included.\n\
+             monitor.bluez.properties = {\n  bluez5.roles = [ a2dp_sink a2dp_source hsp_hs hsp_ag hfp_hf hfp_ag ]\n}\n",
         )
     } else {
         std::fs::remove_file(&f)
