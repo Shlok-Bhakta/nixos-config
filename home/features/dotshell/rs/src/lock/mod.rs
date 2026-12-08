@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod face;
 mod finger;
+mod keyring;
 
 use crate::kbd::Kbd;
 use crate::view::{keys, Key};
@@ -317,6 +318,14 @@ impl Locker {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let ok = auth::check(&secret);
+            // The right password also opens the login keyring, which a
+            // fingerprint can't. Before answering: the lock quits soon after.
+            if ok {
+                match keyring::unlock(&secret[..secret.len().min(auth::MAX)]) {
+                    keyring::Unlock::Ok | keyring::Unlock::NoDaemon => {}
+                    r => eprintln!("dotshell lock: login keyring not unlocked: {r:?}"),
+                }
+            }
             auth::wipe(&mut secret);
             let _ = tx.send(Msg::Pass(n, ok));
         });

@@ -15,5 +15,9 @@ in
   # dotshell's lock screen checks passwords through its own service; hyprlock
   # is its fallback.
   security.pam.services.dotshell = { };
-  security.pam.services.hyprlock = { };
+  # A password typed into hyprlock also unlocks the login keyring
+  # (gnome-keyring, started by home-manager), as dotshell's lock does through
+  # gnome-keyring's control socket. Its session/auto_start lines never run:
+  # hyprlock only authenticates.
+  security.pam.services.hyprlock.enableGnomeKeyring = true;
 }

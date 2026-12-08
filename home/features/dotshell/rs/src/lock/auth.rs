@@ -6,7 +6,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// pam_unix sends at most PAM_MAX_RESP_SIZE bytes.
-const MAX: usize = 512;
+pub const MAX: usize = 512;
 
 /// Who is locked in: the helper only checks the caller's own password.
 pub fn username() -> String {
