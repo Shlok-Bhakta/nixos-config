@@ -85,8 +85,12 @@ in
     ];
   };
 
+  # BlueZ 5.86's own hands-free plugin (hfp, profiles/audio/hfp-hf.c) makes
+  # the laptop the phone's headset by itself, whatever WirePlumber's roles
+  # say: it kept dialling the iPhone's gateway and took over its mic. The
+  # switch's PipeWire hfp_hf role covers the times that's wanted.
   # LE Audio needs ISO channels, which this adapter (Intel 8265) lacks, yet
   # BlueZ still advertised Microphone Control, Audio Input Control and Volume
   # Control to the phone. Leave those plugins out so nothing reads as a mic.
-  hardware.bluetooth.disabledPlugins = [ "bap" "bass" "csip" "gmap" "micp" "tmap" "vcp" "mcp" "ccp" ];
+  hardware.bluetooth.disabledPlugins = [ "hfp" "bap" "bass" "csip" "gmap" "micp" "tmap" "vcp" "mcp" "ccp" ];
 }
