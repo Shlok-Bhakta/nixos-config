@@ -324,6 +324,10 @@ pub struct BarView {
     awake: bool,
     /// Over the cup, a quip is showing.
     tipping: bool,
+    /// Left and right margins: Hyprland's gaps_out, so the strip's ends line
+    /// up with the outer edge of the tiled windows' borders. Bar x plus the
+    /// left one is screen x.
+    inset: (i32, i32),
     /// The idle hop as last drawn (for animating()).
     jolt: Option<(usize, Instant)>,
 }
@@ -343,6 +347,7 @@ impl BarView {
             bell_at: None,
             cup_at: None,
             unread: 0,
+            inset: (0, 0),
             awake: false,
             tipping: false,
             jolt: None,
@@ -424,10 +429,14 @@ impl BarView {
         // The last match is the most specific (the first entry is the whole strip).
         self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| &h.act)
     }
-    /// The centre x of a dropdown's icon.
+    /// The centre x of a dropdown's icon, in screen x.
     pub fn icon_of(&self, panel: &str) -> Option<f32> {
         let want = |a: &Act| matches!(a, Act::Panel(p) if *p == panel) || (panel == "Sound" && *a == Act::Sound) || (panel == "Sys" && *a == Act::Sun);
-        self.hits.iter().find(|h| want(&h.act)).map(|h| (h.x0 + h.x1) / 2.0)
+        self.hits.iter().find(|h| want(&h.act)).map(|h| self.screen_x((h.x0 + h.x1) / 2.0))
+    }
+    /// A bar x as screen x (dropdowns and tips place themselves in screen x).
+    fn screen_x(&self, x: f32) -> f32 {
+        x + self.inset.0 as f32
     }
 }
 
@@ -444,10 +453,12 @@ impl View for BarView {
             exclusive: STRIP as i32,
             keyboard: KeyboardInteractivity::None,
             namespace: "dotshell-bar",
-            margin: (0, 0, 0, 0),
+            margin: (0, self.inset.1, 0, self.inset.0),
         }
     }
-    fn size(&mut self, _: &mut Cx) -> (u32, u32) {
+    fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
+        let g = cx.st.gaps_out;
+        self.inset = (g[3].max(0), g[1].max(0));
         (0, HEIGHT)
     }
     fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
@@ -511,7 +522,7 @@ impl View for BarView {
             Pointer::Enter(x, _) | Pointer::Motion(x, _) => {
                 self.pointer = Some(x);
                 // Over the cup: one of caffeinate's quips, under it.
-                let cup = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| h.act == Act::Cup).map(|h| (h.x0 + h.x1) / 2.0);
+                let cup = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| h.act == Act::Cup).map(|h| self.screen_x((h.x0 + h.x1) / 2.0));
                 match (cup, self.tipping) {
                     (Some(c), false) => {
                         self.tipping = true;
@@ -533,7 +544,7 @@ impl View for BarView {
             }
             Pointer::Press { x, button, .. } => {
                 let Some(a) = self.at(x).cloned() else { return };
-                let centre = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x);
+                let centre = self.screen_x(self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x));
                 match a {
                     Act::Space(id, name) => cx.out.push(Out::Hypr(focus_space(id, &name))),
                     Act::Panel("Music") if button == BTN_MIDDLE => cx.out.push(Out::Media(crate::media::Ask::Toggle)),

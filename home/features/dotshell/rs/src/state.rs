@@ -20,6 +20,8 @@ pub struct State {
     pub jolt: Option<(usize, std::time::Instant)>,
     /// Our own backlight change, while its echo is still due (ignore readings).
     pub brightness_held: Option<std::time::Instant>,
+    /// Hyprland's gaps_out [top, right, bottom, left] (sources::gaps_out).
+    pub gaps_out: [i32; 4],
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
     pub weather: crate::weather::Weather,

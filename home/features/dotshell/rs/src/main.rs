@@ -188,6 +188,7 @@ fn main() {
     app.st.bar.time = sources::clock().0;
     app.st.bar.brightness = sys.brightness();
     hypr_spaces(&mut app);
+    app.st.gaps_out = sources::gaps_out().unwrap_or_default();
     // Fetch the forecast now so the clock dropdown has it the first time it opens.
     weather::refresh(&mut app.st);
     weather::arm(&mut app);
@@ -306,6 +307,11 @@ fn main() {
                         "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" => {
                             changed = true;
                             moved = true;
+                        }
+                        // gaps_out may have changed: the bar follows it.
+                        "configreloaded" => {
+                            app.st.gaps_out = sources::gaps_out().unwrap_or(app.st.gaps_out);
+                            changed = true;
                         }
                         e if e.starts_with("createworkspace") || e.starts_with("destroyworkspace") || e.starts_with("moveworkspace")
                             || e.starts_with("renameworkspace") || e.starts_with("monitoradded") || e.starts_with("monitorremoved") => changed = true,

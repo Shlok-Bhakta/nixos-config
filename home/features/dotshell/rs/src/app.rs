@@ -243,13 +243,14 @@ impl App {
             let w = &mut self.wins[i];
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: w.screen_w, screen_h: w.screen_h };
             // Placement and size first; a change waits for the compositor's configure.
+            // Size before spec: sizing is where a view works out its placement.
+            let want = w.view.size(&mut cx);
             let spec = w.view.spec();
             if spec != w.spec {
                 apply_spec(&w.layer, &spec);
                 w.spec = spec;
                 w.layer.commit();
             }
-            let want = w.view.size(&mut cx);
             if want != w.asked {
                 w.layer.set_size(want.0, want.1);
                 w.asked = want;

@@ -60,6 +60,26 @@ pub fn workspaces(urgent: &[i64]) -> (Vec<Ws>, Vec<(String, i64)>, String) {
     (ws, active, focused)
 }
 
+/// Hyprland's general:gaps_out as [top, right, bottom, left]: the space between
+/// the screen edge and a tiled window's border. The bar insets by it so its
+/// ends line up with the windows under it. Older Hyprland reports one "int".
+pub fn gaps_out() -> Option<[i32; 4]> {
+    let v: serde_json::Value = serde_json::from_str(&hypr("j/getoption general:gaps_out")?).ok()?;
+    if let Some(n) = v["int"].as_i64() {
+        return Some([n as i32; 4]);
+    }
+    let css = v["css"].as_str().or_else(|| v["custom"].as_str())?;
+    let n: Vec<i32> = css.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+    // CSS shorthand: 1 to 4 values.
+    match n[..] {
+        [a] => Some([a; 4]),
+        [a, b] => Some([a, b, a, b]),
+        [a, b, c] => Some([a, b, c, b]),
+        [a, b, c, d] => Some([a, b, c, d]),
+        _ => None,
+    }
+}
+
 /// The workspace a window (event address, no 0x) sits on.
 pub fn window_space(addr: &str) -> Option<i64> {
     let list: serde_json::Value = serde_json::from_str(&hypr("j/clients")?).ok()?;
