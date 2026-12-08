@@ -24,7 +24,7 @@ let
     cat > $dir/dotshell.plymouth <<PLY
     [Plymouth Theme]
     Name=dotshell
-    Description=The NixOS snowflake in pulsing dots, Catppuccin Mocha
+    Description=The NixOS snowflake in dots: seasonal, holiday and game variants, Catppuccin Mocha
     ModuleName=script
 
     [script]
@@ -50,6 +50,35 @@ in
   systemd.services.plymouth-quit-wait.serviceConfig.ExecStart = [ "" "${pkgs.coreutils}/bin/true" ];
   services.greetd.greeterManagesPlymouth = true;
   systemd.services.greetd.after = [ "plymouth-quit.service" ];
+
+  # The splash picks seasonal and holiday variants by date, which Plymouth's
+  # script can't read: tell it, as a hidden "season:MMDDHH" message, right
+  # after it starts at boot (in the initrd, with the local time zone) and at
+  # shutdown.
+  boot.initrd.systemd.contents."/etc/localtime".source = "${pkgs.tzdata}/share/zoneinfo/${config.time.timeZone}";
+  boot.initrd.systemd.storePaths = [ "${plymouth}/bin/plymouth" ];
+  boot.initrd.systemd.services.splash-season = {
+    description = "Tell the boot splash the date";
+    wantedBy = [ "sysinit.target" ];
+    after = [ "plymouth-start.service" ];
+    unitConfig.DefaultDependencies = false;
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "/bin/sh -c '${plymouth}/bin/plymouth display-message --text=season:$(date +%%m%%d%%H)'";
+    };
+  };
+  systemd.services.splash-season-shutdown = {
+    description = "Tell the shutdown splash the date";
+    wantedBy = [ "poweroff.target" "reboot.target" "halt.target" "kexec.target" ];
+    after = [ "plymouth-poweroff.service" "plymouth-reboot.service" "plymouth-halt.service" "plymouth-kexec.service" ];
+    unitConfig.DefaultDependencies = false;
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = pkgs.writeShellScript "splash-season" ''
+        exec ${plymouth}/bin/plymouth display-message --text="season:$(${pkgs.coreutils}/bin/date +%m%d%H)"
+      '';
+    };
+  };
 
   # Quiet boot: no kernel or systemd chatter over the splash. Messages that
   # matter (fsck, a passphrase) still come through Plymouth.

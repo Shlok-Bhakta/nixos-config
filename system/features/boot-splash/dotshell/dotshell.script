@@ -1,9 +1,13 @@
 # dotshell's boot and shutdown splash: the NixOS snowflake drawn in dots.
 # Each start picks one of the variants below at random: a colour scheme, a
 # way of pulsing, and sometimes a decoration in dots (a Santa hat, a pumpkin,
-# flowers...) or snow or stars. It fades in where it stands. While booting, a
-# row of small dots fills with progress; if the TPM can't unlock the disks, a
-# dot lock with one dot per typed character asks for the passphrase.
+# flowers, nods to games...) or snow or stars. Some keep to a season or the
+# night, and the holidays have theirs for the week around them; the date comes
+# in as a "season:MMDDHH" message (splash-season units), and without it only
+# the year-round ones play. It fades in where it stands. Under it a row of
+# small dots fills with boot progress, or runs back and forth when there's no
+# progress to show; if the TPM can't unlock the disks, a dot lock with one dot
+# per typed character asks for the passphrase.
 #
 # Preview: in Plymouth's "updates" mode (never used for a real boot here) it
 # steps through every variant, a few seconds each.
@@ -22,21 +26,21 @@ lockdot = Image("dot-lock.png");
 
 # BEGIN GENERATED (gen.py: don't edit by hand)
 # Colour index -> dot images (big for the logo and art, small for sparks).
-big[0] = Image("flake-blue.png"); spark[0] = Image("spark-blue.png");
-big[1] = Image("flake-lavender.png"); spark[1] = Image("spark-lavender.png");
-big[2] = Image("flake-mauve.png"); spark[2] = Image("spark-mauve.png");
-big[3] = Image("flake-sapphire.png"); spark[3] = Image("spark-sapphire.png");
-big[4] = Image("flake-green.png"); spark[4] = Image("spark-green.png");
-big[5] = Image("flake-peach.png"); spark[5] = Image("spark-peach.png");
-big[6] = Image("flake-red.png"); spark[6] = Image("spark-red.png");
-big[7] = Image("flake-teal.png"); spark[7] = Image("spark-teal.png");
-big[8] = Image("flake-pink.png"); spark[8] = Image("spark-pink.png");
-big[9] = Image("flake-yellow.png"); spark[9] = Image("spark-yellow.png");
-big[10] = Image("flake-text.png"); spark[10] = Image("spark-text.png");
-big[11] = Image("flake-maroon.png"); spark[11] = Image("spark-maroon.png");
-big[12] = Image("flake-sky.png"); spark[12] = Image("spark-sky.png");
-big[13] = Image("flake-flamingo.png"); spark[13] = Image("spark-flamingo.png");
-big[14] = Image("flake-overlay.png"); spark[14] = Image("spark-overlay.png");
+big[0] = Image("flake-blue.png"); spark[0] = Image("spark-blue.png"); blk[0] = Image("block-blue.png");
+big[1] = Image("flake-lavender.png"); spark[1] = Image("spark-lavender.png"); blk[1] = Image("block-lavender.png");
+big[2] = Image("flake-mauve.png"); spark[2] = Image("spark-mauve.png"); blk[2] = Image("block-mauve.png");
+big[3] = Image("flake-sapphire.png"); spark[3] = Image("spark-sapphire.png"); blk[3] = Image("block-sapphire.png");
+big[4] = Image("flake-green.png"); spark[4] = Image("spark-green.png"); blk[4] = Image("block-green.png");
+big[5] = Image("flake-peach.png"); spark[5] = Image("spark-peach.png"); blk[5] = Image("block-peach.png");
+big[6] = Image("flake-red.png"); spark[6] = Image("spark-red.png"); blk[6] = Image("block-red.png");
+big[7] = Image("flake-teal.png"); spark[7] = Image("spark-teal.png"); blk[7] = Image("block-teal.png");
+big[8] = Image("flake-pink.png"); spark[8] = Image("spark-pink.png"); blk[8] = Image("block-pink.png");
+big[9] = Image("flake-yellow.png"); spark[9] = Image("spark-yellow.png"); blk[9] = Image("block-yellow.png");
+big[10] = Image("flake-text.png"); spark[10] = Image("spark-text.png"); blk[10] = Image("block-text.png");
+big[11] = Image("flake-maroon.png"); spark[11] = Image("spark-maroon.png"); blk[11] = Image("block-maroon.png");
+big[12] = Image("flake-sky.png"); spark[12] = Image("spark-sky.png"); blk[12] = Image("block-sky.png");
+big[13] = Image("flake-flamingo.png"); spark[13] = Image("spark-flamingo.png"); blk[13] = Image("block-flamingo.png");
+big[14] = Image("flake-overlay.png"); spark[14] = Image("spark-overlay.png"); blk[14] = Image("block-overlay.png");
 COLORS = 15;
 # The snowflake: offset from the logo centre (px), tone (0 darker lambdas,
 # 1 lighter), lambda (0-5), distance from the centre in dot steps, angle
@@ -732,94 +736,258 @@ dx[306] = -30.0; dy[306] = 30.0; dc[306] = 5;
 dx[307] = 0.0; dy[307] = 30.0; dc[307] = 9;
 dx[308] = 30.0; dy[308] = 30.0; dc[308] = 5;
 dx[309] = 0.0; dy[309] = 40.0; dc[309] = 5;
-# 6: flowers
-deco_start[6] = 310; deco_n[6] = 78;
-dx[310] = -96.5; dy[310] = -205.1; dc[310] = 8;
-dx[311] = -103.5; dy[311] = -198.1; dc[311] = 8;
-dx[312] = -96.5; dy[312] = -198.1; dc[312] = 8;
-dx[313] = -89.5; dy[313] = -198.1; dc[313] = 8;
-dx[314] = -110.5; dy[314] = -191.1; dc[314] = 8;
-dx[315] = -103.5; dy[315] = -191.1; dc[315] = 8;
-dx[316] = -96.5; dy[316] = -191.1; dc[316] = 9;
-dx[317] = -89.5; dy[317] = -191.1; dc[317] = 8;
-dx[318] = -82.5; dy[318] = -191.1; dc[318] = 8;
-dx[319] = -103.5; dy[319] = -184.1; dc[319] = 8;
-dx[320] = -96.5; dy[320] = -184.1; dc[320] = 8;
-dx[321] = -89.5; dy[321] = -184.1; dc[321] = 8;
-dx[322] = -96.5; dy[322] = -177.1; dc[322] = 8;
-dx[323] = 103.8; dy[323] = -193.7; dc[323] = 2;
-dx[324] = 96.8; dy[324] = -186.7; dc[324] = 2;
-dx[325] = 103.8; dy[325] = -186.7; dc[325] = 2;
-dx[326] = 110.8; dy[326] = -186.7; dc[326] = 2;
-dx[327] = 89.8; dy[327] = -179.7; dc[327] = 2;
-dx[328] = 96.8; dy[328] = -179.7; dc[328] = 2;
-dx[329] = 103.8; dy[329] = -179.7; dc[329] = 9;
-dx[330] = 110.8; dy[330] = -179.7; dc[330] = 2;
-dx[331] = 117.8; dy[331] = -179.7; dc[331] = 2;
-dx[332] = 96.8; dy[332] = -172.7; dc[332] = 2;
-dx[333] = 103.8; dy[333] = -172.7; dc[333] = 2;
-dx[334] = 110.8; dy[334] = -172.7; dc[334] = 2;
-dx[335] = 103.8; dy[335] = -165.7; dc[335] = 2;
-dx[336] = 207.5; dy[336] = -14.0; dc[336] = 5;
-dx[337] = 200.5; dy[337] = -7.0; dc[337] = 5;
-dx[338] = 207.5; dy[338] = -7.0; dc[338] = 5;
-dx[339] = 214.5; dy[339] = -7.0; dc[339] = 5;
-dx[340] = 193.5; dy[340] = 0.0; dc[340] = 5;
-dx[341] = 200.5; dy[341] = 0.0; dc[341] = 5;
-dx[342] = 207.5; dy[342] = 0.0; dc[342] = 9;
-dx[343] = 214.5; dy[343] = 0.0; dc[343] = 5;
-dx[344] = 221.5; dy[344] = 0.0; dc[344] = 5;
-dx[345] = 200.5; dy[345] = 7.0; dc[345] = 5;
-dx[346] = 207.5; dy[346] = 7.0; dc[346] = 5;
-dx[347] = 214.5; dy[347] = 7.0; dc[347] = 5;
-dx[348] = 207.5; dy[348] = 14.0; dc[348] = 5;
-dx[349] = 103.8; dy[349] = 165.7; dc[349] = 13;
-dx[350] = 96.8; dy[350] = 172.7; dc[350] = 13;
-dx[351] = 103.8; dy[351] = 172.7; dc[351] = 13;
-dx[352] = 110.8; dy[352] = 172.7; dc[352] = 13;
-dx[353] = 89.8; dy[353] = 179.7; dc[353] = 13;
-dx[354] = 96.8; dy[354] = 179.7; dc[354] = 13;
-dx[355] = 103.8; dy[355] = 179.7; dc[355] = 9;
-dx[356] = 110.8; dy[356] = 179.7; dc[356] = 13;
-dx[357] = 117.8; dy[357] = 179.7; dc[357] = 13;
-dx[358] = 96.8; dy[358] = 186.7; dc[358] = 13;
-dx[359] = 103.8; dy[359] = 186.7; dc[359] = 13;
-dx[360] = 110.8; dy[360] = 186.7; dc[360] = 13;
-dx[361] = 103.8; dy[361] = 193.7; dc[361] = 13;
-dx[362] = -96.5; dy[362] = 177.1; dc[362] = 1;
-dx[363] = -103.5; dy[363] = 184.1; dc[363] = 1;
-dx[364] = -96.5; dy[364] = 184.1; dc[364] = 1;
-dx[365] = -89.5; dy[365] = 184.1; dc[365] = 1;
-dx[366] = -110.5; dy[366] = 191.1; dc[366] = 1;
-dx[367] = -103.5; dy[367] = 191.1; dc[367] = 1;
-dx[368] = -96.5; dy[368] = 191.1; dc[368] = 9;
-dx[369] = -89.5; dy[369] = 191.1; dc[369] = 1;
-dx[370] = -82.5; dy[370] = 191.1; dc[370] = 1;
-dx[371] = -103.5; dy[371] = 198.1; dc[371] = 1;
-dx[372] = -96.5; dy[372] = 198.1; dc[372] = 1;
-dx[373] = -89.5; dy[373] = 198.1; dc[373] = 1;
-dx[374] = -96.5; dy[374] = 205.1; dc[374] = 1;
-dx[375] = -207.5; dy[375] = -14.0; dc[375] = 6;
-dx[376] = -214.5; dy[376] = -7.0; dc[376] = 6;
-dx[377] = -207.5; dy[377] = -7.0; dc[377] = 6;
-dx[378] = -200.5; dy[378] = -7.0; dc[378] = 6;
-dx[379] = -221.5; dy[379] = 0.0; dc[379] = 6;
-dx[380] = -214.5; dy[380] = 0.0; dc[380] = 6;
-dx[381] = -207.5; dy[381] = 0.0; dc[381] = 9;
-dx[382] = -200.5; dy[382] = 0.0; dc[382] = 6;
-dx[383] = -193.5; dy[383] = 0.0; dc[383] = 6;
-dx[384] = -214.5; dy[384] = 7.0; dc[384] = 6;
-dx[385] = -207.5; dy[385] = 7.0; dc[385] = 6;
-dx[386] = -200.5; dy[386] = 7.0; dc[386] = 6;
-dx[387] = -207.5; dy[387] = 14.0; dc[387] = 6;
-DECOS = 7; DECO_MOST = 78;
+# 6: pickaxe
+deco_start[6] = 310; deco_n[6] = 16;
+dx[310] = -10.0; dy[310] = -35.0; dc[310] = 3;
+dx[311] = 0.0; dy[311] = -35.0; dc[311] = 3;
+dx[312] = 10.0; dy[312] = -35.0; dc[312] = 3;
+dx[313] = 20.0; dy[313] = -35.0; dc[313] = 3;
+dx[314] = 10.0; dy[314] = -25.0; dc[314] = 3;
+dx[315] = 20.0; dy[315] = -25.0; dc[315] = 3;
+dx[316] = 30.0; dy[316] = -25.0; dc[316] = 3;
+dx[317] = 0.0; dy[317] = -15.0; dc[317] = 5;
+dx[318] = 30.0; dy[318] = -15.0; dc[318] = 3;
+dx[319] = 40.0; dy[319] = -15.0; dc[319] = 3;
+dx[320] = -10.0; dy[320] = -5.0; dc[320] = 5;
+dx[321] = 40.0; dy[321] = -5.0; dc[321] = 3;
+dx[322] = -20.0; dy[322] = 5.0; dc[322] = 5;
+dx[323] = -30.0; dy[323] = 15.0; dc[323] = 5;
+dx[324] = -40.0; dy[324] = 25.0; dc[324] = 5;
+dx[325] = -50.0; dy[325] = 35.0; dc[325] = 5;
+# 7: sword
+deco_start[7] = 326; deco_n[7] = 28;
+dx[326] = 0.0; dy[326] = -49.0; dc[326] = 10;
+dx[327] = -10.0; dy[327] = -39.0; dc[327] = 10;
+dx[328] = 0.0; dy[328] = -39.0; dc[328] = 10;
+dx[329] = 10.0; dy[329] = -39.0; dc[329] = 10;
+dx[330] = -10.0; dy[330] = -29.0; dc[330] = 10;
+dx[331] = 0.0; dy[331] = -29.0; dc[331] = 10;
+dx[332] = 10.0; dy[332] = -29.0; dc[332] = 10;
+dx[333] = -10.0; dy[333] = -19.0; dc[333] = 10;
+dx[334] = 0.0; dy[334] = -19.0; dc[334] = 10;
+dx[335] = 10.0; dy[335] = -19.0; dc[335] = 10;
+dx[336] = -10.0; dy[336] = -9.0; dc[336] = 10;
+dx[337] = 0.0; dy[337] = -9.0; dc[337] = 10;
+dx[338] = 10.0; dy[338] = -9.0; dc[338] = 10;
+dx[339] = -10.0; dy[339] = 1.0; dc[339] = 10;
+dx[340] = 0.0; dy[340] = 1.0; dc[340] = 10;
+dx[341] = 10.0; dy[341] = 1.0; dc[341] = 10;
+dx[342] = -30.0; dy[342] = 11.0; dc[342] = 9;
+dx[343] = -20.0; dy[343] = 11.0; dc[343] = 9;
+dx[344] = -10.0; dy[344] = 11.0; dc[344] = 9;
+dx[345] = 0.0; dy[345] = 11.0; dc[345] = 9;
+dx[346] = 10.0; dy[346] = 11.0; dc[346] = 9;
+dx[347] = 20.0; dy[347] = 11.0; dc[347] = 9;
+dx[348] = 30.0; dy[348] = 11.0; dc[348] = 9;
+dx[349] = 0.0; dy[349] = 21.0; dc[349] = 5;
+dx[350] = 0.0; dy[350] = 31.0; dc[350] = 5;
+dx[351] = -10.0; dy[351] = 41.0; dc[351] = 9;
+dx[352] = 0.0; dy[352] = 41.0; dc[352] = 9;
+dx[353] = 10.0; dy[353] = 41.0; dc[353] = 9;
+# 8: coin
+deco_start[8] = 354; deco_n[8] = 44;
+dx[354] = -11.0; dy[354] = -38.5; dc[354] = 9;
+dx[355] = 0.0; dy[355] = -38.5; dc[355] = 9;
+dx[356] = 11.0; dy[356] = -38.5; dc[356] = 9;
+dx[357] = -22.0; dy[357] = -27.5; dc[357] = 9;
+dx[358] = -11.0; dy[358] = -27.5; dc[358] = 9;
+dx[359] = 0.0; dy[359] = -27.5; dc[359] = 9;
+dx[360] = 11.0; dy[360] = -27.5; dc[360] = 9;
+dx[361] = 22.0; dy[361] = -27.5; dc[361] = 9;
+dx[362] = -33.0; dy[362] = -16.5; dc[362] = 9;
+dx[363] = -22.0; dy[363] = -16.5; dc[363] = 9;
+dx[364] = -11.0; dy[364] = -16.5; dc[364] = 9;
+dx[365] = 0.0; dy[365] = -16.5; dc[365] = 5;
+dx[366] = 11.0; dy[366] = -16.5; dc[366] = 9;
+dx[367] = 22.0; dy[367] = -16.5; dc[367] = 9;
+dx[368] = 33.0; dy[368] = -16.5; dc[368] = 9;
+dx[369] = -33.0; dy[369] = -5.5; dc[369] = 9;
+dx[370] = -22.0; dy[370] = -5.5; dc[370] = 9;
+dx[371] = -11.0; dy[371] = -5.5; dc[371] = 9;
+dx[372] = 0.0; dy[372] = -5.5; dc[372] = 5;
+dx[373] = 11.0; dy[373] = -5.5; dc[373] = 9;
+dx[374] = 22.0; dy[374] = -5.5; dc[374] = 9;
+dx[375] = 33.0; dy[375] = -5.5; dc[375] = 9;
+dx[376] = -33.0; dy[376] = 5.5; dc[376] = 9;
+dx[377] = -22.0; dy[377] = 5.5; dc[377] = 9;
+dx[378] = -11.0; dy[378] = 5.5; dc[378] = 9;
+dx[379] = 0.0; dy[379] = 5.5; dc[379] = 5;
+dx[380] = 11.0; dy[380] = 5.5; dc[380] = 9;
+dx[381] = 22.0; dy[381] = 5.5; dc[381] = 9;
+dx[382] = 33.0; dy[382] = 5.5; dc[382] = 9;
+dx[383] = -33.0; dy[383] = 16.5; dc[383] = 9;
+dx[384] = -22.0; dy[384] = 16.5; dc[384] = 9;
+dx[385] = -11.0; dy[385] = 16.5; dc[385] = 9;
+dx[386] = 0.0; dy[386] = 16.5; dc[386] = 5;
+dx[387] = 11.0; dy[387] = 16.5; dc[387] = 9;
+dx[388] = 22.0; dy[388] = 16.5; dc[388] = 9;
+dx[389] = 33.0; dy[389] = 16.5; dc[389] = 9;
+dx[390] = -22.0; dy[390] = 27.5; dc[390] = 9;
+dx[391] = -11.0; dy[391] = 27.5; dc[391] = 9;
+dx[392] = 0.0; dy[392] = 27.5; dc[392] = 9;
+dx[393] = 11.0; dy[393] = 27.5; dc[393] = 9;
+dx[394] = 22.0; dy[394] = 27.5; dc[394] = 9;
+dx[395] = -11.0; dy[395] = 38.5; dc[395] = 9;
+dx[396] = 0.0; dy[396] = 38.5; dc[396] = 9;
+dx[397] = 11.0; dy[397] = 38.5; dc[397] = 9;
+# 9: sprout
+deco_start[9] = 398; deco_n[9] = 21;
+dx[398] = -20.0; dy[398] = -40.0; dc[398] = 4;
+dx[399] = 20.0; dy[399] = -40.0; dc[399] = 4;
+dx[400] = -10.0; dy[400] = -30.0; dc[400] = 4;
+dx[401] = 10.0; dy[401] = -30.0; dc[401] = 4;
+dx[402] = -30.0; dy[402] = -20.0; dc[402] = 4;
+dx[403] = -20.0; dy[403] = -20.0; dc[403] = 4;
+dx[404] = 0.0; dy[404] = -20.0; dc[404] = 4;
+dx[405] = 20.0; dy[405] = -20.0; dc[405] = 4;
+dx[406] = 30.0; dy[406] = -20.0; dc[406] = 4;
+dx[407] = -10.0; dy[407] = -10.0; dc[407] = 4;
+dx[408] = 0.0; dy[408] = -10.0; dc[408] = 4;
+dx[409] = 10.0; dy[409] = -10.0; dc[409] = 4;
+dx[410] = 0.0; dy[410] = 0.0; dc[410] = 13;
+dx[411] = -10.0; dy[411] = 10.0; dc[411] = 13;
+dx[412] = 0.0; dy[412] = 10.0; dc[412] = 13;
+dx[413] = 10.0; dy[413] = 10.0; dc[413] = 13;
+dx[414] = -10.0; dy[414] = 20.0; dc[414] = 13;
+dx[415] = 0.0; dy[415] = 20.0; dc[415] = 13;
+dx[416] = 10.0; dy[416] = 20.0; dc[416] = 13;
+dx[417] = 0.0; dy[417] = 30.0; dc[417] = 13;
+dx[418] = 0.0; dy[418] = 40.0; dc[418] = 13;
+# 10: flowers
+deco_start[10] = 419; deco_n[10] = 78;
+dx[419] = -96.5; dy[419] = -205.1; dc[419] = 8;
+dx[420] = -103.5; dy[420] = -198.1; dc[420] = 8;
+dx[421] = -96.5; dy[421] = -198.1; dc[421] = 8;
+dx[422] = -89.5; dy[422] = -198.1; dc[422] = 8;
+dx[423] = -110.5; dy[423] = -191.1; dc[423] = 8;
+dx[424] = -103.5; dy[424] = -191.1; dc[424] = 8;
+dx[425] = -96.5; dy[425] = -191.1; dc[425] = 9;
+dx[426] = -89.5; dy[426] = -191.1; dc[426] = 8;
+dx[427] = -82.5; dy[427] = -191.1; dc[427] = 8;
+dx[428] = -103.5; dy[428] = -184.1; dc[428] = 8;
+dx[429] = -96.5; dy[429] = -184.1; dc[429] = 8;
+dx[430] = -89.5; dy[430] = -184.1; dc[430] = 8;
+dx[431] = -96.5; dy[431] = -177.1; dc[431] = 8;
+dx[432] = 103.8; dy[432] = -193.7; dc[432] = 2;
+dx[433] = 96.8; dy[433] = -186.7; dc[433] = 2;
+dx[434] = 103.8; dy[434] = -186.7; dc[434] = 2;
+dx[435] = 110.8; dy[435] = -186.7; dc[435] = 2;
+dx[436] = 89.8; dy[436] = -179.7; dc[436] = 2;
+dx[437] = 96.8; dy[437] = -179.7; dc[437] = 2;
+dx[438] = 103.8; dy[438] = -179.7; dc[438] = 9;
+dx[439] = 110.8; dy[439] = -179.7; dc[439] = 2;
+dx[440] = 117.8; dy[440] = -179.7; dc[440] = 2;
+dx[441] = 96.8; dy[441] = -172.7; dc[441] = 2;
+dx[442] = 103.8; dy[442] = -172.7; dc[442] = 2;
+dx[443] = 110.8; dy[443] = -172.7; dc[443] = 2;
+dx[444] = 103.8; dy[444] = -165.7; dc[444] = 2;
+dx[445] = 207.5; dy[445] = -14.0; dc[445] = 5;
+dx[446] = 200.5; dy[446] = -7.0; dc[446] = 5;
+dx[447] = 207.5; dy[447] = -7.0; dc[447] = 5;
+dx[448] = 214.5; dy[448] = -7.0; dc[448] = 5;
+dx[449] = 193.5; dy[449] = 0.0; dc[449] = 5;
+dx[450] = 200.5; dy[450] = 0.0; dc[450] = 5;
+dx[451] = 207.5; dy[451] = 0.0; dc[451] = 9;
+dx[452] = 214.5; dy[452] = 0.0; dc[452] = 5;
+dx[453] = 221.5; dy[453] = 0.0; dc[453] = 5;
+dx[454] = 200.5; dy[454] = 7.0; dc[454] = 5;
+dx[455] = 207.5; dy[455] = 7.0; dc[455] = 5;
+dx[456] = 214.5; dy[456] = 7.0; dc[456] = 5;
+dx[457] = 207.5; dy[457] = 14.0; dc[457] = 5;
+dx[458] = 103.8; dy[458] = 165.7; dc[458] = 13;
+dx[459] = 96.8; dy[459] = 172.7; dc[459] = 13;
+dx[460] = 103.8; dy[460] = 172.7; dc[460] = 13;
+dx[461] = 110.8; dy[461] = 172.7; dc[461] = 13;
+dx[462] = 89.8; dy[462] = 179.7; dc[462] = 13;
+dx[463] = 96.8; dy[463] = 179.7; dc[463] = 13;
+dx[464] = 103.8; dy[464] = 179.7; dc[464] = 9;
+dx[465] = 110.8; dy[465] = 179.7; dc[465] = 13;
+dx[466] = 117.8; dy[466] = 179.7; dc[466] = 13;
+dx[467] = 96.8; dy[467] = 186.7; dc[467] = 13;
+dx[468] = 103.8; dy[468] = 186.7; dc[468] = 13;
+dx[469] = 110.8; dy[469] = 186.7; dc[469] = 13;
+dx[470] = 103.8; dy[470] = 193.7; dc[470] = 13;
+dx[471] = -96.5; dy[471] = 177.1; dc[471] = 1;
+dx[472] = -103.5; dy[472] = 184.1; dc[472] = 1;
+dx[473] = -96.5; dy[473] = 184.1; dc[473] = 1;
+dx[474] = -89.5; dy[474] = 184.1; dc[474] = 1;
+dx[475] = -110.5; dy[475] = 191.1; dc[475] = 1;
+dx[476] = -103.5; dy[476] = 191.1; dc[476] = 1;
+dx[477] = -96.5; dy[477] = 191.1; dc[477] = 9;
+dx[478] = -89.5; dy[478] = 191.1; dc[478] = 1;
+dx[479] = -82.5; dy[479] = 191.1; dc[479] = 1;
+dx[480] = -103.5; dy[480] = 198.1; dc[480] = 1;
+dx[481] = -96.5; dy[481] = 198.1; dc[481] = 1;
+dx[482] = -89.5; dy[482] = 198.1; dc[482] = 1;
+dx[483] = -96.5; dy[483] = 205.1; dc[483] = 1;
+dx[484] = -207.5; dy[484] = -14.0; dc[484] = 6;
+dx[485] = -214.5; dy[485] = -7.0; dc[485] = 6;
+dx[486] = -207.5; dy[486] = -7.0; dc[486] = 6;
+dx[487] = -200.5; dy[487] = -7.0; dc[487] = 6;
+dx[488] = -221.5; dy[488] = 0.0; dc[488] = 6;
+dx[489] = -214.5; dy[489] = 0.0; dc[489] = 6;
+dx[490] = -207.5; dy[490] = 0.0; dc[490] = 9;
+dx[491] = -200.5; dy[491] = 0.0; dc[491] = 6;
+dx[492] = -193.5; dy[492] = 0.0; dc[492] = 6;
+dx[493] = -214.5; dy[493] = 7.0; dc[493] = 6;
+dx[494] = -207.5; dy[494] = 7.0; dc[494] = 6;
+dx[495] = -200.5; dy[495] = 7.0; dc[495] = 6;
+dx[496] = -207.5; dy[496] = 14.0; dc[496] = 6;
+# 11: portals
+deco_start[11] = 497; deco_n[11] = 40;
+dx[497] = -265.0; dy[497] = -40.0; dc[497] = 3;
+dx[498] = -255.0; dy[498] = -40.0; dc[498] = 3;
+dx[499] = -245.0; dy[499] = -40.0; dc[499] = 3;
+dx[500] = -275.0; dy[500] = -30.0; dc[500] = 3;
+dx[501] = -235.0; dy[501] = -30.0; dc[501] = 3;
+dx[502] = -275.0; dy[502] = -20.0; dc[502] = 3;
+dx[503] = -235.0; dy[503] = -20.0; dc[503] = 3;
+dx[504] = -275.0; dy[504] = -10.0; dc[504] = 3;
+dx[505] = -235.0; dy[505] = -10.0; dc[505] = 3;
+dx[506] = -275.0; dy[506] = 0.0; dc[506] = 3;
+dx[507] = -235.0; dy[507] = 0.0; dc[507] = 3;
+dx[508] = -275.0; dy[508] = 10.0; dc[508] = 3;
+dx[509] = -235.0; dy[509] = 10.0; dc[509] = 3;
+dx[510] = -275.0; dy[510] = 20.0; dc[510] = 3;
+dx[511] = -235.0; dy[511] = 20.0; dc[511] = 3;
+dx[512] = -275.0; dy[512] = 30.0; dc[512] = 3;
+dx[513] = -235.0; dy[513] = 30.0; dc[513] = 3;
+dx[514] = -265.0; dy[514] = 40.0; dc[514] = 3;
+dx[515] = -255.0; dy[515] = 40.0; dc[515] = 3;
+dx[516] = -245.0; dy[516] = 40.0; dc[516] = 3;
+dx[517] = 245.0; dy[517] = -40.0; dc[517] = 5;
+dx[518] = 255.0; dy[518] = -40.0; dc[518] = 5;
+dx[519] = 265.0; dy[519] = -40.0; dc[519] = 5;
+dx[520] = 235.0; dy[520] = -30.0; dc[520] = 5;
+dx[521] = 275.0; dy[521] = -30.0; dc[521] = 5;
+dx[522] = 235.0; dy[522] = -20.0; dc[522] = 5;
+dx[523] = 275.0; dy[523] = -20.0; dc[523] = 5;
+dx[524] = 235.0; dy[524] = -10.0; dc[524] = 5;
+dx[525] = 275.0; dy[525] = -10.0; dc[525] = 5;
+dx[526] = 235.0; dy[526] = 0.0; dc[526] = 5;
+dx[527] = 275.0; dy[527] = 0.0; dc[527] = 5;
+dx[528] = 235.0; dy[528] = 10.0; dc[528] = 5;
+dx[529] = 275.0; dy[529] = 10.0; dc[529] = 5;
+dx[530] = 235.0; dy[530] = 20.0; dc[530] = 5;
+dx[531] = 275.0; dy[531] = 20.0; dc[531] = 5;
+dx[532] = 235.0; dy[532] = 30.0; dc[532] = 5;
+dx[533] = 275.0; dy[533] = 30.0; dc[533] = 5;
+dx[534] = 245.0; dy[534] = 40.0; dc[534] = 5;
+dx[535] = 255.0; dy[535] = 40.0; dc[535] = 5;
+dx[536] = 265.0; dy[536] = 40.0; dc[536] = 5;
+DECOS = 12; DECO_MOST = 78;
 DECO_HAT = 0;
 DECO_PUMPKIN = 1;
 DECO_HEART = 2;
 DECO_MOON = 3;
 DECO_GHOST = 4;
 DECO_SUN = 5;
-DECO_FLOWERS = 6;
+DECO_PICKAXE = 6;
+DECO_SWORD = 7;
+DECO_COIN = 8;
+DECO_SPROUT = 9;
+DECO_FLOWERS = 10;
+DECO_PORTALS = 11;
 C_BLUE = 0;
 C_LAVENDER = 1;
 C_MAUVE = 2;
@@ -839,31 +1007,45 @@ C_OVERLAY = 14;
 
 # ---- Variants ---------------------------------------------------------------
 # Animations: 0 ripple out from the centre, 1 a beam sweeping round,
-# 2 twinkle, 3 heartbeat. Extras: 0 none, 1 snow, 2 stars.
+# 2 twinkle, 3 heartbeat, 4 spiral wipe. Extras: 0 none, 1 snow, 2 stars.
 # Lambda colours: c0 for the darker lambdas, c1 for the lighter; SIX = one
-# accent per lambda.
+# accent per lambda. Shape: 0 round dots, 1 square blocks.
+# When: 0 any time, 1 winter (Dec-Feb), 2 spring (Mar-May), 3 summer
+# (Jun-Aug), 4 October, 5 night (8pm-6am), 6 Christmas week (Dec 18 - Jan 1),
+# 7 Halloween week (Oct 24 - Nov 1), 8 Valentine's week (Feb 7 - 21).
 SIX = -1;
 NV = 0;
-fun add(name, c0, c1, anim, deco, extra, xc) {
+fun add(name, c0, c1, anim, deco, extra, xc, shape, when) {
   global.v_c0[global.NV] = c0; global.v_c1[global.NV] = c1; global.v_anim[global.NV] = anim;
   global.v_deco[global.NV] = deco; global.v_extra[global.NV] = extra; global.v_xc[global.NV] = xc;
+  global.v_shape[global.NV] = shape; global.v_when[global.NV] = when;
   global.NV++;
 }
-add("classic",    C_BLUE,     C_LAVENDER, 0, -1, 0, 0);
-add("orchid",     C_MAUVE,    C_BLUE,     0, -1, 0, 0);
-add("lighthouse", C_SAPPHIRE, C_BLUE,     1, -1, 0, 0);
-add("spectrum",   SIX,        SIX,        0, -1, 0, 0);
-add("ember",      C_RED,      C_PEACH,    2, -1, 0, 0);
-add("mint",       C_GREEN,    C_TEAL,     0, -1, 0, 0);
-add("christmas",  C_GREEN,    C_RED,      0, DECO_HAT, 1, C_TEXT);
-add("halloween",  C_PEACH,    C_MAUVE,    2, DECO_PUMPKIN, 0, 0);
-add("haunted",    C_LAVENDER, C_MAUVE,    1, DECO_GHOST, 2, C_LAVENDER);
-add("garden",     C_GREEN,    C_TEAL,     0, DECO_FLOWERS, 0, 0);
-add("valentine",  C_PINK,     C_RED,      3, DECO_HEART, 0, 0);
-add("night",      C_BLUE,     C_LAVENDER, 2, DECO_MOON, 2, C_YELLOW);
-add("summer",     C_YELLOW,   C_PEACH,    0, DECO_SUN, 0, 0);
-add("snowfall",   C_SKY,      C_TEXT,     1, -1, 1, C_TEXT);
-add("rainbow",    SIX,        SIX,        1, -1, 0, 0);
+#   name          c0          c1          anim deco          extra colour  shape when
+add("classic",    C_BLUE,     C_LAVENDER, 0, -1,           0, 0,         0, 0);
+add("orchid",     C_MAUVE,    C_BLUE,     0, -1,           0, 0,         0, 0);
+add("lighthouse", C_SAPPHIRE, C_BLUE,     1, -1,           0, 0,         0, 0);
+add("spectrum",   SIX,        SIX,        0, -1,           0, 0,         0, 0);
+add("ember",      C_RED,      C_PEACH,    2, -1,           0, 0,         0, 0);
+add("mint",       C_GREEN,    C_TEAL,     0, -1,           0, 0,         0, 0);
+add("rainbow",    SIX,        SIX,        1, -1,           0, 0,         0, 0);
+add("night",      C_BLUE,     C_LAVENDER, 2, DECO_MOON,    2, C_YELLOW,  0, 5);
+add("snowfall",   C_SKY,      C_TEXT,     1, -1,           1, C_TEXT,    0, 1);
+add("garden",     C_GREEN,    C_TEAL,     0, DECO_FLOWERS, 0, 0,         0, 2);
+add("summer",     C_YELLOW,   C_PEACH,    0, DECO_SUN,     0, 0,         0, 3);
+add("haunted",    C_LAVENDER, C_MAUVE,    1, DECO_GHOST,   2, C_LAVENDER,0, 4);
+add("christmas",  C_GREEN,    C_RED,      0, DECO_HAT,     1, C_TEXT,    0, 6);
+add("halloween",  C_PEACH,    C_MAUVE,    2, DECO_PUMPKIN, 0, 0,         0, 7);
+add("valentine",  C_PINK,     C_RED,      3, DECO_HEART,   0, 0,         0, 8);
+# Nods to games, year-round: a blocky world with a pickaxe, two portals, a
+# farm's first crop, an adventurer's sword under the stars, a coin, and a
+# red-and-white spiral like a battle starting.
+add("blocks",     C_GREEN,    C_TEAL,     0, DECO_PICKAXE, 0, 0,         1, 0);
+add("portals",    C_BLUE,     C_PEACH,    1, DECO_PORTALS, 0, 0,         0, 0);
+add("harvest",    C_GREEN,    C_YELLOW,   0, DECO_SPROUT,  0, 0,         0, 0);
+add("quest",      C_SAPPHIRE, C_GREEN,    2, DECO_SWORD,   2, C_TEXT,    0, 0);
+add("coins",      C_RED,      C_BLUE,     3, DECO_COIN,    0, 0,         1, 0);
+add("encounter",  C_RED,      C_TEXT,     4, -1,           0, 0,         0, 0);
 six_c[0] = C_MAUVE; six_c[1] = C_BLUE; six_c[2] = C_SAPPHIRE;
 six_c[3] = C_GREEN; six_c[4] = C_PEACH; six_c[5] = C_RED;
 
@@ -889,7 +1071,8 @@ fun use(v) {
     if (global.v_c0[v] == SIX) c = global.six_c[global.fl[i]];
     else if (global.ft[i] == 0) c = global.v_c0[v];
     else c = global.v_c1[v];
-    global.flake[i].SetImage(global.big[c]);
+    if (global.v_shape[v] == 1) global.flake[i].SetImage(global.blk[c]);
+    else global.flake[i].SetImage(global.big[c]);
   }
   d = global.v_deco[v];
   for (j = 0; j < DECO_MOST; j++) {
@@ -919,10 +1102,70 @@ fun use(v) {
   global.vt = 0;   # time in this variant
 }
 
+# Which variants may play: with the date known (month, day, hour), the
+# holiday's own in its week, otherwise the year-round ones plus whatever
+# season or night it is; without the date, the year-round ones.
+fun allowed(v, m, d, h) {
+  w = global.v_when[v];
+  if (w == 0) return 1;
+  if (m < 0) return 0;
+  if (w == 1) return (m == 12 || m <= 2);
+  if (w == 2) return (m >= 3 && m <= 5);
+  if (w == 3) return (m >= 6 && m <= 8);
+  if (w == 4) return (m == 10);
+  if (w == 5) return (h >= 20 || h < 6);
+  return 0;
+}
+fun holiday(m, d) {
+  if ((m == 12 && d >= 18) || (m == 1 && d <= 1)) return 6;
+  if ((m == 10 && d >= 24) || (m == 11 && d <= 1)) return 7;
+  if (m == 2 && d >= 7 && d <= 21) return 8;
+  return 0;
+}
+fun pick(m, d, h) {
+  hol = 0;
+  if (m >= 0) hol = holiday(m, d);
+  n = 0;
+  for (v = 0; v < global.NV; v++) {
+    if ((hol > 0 && global.v_when[v] == hol) || (hol == 0 && allowed(v, m, d, h))) { ok[n] = v; n++; }
+  }
+  if (n == 0) return 0;
+  return ok[Math.Int(Math.Random() * n) % n];
+}
+
+# Hidden until the date arrives (or 0.6 s without it).
 cycling = 0;
 if (Plymouth.GetMode() == "updates") cycling = 1;
-use(Math.Int(Math.Random() * NV) % NV);
+waiting = 1 - cycling;
+use(pick(-1, 0, 0));
 if (cycling) use(0);
+
+fun digit(c) {
+  ds = "0123456789";
+  for (k = 0; k < 10; k++) {
+    if (ds.CharAt(k) == c) return k;
+  }
+  return -1;
+}
+fun num2(text, at) {
+  a = digit(text.CharAt(at));
+  b = digit(text.CharAt(at + 1));
+  if (a < 0 || b < 0) return -1;
+  return a * 10 + b;
+}
+# "season:MMDDHH" -> 1 when it was one (and is used up), 0 otherwise.
+fun season(text) {
+  tag = "season:";
+  for (k = 0; k < 7; k++) {
+    if (text.CharAt(k) != tag.CharAt(k)) return 0;
+  }
+  m = num2(text, 7); d = num2(text, 9); h = num2(text, 11);
+  if (global.cycling == 0 && m >= 1) {
+    use(pick(m, d, h));
+    global.waiting = 0;
+  }
+  return 1;
+}
 
 fun ease(x) {
   if (x <= 0) return 0;
@@ -953,8 +1196,11 @@ fun animate() {
     } else if (anim == 2) {
       w = 0.5 + 0.5 * Math.Sin(t * (1.6 + global.fp[i] * 0.25) + global.fp[i]);
       w = w * w * w * w;
-    } else {
+    } else if (anim == 3) {
       w = beat(t - global.fd[i] * 0.025);
+    } else {
+      w = 0.5 + 0.5 * Math.Sin(global.fa[i] * 2 + global.fd[i] * 0.45 - t * 4);
+      w = w * w * w * w;
     }
     global.flake[i].SetOpacity((0.28 + 0.72 * w) * sh);
   }
@@ -982,7 +1228,7 @@ fun animate() {
     }
   }
 }
-# Boot progress under it (booting only: shutdown and reboot have none).
+# Progress under it: filling while booting, a back-and-forth run otherwise.
 booting = 1;
 if (Plymouth.GetMode() != "boot") booting = 0;
 STEPS = 21;
@@ -1004,19 +1250,28 @@ lit = 0;          # progress dots lit
 
 fun refresh() {
   global.t += 1 / 50;
+  if (global.waiting && global.t > 0.6) global.waiting = 0;
+  if (global.waiting) return;
   global.vt += 1 / 50;
   global.dim += (global.dim_to - global.dim) * 0.15;
   if (global.cycling && global.vt > 6) use((global.cur + 1) % global.NV);
   animate();
-  sh = ease(global.t / 0.8);
-  # The progress row fades in with the snowflake.
+  sh = ease(global.vt / 0.8);
+  # The progress row fades in with the snowflake. Booting it fills; otherwise
+  # (shutdown, reboot) a short run of lit dots goes back and forth.
   if (global.asking == 0) {
+    p = global.vt * 0.7;
+    p = p - Math.Int(p / 2) * 2;
+    if (p > 1) p = 2 - p;
+    head = ease(p) * (STEPS - 1);
     for (i = 0; i < STEPS; i++) {
-      if (i < global.lit) {
-        global.progress_dots[i].SetOpacity(0.9 * global.dim * sh * global.booting);
+      if (global.booting) {
+        if (i < global.lit) o = 0.9;
+        else o = 0.12;
       } else {
-        global.progress_dots[i].SetOpacity(0.12 * global.dim * sh * global.booting);
+        o = 0.12 + 0.78 * Math.Max(0, 1 - Math.Abs(i - head) / 2.5);
       }
+      global.progress_dots[i].SetOpacity(o * global.dim * sh);
     }
   }
 }
@@ -1099,6 +1354,7 @@ message_sprite = Sprite();
 message_sprite.SetOpacity(0);
 
 fun message(text) {
+  if (season(text)) return;
   img = Image.Text(text, 0.5, 0.53, 0.63, 1);
   global.message_sprite.SetImage(img);
   global.message_sprite.SetPosition(cx - img.GetWidth() / 2, Window.GetY() + Window.GetHeight() - 60, 2);

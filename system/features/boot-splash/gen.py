@@ -107,7 +107,52 @@ ART = {
         ".P..Y..P.",
         "....P....",
     ]),
+    # Game nods: their materials and objects, not their characters.
+    "pickaxe": dict(step=10, at=(0, 0), colors={"S": "sapphire", "H": "peach"}, rows=[
+        "....SSSS...",
+        "......SSS..",
+        ".....H..SS.",
+        "....H....S.",
+        "...H.......",
+        "..H........",
+        ".H.........",
+        "H..........",
+    ]),
+    "sword": dict(step=10, at=(0, -4), colors={"B": "text", "G": "yellow", "H": "peach"}, rows=[
+        "....B....",
+        "...BBB...",
+        "...BBB...",
+        "...BBB...",
+        "...BBB...",
+        "...BBB...",
+        ".GGGGGGG.",
+        "....H....",
+        "....H....",
+        "...GGG...",
+    ]),
+    "coin": dict(step=11, at=(0, 0), colors={"Y": "yellow", "P": "peach"}, rows=[
+        "...YYY...",
+        "..YYYYY..",
+        ".YYYPYYY.",
+        ".YYYPYYY.",
+        ".YYYPYYY.",
+        ".YYYPYYY.",
+        "..YYYYY..",
+        "...YYY...",
+    ]),
+    "sprout": dict(step=10, at=(0, 0), colors={"G": "green", "P": "flamingo"}, rows=[
+        "..G...G..",
+        "...G.G...",
+        ".GG.G.GG.",
+        "...GGG...",
+        "....P....",
+        "...PPP...",
+        "...PPP...",
+        "....P....",
+        "....P....",
+    ]),
 }
+PORTAL = [".XXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX."]
 FLOWER = ["..P..", ".PPP.", "PPYPP", ".PPP.", "..P.."]
 
 
@@ -130,12 +175,15 @@ def main():
     for name, rgb in COLORS:
         dot_png(f"dotshell/flake-{name}.png", rgb, 12, 4.3)
         dot_png(f"dotshell/spark-{name}.png", rgb, 8, 2.2)
+        sq = Image.new("RGBA", (12, 12), (0, 0, 0, 0))
+        ImageDraw.Draw(sq).rectangle([1, 1, 10, 10], fill=rgb + (255,))
+        sq.save(f"dotshell/block-{name}.png")
 
     rnd = random.Random(7)
     L = ["# BEGIN GENERATED (gen.py: don't edit by hand)"]
     L.append("# Colour index -> dot images (big for the logo and art, small for sparks).")
     for i, (name, _) in enumerate(COLORS):
-        L.append(f'big[{i}] = Image("flake-{name}.png"); spark[{i}] = Image("spark-{name}.png");')
+        L.append(f'big[{i}] = Image("flake-{name}.png"); spark[{i}] = Image("spark-{name}.png"); blk[{i}] = Image("block-{name}.png");')
     L.append(f"COLORS = {len(COLORS)};")
     L.append("# The snowflake: offset from the logo centre (px), tone (0 darker lambdas,")
     L.append("# 1 lighter), lambda (0-5), distance from the centre in dot steps, angle")
@@ -153,7 +201,7 @@ def main():
         v = [p for p in flake if p[3] == k]
         f = max(v, key=lambda p: math.hypot(p[0], p[1]))
         tips.append((f[0] * SIZE, f[1] * SIZE))
-    decos = list(ART) + ["flowers"]
+    decos = list(ART) + ["flowers", "portals"]
     L.append("# Decorations: deco_n[k] dots from deco_start[k]: x/y offsets, colour index.")
     base = 0
     most = 0
@@ -170,6 +218,13 @@ def main():
                         if ch != ".":
                             col = "yellow" if ch == "Y" else petals[j]
                             dots.append((ox + (c - 2) * 7, oy + (r - 2) * 7, CI[col]))
+        elif name == "portals":
+            dots = []
+            for side, col in [(-1, "sapphire"), (1, "peach")]:
+                for r, row in enumerate(PORTAL):
+                    for c, ch in enumerate(row):
+                        if ch != ".":
+                            dots.append((side * 255 + (c - 2) * 10, (r - 4) * 10, CI[col]))
         else:
             dots = art_dots(name)
         L.append(f"# {k}: {name}")
