@@ -1,12 +1,13 @@
 // ClockPanel.qml: the date, a month calendar (scroll to change month, click
 // the date to come back), today's hours, five days as thermal candles, a
-// month of moons, and the year with its daylight underneath.
+// month of moons, and the year with its daylight underneath. Laid out wide in
+// three columns: the calendar; the forecast over the moons; the year.
 use super::kit::{right, rule, R};
 use super::Panel;
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::dots::{grid, js_round, text, text_sized, text_sized_w, text_w, Cell, TEXT_H};
-use crate::ui::Ui;
+use crate::ui::{fill, Ui};
 use crate::view::Cx;
 use crate::weather::{self, Status};
 use crate::when::{self, DAYS, MONTHS};
@@ -40,10 +41,14 @@ fn daylight(lat: f64, day: f64) -> f64 {
 
 const GHOST: crate::ui::draw::Rgba = TEXT.a(0.07);
 
+/// Each column: 53 week columns at an 8px pitch set it; everything else fits it.
+const COL: f32 = 421.0;
+/// Between columns: a hairline with 16px either side.
+const GAP: f32 = 33.0;
+
 impl Panel for Clock {
-    // 53 week columns at an 8px pitch set the width; everything else fits it.
     fn width(&self) -> f32 {
-        453.0
+        2.0 * 16.0 + 3.0 * COL + 2.0 * GAP
     }
 
     fn ui(&mut self, ui: &mut Ui, st: &State) {
@@ -55,6 +60,9 @@ impl Panel for Clock {
         let day_count = when::date(shown.year, shown.month + 1, 0).day;
         let day_of_year = when::days_between(when::make(year, 0, 1, 0), when::make(year, month, date, 0)) as i32;
         let year_days = if when::date(year, 1, 29).day == 29 { 366 } else { 365 };
+        let (x0, y0) = (ui.x, ui.y);
+        let col = |i: f32| x0 + i * (COL + GAP);
+        ui.column(col(0.0), y0, COL);
         let x = ui.x;
 
         // Today, or the month being browsed.
@@ -100,8 +108,10 @@ impl Panel for Clock {
             }
         });
         ui.advance(7.0 * TEXT_H + 6.0 * 7.0);
+        let mut bottom = ui.y;
 
-        rule(ui);
+        ui.column(col(1.0), y0, COL);
+        let x = ui.x;
 
         // Today hour by hour: a dot at each hour's temperature, rain hanging
         // under it in blue, longer the likelier. Hours stand two columns apart.
@@ -214,8 +224,10 @@ impl Panel for Clock {
         let mx = x + ((ui.w - (103.0 * 4.0 - 1.0)) / 2.0).round();
         ui.paint(|pm, _| grid(pm, mx, y, 103, &cells, 3.0, 1.0, GLOW, GHOST));
         ui.advance(12.0 * 4.0 - 1.0);
+        bottom = bottom.max(ui.y);
 
-        rule(ui);
+        ui.column(col(2.0), y0, COL);
+        let x = ui.x;
 
         let y = ui.next(0.0);
         ui.paint(|pm, _| text(pm, x, y, &year.to_string(), TEXT, GLOW, 1));
@@ -253,6 +265,15 @@ impl Panel for Clock {
             grid(pm, x + week as f32 * 8.0, y + (day_of_year % 7) as f32 * 8.0, 1, &[Cell::Lit(MAUVE)], 5.0, 2.0, HOT, GHOST);
         });
         ui.advance(32.0 * 8.0 - 3.0);
+        bottom = bottom.max(ui.y);
+
+        // Hairlines between the columns, the whole height.
+        ui.paint(|pm, _| {
+            for i in [1.0, 2.0] {
+                fill(pm, col(i) - 17.0, y0, 1.0, bottom - y0, TEXT.a(0.08));
+            }
+        });
+        ui.column(x0, bottom, 3.0 * COL + 2.0 * GAP);
     }
 
     fn click(&mut self, id: &str, _: &mut Cx) {
