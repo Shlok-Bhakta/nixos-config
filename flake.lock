@@ -635,11 +635,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1795293735,
-        "narHash": "sha256-3xjrZJaP69pDDBUDSoVWdAFrPha6Uy1bYbeGNUrG6zc=",
+        "lastModified": 1795998723,
+        "narHash": "sha256-+7hWonNIZq1SDbkq/ui9SPtn0RyJaR6fk89I+pGL2Sg=",
         "owner": "pfassina",
         "repo": "lazyvim-nix",
-        "rev": "ed0d26a10f37ced3e750c248f670567ea6fbda3f",
+        "rev": "431f7278d2b9461cc5451b564b8d86bcf7e024b9",
         "type": "github"
       },
       "original": {

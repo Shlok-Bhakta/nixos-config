@@ -22,4 +22,13 @@
   '';
 
   services.syncthing.enable = lib.mkForce false;
+
+  programs.yazi = {
+    enable = true;
+    enableZshIntegration = true;
+  };
+
+  # The shared bookmarks point at PC folders (Programming, Sync, Obsidian)
+  # that don't exist here. Nautilus lists Documents/Downloads/etc. by itself.
+  gtk.gtk3.bookmarks = lib.mkForce [ "file:///home/shlok/Projects Projects" ];
 }
