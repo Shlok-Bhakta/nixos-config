@@ -1,24 +1,32 @@
-// SysPanel.qml: uptime, processor, memory, battery, the power profile (on
-// the ThinkPad), backlight and the wall of systemd services. 380px between the margins: 32 dots of 8 + 4, or 63
-// of 4 + 2.
+// SysPanel.qml, as two pages of the settings dropdown. Power: battery and
+// its history, the power profile (on the ThinkPad), backlight. System:
+// uptime, processor, memory and the wall of systemd services. 380px between
+// the margins: 32 dots of 8 + 4, or 63 of 4 + 2.
 use super::kit::{section, R};
 use super::Panel;
 use crate::machine::{self, Profile};
 use crate::state::State;
 use crate::theme::*;
-use crate::ui::dots::{grid, meter, meter_w, text, Cell, TEXT_H};
+use crate::ui::dots::{core_cells, grid, meter, meter_w, text, Cell, TEXT_H};
 use crate::ui::draw::Rgba;
 use crate::ui::text::Style;
 use crate::ui::{rrect, rrect_border, Ui};
 use crate::view::Cx;
 use crate::when;
 
-pub struct Sys;
+pub struct Sys {
+    /// The power page rather than the system one.
+    power: bool,
+}
 
 impl Sys {
-    pub fn new(st: &mut State) -> Sys {
+    pub fn power(st: &mut State) -> Sys {
         machine::opened(st);
-        Sys
+        Sys { power: true }
+    }
+    pub fn system(st: &mut State) -> Sys {
+        machine::opened(st);
+        Sys { power: false }
     }
 }
 
@@ -107,10 +115,53 @@ fn profiles(ui: &mut Ui, on: Option<Profile>, busy: bool) {
     ui.advance(H);
 }
 
-impl Panel for Sys {
-    fn ui(&mut self, ui: &mut Ui, st: &State) {
+impl Sys {
+    fn power_ui(&mut self, ui: &mut Ui, st: &State) {
         let m = &st.machine;
         let (battery, charging, brightness) = (st.bar.battery, st.bar.charging, st.bar.brightness);
+        let mut top = 0.0;
+        if battery >= 0.0 {
+            let mut items = vec![];
+            if m.battery_time > 0.0 {
+                // Till full while charging, till empty otherwise.
+                items.push(R::text(span(m.battery_time), if charging { GREEN.a(0.7) } else { OVERLAY1 }));
+            }
+            items.push(R::text(format!("{}%", when::js_round(battery as f64 * 100.0)), if battery <= 0.2 && !charging { RED } else { GREEN }));
+            section(ui, top, "BATTERY", &[], TEXT, &items);
+            let series = if m.battery_history.is_empty() { vec![] } else { m.battery_series(60, when::now(st)) };
+            dots_grid(ui, 60, bars(&series, 60, 7, GREEN), 4.0, 2.0, GLOW);
+            top = 4.0;
+        }
+
+        if m.profiles {
+            let note = match (m.profile_want, m.profile) {
+                (Some(_), _) => R::text("SWITCHING", OVERLAY1),
+                _ if m.profile_failed => R::text("FAILED", RED),
+                (None, Some(p)) => R::text(p.note(), p.tint()),
+                (None, None) => R::text("UNKNOWN", OVERLAY1),
+            };
+            section(ui, top, "PROFILE", &[], OVERLAY1, &[note]);
+            profiles(ui, m.profile_want.or(m.profile), m.profile_want.is_some());
+            top = 4.0;
+        }
+
+        if brightness >= 0.0 {
+            section(ui, top, "BRIGHTNESS", &[], OVERLAY1, &[R::text(when::js_round(brightness as f64 * 100.0).to_string(), YELLOW)]);
+            let y = ui.next(0.0);
+            let x = ui.x;
+            ui.paint(|pm, _| meter(pm, x, y, brightness, 32, 8.0, 4.0, YELLOW));
+            ui.hit(x - 8.0, y - 8.0, meter_w(32, 8.0, 4.0) + 16.0, 8.0 + 16.0, "drag:brightness");
+            ui.advance(8.0);
+        }
+    }
+}
+
+impl Panel for Sys {
+    fn ui(&mut self, ui: &mut Ui, st: &State) {
+        if self.power {
+            return self.power_ui(ui, st);
+        }
+        let m = &st.machine;
         let failed: Vec<&machine::Unit> = m.units.iter().filter(|u| u.active == "failed").collect();
 
         section(ui, 0.0, "SYSTEM", &[], TEXT, &[R::text(format!("UP {}", span(m.uptime)), OVERLAY1)]);
@@ -122,6 +173,18 @@ impl Panel for Sys {
         cpu.push(R::text(format!("{}%", when::js_round(m.load as f64 * 100.0)), MAUVE));
         section(ui, 4.0, "CPU", &[], OVERLAY1, &cpu);
         dots_grid(ui, machine::SPAN, bars(&m.history, machine::SPAN, 7, MAUVE), 4.0, 2.0, GLOW);
+        // Now, thread by thread (the grid the bar used to carry).
+        if !st.bar.cores.is_empty() {
+            let (cols, cells) = core_cells(&st.bar.cores);
+            let y = ui.next(0.0);
+            let x = ui.x;
+            let rows = cells.len() / cols;
+            ui.paint(|pm, _| {
+                text(pm, x, y + ((rows as f32 * 12.0 - 4.0 - TEXT_H) / 2.0).round(), "THREADS", OVERLAY1, 0.0, 1);
+                grid(pm, x + 380.0 - (cols as f32 * 12.0 - 4.0), y, cols, &cells, 8.0, 4.0, GLOW, GHOST);
+            });
+            ui.advance(rows as f32 * 12.0 - 4.0);
+        }
 
         let mem = m.mem;
         section(ui, 4.0, "MEMORY", &[], OVERLAY1, &[R::text(format!("{:.1} / {}", gb(mem.apps), when::js_round(gb(mem.total))), SUBTEXT1)]);
@@ -136,37 +199,6 @@ impl Panel for Sys {
             cells.extend((0..cols).map(|i| if i < swap { Cell::Lit(PEACH) } else { Cell::Ghost }));
         }
         dots_grid(ui, cols, cells, 8.0, 4.0, GLOW);
-
-        if battery >= 0.0 {
-            let mut items = vec![];
-            if m.battery_time > 0.0 {
-                items.push(R::text(span(m.battery_time), OVERLAY1));
-            }
-            items.push(R::text(format!("{}%", when::js_round(battery as f64 * 100.0)), if battery <= 0.2 && !charging { RED } else { GREEN }));
-            section(ui, 4.0, "BATTERY", &[], OVERLAY1, &items);
-            let series = if m.battery_history.is_empty() { vec![] } else { m.battery_series(60, when::now(st)) };
-            dots_grid(ui, 60, bars(&series, 60, 5, GREEN), 4.0, 2.0, GLOW);
-        }
-
-        if m.profiles {
-            let note = match (m.profile_want, m.profile) {
-                (Some(_), _) => R::text("SWITCHING", OVERLAY1),
-                _ if m.profile_failed => R::text("FAILED", RED),
-                (None, Some(p)) => R::text(p.note(), p.tint()),
-                (None, None) => R::text("UNKNOWN", OVERLAY1),
-            };
-            section(ui, 4.0, "POWER", &[], OVERLAY1, &[note]);
-            profiles(ui, m.profile_want.or(m.profile), m.profile_want.is_some());
-        }
-
-        if brightness >= 0.0 {
-            section(ui, 4.0, "BRIGHTNESS", &[], OVERLAY1, &[R::text(when::js_round(brightness as f64 * 100.0).to_string(), YELLOW)]);
-            let y = ui.next(0.0);
-            let x = ui.x;
-            ui.paint(|pm, _| meter(pm, x, y, brightness, 32, 8.0, 4.0, YELLOW));
-            ui.hit(x - 8.0, y - 8.0, meter_w(32, 8.0, 4.0) + 16.0, 8.0 + 16.0, "drag:brightness");
-            ui.advance(8.0);
-        }
 
         // The wall: one dot per systemd service, green while it runs, faint
         // when stopped or done, yellow while starting, red when it failed.

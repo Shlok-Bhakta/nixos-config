@@ -1,7 +1,9 @@
 # dotshell (Rust)
 
-The whole desktop shell as one native process: the bar, nine dropdowns
-(Notif, Wifi, Sound, Bt, Clock, Music, Sys, Body, Phone), notifications and
+The whole desktop shell as one native process: the bar, three dropdowns
+(the clock, notifications, and settings, whose pages are Wifi (with
+Bluetooth), Sound, Power, Sys, Phone and Body, under quick toggles and
+what's playing), notifications and
 toasts, the launcher (apps, calculator, clipboard, emoji, power) and, as
 `dotshell lock`, the lock screen. Ported from the Quickshell version; see
 PORT.md for how it is put together.
@@ -13,7 +15,7 @@ our own org.freedesktop.Notifications), the PulseAudio protocol, kernel
 uevents, /proc and /sys. It builds as a static pure-Rust binary.
 
     dotshell                      run the shell (Hyprland starts it)
-    dotshell msg panel toggle Sound | launcher mode emoji | phone answer ...
+    dotshell msg panel toggle Sound | panel toggle Settings | launcher mode emoji | phone answer ...
     dotshell msg idle warn 5 | idle cancel   the pre-lock countdown (hypridle)
     dotshell lock                 the lock screen (dotshell-lock wraps it)
     dotshell --capture            print who captures the mic, a camera, the screen

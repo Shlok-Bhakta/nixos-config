@@ -24,6 +24,8 @@ pub struct State {
     pub gaps_out: [i32; 4],
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
+    /// The settings page shown last; the settings button opens on it.
+    pub page: String,
     pub weather: crate::weather::Weather,
     /// Calendar events from ICS addresses (calendar.rs), when set up.
     pub calendar: crate::calendar::Calendars,
@@ -50,6 +52,9 @@ pub struct State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Open {
+    /// "Clock", "Notif", or the settings page showing ("Wifi", "Sound",
+    /// "Power", "Sys", "Phone", "Body"), so whatever works harder while its
+    /// page is open can tell.
     pub panel: String,
     pub monitor: String,
     pub x: f32,
@@ -57,7 +62,6 @@ pub struct Open {
     pub fresh: bool,
 }
 
-pub const PANELS: [&str; 9] = ["Notif", "Wifi", "Sound", "Bt", "Clock", "Music", "Sys", "Body", "Phone"];
 
 impl State {
     /// The same sample data as Quickshell's DOTSHELL_DEMO=1, for --shot.

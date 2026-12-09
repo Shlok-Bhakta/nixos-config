@@ -58,7 +58,7 @@ pub fn show(app: &mut App, what: What, level: f32, muted: bool) {
     // An open dropdown that shows this already says it.
     let shown_by = match what {
         What::Volume | What::Mic => "Sound",
-        What::Brightness | What::Keyboard => "Sys",
+        What::Brightness | What::Keyboard => "Power",
     };
     // Nor under the lock screen, where it can't be seen.
     if app.st.open.as_ref().map_or(false, |o| o.panel == shown_by) || crate::idle::locked() {

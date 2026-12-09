@@ -404,13 +404,10 @@ fn main() {
         TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))
     })
     .unwrap();
-    // Processor glyph: changes only when a thread changes step.
+    // Processor threads, for the system page (machine::tick redraws it).
     h.insert_source(Timer::from_duration(Duration::from_secs(2)), move |_, _, app: &mut App| {
         if let Some(l) = cpu.sample() {
-            if l != app.st.bar.cores {
-                app.st.bar.cores = l;
-                app.dirty_all();
-            }
+            app.st.bar.cores = l;
         }
         // The Sys dropdown's history accumulates whether or not it is open.
         machine::tick(app, cpu.total);
@@ -450,8 +447,10 @@ fn main() {
             if is(&open, "Wifi") != is(&was_open, "Wifi") {
                 let _ = app.services.net.try_send(net::Ask::Watch(is(&open, "Wifi")));
             }
-            if is(&open, "Music") != is(&was_open, "Music") {
-                let _ = app.services.media.try_send(media::Ask::Watch(is(&open, "Music")));
+            // What's playing sits atop every settings page.
+            let settings = |p: &Option<String>| p.as_deref().map_or(false, |n| panels::settings_page(n).is_some());
+            if settings(&open) != settings(&was_open) {
+                let _ = app.services.media.try_send(media::Ask::Watch(settings(&open)));
             }
             was_open = open;
         }

@@ -1,9 +1,10 @@
-// The bar: workspaces on the left, the clock in the middle, status icons on
-// the right. Same geometry, colours and dots as dotshell's Bar.qml; drawn
-// only when what it shows changes.
+// The bar: workspaces on the left, the clock in the middle, and on the right
+// only what is worth a glance: who is capturing, keep-awake while it's on,
+// the battery, one settings button (everything else lives in its dropdown)
+// and the bell. Drawn only when what it shows changes.
 use crate::art;
 use crate::ui::draw::Rgba;
-use crate::ui::dots::{core_cells, grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, ring, Cell, LED_DOT, LED_GAP, LED_H, RING_D};
+use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H};
 use std::collections::HashMap;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -158,8 +159,6 @@ pub enum Act {
     Space(i64, String),
     Panel(&'static str),
     Cup,
-    Sound,
-    Sun,
     Privacy,
     Empty,
 }
@@ -176,18 +175,30 @@ pub struct Hit {
 #[derive(Debug)]
 enum Item {
     Icon(&'static [&'static str], Rgba, f32, Vec<(char, Rgba, f32)>),
-    Ring(f32, Rgba, &'static [&'static str], Rgba),
-    Cores(usize, Vec<Cell>),
+    /// Percent, charging, its colour.
+    Battery(u32, bool, Rgba),
     Bell(Vec<Option<(Rgba, bool)>>, bool),
     Privacy([bool; 3]),
+}
+
+/// The battery: a cell filled in thirds, then the percentage in LED digits.
+/// Charging, a bolt takes the cell's place.
+const CELL_W: f32 = 6.0 * PITCH - LED_GAP;
+
+fn cell_rows(level: f32) -> Vec<String> {
+    let n = (level * 3.0).round().clamp(0.0, 3.0) as usize;
+    art::bar::CELL.iter().map(|r| r.chars().enumerate().map(|(i, k)| if k == 'f' && i > n { '.' } else { k }).collect()).collect()
+}
+
+fn battery_lead(charging: bool) -> f32 {
+    (if charging { icon_size(art::bar::BOLT).0 } else { CELL_W }) + LED_GAP + PITCH
 }
 
 impl Item {
     fn size(&self) -> (f32, f32) {
         match self {
             Item::Icon(rows, ..) => icon_size(rows),
-            Item::Ring(..) => (RING_D, RING_D),
-            Item::Cores(cols, cells) => (*cols as f32 * PITCH - LED_GAP, (cells.len() / cols) as f32 * PITCH - LED_GAP),
+            Item::Battery(pct, charging, _) => (battery_lead(*charging) + led_text_w(&pct.to_string()), LED_H),
             Item::Bell(..) => {
                 let (bw, bh) = icon_size(art::bar::BELL);
                 (BEADS_W + LED_GAP + PITCH + bw, bh)
@@ -198,8 +209,16 @@ impl Item {
     fn draw(&self, pm: &mut Pixmap, x: f32, y: f32) {
         match self {
             Item::Icon(rows, c, g, slots) => icon(pm, x, y, rows, *c, *g, slots),
-            Item::Ring(level, c, rows, ic) => ring(pm, x, y, *level, *c, rows, *ic),
-            Item::Cores(cols, cells) => grid(pm, x, y, *cols, cells, LED_DOT, LED_GAP, GLOW, TEXT.a(0.07)),
+            Item::Battery(pct, charging, c) => {
+                if *charging {
+                    icon(pm, x, y, art::bar::BOLT, *c, GLOW, &[]);
+                } else {
+                    let rows = cell_rows(*pct as f32 / 100.0);
+                    let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
+                    icon(pm, x, y, &rows, SUBTEXT1.a(0.55), 0.0, &[('f', *c, GLOW)]);
+                }
+                led_text(pm, x + battery_lead(*charging), y, &pct.to_string(), *c, GLOW, 1);
+            }
             // One bead per unread notification in its app's colour, newest
             // by the bell, red and brighter if critical. Empty places show as
             // faint dots so the row reads as six places to fill.
@@ -307,51 +326,22 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
         hits.push(Hit { x0: cx + tw.ceil(), x1, act: Act::Panel("Clock") });
     }
 
-    // Status icons, right to left in reading order.
+    // Status, in reading order. Everything else (network, Bluetooth, sound,
+    // brightness, processor, phone, body, music) is in the settings dropdown.
     let mut items: Vec<(Item, Act)> = vec![];
     if d.privacy.iter().any(|on| *on) {
         items.push((Item::Privacy(d.privacy), Act::Privacy));
     }
-    if d.media {
-        items.push((Item::Icon(art::bar::NOTE, if d.playing { GREEN } else { OVERLAY1 }, GLOW, vec![]), Act::Panel("Music")));
+    // Keep-awake only while it's on: the one setting easy to forget.
+    if d.awake {
+        items.push((Item::Icon(art::bar::CUP, FLAMINGO, GLOW, vec![]), Act::Cup));
     }
-    items.push((Item::Icon(art::bar::CUP, if d.awake { FLAMINGO } else { OFF }, if d.awake { GLOW } else { 0.0 }, vec![]), Act::Cup));
-    if d.bt_present {
-        let c = if !d.bt_on { OFF } else if d.bt_connected > 0 { BLUE } else { SUBTEXT1 };
-        items.push((Item::Icon(art::bar::BT, c, GLOW, vec![]), Act::Panel("Bt")));
-    }
-    let net = match d.wifi {
-        Some(sig) => {
-            let tier = |t: i32| if sig >= t { SUBTEXT1 } else { OFF };
-            let a = if d.vpn { GREEN } else { tier(66) };
-            Item::Icon(art::bar::WIFI, SUBTEXT1, GLOW, vec![('a', a, if d.vpn { 5.0 } else { GLOW }), ('b', tier(33), GLOW), ('c', SUBTEXT1, GLOW)])
-        }
-        None if d.wired => Item::Icon(art::bar::WIRED, if d.vpn { GREEN } else { SUBTEXT1 }, GLOW, vec![]),
-        None => Item::Icon(art::bar::OFFLINE, OFF, GLOW, vec![]),
-    };
-    items.push((net, Act::Panel("Wifi")));
-    if let Some((level, c, ic)) = d.phone {
-        items.push((Item::Ring(level, c, art::bar::PHONE, ic), Act::Panel("Phone")));
-    }
-    if let (Some((level, c)), Some(walk)) = (d.plate, d.walk) {
-        items.push((Item::Ring(level, c, art::bar::FORK, TEXT), Act::Panel("Body")));
-        items.push((Item::Ring(walk, TEAL, art::bar::FOOT, TEXT), Act::Panel("Body")));
-    }
-    if !d.cores.is_empty() {
-        let (cols, cells) = core_cells(&d.cores);
-        items.push((Item::Cores(cols, cells), Act::Panel("Sys")));
-    }
-    if d.brightness >= 0.0 {
-        items.push((Item::Ring(d.brightness, YELLOW, art::bar::SUN, TEXT), Act::Sun));
-    }
-    // (The view eases `volume`, muting included, before it gets here.)
-    items.push((Item::Ring(d.volume, MAUVE, art::bar::SPEAKER, if d.muted { RED } else { TEXT }), Act::Sound));
     if d.battery >= 0.0 {
-        let c = if d.battery <= 0.2 && !d.charging { RED } else { GREEN };
-        // Off balanced, the icon takes the profile's colour.
-        let ic = d.profile.filter(|p| *p != crate::machine::Profile::Balanced).map_or(TEXT, |p| p.tint());
-        items.push((Item::Ring(d.battery, c, if d.charging { art::bar::BOLT } else { art::bar::BATTERY }, ic), Act::Panel("Sys")));
+        let low = d.battery <= 0.2 && !d.charging;
+        let c = if low { RED } else if d.charging { GREEN } else { SUBTEXT1 };
+        items.push((Item::Battery(js_round(d.battery * 100.0) as u32, d.charging, c), Act::Panel("Power")));
     }
+    items.push((Item::Icon(art::bar::SETTINGS, SUBTEXT1, GLOW, vec![('a', SUBTEXT1.a(0.5), 0.0)]), Act::Panel("Settings")));
     items.push((Item::Bell(d.beads.clone(), d.quiet), Act::Panel("Notif")));
 
     let widths: Vec<f32> = items.iter().map(|(it, _)| it.size().0.ceil()).collect();
@@ -496,9 +486,11 @@ impl BarView {
         // The last match is the most specific (the first entry is the whole strip).
         self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| &h.act)
     }
-    /// The centre x of a dropdown's icon, in screen x.
+    /// The centre x of a dropdown's icon, in screen x. Every settings page
+    /// hangs from the settings button.
     pub fn icon_of(&self, panel: &str) -> Option<f32> {
-        let want = |a: &Act| matches!(a, Act::Panel(p) if *p == panel) || (panel == "Sound" && *a == Act::Sound) || (panel == "Sys" && *a == Act::Sun);
+        let panel = if crate::panels::settings_page(panel).is_some() { "Settings" } else { panel };
+        let want = |a: &Act| matches!(a, Act::Panel(p) if *p == panel);
         self.hits.iter().find(|h| want(&h.act)).map(|h| self.screen_x((h.x0 + h.x1) / 2.0))
     }
     /// A bar x as screen x (dropdowns and tips place themselves in screen x).
@@ -532,23 +524,7 @@ impl View for BarView {
         let now = cx.now;
         let real = cx.st.bar.clone();
         self.notice(&real, now);
-        // Rings ease to their level instead of jumping.
-        let mut d = real.clone();
-        let tw = &mut self.tweens;
-        d.volume = tw.get("volume", if real.muted { 0.0 } else { real.volume }, now, 220).max(0.0);
-        if real.brightness >= 0.0 {
-            d.brightness = tw.get("brightness", real.brightness, now, 220).clamp(0.0, 1.0);
-        }
-        if real.battery >= 0.0 {
-            d.battery = tw.get("battery", real.battery, now, 400).clamp(0.0, 1.0);
-        }
-        if let Some((l, c, ic)) = real.phone {
-            d.phone = Some((tw.get("phone", l, now, 400).clamp(0.0, 1.0), c, ic));
-        }
-        if let (Some((l, c)), Some(walk)) = (real.plate, real.walk) {
-            d.plate = Some((tw.get("plate", l, now, 400).clamp(0.0, 1.0), c));
-            d.walk = Some(tw.get("walk", walk, now, 400).clamp(0.0, 1.0));
-        }
+        let d = real.clone();
         // Hover glow per thing under the pointer, eased in and out.
         let over = self.pointer.and_then(|x| self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1)).map(|h| h.act.clone());
         let mut hovers: Vec<(Act, f32)> = vec![];
@@ -621,15 +597,11 @@ impl View for BarView {
                 let centre = self.screen_x(self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x));
                 match a {
                     Act::Space(id, name) => cx.out.push(Out::Hypr(focus_space(id, &name))),
-                    Act::Panel("Music") if button == BTN_MIDDLE => cx.out.push(Out::Media(crate::media::Ask::Toggle)),
                     Act::Panel("Notif") if button == BTN_MIDDLE => {
                         cx.st.notifs.quiet = !cx.st.notifs.quiet;
                         cx.out.push(Out::Changed);
                     }
                     Act::Panel(p) => cx.out.push(Out::Panel(p.into(), centre)),
-                    Act::Sun => cx.out.push(Out::Panel("Sys".into(), centre)),
-                    Act::Sound if button == BTN_MIDDLE => cx.out.push(Out::Audio(crate::audio::Ask::ToggleMute)),
-                    Act::Sound => cx.out.push(Out::Panel("Sound".into(), centre)),
                     Act::Cup => {
                         let on = !cx.st.bar.awake;
                         cx.out.push(Out::Bus(crate::dbus::Ask::Awake(on)));
@@ -652,12 +624,6 @@ impl View for BarView {
                             cx.out.push(Out::Hypr(focus_space(mine[j as usize].id, &mine[j as usize].name)));
                         }
                     }
-                }
-                Some(Act::Sound) => cx.out.push(Out::Audio(crate::audio::Ask::Step(dir as f32 * 0.05))),
-                Some(Act::Panel("Music")) => cx.out.push(Out::Media(if dir > 0 { crate::media::Ask::Previous } else { crate::media::Ask::Next })),
-                Some(Act::Sun) => {
-                    let v = cx.st.bar.brightness + dir as f32 * 0.05;
-                    crate::machine::set_brightness(cx.st, cx.out, v);
                 }
                 _ => {}
             },

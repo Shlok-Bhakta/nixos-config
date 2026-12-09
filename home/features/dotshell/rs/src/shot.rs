@@ -1,6 +1,9 @@
 // `dotshell --shot <what> <out.png>` draws one surface offscreen from demo
 // data (State::demo), with no Wayland: for comparing against Quickshell's
-// screenshots in artifacts/refs. <what>: bar, bar:privacy, panel:<Name>,
+// screenshots in artifacts/refs. <what>: bar, bar:privacy, bar:busy (keep-
+// awake on, charging, capturing), panel:<Name> (Clock, Notif, Settings or a
+// settings page: Wifi, Sound, Power, Sys, Phone, Body; "panel:Sound-" leaves
+// the music card out),
 // launcher:<mode>, launcher:<mode>:<typed text>, cheats, toasts, lock,
 // lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>, idle,
 // tip:privacy. A "+timer" suffix starts the demo timer first; "+flash"
@@ -68,6 +71,18 @@ pub fn run(what: &str, out: &str) -> i32 {
             st.bar.privacy = [true, true, true];
             Box::new(crate::bar::BarView::new("DEMO".into()))
         }
+        Some(("bar", "busy")) => {
+            use crate::theme::{BLUE, GREEN, PEACH};
+            st.bar.beads = vec![None, None, None, Some((BLUE, false)), Some((GREEN, false)), Some((PEACH, false))];
+            st.bar.privacy = [true, false, true];
+            st.bar.awake = true;
+            st.bar.charging = true;
+            Box::new(crate::bar::BarView::new("DEMO".into()))
+        }
+        Some(("bar", "low")) => {
+            st.bar.battery = 0.12;
+            Box::new(crate::bar::BarView::new("DEMO".into()))
+        }
         Some(("osd", kind)) => {
             use crate::osd::{shot_view, What};
             let (w, level, muted) = match kind {
@@ -96,10 +111,20 @@ pub fn run(what: &str, out: &str) -> i32 {
             Box::new(crate::toasts::Toasts::new())
         }
         Some(("panel", name)) => {
-            // These open under their own bar icon, as in the references.
+            let (name, quiet) = name.strip_suffix('-').map_or((name, false), |n| (n, true));
+            if quiet {
+                st.media.has = false;
+                st.bar.media = false;
+            }
+            let Some(name) = crate::panels::resolve(name, &st) else {
+                eprintln!("no panel {name}");
+                return 1;
+            };
+            let name = name.as_str();
+            // Under their own bar icon (settings pages under the settings button).
             let x = match name {
-                "Clock" | "Sys" | "Body" | "Phone" => icon_x(&mut st, &mut text, name).unwrap_or(1700.0),
-                _ => 1700.0,
+                "Notif" => 1700.0,
+                _ => icon_x(&mut st, &mut text, name).unwrap_or(1700.0),
             };
             st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x, fresh: false });
             let w = if name == "Clock" { 1361.0 } else { 412.0 };

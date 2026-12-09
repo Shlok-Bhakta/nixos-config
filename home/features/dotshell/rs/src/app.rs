@@ -376,14 +376,29 @@ impl App {
         self.wins.iter().find(|w| w.layer.wl_surface() == s).map(|w| w.monitor.clone())
     }
 
-    /// Opens a dropdown under x (x < 0: under its own bar icon), closes it if it is the open one.
+    /// Whether `name` (as `dotshell msg panel` takes it) is showing on `monitor`.
+    fn showing(&self, name: &str, monitor: &str) -> bool {
+        let Some(o) = self.st.open.as_ref().filter(|o| o.monitor == monitor) else { return false };
+        match crate::panels::settings_page(name) {
+            // The settings button: any page of it.
+            Some("Settings") => crate::panels::settings_page(&o.panel).is_some(),
+            _ => crate::panels::resolve(name, &self.st).map_or(false, |n| n == o.panel),
+        }
+    }
+
+    /// Opens a dropdown under x (x < 0: under its own bar icon), closes it if
+    /// it is the open one. A settings page asked for while another shows
+    /// turns the page.
     pub fn toggle_panel(&mut self, name: &str, monitor: &str, x: f32) {
-        let Some(name) = crate::state::PANELS.iter().find(|p| p.eq_ignore_ascii_case(name)).map(|s| s.to_string()) else { return };
-        let was = self.st.open.clone();
-        if was.as_ref().map_or(false, |o| o.panel == name && o.monitor == monitor) {
+        if self.showing(name, monitor) {
             self.close_kind(Kind::Panel);
             return;
         }
+        let Some(name) = crate::panels::resolve(name, &self.st) else { return };
+        let was = self.st.open.clone();
+        // Turning the page keeps the card where it hangs.
+        let paging = was.as_ref().map_or(false, |o| o.monitor == monitor && crate::panels::settings_page(&o.panel).is_some() && crate::panels::settings_page(&name).is_some());
+        let x = if paging && x < 0.0 { was.as_ref().map_or(x, |o| o.x) } else { x };
         let x = if x >= 0.0 { x } else { crate::bar::icon_x(&self.wins, monitor, &name).unwrap_or(-1.0) };
         let fresh = was.as_ref().map_or(true, |o| o.monitor != monitor);
         let Some(output) = self.output_named(monitor) else { return };
@@ -510,7 +525,7 @@ impl App {
             ["panel", "toggle", name] => self.toggle_panel(name, &focused, -1.0),
             ["panel", "close"] => self.close_kind(Kind::Panel),
             ["panel", "open", name] => {
-                if self.st.open.as_ref().map_or(true, |o| !o.panel.eq_ignore_ascii_case(name)) {
+                if !self.showing(name, &focused) {
                     self.toggle_panel(name, &focused, -1.0);
                 }
             }

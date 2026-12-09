@@ -237,6 +237,9 @@ fn probe_temp() -> Option<PathBuf> {
 /// A processor sample came in (total load, after the first).
 pub fn tick(app: &mut App, total: Option<f32>) {
     let m = &mut app.st.machine;
+    // The settings dropdown's system ring: 18 dots.
+    let dots = |v: f32| (v.clamp(0.0, 1.0) * 18.0).round() as i32;
+    let ring_moved = total.map_or(false, |t| dots(t) != dots(m.load));
     if let Some(t) = total {
         m.load = t;
         if m.history.len() >= SPAN {
@@ -244,11 +247,25 @@ pub fn tick(app: &mut App, total: Option<f32>) {
         }
         m.history.push(t);
     }
-    if app.st.open.as_ref().map_or(false, |o| o.panel == "Sys") {
+    let page = app.st.open.as_ref().and_then(|o| crate::panels::settings_page(&o.panel));
+    let machine_page = matches!(page, Some("Sys" | "Power"));
+    if machine_page {
         app.st.machine.slow();
+    }
+    if machine_page || (page.is_some() && ring_moved) {
         for w in app.wins.iter_mut().filter(|w| w.kind == Kind::Panel) {
             w.dirty = true;
         }
+    }
+}
+
+/// The settings dropdown opened: read the power profile for its tile.
+pub fn peek_profile(st: &mut State) {
+    if st.machine.demo || !st.machine.profiles || st.machine.profile_want.is_some() {
+        return;
+    }
+    if let Some(tx) = ASK.get() {
+        let _ = tx.try_send(Ask::Profile(None));
     }
 }
 
@@ -484,7 +501,7 @@ pub fn apply(app: &mut App, f: Fact) {
             }
         }
     }
-    if app.st.open.as_ref().map_or(false, |o| o.panel == "Sys") {
+    if app.st.open.as_ref().map_or(false, |o| crate::panels::settings_page(&o.panel).is_some()) {
         app.dirty_all();
     }
 }

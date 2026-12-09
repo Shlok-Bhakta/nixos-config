@@ -1,6 +1,9 @@
 // Dropdowns: one at a time, hanging under the bar icon that opened them. The
 // frame (glass card, the neck rising to the icon, the opening fade and
 // settle) is here; each panel only lays out its column and handles its ids.
+// Three dropdowns hang from the bar: the clock, the bell, and settings,
+// whose pages (settings.rs) are the network, sound, power, system, phone
+// and body dropdowns that used to have bar icons of their own.
 mod body;
 mod bt;
 mod clock;
@@ -8,6 +11,7 @@ mod kit;
 mod music;
 pub(crate) mod phone;
 mod notif;
+mod settings;
 mod sound;
 mod sys;
 mod wifi;
@@ -43,19 +47,48 @@ pub trait Panel {
     fn paste(&mut self, _text: &str, _cx: &mut Cx) {}
 }
 
-/// Builds the dropdown called `name`.
+/// The settings page a dropdown name means: a page's own name, or the name
+/// of a dropdown that became (part of) one, any case. "Settings" itself (and
+/// "Music", now the card at its top) is Some("Settings"): whichever page
+/// showed last.
+pub fn settings_page(name: &str) -> Option<&'static str> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "wifi" | "net" | "network" => "Wifi",
+        "bt" | "bluetooth" => "Bt",
+        "sound" | "audio" | "volume" => "Sound",
+        "power" | "battery" | "brightness" => "Power",
+        "sys" | "system" | "cpu" => "Sys",
+        "phone" => "Phone",
+        "body" => "Body",
+        "settings" | "music" => "Settings",
+        _ => return None,
+    })
+}
+
+/// What `dotshell msg panel ... <name>` opens: "Clock", "Notif", or a
+/// settings page ("Settings" picks the last one shown).
+pub fn resolve(name: &str, st: &State) -> Option<String> {
+    for p in ["Clock", "Notif"] {
+        if p.eq_ignore_ascii_case(name) {
+            return Some(p.into());
+        }
+    }
+    match settings_page(name)? {
+        "Settings" => Some(settings::PAGES.iter().find(|p| **p == st.page).unwrap_or(&"Wifi").to_string()),
+        p => Some(p.into()),
+    }
+}
+
+/// Builds the dropdown called `name` (as resolve() gives it).
 pub fn make(name: &str, st: &mut State, fresh: bool) -> Option<Box<dyn View>> {
     let panel: Box<dyn Panel> = match name {
-        "Sound" => Box::new(sound::Sound::new(st)),
-        "Wifi" => Box::new(wifi::Wifi::new(st)),
-        "Bt" => Box::new(bt::Bt::new(st)),
-        "Music" => Box::new(music::Music::new(st)),
         "Clock" => Box::new(clock::Clock::new(st)),
-        "Sys" => Box::new(sys::Sys::new(st)),
-        "Body" => Box::new(body::Body::new(st)),
-        "Phone" => Box::new(phone::Phone::new(st)),
         "Notif" => Box::new(notif::NotifPanel::new(st)),
-        _ => return None,
+        _ => {
+            let page = settings::PAGES.iter().copied().find(|p| *p == name)?;
+            st.page = page.to_string();
+            Box::new(settings::Settings::new(st, page))
+        }
     };
     Some(Box::new(PanelView::new(panel, fresh)))
 }

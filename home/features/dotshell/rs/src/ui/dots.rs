@@ -105,14 +105,13 @@ pub fn led_text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, 
     dots(pm, &cells, LED_DOT, c, glow, passes);
 }
 
-/// The bar's ring: 32px across, 16 dots of 3px, `level` of them lit, with
-/// the icon inside in 3px dots 1px apart (no bloom, so it stays crisp).
-pub const RING_D: f32 = 32.0;
-
-pub fn ring(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str], icon_c: Rgba) {
-    let (d, p, count) = (RING_D, 3.0f32, 16);
+/// A ring `d` across of `count` dots `p` wide, `level` of them lit, with the
+/// icon inside in 3px dots 1px apart (no bloom, so it stays crisp). The
+/// settings dropdown's tabs.
+#[allow(clippy::too_many_arguments)]
+pub fn ring_with(pm: &mut Pixmap, ox: f32, oy: f32, d: f32, count: usize, p: f32, level: f32, c: Rgba, rows: &[&str], icon_c: Rgba) {
     let r = d / 2.0 - p / 2.0;
-    let lit = js_round(level.clamp(0.0, 1.0) * count as f32) as i32;
+    let lit = js_round(level.clamp(0.0, 1.0) * count as f32) as usize;
     let unlit = Rgba(204, 214, 245, 0.24);
     let (mut on, mut off) = (vec![], vec![]);
     for k in 0..count {
@@ -122,8 +121,9 @@ pub fn ring(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str
     }
     dots(pm, &off, p, unlit, 0.0, 0);
     dots(pm, &on, p, c, GLOW, 1);
+    // Lettered cells in the icon take the icon's colour too.
     let (w, h) = icon_sized_size(rows, 3.0, 1.0);
-    icon_sized(pm, ox + js_round((d - w) / 2.0), oy + js_round((d - h) / 2.0), rows, 3.0, 1.0, icon_c, 0.0);
+    icon_slots(pm, ox + js_round((d - w) / 2.0), oy + js_round((d - h) / 2.0), rows, 3.0, 1.0, icon_c, 0.0, &[]);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

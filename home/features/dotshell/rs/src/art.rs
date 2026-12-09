@@ -229,17 +229,17 @@ pub fn small_glyph(c: char) -> &'static [&'static str] {
 }
 
 /// The bar's icons: five rows, for 4px dots 2px apart (28px tall), and the
-/// icons inside its rings, at most 5x5 for 3px dots 1px apart.
+/// icons inside the settings dropdown's rings, at most 7x5 for 3px dots 1px
+/// apart.
 pub mod bar {
-    pub const NOTE: &[&str] = &[".####", ".#..#", ".#..#", "##.##", "##.##"];
     /// A mug with steam and a looped handle.
     pub const CUP: &[&str] = &[".#.#...", "#####..", "#...###", "#...#.#", ".#####."];
-    /// The rune: a spine, arrows to the right, arms crossing at the left.
-    pub const BT: &[&str] = &["..#.", "#.##", ".##.", "#.##", "..#."];
     pub const BELL: &[&str] = &["..#..", ".###.", ".###.", "#####", "..#.."];
     /// The bell's widest row, which the beads sit level with.
     pub const BELL_WIDE: usize = 3;
     pub const WIFI: &[&str] = &[".aaaaa.", "a.....a", "..bbb..", ".b...b.", "...c..."];
+    /// The rune, for inside a ring: the spine, arrows right, arms left.
+    pub const BT: &[&str] = &["..#.", "#.##", ".##.", "#.##", "..#."];
     pub const WIRED: &[&str] = &[".###.", "#####", "#...#", "#.#.#", "#####"];
     pub const OFFLINE: &[&str] = &["#...#", ".#.#.", "..#..", ".#.#.", "#...#"];
     // Inside rings.
@@ -248,10 +248,18 @@ pub mod bar {
     pub const BATTERY: &[&str] = &["####.", "#####", "####."];
     pub const BOLT: &[&str] = &["..#", ".#.", "###", ".#.", "#.."];
     pub const FORK: &[&str] = &["#.#.#", "#.#.#", "#####", "..#..", "..#.."];
-    /// A boot, side on: the walk ring. Four wide, so its toe clears the ring.
-    pub const FOOT: &[&str] = &["##..", "##..", "###.", "####", "####"];
     /// A phone, upright.
     pub const PHONE: &[&str] = &["####", "#..#", "#..#", "#..#", "####"];
+    /// Activity bars: the system ring.
+    pub const CPU: &[&str] = &["....#", "..#.#", "..#.#", "#.#.#", "#.#.#"];
+
+    /// The settings button: two sliders, their knobs at either end. Read
+    /// from a sheet of nine (gear, grids, toggles, mixers) at 1x: the gear
+    /// is a blob at five rows, grids read as "apps", three tracks as noise.
+    /// The tracks ('a') are drawn dimmer than the knobs.
+    pub const SETTINGS: &[&str] = &[".#.....", "a#aaaaa", ".#...#.", "aaaaa#a", ".....#."];
+    /// The battery cell, three columns of charge ('f') and the nub.
+    pub const CELL: [&str; 5] = ["#####.", "#fff#.", "#fff##", "#fff#.", "#####."];
 }
 
 #[cfg(test)]
@@ -280,11 +288,11 @@ mod tests {
 
     #[test]
     fn bar_icons_fit() {
-        for rows in [bar::NOTE, bar::CUP, bar::BT, bar::BELL, bar::WIFI, bar::WIRED, bar::OFFLINE] {
+        for rows in [bar::CUP, bar::BELL, bar::WIFI, bar::WIRED, bar::OFFLINE, bar::BOLT, bar::SETTINGS, &bar::CELL] {
             assert_eq!(rows.len(), 5);
             assert!(rows.iter().all(|r| r.len() == rows[0].len()));
         }
-        for rows in [bar::SUN, bar::SPEAKER, bar::BATTERY, bar::BOLT, bar::FORK, bar::FOOT, bar::PHONE] {
+        for rows in [bar::SUN, bar::SPEAKER, bar::BATTERY, bar::BOLT, bar::FORK, bar::PHONE, bar::CPU, bar::BT] {
             assert!(rows.len() <= 5 && rows[0].len() <= 5);
             assert!(rows.iter().all(|r| r.len() == rows[0].len()));
         }
