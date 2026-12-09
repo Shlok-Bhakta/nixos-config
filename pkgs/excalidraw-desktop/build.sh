@@ -9,12 +9,20 @@ rm -rf dist
 mkdir -p dist
 $ESBUILD src/main.tsx \
   --bundle --splitting --format=esm --platform=browser --target=es2022 \
-  --conditions=production --minify --legal-comments=none \
+  --conditions=production --jsx=automatic --minify --legal-comments=none \
   --define:process.env.NODE_ENV='"production"' \
   --outdir=dist --entry-names='[name]' \
   --chunk-names='chunks/[name]-[hash]' --asset-names='assets/[name]-[hash]' \
   --loader:.woff2=file --loader:.ttf=file --loader:.png=file --loader:.svg=file \
   --log-level=warning
+
+# Excalidraw lists esm.sh as a second font source after EXCALIDRAW_ASSET_PATH.
+# The CSP blocks it anyway; point it back at our own origin so it is never tried.
+fallbacks=$(grep -rl 'https://esm.sh/' dist || true)
+[ -n "$fallbacks" ] || { echo "build.sh: esm.sh fallback not found; check the Excalidraw bump" >&2; exit 1; }
+sed -i 's#https://esm.sh/#tauri://localhost/#g' $fallbacks
+if grep -rqE 'https?://esm\.sh' dist; then echo "build.sh: esm.sh still referenced" >&2; exit 1; fi
+
 cp index.html dist/
 
 # Window and desktop icons, rendered from data/icon.svg (Tauri embeds them at compile time).

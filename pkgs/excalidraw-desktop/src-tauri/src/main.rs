@@ -456,16 +456,31 @@ fn copy_image(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     }
 }
 
-/// The image on the Wayland clipboard, if any (empty response otherwise).
-#[tauri::command(async)]
-fn read_clipboard_image() -> Result<Response, String> {
-    let types = Command::new("wl-paste")
+fn clipboard_types() -> Result<Vec<String>, String> {
+    let out = Command::new("wl-paste")
         .arg("--list-types")
         .stderr(Stdio::null())
         .output()
         .map_err(|e| format!("wl-paste: {e}"))?;
-    let types = String::from_utf8_lossy(&types.stdout);
-    let types: Vec<&str> = types.lines().map(str::trim).collect();
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect())
+}
+
+fn clipboard_read(mime: &str) -> Result<Vec<u8>, String> {
+    let out = Command::new("wl-paste")
+        .args(["--no-newline", "--type", mime])
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("wl-paste: {e}"))?;
+    Ok(out.stdout)
+}
+
+/// The image on the Wayland clipboard, if any (empty response otherwise).
+#[tauri::command(async)]
+fn read_clipboard_image() -> Result<Response, String> {
+    let types = clipboard_types()?;
     let pick = [
         "image/png",
         "image/webp",
@@ -474,17 +489,56 @@ fn read_clipboard_image() -> Result<Response, String> {
         "image/svg+xml",
     ]
     .into_iter()
-    .find(|t| types.contains(t))
-    .or_else(|| types.iter().copied().find(|t| t.starts_with("image/")));
-    let Some(mime) = pick else {
-        return Ok(Response::new(Vec::new()));
-    };
-    let out = Command::new("wl-paste")
-        .args(["--no-newline", "--type", mime])
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("wl-paste: {e}"))?;
-    Ok(Response::new(out.stdout))
+    .find(|t| types.iter().any(|x| x == t))
+    .map(str::to_string)
+    .or_else(|| types.iter().find(|t| t.starts_with("image/")).cloned());
+    match pick {
+        Some(mime) => Ok(Response::new(clipboard_read(&mime)?)),
+        None => Ok(Response::new(Vec::new())),
+    }
+}
+
+/// The text on the Wayland clipboard, or None.
+#[tauri::command(async)]
+fn read_clipboard_text() -> Result<Option<String>, String> {
+    let types = clipboard_types()?;
+    let pick = [
+        "text/plain;charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+        "STRING",
+        "TEXT",
+    ]
+    .into_iter()
+    .find(|t| types.iter().any(|x| x == t));
+    match pick {
+        Some(mime) => Ok(Some(
+            String::from_utf8_lossy(&clipboard_read(mime)?).into_owned(),
+        )),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command(async)]
+fn copy_text(text: String) -> Result<(), String> {
+    let mut child = Command::new("wl-copy")
+        .args(["--type", "text/plain;charset=utf-8"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("wl-copy: {e}"))?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("wl-copy exited with {status}"))
+    }
 }
 
 #[tauri::command]
@@ -624,11 +678,19 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 // ---------------------------------------------------------------- main
 
 fn main() {
+    // The Wayland app id / Hyprland class, whatever the binary is called.
+    gtk::glib::set_prgname(Some(instance::APP_ID));
+    gtk::glib::set_application_name("Excalidraw");
     let req = match parse_args() {
         Ok(Some(req)) => req,
         Ok(None) => return,
         Err(msg) => {
-            eprintln!("excalidraw: {msg}\n\n{USAGE}");
+            let usage_error = msg.starts_with("unknown option") || msg.starts_with("expected");
+            if usage_error {
+                eprintln!("excalidraw: {msg}\n\n{USAGE}");
+            } else {
+                eprintln!("excalidraw: {msg}");
+            }
             std::process::exit(2);
         }
     };
@@ -693,6 +755,8 @@ fn main() {
             save_export,
             copy_image,
             read_clipboard_image,
+            read_clipboard_text,
+            copy_text,
             open_external,
             quit,
             cancel_close,
@@ -700,28 +764,47 @@ fn main() {
         .on_window_event(on_window_event)
         .setup(|app| {
             let _ = SHARED.app.set(app.handle().clone());
+            // Without GSettings (e.g. started outside the session) GTK leaves the
+            // DPI at -1 and WebKit reports a negative devicePixelRatio.
+            if let Some(settings) = gtk::Settings::default() {
+                use gtk::prelude::*;
+                if settings.gtk_xft_dpi() <= 0 {
+                    settings.set_gtk_xft_dpi(96 * 1024);
+                }
+            }
             watch_signals(app.handle().clone());
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Excalidraw")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(480.0, 360.0)
-                .background_color(Color(30, 30, 46, 255))
-                .disable_drag_drop_handler()
-                .on_navigation(|url| {
-                    if is_app_url(url) {
-                        return true;
+            let window =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("Excalidraw")
+                    .inner_size(1280.0, 820.0)
+                    .min_inner_size(480.0, 360.0)
+                    .background_color(Color(30, 30, 46, 255))
+                    .disable_drag_drop_handler()
+                    .on_navigation(|url| {
+                        if is_app_url(url) {
+                            return true;
+                        }
+                        open_url(url);
+                        false
+                    })
+                    .on_new_window(|url, _features| {
+                        open_url(&url);
+                        NewWindowResponse::Deny
+                    })
+                    .on_document_title_changed(|window, title| {
+                        let _ = window.set_title(&title);
+                    })
+                    .build()?;
+            if std::env::var_os("EXCALIDRAW_DEBUG").is_some() {
+                // Page console on stdout, and the inspector on right-click.
+                let _ = window.with_webview(|webview| {
+                    use webkit2gtk::{SettingsExt, WebViewExt};
+                    if let Some(settings) = webview.inner().settings() {
+                        settings.set_enable_write_console_messages_to_stdout(true);
+                        settings.set_enable_developer_extras(true);
                     }
-                    open_url(url);
-                    false
-                })
-                .on_new_window(|url, _features| {
-                    open_url(&url);
-                    NewWindowResponse::Deny
-                })
-                .on_document_title_changed(|window, title| {
-                    let _ = window.set_title(&title);
-                })
-                .build()?;
+                });
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

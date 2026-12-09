@@ -129,7 +129,7 @@ export default function App() {
       initialData={initialData}
       excalidrawAPI={(api: ExcalidrawImperativeAPI) => {
         setNotifier((m) => controller.toast(m));
-        void controller.attach(api);
+        controller.attach(api).catch((e) => console.error("[excalidraw] attach failed", e));
       }}
       onChange={controller.onChange}
       onLibraryChange={controller.onLibraryChange}

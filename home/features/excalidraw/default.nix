@@ -6,7 +6,7 @@
 # MIME types; Home Manager owns mimeapps.list, so the defaults live here.
 let
   excalidraw = pkgs.callPackage ../../../pkgs/excalidraw-desktop { };
-  desktopFile = "dev.shlok.excalidraw.desktop";
+  desktopFile = "excalidraw.desktop";
 in
 {
   home.packages = [ excalidraw ];

@@ -4,11 +4,11 @@ Name=Excalidraw
 GenericName=Whiteboard
 Comment=Sketch diagrams; drawings autosave to ~/Drawings
 Exec=excalidraw %f
-Icon=dev.shlok.excalidraw
+Icon=excalidraw
 Terminal=false
 Categories=Graphics;Office;
 MimeType=application/vnd.excalidraw+json;application/vnd.excalidrawlib+json;
-StartupWMClass=dev.shlok.excalidraw
+StartupWMClass=excalidraw
 Keywords=draw;diagram;sketch;whiteboard;excalidraw;
 Actions=new;
 

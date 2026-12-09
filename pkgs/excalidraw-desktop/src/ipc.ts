@@ -34,6 +34,8 @@ export const copyImage = (mime: string, data: Uint8Array) =>
   invoke<void>("copy_image", data, { headers: { "x-mime": encodeURIComponent(mime) } });
 
 export const readClipboardImage = async () => bytesOf(await invoke<ArrayBuffer>("read_clipboard_image"));
+export const readClipboardText = () => invoke<string | null>("read_clipboard_text");
+export const copyText = (text: string) => invoke<void>("copy_text", { text });
 
 export const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 export const stemOf = (path: string) =>

@@ -54,6 +54,9 @@ export function timestampStem(d = new Date()) {
 const sceneSignature = (elements: readonly ExcalidrawElement[], files: BinaryFiles, background: string) =>
   `${hashElementsVersion(elements)}:${elements.length}:${Object.keys(files).length}:${background}`;
 
+/** Printed to stdout only when EXCALIDRAW_DEBUG is set (WebKit console forwarding). */
+const debug = (...args: unknown[]) => console.info("[excalidraw]", ...args);
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 class Controller {
@@ -78,6 +81,7 @@ class Controller {
   private closing = false;
   private libraryReady = false;
   private pointer = { x: 0, y: 0 };
+  private clipboardEventSeen = false;
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -98,7 +102,10 @@ class Controller {
   /** Run document operations one at a time. */
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.queue.then(fn, fn);
-    this.queue = next.catch((e) => this.toast(errorText(e), 8000));
+    this.queue = next.catch((e) => {
+      debug("error", errorText(e));
+      this.toast(errorText(e), 8000);
+    });
     return next;
   }
 
@@ -111,6 +118,7 @@ class Controller {
   async attach(api: ExcalidrawImperativeAPI) {
     if (this.api) return;
     this.api = api;
+    debug("attach", innerWidth, innerHeight, devicePixelRatio, matchMedia("(pointer: coarse)").matches);
     const { drawings } = await ipc.init();
     this.setUi({ drawingsDir: drawings });
     void this.refresh();
@@ -124,11 +132,16 @@ class Controller {
     window.addEventListener("paste", this.onPaste, { capture: true });
     window.addEventListener("drop", this.onDrop, { capture: true });
     window.addEventListener("keydown", this.onKeyDown, { capture: true });
+    for (const type of ["paste", "copy", "cut"] as const) {
+      document.addEventListener(type, () => (this.clipboardEventSeen = true), { capture: true });
+    }
+    debug("listeners ready");
     void this.enqueue(() => this.handleRequests(true));
   }
 
   private async handleRequests(startup: boolean) {
     const requests = await ipc.takeRequests();
+    debug("requests", JSON.stringify(requests));
     for (const req of requests) {
       if (req.kind === "focus") {
         if (startup) await this.openLatest();
@@ -196,6 +209,7 @@ class Controller {
       }
       const json = serializeAsJSON(api.getSceneElements(), api.getAppState(), api.getFiles(), "local");
       await ipc.writeFile(this.ui.path!, encoder.encode(json));
+      debug("saved", this.ui.path, json.length);
       this.savedGen = Math.max(this.savedGen, gen);
       if (this.ui.error) this.setUi({ error: null });
       if (this.dirty) {
@@ -404,6 +418,7 @@ class Controller {
     const data = event.clipboardData;
     const images = [...(data?.files ?? [])].filter((f) => isImageType(f.type));
     const hasOther = !!data && data.types.some((t) => t === "text/plain" || t === "text/html" || t === "text/uri-list");
+    debug("paste", JSON.stringify(data ? [...data.types] : null), images.length);
     if (images.length) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -422,8 +437,42 @@ class Controller {
     }
   };
 
+  /**
+   * WebKitGTK doesn't reliably fire copy/cut/paste for Ctrl+C/X/V when no
+   * editable element has focus. If the shortcut produced no event, make one,
+   * reading the system clipboard through wl-paste for pastes.
+   */
+  private clipboardShortcut(key: "c" | "x" | "v", plain: boolean) {
+    this.clipboardEventSeen = false;
+    setTimeout(() => {
+      if (this.clipboardEventSeen) return;
+      debug("synthesizing", key);
+      if (key !== "v") {
+        document.dispatchEvent(
+          new ClipboardEvent(key === "c" ? "copy" : "cut", { clipboardData: new DataTransfer(), bubbles: true }),
+        );
+        return;
+      }
+      void this.enqueue(async () => {
+        const bytes = await ipc.readClipboardImage();
+        const mime = bytes.length ? sniffMime(bytes) : "";
+        if (isImageType(mime)) return this.pasteBlobs([new Blob([bytes as BlobPart], { type: mime })]);
+        const text = await ipc.readClipboardText();
+        if (!text) return;
+        const data = new DataTransfer();
+        data.setData("text/plain", text);
+        const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        if (!event.clipboardData) Object.defineProperty(event, "clipboardData", { value: data });
+        if (plain) debug("plain paste");
+        document.dispatchEvent(event);
+      });
+    }, 40);
+  }
+
   private async pasteBlobs(blobs: Blob[]) {
+    const started = performance.now();
     const images = await Promise.all(blobs.map(prepareImage));
+    debug("prepared", Math.round(performance.now() - started), "ms", images.map((i) => `${i.mimeType} ${i.width}x${i.height}`));
     await this.insertImages(images, this.pointerScenePoint(), true);
   }
 
@@ -461,6 +510,11 @@ class Controller {
   private onKeyDown = (event: KeyboardEvent) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
+    if (key === "c" || key === "x" || key === "v") {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest("input, textarea, [contenteditable=true]")) this.clipboardShortcut(key, event.shiftKey);
+      return;
+    }
     const run = (fn: () => void) => {
       event.preventDefault();
       event.stopImmediatePropagation();

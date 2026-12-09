@@ -46,7 +46,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   cargoRoot = "src-tauri";
   buildAndTestSubdir = "src-tauri";
-  cargoHash = "sha256-Nj5jDXzlTj9q2Vvvk0t/iJCGqvG08NxlUP34g2wCUnI=";
+  cargoHash = "sha256-qLWV9CvS2eTKs+iCbNHP2xBdPQiK7QtM3YeozC4ZJHo=";
 
   npmDeps = fetchNpmDeps {
     name = "${finalAttrs.pname}-${finalAttrs.version}-npm-deps";
@@ -78,13 +78,13 @@ rustPlatform.buildRustPackage (finalAttrs: {
   installPhase = ''
     runHook preInstall
     install -Dm755 target/${stdenv.hostPlatform.rust.cargoShortTarget}/$cargoBuildType/excalidraw $out/bin/excalidraw
-    install -Dm644 data/dev.shlok.excalidraw.desktop -t $out/share/applications
+    install -Dm644 data/excalidraw.desktop -t $out/share/applications
     install -Dm644 data/excalidraw-mime.xml $out/share/mime/packages/excalidraw.xml
-    install -Dm644 data/icon.svg $out/share/icons/hicolor/scalable/apps/dev.shlok.excalidraw.svg
+    install -Dm644 data/icon.svg $out/share/icons/hicolor/scalable/apps/excalidraw.svg
     for size in 32 128 256 512; do
       mkdir -p $out/share/icons/hicolor/''${size}x''${size}/apps
       rsvg-convert -w $size -h $size data/icon.svg \
-        -o $out/share/icons/hicolor/''${size}x''${size}/apps/dev.shlok.excalidraw.png
+        -o $out/share/icons/hicolor/''${size}x''${size}/apps/excalidraw.png
     done
     runHook postInstall
   '';

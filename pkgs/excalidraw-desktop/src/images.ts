@@ -48,6 +48,16 @@ const loadImage = (url: string) =>
 const toBlob = (canvas: HTMLCanvasElement, type: string, quality?: number) =>
   new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
 
+let webp: boolean | undefined;
+function supportsWebp() {
+  if (webp === undefined) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 1;
+    webp = c.toDataURL("image/webp").startsWith("data:image/webp");
+  }
+  return webp;
+}
+
 function hasTransparency(ctx: CanvasRenderingContext2D, w: number, h: number) {
   const data = ctx.getImageData(0, 0, w, h).data;
   for (let i = 3; i < data.length; i += 4 * 7) if (data[i] < 255) return true;
@@ -81,19 +91,20 @@ export async function prepareImage(blob: Blob): Promise<PreparedImage> {
   ctx.drawImage(img, 0, 0, w, h);
 
   // Screenshots and diagrams compress well as PNG and stay sharp; photos don't.
-  const candidates: Blob[] = [];
-  const png = await toBlob(canvas, "image/png");
-  if (png) candidates.push(png);
-  if (!png || png.size > KEEP_BYTES) {
-    const webp = await toBlob(canvas, "image/webp", 0.85);
-    if (webp && webp.type === "image/webp") candidates.push(webp);
-    if (!hasTransparency(ctx, w, h)) {
-      const jpeg = await toBlob(canvas, "image/jpeg", 0.85);
-      if (jpeg) candidates.push(jpeg);
-    }
+  // Pick one encoder up front: each canvas encode of a big picture costs seconds.
+  const bytesPerPixel = blob.size / (width * height);
+  let best: Blob | null = null;
+  if (mimeType !== "image/jpeg" && bytesPerPixel < 1) {
+    const png = await toBlob(canvas, "image/png");
+    if (png && png.size <= KEEP_BYTES) best = png;
   }
-  if (!candidates.length) return { dataURL: original, mimeType, width, height };
-  const best = candidates.reduce((a, b) => (b.size < a.size ? b : a));
+  if (!best) {
+    const opaque = mimeType === "image/jpeg" || !hasTransparency(ctx, w, h);
+    if (opaque) best = await toBlob(canvas, "image/jpeg", 0.85);
+    else if (supportsWebp()) best = await toBlob(canvas, "image/webp", 0.85);
+    best ??= await toBlob(canvas, "image/png");
+  }
+  if (!best) return { dataURL: original, mimeType, width, height };
   // Never make things worse than the original when no resize was needed.
   if (scale === 1 && best.size >= blob.size && isImageType(mimeType)) {
     return { dataURL: original, mimeType, width, height };

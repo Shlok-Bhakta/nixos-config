@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// The Wayland app id, also used as the Hyprland window class.
-pub const APP_ID: &str = "dev.shlok.excalidraw";
+pub const APP_ID: &str = "excalidraw";
 
 /// Biggest request we accept (stdin images); far above any sane screenshot.
 const MAX_PAYLOAD: u64 = 512 * 1024 * 1024;

@@ -1,5 +1,6 @@
 // Runs before Excalidraw is imported (it is main.tsx's first import).
-import { copyImage, saveExport } from "./ipc";
+import { installCanvasFilterShim } from "./canvas-filter";
+import { copyImage, copyText, readClipboardText, saveExport } from "./ipc";
 
 declare global {
   interface Window {
@@ -11,6 +12,8 @@ declare global {
 // Fonts load from our own bundle (dist/fonts), never from esm.sh.
 window.EXCALIDRAW_ASSET_PATH = "/";
 window.EXCALIDRAW_EXPORT_SOURCE = "excalidraw-desktop";
+
+installCanvasFilterShim();
 
 let notify: (message: string) => void = (message) => console.info(message);
 export const setNotifier = (fn: (message: string) => void) => {
@@ -75,3 +78,8 @@ clipboard.write = async (items: ClipboardItem[]) => {
   if (nativeWrite) return nativeWrite(items);
   throw new Error("clipboard writes are not supported");
 };
+
+// Text goes through wl-copy / wl-paste too, so copying shapes always reaches
+// the Wayland clipboard (and comes back on paste).
+clipboard.writeText = (text: string) => copyText(text);
+clipboard.readText = async () => (await readClipboardText()) ?? "";
