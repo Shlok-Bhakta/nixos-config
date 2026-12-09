@@ -3,7 +3,7 @@
 // only when what it shows changes.
 use crate::art;
 use crate::ui::draw::Rgba;
-use crate::ui::dots::{core_cells, grid, icon, icon_size, js_round, ring, text, text_w, Cell, TEXT_H};
+use crate::ui::dots::{core_cells, grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, ring, Cell, LED_DOT, LED_GAP, LED_H, RING_D};
 use std::collections::HashMap;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -45,8 +45,23 @@ impl Sprites {
     }
 }
 
-pub const STRIP: u32 = 32;
+pub const STRIP: u32 = 36;
 pub const HEIGHT: u32 = STRIP + 14;
+
+// Everything on the strip shares the LED dot: 4px, 2px apart, round. Text
+// is the 3x5 font, icons are five rows; both are 28px tall.
+const PITCH: f32 = LED_DOT + LED_GAP;
+/// The space between status items.
+const SPACING: f32 = 16.0;
+/// The bell's beads: six places.
+const BEADS_W: f32 = 6.0 * PITCH - LED_GAP;
+
+fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
+    icon_slots(pm, ox, oy, rows, LED_DOT, LED_GAP, c, glow, slots);
+}
+fn icon_size(rows: &[&str]) -> (f32, f32) {
+    icon_sized_size(rows, LED_DOT, LED_GAP)
+}
 
 
 use crate::theme::*;
@@ -160,16 +175,19 @@ impl Item {
     fn size(&self) -> (f32, f32) {
         match self {
             Item::Icon(rows, ..) => icon_size(rows),
-            Item::Ring(..) => (24.0, 24.0),
-            Item::Cores(cols, cells) => (*cols as f32 * 4.0 - 1.0, (cells.len() / cols) as f32 * 4.0 - 1.0),
-            Item::Bell(..) => (53.0, 20.0),
+            Item::Ring(..) => (RING_D, RING_D),
+            Item::Cores(cols, cells) => (*cols as f32 * PITCH - LED_GAP, (cells.len() / cols) as f32 * PITCH - LED_GAP),
+            Item::Bell(..) => {
+                let (bw, bh) = icon_size(art::bar::BELL);
+                (BEADS_W + LED_GAP + PITCH + bw, bh)
+            }
         }
     }
     fn draw(&self, pm: &mut Pixmap, x: f32, y: f32) {
         match self {
             Item::Icon(rows, c, g, slots) => icon(pm, x, y, rows, *c, *g, slots),
             Item::Ring(level, c, rows, ic) => ring(pm, x, y, *level, *c, rows, *ic),
-            Item::Cores(cols, cells) => grid(pm, x, y, *cols, cells, 3.0, 1.0, GLOW, TEXT.a(0.07)),
+            Item::Cores(cols, cells) => grid(pm, x, y, *cols, cells, LED_DOT, LED_GAP, GLOW, TEXT.a(0.07)),
             // One bead per unread notification in its app's colour, newest
             // by the bell, red and brighter if critical. Empty places show as
             // faint dots so the row reads as six places to fill.
@@ -180,9 +198,11 @@ impl Item {
                     Some((_, true)) => Cell::Hole,
                 }).collect();
                 let loud: Vec<Cell> = beads.iter().map(|b| if matches!(b, Some((_, true))) { Cell::Lit(RED) } else { Cell::Hole }).collect();
-                grid(pm, x, y + 9.0, 6, &calm, 3.0, 2.0, GLOW, TEXT.a(0.18));
-                grid(pm, x, y + 9.0, 6, &loud, 3.0, 2.0, 6.0, TEXT.a(0.18));
-                icon(pm, x + 33.0, y, art::BELL, if *quiet { OFF } else { SUBTEXT1 }, GLOW, &[]);
+                // Level with the bell's widest row.
+                let by = y + art::bar::BELL_WIDE as f32 * PITCH;
+                grid(pm, x, by, 6, &calm, LED_DOT, LED_GAP, GLOW, TEXT.a(0.18));
+                grid(pm, x, by, 6, &loud, LED_DOT, LED_GAP, 6.0, TEXT.a(0.18));
+                icon(pm, x + BEADS_W + LED_GAP + PITCH, y, art::bar::BELL, if *quiet { OFF } else { SUBTEXT1 }, GLOW, &[]);
             }
         }
     }
@@ -233,76 +253,76 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     let mut x = 8.0;
     for ws in d.ws.iter().filter(|w| w.monitor == monitor) {
         let label: String = if ws.id == 10 { "0".into() } else { ws.name.chars().take(4).collect() };
-        let lw = text_w(&label);
+        let lw = led_text_w(&label);
         let cw = lw + 12.0;
         let current = Some(ws.id) == active;
         let c = if ws.urgent { RED } else if current { MAUVE } else { OVERLAY1 };
         let hot = current && focused;
         let (g, n) = if hot { (HOT, 2) } else { (GLOW, 1) };
         let act = Act::Space(ws.id, ws.name.clone());
-        sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), x + js_round((cw - lw) / 2.0), js_round((s - TEXT_H) / 2.0), lw, TEXT_H, fx(&act), |p, ox, oy| text(p, ox, oy, &label, c, g, n));
+        sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), x + js_round((cw - lw) / 2.0), js_round((s - LED_H) / 2.0), lw, LED_H, fx(&act), |p, ox, oy| led_text(p, ox, oy, &label, c, g, n));
         hits.push(Hit { x0: x, x1: x + cw, act });
         x += cw + 1.0;
     }
 
     // Clock.
-    let tw = text_w(&d.time);
+    let tw = led_text_w(&d.time);
     let cx = js_round((w - tw.ceil()) / 2.0);
-    sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - TEXT_H) / 2.0), tw, TEXT_H, fx(&Act::Panel("Clock")), |p, ox, oy| text(p, ox, oy, &d.time, TEXT, GLOW, 1));
+    sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, GLOW, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
 
     // Status icons, right to left in reading order.
     let mut items: Vec<(Item, Act)> = vec![];
     if d.media {
-        items.push((Item::Icon(art::NOTE, if d.playing { GREEN } else { OVERLAY1 }, GLOW, vec![]), Act::Panel("Music")));
+        items.push((Item::Icon(art::bar::NOTE, if d.playing { GREEN } else { OVERLAY1 }, GLOW, vec![]), Act::Panel("Music")));
     }
-    items.push((Item::Icon(art::CUP, if d.awake { FLAMINGO } else { OFF }, if d.awake { GLOW } else { 0.0 }, vec![]), Act::Cup));
+    items.push((Item::Icon(art::bar::CUP, if d.awake { FLAMINGO } else { OFF }, if d.awake { GLOW } else { 0.0 }, vec![]), Act::Cup));
     if d.bt_present {
         let c = if !d.bt_on { OFF } else if d.bt_connected > 0 { BLUE } else { SUBTEXT1 };
-        items.push((Item::Icon(art::BT, c, GLOW, vec![]), Act::Panel("Bt")));
+        items.push((Item::Icon(art::bar::BT, c, GLOW, vec![]), Act::Panel("Bt")));
     }
     let net = match d.wifi {
         Some(sig) => {
             let tier = |t: i32| if sig >= t { SUBTEXT1 } else { OFF };
             let a = if d.vpn { GREEN } else { tier(66) };
-            Item::Icon(art::WIFI, SUBTEXT1, GLOW, vec![('a', a, if d.vpn { 5.0 } else { GLOW }), ('b', tier(33), GLOW), ('c', SUBTEXT1, GLOW)])
+            Item::Icon(art::bar::WIFI, SUBTEXT1, GLOW, vec![('a', a, if d.vpn { 5.0 } else { GLOW }), ('b', tier(33), GLOW), ('c', SUBTEXT1, GLOW)])
         }
-        None if d.wired => Item::Icon(art::WIRED, if d.vpn { GREEN } else { SUBTEXT1 }, GLOW, vec![]),
-        None => Item::Icon(art::OFFLINE, OFF, GLOW, vec![]),
+        None if d.wired => Item::Icon(art::bar::WIRED, if d.vpn { GREEN } else { SUBTEXT1 }, GLOW, vec![]),
+        None => Item::Icon(art::bar::OFFLINE, OFF, GLOW, vec![]),
     };
     items.push((net, Act::Panel("Wifi")));
     if let Some((level, c, ic)) = d.phone {
-        items.push((Item::Ring(level, c, art::PHONE, ic), Act::Panel("Phone")));
+        items.push((Item::Ring(level, c, art::bar::PHONE, ic), Act::Panel("Phone")));
     }
     if let (Some((level, c)), Some(walk)) = (d.plate, d.walk) {
-        items.push((Item::Ring(level, c, art::FORK, TEXT), Act::Panel("Body")));
-        items.push((Item::Ring(walk, TEAL, art::FOOT, TEXT), Act::Panel("Body")));
+        items.push((Item::Ring(level, c, art::bar::FORK, TEXT), Act::Panel("Body")));
+        items.push((Item::Ring(walk, TEAL, art::bar::FOOT, TEXT), Act::Panel("Body")));
     }
     if !d.cores.is_empty() {
         let (cols, cells) = core_cells(&d.cores);
         items.push((Item::Cores(cols, cells), Act::Panel("Sys")));
     }
     if d.brightness >= 0.0 {
-        items.push((Item::Ring(d.brightness, YELLOW, art::SUN, TEXT), Act::Sun));
+        items.push((Item::Ring(d.brightness, YELLOW, art::bar::SUN, TEXT), Act::Sun));
     }
     // (The view eases `volume`, muting included, before it gets here.)
-    items.push((Item::Ring(d.volume, MAUVE, art::SPEAKER, if d.muted { RED } else { TEXT }), Act::Sound));
+    items.push((Item::Ring(d.volume, MAUVE, art::bar::SPEAKER, if d.muted { RED } else { TEXT }), Act::Sound));
     if d.battery >= 0.0 {
         let c = if d.battery <= 0.2 && !d.charging { RED } else { GREEN };
         // Off balanced, the icon takes the profile's colour.
         let ic = d.profile.filter(|p| *p != crate::machine::Profile::Balanced).map_or(TEXT, |p| p.tint());
-        items.push((Item::Ring(d.battery, c, if d.charging { art::BOLT } else { art::BATTERY }, ic), Act::Panel("Sys")));
+        items.push((Item::Ring(d.battery, c, if d.charging { art::bar::BOLT } else { art::bar::BATTERY }, ic), Act::Panel("Sys")));
     }
     items.push((Item::Bell(d.beads.clone(), d.quiet), Act::Panel("Notif")));
 
     let widths: Vec<f32> = items.iter().map(|(it, _)| it.size().0.ceil()).collect();
-    let total: f32 = widths.iter().sum::<f32>() + 14.0 * (items.len() as f32 - 1.0);
+    let total: f32 = widths.iter().sum::<f32>() + SPACING * (items.len() as f32 - 1.0);
     let mut x = w - 8.0 - total;
     for ((it, act), iw) in items.iter().zip(widths) {
         let (bw, bh) = it.size();
         sp.put_fx(pm, format!("{it:?}"), x + js_round((iw - bw) / 2.0), js_round((s - bh) / 2.0), bw, bh, fx(act), |p, ox, oy| it.draw(p, ox, oy));
         hits.push(Hit { x0: x, x1: x + iw, act: act.clone() });
-        x += iw + 14.0;
+        x += iw + SPACING;
     }
     sp.sweep();
     hits

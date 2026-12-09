@@ -31,6 +31,6 @@ pub const OFF: Rgba = Rgba::hex(0x6c7086);
 pub const GLOW: f32 = 3.0;
 pub const HOT: f32 = 8.0;
 
-pub const BAR_HEIGHT: f32 = 32.0;
+pub const BAR_HEIGHT: f32 = 36.0;
 pub const CLOCK24: bool = false;
 pub const FAHRENHEIT: bool = true;

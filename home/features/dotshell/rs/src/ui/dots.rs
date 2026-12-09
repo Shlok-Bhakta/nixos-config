@@ -2,7 +2,7 @@
 // grids and meters, drawn exactly as dotshell's Dot*.qml did.
 use crate::art;
 use crate::theme::*;
-use crate::ui::draw::{dots, squares, Rgba};
+use crate::ui::draw::{dots, Rgba};
 use tiny_skia::Pixmap;
 
 pub fn js_round(v: f32) -> f32 {
@@ -33,12 +33,15 @@ pub fn text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, pass
     dots(pm, &cells, 2.0, c, glow, passes);
 }
 
-pub fn icon_size(rows: &[&str]) -> (f32, f32) {
-    (rows[0].len() as f32 * 3.0 - 1.0, rows.len() as f32 * 3.0 - 1.0)
-}
-
 /// `slots` recolours lettered cells: (letter, colour, glow).
 pub fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
+    icon_slots(pm, ox, oy, rows, 2.0, 1.0, c, glow, slots);
+}
+
+/// A dot icon at any dot size, `slots` recolouring lettered cells.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_slots(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
+    let pitch = dot + gap;
     let mut keys: Vec<char> = vec![];
     for r in rows {
         for k in r.chars() {
@@ -52,17 +55,62 @@ pub fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32
         for (y, r) in rows.iter().enumerate() {
             for (x, ch) in r.chars().enumerate() {
                 if ch == k {
-                    cells.push((ox + x as f32 * 3.0, oy + y as f32 * 3.0));
+                    cells.push((ox + x as f32 * pitch, oy + y as f32 * pitch));
                 }
             }
         }
         let (col, g) = slots.iter().find(|s| s.0 == k).map(|s| (s.1, s.2)).unwrap_or((c, glow));
-        dots(pm, &cells, 2.0, col, g, 1);
+        dots(pm, &cells, dot, col, g, 1);
     }
 }
 
+// ---- the bar's LED text: the 3x5 font in 4px dots, 2px apart ---------------
+
+pub const LED_DOT: f32 = 4.0;
+pub const LED_GAP: f32 = 2.0;
+pub const LED_H: f32 = 5.0 * (LED_DOT + LED_GAP) - LED_GAP;
+
+/// Each character's glyph and the column it starts at; one column between.
+fn led_layout(s: &str) -> (Vec<(usize, &'static [&'static str])>, usize) {
+    let mut out = vec![];
+    let mut col = 0;
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 {
+            col += 1;
+        }
+        let g = art::small_glyph(ch);
+        out.push((col, g));
+        col += g[0].len();
+    }
+    (out, col)
+}
+
+pub fn led_text_w(s: &str) -> f32 {
+    let cols = led_layout(s).1;
+    if cols == 0 { 0.0 } else { cols as f32 * (LED_DOT + LED_GAP) - LED_GAP }
+}
+
+pub fn led_text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, passes: u32) {
+    let pitch = LED_DOT + LED_GAP;
+    let mut cells = vec![];
+    for (col, g) in led_layout(s).0 {
+        for (y, row) in g.iter().enumerate() {
+            for (x, k) in row.chars().enumerate() {
+                if k == '#' {
+                    cells.push((ox + (col + x) as f32 * pitch, oy + y as f32 * pitch));
+                }
+            }
+        }
+    }
+    dots(pm, &cells, LED_DOT, c, glow, passes);
+}
+
+/// The bar's ring: 32px across, 16 dots of 3px, `level` of them lit, with
+/// the icon inside in 3px dots 1px apart (no bloom, so it stays crisp).
+pub const RING_D: f32 = 32.0;
+
 pub fn ring(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str], icon_c: Rgba) {
-    let (d, p, count) = (24.0f32, 2.0f32, 20);
+    let (d, p, count) = (RING_D, 3.0f32, 16);
     let r = d / 2.0 - p / 2.0;
     let lit = js_round(level.clamp(0.0, 1.0) * count as f32) as i32;
     let unlit = Rgba(204, 214, 245, 0.24);
@@ -74,17 +122,8 @@ pub fn ring(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str
     }
     dots(pm, &off, p, unlit, 0.0, 0);
     dots(pm, &on, p, c, GLOW, 1);
-    let w = rows[0].len() as f32 * 2.0;
-    let h = rows.len() as f32 * 2.0;
-    let mut cells = vec![];
-    for (y, row) in rows.iter().enumerate() {
-        for (x, ch) in row.chars().enumerate() {
-            if ch != '.' {
-                cells.push((ox + js_round((d - w) / 2.0) + x as f32 * 2.0, oy + js_round((d - h) / 2.0) + y as f32 * 2.0));
-            }
-        }
-    }
-    squares(pm, &cells, 2.0, icon_c);
+    let (w, h) = icon_sized_size(rows, 3.0, 1.0);
+    icon_sized(pm, ox + js_round((d - w) / 2.0), oy + js_round((d - h) / 2.0), rows, 3.0, 1.0, icon_c, 0.0);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
