@@ -1,7 +1,8 @@
 // ClockPanel.qml: the date, a month calendar (scroll to change month, click
 // the date to come back), today's hours, five days as thermal candles, a
 // month of moons, and the year with its daylight underneath. Laid out wide in
-// three columns: the calendar; the forecast over the moons; the year.
+// three columns: the forecast; the calendar in the middle, under the clock;
+// the moons over the year.
 use super::kit::{right, rule, R};
 use super::Panel;
 use crate::state::State;
@@ -62,7 +63,7 @@ impl Panel for Clock {
         let year_days = if when::date(year, 1, 29).day == 29 { 366 } else { 365 };
         let (x0, y0) = (ui.x, ui.y);
         let col = |i: f32| x0 + i * (COL + GAP);
-        ui.column(col(0.0), y0, COL);
+        ui.column(col(1.0), y0, COL);
         let x = ui.x;
 
         // Today, or the month being browsed.
@@ -110,7 +111,7 @@ impl Panel for Clock {
         ui.advance(7.0 * TEXT_H + 6.0 * 7.0);
         let mut bottom = ui.y;
 
-        ui.column(col(1.0), y0, COL);
+        ui.column(col(0.0), y0, COL);
         let x = ui.x;
 
         // Today hour by hour: a dot at each hour's temperature, rain hanging
@@ -193,8 +194,10 @@ impl Panel for Clock {
             }
         });
         ui.advance(99.0);
+        bottom = bottom.max(ui.y);
 
-        rule(ui);
+        ui.column(col(2.0), y0, COL);
+        let x = ui.x;
 
         // Moonth: the next thirty nights, tonight first.
         let y = ui.next(0.0);
@@ -224,10 +227,8 @@ impl Panel for Clock {
         let mx = x + ((ui.w - (103.0 * 4.0 - 1.0)) / 2.0).round();
         ui.paint(|pm, _| grid(pm, mx, y, 103, &cells, 3.0, 1.0, GLOW, GHOST));
         ui.advance(12.0 * 4.0 - 1.0);
-        bottom = bottom.max(ui.y);
 
-        ui.column(col(2.0), y0, COL);
-        let x = ui.x;
+        rule(ui);
 
         let y = ui.next(0.0);
         ui.paint(|pm, _| text(pm, x, y, &year.to_string(), TEXT, GLOW, 1));
