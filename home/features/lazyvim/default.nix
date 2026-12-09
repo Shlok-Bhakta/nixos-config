@@ -34,7 +34,6 @@ in
         clangd.enable = true;
         docker.enable = true;
         go.enable = true;
-        java.enable = true;
         json.enable = true;
         markdown.enable = true;
         nix = {
@@ -46,7 +45,6 @@ in
           installDependencies = true;
         };
         rust.enable = true;
-        sql.enable = true;
         tailwind.enable = true;
         typescript.enable = true;
         yaml.enable = true;
@@ -54,11 +52,38 @@ in
       formatting.prettier.enable = true;
     };
 
+    # Mason is off under Nix and the extras' installDependencies covers almost
+    # nothing, so every server/formatter the enabled extras call is listed here.
     extraPackages = with pkgs; [
-      nixd
+      # nix (the extra uses nil_ls)
+      nil
       nixfmt
       statix
+      # python
       pyright
+      # c/c++
+      clang-tools
+      # go
+      gopls
+      gofumpt
+      gotools
+      # web: json, typescript, tailwind, yaml, prettier
+      vscode-langservers-extracted
+      vtsls
+      tailwindcss-language-server
+      yaml-language-server
+      prettier
+      # markdown
+      marksman
+      markdownlint-cli2
+      # docker
+      dockerfile-language-server
+      docker-compose-language-service
+      hadolint
+      # lua (nvim config) and shell
+      lua-language-server
+      stylua
+      shfmt
     ];
   };
 
