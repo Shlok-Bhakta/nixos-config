@@ -37,7 +37,7 @@ pub fn run(what: &str, out: &str) -> i32 {
                 _ => 1700.0,
             };
             st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x, fresh: false });
-            let w = if name == "Clock" { 453.0 } else { 412.0 };
+            let w = if name == "Clock" { 1361.0 } else { 412.0 };
             eprintln!("panel left edge: {}", (x - w / 2.0).clamp(8.0, 1920.0 - w - 8.0).round());
             match crate::panels::make(name, &mut st, false) {
                 Some(v) => v,

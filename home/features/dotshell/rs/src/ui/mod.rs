@@ -137,6 +137,11 @@ impl<'a> Ui<'a> {
         self.y += h;
     }
 
+    /// Starts a fresh column `w` wide at (x, y): its first item gets no spacing.
+    pub fn column(&mut self, x: f32, y: f32, w: f32) {
+        (self.x, self.y, self.w, self.first) = (x, y, w, true);
+    }
+
     pub fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, id: impl Into<String>) {
         self.hits.push(Hit { x, y, w, h, id: id.into() });
     }
