@@ -14,7 +14,9 @@ uevents, /proc and /sys. It builds as a static pure-Rust binary.
 
     dotshell                      run the shell (Hyprland starts it)
     dotshell msg panel toggle Sound | launcher mode emoji | phone answer ...
+    dotshell msg idle warn 5 | idle cancel   the pre-lock countdown (hypridle)
     dotshell lock                 the lock screen (dotshell-lock wraps it)
+    dotshell --capture            print who captures the mic, a camera, the screen
     dotshell --shot panel:Clock out.png   draw a surface offscreen from demo data
 
     cargo build --profile fast --target x86_64-unknown-linux-musl

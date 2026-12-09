@@ -48,6 +48,8 @@ enum Msg {
     Bus(finger::Fact),
     /// The wallpaper, decoded off the main thread so the lock takes hold at once.
     Wall(image::RgbaImage),
+    /// What's playing (MPRIS), for the corner opposite the battery.
+    Media(crate::media::Media),
 }
 
 struct Buf {
@@ -191,6 +193,17 @@ pub fn run() -> i32 {
             let _ = t.send(Msg::Wall(w));
         }
     });
+    // Now playing: the shell's MPRIS reader, on its own session connection
+    // (opened off this thread, so the lock still takes hold at once).
+    let t = lk.tx.clone();
+    std::thread::spawn(move || {
+        crate::bus::open();
+        let asks = crate::media::start(move |m| {
+            let _ = t.send(Msg::Media(m));
+        });
+        // The reader stops when nobody can ask it anything; keep it going.
+        std::mem::forget(asks);
+    });
     h.insert_source(rx, |ev, _, lk: &mut Locker| {
         let ChanEvent::Msg(m) = ev else { return };
         lk.message(m);
@@ -252,6 +265,14 @@ impl Locker {
                 }
                 finger::Fact::Battery(b) => self.face.battery = b,
             },
+            Msg::Media(m) => {
+                // Only the line it shows; a moving position is no reason to draw.
+                let now = (m.has && !m.title.trim().is_empty()).then(|| (m.title, m.artist, m.playing));
+                if now == self.face.media {
+                    return;
+                }
+                self.face.media = now;
+            }
             Msg::Wall(w) => {
                 for s in &mut self.surfs {
                     if let Some(cv) = s.canvas.as_mut() {

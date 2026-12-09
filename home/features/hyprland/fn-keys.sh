@@ -87,7 +87,11 @@ kbd_backlight() {
   cur="$(cat "$sysfs/brightness")"
   max="$(cat "$sysfs/max_brightness")"
   next="$(((cur + 1) % (max + 1)))"
-  brightnessctl --device="$(basename "$sysfs")" set "$next" >/dev/null
+  # Through UPower when it has the light: UPower announces the change, so
+  # dotshell's OSD shows it. A direct sysfs write (brightnessctl) is silent.
+  busctl --system call org.freedesktop.UPower /org/freedesktop/UPower/KbdBacklight \
+    org.freedesktop.UPower.KbdBacklight SetBrightness i "$next" >/dev/null 2>&1 ||
+    brightnessctl --device="$(basename "$sysfs")" set "$next" >/dev/null
 }
 
 case "${1:-}" in

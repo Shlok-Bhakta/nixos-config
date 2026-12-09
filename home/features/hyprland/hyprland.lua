@@ -427,6 +427,13 @@ hl.layer_rule({
   dim_around = true,
 })
 
+-- The countdown before an idle lock: the screen dims around its pill.
+hl.layer_rule({
+  name = "dotshell-idle-dim",
+  match = { namespace = "^dotshell-idle$" },
+  dim_around = true,
+})
+
 -- dotmirror (the iPhone's screen) floats, phone-shaped, in the middle.
 hl.window_rule({
   name = "dotmirror-float",

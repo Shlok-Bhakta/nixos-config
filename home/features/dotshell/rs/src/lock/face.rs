@@ -31,6 +31,8 @@ pub struct Face {
     pub caps: bool,
     /// Laptop battery: level and charging.
     pub battery: Option<(i32, bool)>,
+    /// Now playing: title, artist, playing (not paused).
+    pub media: Option<(String, String, bool)>,
     pub time: String,
     pub date: String,
     leave_at: Option<Instant>,
@@ -85,6 +87,7 @@ impl Face {
             has_finger: false,
             caps: false,
             battery: None,
+            media: None,
             time: String::new(),
             date: String::new(),
             leave_at: None,
@@ -105,6 +108,8 @@ impl Face {
         let mut f = Face::new(long_ago);
         f.time = "4:22".into();
         f.date = "Fri 4 Dec".into();
+        f.battery = Some((81, false));
+        f.media = Some(("Night Drive".into(), "Low Tide Radio".into(), true));
         f.set_typed(typed, long_ago);
         f
     }
@@ -392,6 +397,39 @@ fn battery(pm: &mut Pixmap, face: &Face, h: f32, u: f32, dy: f32) {
     text_sized(pm, m + iw + js_round(8.0 * u), y + mid(row_h) - mid(th), &s, dot, 1.0, tint, 1.0, 1);
 }
 
+/// Now playing, bottom right, mirroring the battery: a note (green while it
+/// plays), the title, a dot, and the artist dimmer, in the battery's dot text.
+fn playing(pm: &mut Pixmap, face: &Face, w: f32, h: f32, u: f32, dy: f32) {
+    let Some((title, artist, on)) = &face.media else { return };
+    let dot = js_round(2.0 * u);
+    let clip = |s: &str, n: usize| -> String {
+        let s = s.trim();
+        if s.chars().count() <= n { s.to_string() } else { s.chars().take(n - 1).collect::<String>().trim_end().to_string() + "." }
+    };
+    let title = clip(title, 24);
+    let artist = clip(artist, 20);
+    let (iw, ih) = icon_sized_size(art::NOTE, dot, 1.0);
+    let th = 8.0 * (dot + 1.0) - 1.0;
+    let row_h = ih.max(th);
+    let gap = js_round(10.0 * u);
+    // Wider than a word space, so title and artist don't run together.
+    let sep = js_round(14.0 * u);
+    let tw = text_sized_w(&title, dot, 1.0);
+    let aw = if artist.is_empty() { 0.0 } else { sep * 2.0 + dot + text_sized_w(&artist, dot, 1.0) };
+    let m = js_round(36.0 * u);
+    let y = h - m - row_h + dy;
+    let mut x = w - m - (iw + gap + tw + aw);
+    icon_sized(pm, x, y + mid(row_h) - mid(ih), art::NOTE, dot, 1.0, if *on { GREEN } else { OVERLAY1 }, GLOW);
+    x += iw + gap;
+    text_sized(pm, x, y + mid(row_h) - mid(th), &title, dot, 1.0, SUBTEXT0, 1.0, 1);
+    if !artist.is_empty() {
+        let ty = y + mid(row_h) - mid(th);
+        // On the text's middle row (of seven).
+        crate::ui::draw::dots(pm, &[(x + tw + sep, ty + 3.0 * (dot + 1.0))], dot, OVERLAY0, 0.0, 0);
+        text_sized(pm, x + tw + sep * 2.0 + dot, ty, &artist, dot, 1.0, OVERLAY1, 1.0, 1);
+    }
+}
+
 /// The wallpaper as the lock shows it: covering the screen, blurred hard,
 /// a little greyer and darker, under a crust shade. Opaque.
 pub fn backdrop(wall: &image::RgbaImage, w: u32, h: u32) -> Option<Pixmap> {
@@ -463,7 +501,7 @@ pub struct Canvas {
     base_at: Instant,
     layer: Option<Pixmap>,
     clock: Option<(String, Pixmap, i32)>,
-    last: Option<(Geo, String, Option<(i32, bool)>)>,
+    last: Option<(Geo, String, Option<(i32, bool)>, Option<(String, String, bool)>)>,
     /// The next paint redraws everything.
     pub full: bool,
 }
@@ -500,7 +538,7 @@ impl Canvas {
     pub fn paint(&mut self, face: &Face, now: Instant) -> Damage {
         let (w, h) = (self.pm.width() as f32, self.pm.height() as f32);
         let g = geo(face, h, now);
-        let key = (g, face.time.clone() + &face.date, face.battery);
+        let key = (g, face.time.clone() + &face.date, face.battery, face.media.clone());
         let intro = ms(now.saturating_duration_since(self.born)) < 480.0
             || (self.base.is_some() && ms(now.saturating_duration_since(self.base_at)) < 450.0);
         let full = self.full || intro || face.leaving || self.last.as_ref() != Some(&key);
@@ -558,6 +596,7 @@ impl Canvas {
             target.draw_pixmap(0, *clock_top + rise.round() as i32, clock_pm.as_ref(), &pp, Transform::identity(), None);
             band(target, face, w, &g, rise, now);
             battery(target, face, h, g.u, rise);
+            playing(target, face, w, h, g.u, rise);
             if !direct {
                 let t = Transform::from_translate(w / 2.0, h / 2.0).pre_scale(scale, scale).pre_translate(-w / 2.0, -h / 2.0);
                 let l = layer.as_ref().unwrap();

@@ -52,6 +52,10 @@ pub enum Kind {
     Tip,
     /// The keybind cheatsheet.
     Sheet,
+    /// The volume/brightness pill (osd.rs).
+    Osd,
+    /// The pre-lock countdown (idle.rs).
+    Idle,
 }
 
 pub struct Win {
@@ -524,6 +528,10 @@ impl App {
                 }
                 self.dirty_all();
             }
+            // hypridle, just before it locks, and on any input after.
+            ["idle", "warn"] => crate::idle::warn(self, 5),
+            ["idle", "warn", secs] => crate::idle::warn(self, secs.parse().unwrap_or(5)),
+            ["idle", "cancel"] => crate::idle::cancel(self),
             _ => return format!("unknown command: {}", words.join(" ")),
         }
         "ok".into()

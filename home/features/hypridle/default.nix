@@ -17,6 +17,13 @@
       };
 
       listener = [
+        # Five seconds' warning: dotshell dims the screen and counts down;
+        # any input cancels it (and the lock with it).
+        {
+          timeout = 175;
+          on-timeout = "dotshell msg idle warn 5";
+          on-resume = "dotshell msg idle cancel";
+        }
         {
           timeout = 180;
           on-timeout = "loginctl lock-session";

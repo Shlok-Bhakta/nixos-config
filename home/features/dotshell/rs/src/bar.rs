@@ -111,6 +111,8 @@ pub struct Data {
     pub profile: Option<crate::machine::Profile>,
     /// A running timer's draining row (timer.rs).
     pub timer: Option<crate::timer::Look>,
+    /// Being captured: microphone, camera, screen (privacy.rs).
+    pub privacy: [bool; 3],
 }
 
 impl Default for Data {
@@ -143,6 +145,7 @@ impl Default for Data {
             quiet: false,
             profile: None,
             timer: None,
+            privacy: [false; 3],
         }
     }
 }
@@ -154,6 +157,7 @@ pub enum Act {
     Cup,
     Sound,
     Sun,
+    Privacy,
     Empty,
 }
 
@@ -172,6 +176,7 @@ enum Item {
     Ring(f32, Rgba, &'static [&'static str], Rgba),
     Cores(usize, Vec<Cell>),
     Bell(Vec<Option<(Rgba, bool)>>, bool),
+    Privacy([bool; 3]),
 }
 
 impl Item {
@@ -184,6 +189,7 @@ impl Item {
                 let (bw, bh) = icon_size(art::bar::BELL);
                 (BEADS_W + LED_GAP + PITCH + bw, bh)
             }
+            Item::Privacy(on) => crate::privacy::size(*on),
         }
     }
     fn draw(&self, pm: &mut Pixmap, x: f32, y: f32) {
@@ -207,6 +213,7 @@ impl Item {
                 grid(pm, x, by, 6, &loud, LED_DOT, LED_GAP, 6.0, TEXT.a(0.18));
                 icon(pm, x + BEADS_W + LED_GAP + PITCH, y, art::bar::BELL, if *quiet { OFF } else { SUBTEXT1 }, GLOW, &[]);
             }
+            Item::Privacy(on) => crate::privacy::draw(pm, x, y, *on),
         }
     }
 }
@@ -293,6 +300,9 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
 
     // Status icons, right to left in reading order.
     let mut items: Vec<(Item, Act)> = vec![];
+    if d.privacy.iter().any(|on| *on) {
+        items.push((Item::Privacy(d.privacy), Act::Privacy));
+    }
     if d.media {
         items.push((Item::Icon(art::bar::NOTE, if d.playing { GREEN } else { OVERLAY1 }, GLOW, vec![]), Act::Panel("Music")));
     }
@@ -574,12 +584,14 @@ impl View for BarView {
         match *ev {
             Pointer::Enter(x, _) | Pointer::Motion(x, _) => {
                 self.pointer = Some(x);
-                // Over the cup: one of caffeinate's quips, under it.
-                let cup = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| h.act == Act::Cup).map(|h| self.screen_x((h.x0 + h.x1) / 2.0));
-                match (cup, self.tipping) {
-                    (Some(c), false) => {
+                // Over the cup: one of caffeinate's quips, under it. Over the
+                // privacy dots: who is capturing what.
+                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy)).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
+                match (over, self.tipping) {
+                    (Some((a, c)), false) => {
                         self.tipping = true;
-                        cx.out.push(Out::Tip(Some((crate::tip::quip(), c, None))));
+                        let text = if a == Act::Privacy { cx.st.privacy.tip() } else { crate::tip::quip() };
+                        cx.out.push(Out::Tip(Some((text, c, None))));
                     }
                     (None, true) => {
                         self.tipping = false;
@@ -617,7 +629,7 @@ impl View for BarView {
                         cx.out.push(Out::Tip(if on { None } else { Some((crate::tip::quip(), centre, Some(1800))) }));
                     }
                     // A click on empty bar closes whatever is open.
-                    Act::Empty => cx.out.push(Out::ClosePanel),
+                    Act::Empty | Act::Privacy => cx.out.push(Out::ClosePanel),
                 }
             }
             Pointer::Scroll { x, dir, .. } => match self.at(x).cloned() {

@@ -20,6 +20,7 @@ mod body;
 mod dbus;
 mod github;
 mod grab;
+mod idle;
 mod imsg;
 mod ipc;
 mod kbd;
@@ -28,11 +29,14 @@ mod net;
 mod machine;
 mod notifs;
 mod notify;
+mod osd;
 mod launcher;
 mod lock;
 mod messages;
 mod panels;
 mod phone;
+mod privacy;
+mod pw;
 mod shot;
 mod sources;
 mod state;
@@ -92,6 +96,7 @@ fn main() {
         Some("msg") => std::process::exit(ipc::send(&args[2..])),
         Some("dialog") => std::process::exit(ipc::dialog(&args[2..])),
         Some("--bench") => return bar::bench(),
+        Some("--capture") => return privacy::watch(),
         Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
         _ => {}
     }
@@ -213,6 +218,10 @@ fn main() {
                 phone::merge(&mut app.st);
                 return app.dirty_all();
             }
+            Msg::Sound(snd) => {
+                osd::sound(app, &snd);
+                Msg::Sound(snd)
+            }
             m => m,
         };
         let d = &mut app.st.bar;
@@ -258,6 +267,10 @@ fn main() {
         app.dirty_all();
     })
     .unwrap();
+
+    // Who is capturing what (privacy dots), and the keyboard light (OSD).
+    privacy::start(&h);
+    osd::start(&h);
 
     // `dotshell msg`.
     if let Some(listener) = ipc::listen() {
@@ -347,9 +360,17 @@ fn main() {
                 }
                 light |= buf[..n as usize].windows(20).any(|w| w == b"SUBSYSTEM=backlight\0");
             }
-            // Not while our own change is still echoing back (scrolling would jitter).
-            if light && !held(app) {
-                app.st.bar.brightness = sources::Sysfs::probe().brightness();
+            // Not while our own change is still echoing back (scrolling would
+            // jitter); the OSD shows the level we set.
+            if light && held(app) {
+                osd::show(app, osd::What::Brightness, app.st.bar.brightness, false);
+            } else if light {
+                let b = sources::Sysfs::probe().brightness();
+                let pct = |v: f32| (v * 100.0).round() as i32;
+                if pct(b) != pct(app.st.bar.brightness) && app.st.bar.brightness >= 0.0 {
+                    osd::show(app, osd::What::Brightness, b, false);
+                }
+                app.st.bar.brightness = b;
                 app.dirty_all();
             }
             Ok(PostAction::Continue)

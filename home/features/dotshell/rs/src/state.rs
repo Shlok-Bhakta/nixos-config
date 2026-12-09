@@ -38,6 +38,12 @@ pub struct State {
     pub launcher: crate::launcher::Data,
     /// The running timer, if any.
     pub timer: crate::timer::Timers,
+    /// Who is capturing the microphone, a camera or the screen.
+    pub privacy: crate::privacy::Privacy,
+    /// The volume/brightness pill while it shows.
+    pub osd: crate::osd::Osd,
+    /// The pre-lock countdown while it runs.
+    pub idle: crate::idle::Idle,
 }
 
 #[derive(Clone, Debug, PartialEq)]

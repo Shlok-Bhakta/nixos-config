@@ -205,7 +205,14 @@ in
     general = {
       after_sleep_cmd = "hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'";
     };
+    # Each lock gets five seconds' warning from dotshell (a dimmed screen and
+    # a countdown; any input cancels). It skips the warning when already locked.
     listener = lib.mkForce [
+      {
+        timeout = 115;
+        on-timeout = "${onBattery} && dotshell msg idle warn 5";
+        on-resume = "dotshell msg idle cancel";
+      }
       {
         timeout = 120;
         on-timeout = "${onBattery} && loginctl lock-session";
@@ -218,6 +225,11 @@ in
       {
         timeout = 300;
         on-timeout = "${onBattery} && systemctl suspend";
+      }
+      {
+        timeout = 595;
+        on-timeout = "dotshell msg idle warn 5";
+        on-resume = "dotshell msg idle cancel";
       }
       {
         timeout = 600;

@@ -1,9 +1,10 @@
 // `dotshell --shot <what> <out.png>` draws one surface offscreen from demo
 // data (State::demo), with no Wayland: for comparing against Quickshell's
-// screenshots in artifacts/refs. <what>: bar, panel:<Name>, launcher:<mode>,
-// launcher:<mode>:<typed text>, cheats, toasts, lock, lock:typed. A
-// "+timer" suffix starts the demo timer first; "+flash" adds the flash a
-// timer's end gives the bar.
+// screenshots in artifacts/refs. <what>: bar, bar:privacy, panel:<Name>,
+// launcher:<mode>, launcher:<mode>:<typed text>, cheats, toasts, lock,
+// lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>, idle,
+// tip:privacy. A "+timer" suffix starts the demo timer first; "+flash"
+// adds the flash a timer's end gives the bar.
 use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
@@ -47,6 +48,34 @@ pub fn run(what: &str, out: &str) -> i32 {
             st.bar.beads = vec![None, None, None, Some((BLUE, false)), Some((GREEN, false)), Some((PEACH, false))];
             Box::new(crate::bar::BarView::new("DEMO".into()))
         }
+        Some(("bar", "privacy")) => {
+            // Microphone, camera and screen all captured.
+            st.bar.privacy = [true, true, true];
+            Box::new(crate::bar::BarView::new("DEMO".into()))
+        }
+        Some(("osd", kind)) => {
+            use crate::osd::{shot_view, What};
+            let (w, level, muted) = match kind {
+                "volume" => (What::Volume, 0.64, false),
+                "muted" => (What::Volume, 0.64, true),
+                "loud" => (What::Volume, 1.3, false),
+                "mic" => (What::Mic, 0.78, true),
+                "brightness" => (What::Brightness, 0.7, false),
+                "keyboard" => (What::Keyboard, 0.5, false),
+                _ => {
+                    eprintln!("no osd {kind}");
+                    return 1;
+                }
+            };
+            shot_view(&mut st, w, level, muted)
+        }
+        // The note under the privacy dots on hover.
+        Some(("tip", "privacy")) => {
+            st.privacy.pw = crate::pw::Capture { mic: vec!["Firefox".into()], camera: vec![], screen: vec!["Helium".into()] };
+            st.privacy.direct = vec!["Helium".into()];
+            Box::new(crate::tip::TipView::new(st.privacy.tip(), 960.0, None))
+        }
+        None if what == "idle" => crate::idle::shot_view(&mut st, 5, 3.2),
         None if what == "toasts" => {
             st.notifs.demo_toasts();
             Box::new(crate::toasts::Toasts::new())
