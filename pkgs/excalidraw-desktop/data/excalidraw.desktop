@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Excalidraw
+GenericName=Whiteboard
+Comment=Sketch diagrams; drawings autosave to ~/Drawings
+Exec=excalidraw %f
+Icon=excalidraw
+Terminal=false
+Categories=Graphics;Office;
+MimeType=application/vnd.excalidraw+json;application/vnd.excalidrawlib+json;
+StartupWMClass=excalidraw
+Keywords=draw;diagram;sketch;whiteboard;excalidraw;
+Actions=new;
+
+[Desktop Action new]
+Name=New drawing
+Exec=excalidraw --new

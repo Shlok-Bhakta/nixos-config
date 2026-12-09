@@ -1,0 +1,16 @@
+{
+  "name": "excalidraw-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Excalidraw as a native desktop app with files in ~/Drawings",
+  "license": "MIT",
+  "scripts": {
+    "build": "sh build.sh"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@tauri-apps/api": "2.13.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  }
+}

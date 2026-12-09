@@ -1,0 +1,174 @@
+/* Catppuccin Mocha accents over Excalidraw's dark theme. */
+:root {
+  color-scheme: dark;
+  --ctp-base: #1e1e2e;
+  --ctp-mantle: #181825;
+  --ctp-crust: #11111b;
+  --ctp-surface0: #313244;
+  --ctp-surface1: #45475a;
+  --ctp-overlay0: #6c7086;
+  --ctp-subtext0: #a6adc8;
+  --ctp-text: #cdd6f4;
+  --ctp-mauve: #cba6f7;
+  --ctp-red: #f38ba8;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ctp-base);
+}
+
+.excalidraw.theme--dark {
+  --island-bg-color: var(--ctp-mantle);
+  --default-bg-color: var(--ctp-base);
+  --sidebar-bg-color: var(--ctp-mantle);
+  --color-primary: var(--ctp-mauve);
+  --color-primary-darker: #b48ef0;
+  --color-primary-darkest: #a277ea;
+  --color-primary-light: #45386a;
+  --color-surface-low: var(--ctp-mantle);
+  --color-surface-mid: var(--ctp-base);
+  --color-surface-high: var(--ctp-surface0);
+  --text-primary-color: var(--ctp-text);
+}
+
+.top-right {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.save-error {
+  color: var(--ctp-crust);
+  background: var(--ctp-red);
+  border-radius: 6px;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.drawings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  font-weight: 600;
+  color: var(--ctp-text);
+}
+
+.drawings-new {
+  border: 1px solid var(--ctp-surface1);
+  background: var(--ctp-surface0);
+  color: var(--ctp-text);
+  border-radius: 6px;
+  padding: 0.25rem 0.6rem;
+  margin-right: 0.5rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.drawings-new:hover {
+  border-color: var(--ctp-mauve);
+}
+
+.drawings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0 0.75rem 0.75rem;
+  overflow: hidden;
+  min-height: 0;
+  flex: 1;
+}
+
+.drawings-filter {
+  background: var(--ctp-base);
+  border: 1px solid var(--ctp-surface0);
+  color: var(--ctp-text);
+  border-radius: 6px;
+  padding: 0.4rem 0.6rem;
+  font: inherit;
+  font-size: 0.9rem;
+  outline: none;
+}
+.drawings-filter:focus {
+  border-color: var(--ctp-mauve);
+}
+
+.drawings-error {
+  color: var(--ctp-red);
+  font-size: 0.8rem;
+}
+
+.drawings-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.drawing {
+  position: relative;
+  padding: 0.45rem 0.6rem;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--ctp-text);
+}
+.drawing:hover {
+  background: var(--ctp-surface0);
+}
+.drawing.current {
+  background: var(--color-primary-light);
+  box-shadow: inset 2px 0 0 var(--ctp-mauve);
+}
+.drawing.unsaved {
+  cursor: default;
+}
+.drawing-name {
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 3.5rem;
+}
+.drawing-meta {
+  font-size: 0.75rem;
+  color: var(--ctp-subtext0);
+  margin-top: 0.1rem;
+}
+.drawing-actions {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  display: none;
+  gap: 0.15rem;
+}
+.drawing:hover .drawing-actions {
+  display: flex;
+}
+.drawing-actions button {
+  border: none;
+  background: transparent;
+  color: var(--ctp-subtext0);
+  cursor: pointer;
+  border-radius: 4px;
+  width: 1.6rem;
+  height: 1.6rem;
+  font-size: 0.85rem;
+}
+.drawing-actions button:hover {
+  background: var(--ctp-surface1);
+  color: var(--ctp-text);
+}
+
+.drawings-empty {
+  color: var(--ctp-overlay0);
+  font-size: 0.85rem;
+  padding: 0.5rem 0.25rem;
+}
