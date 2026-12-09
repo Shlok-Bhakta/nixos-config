@@ -15,6 +15,10 @@ let
   '';
 in
 {
+  # graphical-desktop.nix turns on speech-dispatcher (text-to-speech, ~1.2 GB
+  # with voices). Nothing here uses a screen reader.
+  services.speechd.enable = false;
+
   imports = [
     ./base.nix
     ../features/fonts

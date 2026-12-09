@@ -77,11 +77,9 @@ in
     pear-desktop
     nautilus
     gnome-calculator
-    gnome-clocks
     gnome-disk-utility
-    impression
     parabolic
-    vlc
+    mpv
     pavucontrol
     wdisplays
 
@@ -95,7 +93,6 @@ in
     brightnessctl
     libnotify
     xdg-utils
-    speechd
     bemoji
     candy-icons
     gnome-themes-extra

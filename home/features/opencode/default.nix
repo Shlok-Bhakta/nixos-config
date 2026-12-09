@@ -10,7 +10,6 @@
     };
   };
 
-  home.packages = [ ai-unstable.opencode-desktop ];
 
   # TODO(26.05): migrate this to `programs.opencode.skills` once available.
   xdg.configFile."opencode/skills/human-writing/SKILL.md".source = ./skills/human-writing/SKILL.md;
