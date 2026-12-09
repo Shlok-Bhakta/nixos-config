@@ -1,21 +1,18 @@
 { pkgs, ... }:
 
+# Native Excalidraw (pkgs/excalidraw-desktop): drawings are .excalidraw files
+# in ~/Drawings, autosaved, and `excalidraw` is the CLI (`excalidraw FILE`,
+# `cmd | excalidraw -`). The package ships the desktop entry, icon and the
+# MIME types; Home Manager owns mimeapps.list, so the defaults live here.
 let
-  excalidrawIcon = pkgs.fetchurl {
-    url = "https://excalidraw.com/apple-touch-icon.png";
-    sha256 = "sha256-tqbERkMZo7H66zELy4rCQGGyMBzhndyBRTZ1u9Rh7Y8="; # placeholder
-  };
+  excalidraw = pkgs.callPackage ../../../pkgs/excalidraw-desktop { };
+  desktopFile = "dev.shlok.excalidraw.desktop";
 in
 {
-  xdg.desktopEntries.excalidraw = {
-    name = "Excalidraw";
-    genericName = "Whiteboard";
-    exec = "helium --app=https://excalidraw.com";
-    terminal = false;
-    categories = [
-      "Graphics"
-      "Office"
-    ];
-    icon = "${excalidrawIcon}";
+  home.packages = [ excalidraw ];
+
+  xdg.mimeApps.defaultApplications = {
+    "application/vnd.excalidraw+json" = [ desktopFile ];
+    "application/vnd.excalidrawlib+json" = [ desktopFile ];
   };
 }
