@@ -67,6 +67,7 @@ in
       gopls
       gofumpt
       gotools
+      golangci-lint
       # web: json, typescript, tailwind, yaml, prettier
       vscode-langservers-extracted
       vtsls
@@ -93,6 +94,13 @@ in
 
   home.packages = [
     (lib.hiPrio lazyvimNvim)
+    # Neovim with no assistance (see config/plugins/leetmode.lua).
+    (pkgs.writeShellApplication {
+      name = "leet";
+      text = ''
+        exec ${lib.getExe lazyvimNvim} --cmd "lua vim.g.leetmode = true" "$@"
+      '';
+    })
     (pkgs.writeShellApplication {
       name = "n";
       text = ''
