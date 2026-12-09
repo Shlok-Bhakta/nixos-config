@@ -109,6 +109,24 @@ in
     ${pkgs.coreutils}/bin/chmod 0644 ${stateDir}/selected
   '';
 
+  # Default to turbo lite whenever TLP (re)starts: boot and every rebuild.
+  # Battery benchmark (dotshell clean build / edit-rebuild / idle, package W):
+  #   balanced    373 s / 26.6 s / 0.8 W idle
+  #   turbo-lite  121 s / 10.1 s / 0.9 W idle   <- ~same idle, 2.6x faster builds
+  #   performance 119 s /  7.4 s / 2.2 W idle
+  # Pick another profile from the dotshell power menu as needed.
+  systemd.services.thinkpad-power-default = {
+    description = "Apply the default ThinkPad power profile (turbo lite)";
+    after = [ "tlp.service" ];
+    wantedBy = [ "tlp.service" ];
+    partOf = [ "tlp.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${applyProfile}/bin/thinkpad-apply-power-profile turbo-lite";
+    };
+  };
+
   services.tlp.settings =
     (lib.mapAttrs' (
       name: value: lib.nameValuePair (lib.replaceStrings [ "_ON_BAT" ] [ "_ON_SAV" ] name) value
