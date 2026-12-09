@@ -191,7 +191,7 @@ pub fn search(list: &[Entry], hist: &HashMap<String, Use>, demo: bool, query: &s
 
 // ---- launching ---------------------------------------------------------------------
 
-fn sh_quote(s: &str) -> String {
+pub fn sh_quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c)) {
         return s.to_string();
     }
@@ -213,8 +213,13 @@ pub fn launch_dispatch(e: &Entry) -> Option<String> {
     if !e.path.is_empty() {
         line = format!("cd {} && exec {}", sh_quote(&e.path), line);
     }
+    Some(exec(&line))
+}
+
+/// A shell line as a Hyprland dispatch: Hyprland runs it as its own child.
+pub fn exec(line: &str) -> String {
     let lua = line.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
-    Some(format!("hl.dsp.exec_cmd(\"{lua}\")"))
+    format!("hl.dsp.exec_cmd(\"{lua}\")")
 }
 
 // ---- desktop entries ---------------------------------------------------------------

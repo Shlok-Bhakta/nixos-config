@@ -50,6 +50,8 @@ pub enum Kind {
     Toasts,
     Launcher,
     Tip,
+    /// The keybind cheatsheet.
+    Sheet,
 }
 
 pub struct Win {
@@ -201,7 +203,7 @@ impl App {
             self.st.open = None;
             self.dirty_all();
         }
-        if self.wins.len() != before && matches!(kind, Kind::Panel | Kind::Launcher) {
+        if self.wins.len() != before && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet) {
             self.shrink();
         }
     }
@@ -209,7 +211,7 @@ impl App {
     /// After a big surface goes: give back its buffers, its glyphs and the
     /// heap it used. The bar's next frame comes from a fresh, small pool.
     fn shrink(&mut self) {
-        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher)) {
+        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher | Kind::Sheet)) {
             return;
         }
         if let Ok(p) = SlotPool::new(1920 * 64 * 4, &self.shm) {
@@ -513,6 +515,15 @@ impl App {
             ["launcher", "toggle"] => self.launcher(None),
             ["launcher", "mode", m] => self.launcher(Some(m)),
             ["launcher", "close"] => self.close_kind(Kind::Launcher),
+            ["cheats", "toggle"] => self.cheats(None),
+            ["cheats", "open"] => self.cheats(Some(true)),
+            ["cheats", "close"] => self.cheats(Some(false)),
+            ["timer", rest @ ..] => {
+                if let Err(e) = crate::timer::command(&mut self.st, rest) {
+                    return e;
+                }
+                self.dirty_all();
+            }
             _ => return format!("unknown command: {}", words.join(" ")),
         }
         "ok".into()
@@ -520,6 +531,26 @@ impl App {
 }
 
 impl App {
+    /// The keybind cheatsheet: open (Some(true)), close, or toggle. The binds
+    /// are read from Hyprland now, every time, so they are never stale.
+    fn cheats(&mut self, want: Option<bool>) {
+        let open = self.wins.iter().any(|w| w.kind == Kind::Sheet);
+        if want.unwrap_or(!open) == open {
+            return;
+        }
+        if open {
+            self.close_kind(Kind::Sheet);
+            return;
+        }
+        self.close_kind(Kind::Panel);
+        self.close_kind(Kind::Launcher);
+        let rows = crate::cheats::rows(&crate::sources::hypr("j/binds").unwrap_or_default());
+        let focused = self.st.bar.focused.clone();
+        let Some(output) = self.output_named(&focused).or_else(|| self.outputs.outputs().next()) else { return };
+        self.open(Kind::Sheet, output, Box::new(crate::cheats::CheatsView::new(rows)));
+        self.grab_for(Kind::Sheet);
+    }
+
     /// `launcher toggle`, or `launcher mode <list>` to open straight into one
     /// list (a second press of the same key closes).
     fn launcher(&mut self, want: Option<&str>) {
@@ -531,6 +562,7 @@ impl App {
             return;
         }
         self.close_kind(Kind::Panel);
+        self.close_kind(Kind::Sheet);
         if std::env::var_os("DOTSHELL_TRACE").is_some() {
             self.trace = Some(Instant::now());
         }

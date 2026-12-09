@@ -243,8 +243,20 @@ hl.on("hyprland.start", function()
   end
 end)
 
-local function bind(keys, dispatcher, options)
-  hl.bind(keys, dispatcher, options)
+-- desc is "Group: what it does"; dotshell's cheatsheet (SUPER + /) lists
+-- binds by it. Options are copied, since several binds share a table.
+local function bind(keys, dispatcher, desc, options)
+  if type(desc) == "table" then
+    desc, options = nil, desc
+  end
+  local o = {}
+  for k, v in pairs(options or {}) do
+    o[k] = v
+  end
+  if desc then
+    o.description = desc
+  end
+  hl.bind(keys, dispatcher, o)
 end
 
 local function mod(keys)
@@ -260,7 +272,7 @@ end
 --   SUPER + SHIFT + H J K L / arrows    move window in that direction
 --   SUPER + Tab                         back to previous workspace
 --   SUPER + SHIFT + Tab                 send current workspace to next monitor
---   SUPER + /                           flip split direction
+--   SUPER + SHIFT + /                   flip split direction
 --   SUPER + ,                           toggle tabbed group (accordion)
 --   SUPER + - / =                       shrink / grow window
 --   SUPER + SHIFT + ;                   service mode (Esc to leave)
@@ -274,7 +286,7 @@ end
 --   SUPER + CTRL + S  screenshot         SUPER + CTRL + C   color picker
 --   SUPER + CTRL + W  close window       SUPER + CTRL + F   fullscreen
 --   SUPER + CTRL + T  toggle floating    SUPER + CTRL + Q   lock (like macOS)
---   SUPER + CTRL + N  notifications
+--   SUPER + CTRL + N  notifications      SUPER + /          keybind cheatsheet
 --   SUPER + `         scratchpad         SUPER + SHIFT + `  send to scratchpad
 --------------------------------------------------------------------------------
 
@@ -293,8 +305,8 @@ for _, key in ipairs(workspaceKeys) do
   else
     workspace = "name:" .. key
   end
-  bind(mod(key), hl.dsp.focus({ workspace = workspace }))
-  bind(mod("SHIFT + " .. key), hl.dsp.window.move({ workspace = workspace }))
+  bind(mod(key), hl.dsp.focus({ workspace = workspace }), "Workspaces: Go to workspace")
+  bind(mod("SHIFT + " .. key), hl.dsp.window.move({ workspace = workspace }), "Workspaces: Move window there")
 end
 
 local directions = {
@@ -305,84 +317,86 @@ local directions = {
 }
 for _, entry in ipairs(directions) do
   for _, key in ipairs(entry.keys) do
-    bind(mod(key), hl.dsp.focus({ direction = entry.direction }))
-    bind(mod("SHIFT + " .. key), hl.dsp.window.move({ direction = entry.direction }))
+    bind(mod(key), hl.dsp.focus({ direction = entry.direction }), "Windows: Focus " .. entry.direction)
+    bind(mod("SHIFT + " .. key), hl.dsp.window.move({ direction = entry.direction }), "Windows: Move " .. entry.direction)
   end
 end
 
-bind(mod("Tab"), hl.dsp.focus({ workspace = "previous" }))
-bind(mod("SHIFT + Tab"), hl.dsp.workspace.move({ monitor = "+1" }))
-bind(mod("slash"), hl.dsp.layout("togglesplit"))
-bind(mod("comma"), hl.dsp.group.toggle())
-bind(mod("minus"), hl.dsp.window.resize({ x = -50, y = -50, relative = true }), { repeating = true })
-bind(mod("equal"), hl.dsp.window.resize({ x = 50, y = 50, relative = true }), { repeating = true })
-bind(mod("ALT + left"), hl.dsp.window.resize({ x = -15, y = 0, relative = true }), { repeating = true })
-bind(mod("ALT + right"), hl.dsp.window.resize({ x = 15, y = 0, relative = true }), { repeating = true })
-bind(mod("ALT + up"), hl.dsp.window.resize({ x = 0, y = -15, relative = true }), { repeating = true })
-bind(mod("ALT + down"), hl.dsp.window.resize({ x = 0, y = 15, relative = true }), { repeating = true })
-bind(mod("mouse_down"), hl.dsp.focus({ workspace = "e+1" }))
-bind(mod("mouse_up"), hl.dsp.focus({ workspace = "e-1" }))
-bind(mod("mouse:272"), hl.dsp.window.drag(), { mouse = true })
-bind(mod("mouse:273"), hl.dsp.window.resize(), { mouse = true })
+bind(mod("Tab"), hl.dsp.focus({ workspace = "previous" }), "Workspaces: Previous workspace")
+bind(mod("SHIFT + Tab"), hl.dsp.workspace.move({ monitor = "+1" }), "Workspaces: Send to next monitor")
+bind(mod("SHIFT + slash"), hl.dsp.layout("togglesplit"), "Windows: Flip split")
+bind(mod("comma"), hl.dsp.group.toggle(), "Windows: Tabbed group")
+bind(mod("minus"), hl.dsp.window.resize({ x = -50, y = -50, relative = true }), "Windows: Shrink", { repeating = true })
+bind(mod("equal"), hl.dsp.window.resize({ x = 50, y = 50, relative = true }), "Windows: Grow", { repeating = true })
+bind(mod("ALT + left"), hl.dsp.window.resize({ x = -15, y = 0, relative = true }), "Windows: Nudge size", { repeating = true })
+bind(mod("ALT + right"), hl.dsp.window.resize({ x = 15, y = 0, relative = true }), "Windows: Nudge size", { repeating = true })
+bind(mod("ALT + up"), hl.dsp.window.resize({ x = 0, y = -15, relative = true }), "Windows: Nudge size", { repeating = true })
+bind(mod("ALT + down"), hl.dsp.window.resize({ x = 0, y = 15, relative = true }), "Windows: Nudge size", { repeating = true })
+bind(mod("mouse_down"), hl.dsp.focus({ workspace = "e+1" }), "Workspaces: Next / previous")
+bind(mod("mouse_up"), hl.dsp.focus({ workspace = "e-1" }), "Workspaces: Next / previous")
+bind(mod("mouse:272"), hl.dsp.window.drag(), "Windows: Drag", { mouse = true })
+bind(mod("mouse:273"), hl.dsp.window.resize(), "Windows: Resize", { mouse = true })
 
 -- Service mode, like AeroSpace's: one action, then back to normal.
-bind(mod("SHIFT + semicolon"), hl.dsp.submap("service"))
+bind(mod("SHIFT + semicolon"), hl.dsp.submap("service"), "Service mode: Enter")
 hl.define_submap("service", "reset", function()
-  bind("Escape", hl.dsp.submap("reset"))
-  bind("R", hl.dsp.reload_config())
-  bind("F", hl.dsp.window.float({ action = "toggle" }))
-  bind("P", hl.dsp.window.pseudo())
-  bind("Backspace", hl.dsp.window.close())
+  bind("Escape", hl.dsp.submap("reset"), "Service mode: Leave")
+  bind("R", hl.dsp.reload_config(), "Service mode: Reload config")
+  bind("F", hl.dsp.window.float({ action = "toggle" }), "Service mode: Float")
+  bind("P", hl.dsp.window.pseudo(), "Service mode: Pseudotile")
+  bind("Backspace", hl.dsp.window.close(), "Service mode: Close window")
 end)
 
-bind(mod("Space"), hl.dsp.exec_cmd("dotshell msg launcher toggle"))
-bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode apps"))
-bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"))
-bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"))
-bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"))
-bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"))
-bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"))
+bind(mod("Space"), hl.dsp.exec_cmd("dotshell msg launcher toggle"), "Launch: Launcher")
+bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode apps"), "Launch: Apps")
+bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"), "Launch: Terminal")
+bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"), "Launch: Browser")
+bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"), "Launch: Files")
+bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"), "Launch: VS Code")
+bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"), "Launch: Clipboard")
 -- The launcher's other lists, opened straight to; the same keys close them.
-bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"))
-bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"))
-bind(mod("CTRL + S"), hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"))
-bind("Print", hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"))
-bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"))
-bind(mod("CTRL + W"), hl.dsp.window.close())
-bind(mod("CTRL + F"), hl.dsp.window.fullscreen())
-bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }))
-bind(mod("CTRL + Q"), hl.dsp.exec_cmd("dotshell-lock"))
-bind(mod("CTRL + N"), hl.dsp.exec_cmd("dotshell msg panel toggle Notif"))
-bind(mod("CTRL + SHIFT + E"), hl.dsp.exit())
-bind(mod("grave"), hl.dsp.workspace.toggle_special("magic"))
-bind(mod("SHIFT + grave"), hl.dsp.window.move({ workspace = "special:magic" }))
-bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("dotshell msg launcher mode power"))
+bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"), "Launch: Calculator")
+bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "Launch: Emoji")
+bind(mod("CTRL + S"), hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"), "Shell: Screenshot")
+bind("Print", hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"), "Shell: Screenshot")
+bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
+bind(mod("CTRL + W"), hl.dsp.window.close(), "Windows: Close")
+bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")
+bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }), "Windows: Float")
+bind(mod("CTRL + Q"), hl.dsp.exec_cmd("dotshell-lock"), "Shell: Lock")
+bind(mod("CTRL + N"), hl.dsp.exec_cmd("dotshell msg panel toggle Notif"), "Shell: Notifications")
+-- The cheatsheet reads these binds from Hyprland each time it opens.
+bind(mod("slash"), hl.dsp.exec_cmd("dotshell msg cheats toggle"), "Shell: Keybinds")
+bind(mod("CTRL + SHIFT + E"), hl.dsp.exit(), "Shell: Log out")
+bind(mod("grave"), hl.dsp.workspace.toggle_special("magic"), "Workspaces: Scratchpad")
+bind(mod("SHIFT + grave"), hl.dsp.window.move({ workspace = "special:magic" }), "Workspaces: Send to scratchpad")
+bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("dotshell msg launcher mode power"), "Shell: Power menu")
 
 -- Lid close must lock immediately. logind suspends in parallel; without this
 -- bind (and hypridle inhibit_sleep) resume can come back unlocked.
-bind("switch:on:Lid Switch", hl.dsp.exec_cmd("dotshell-lock"), { locked = true })
+bind("switch:on:Lid Switch", hl.dsp.exec_cmd("dotshell-lock"), "Media: Lock on lid close", { locked = true })
 
 local fnKeys = home .. "/.config/hypr/fn-keys.sh"
 local mediaRepeat = { locked = true, repeating = true }
 local mediaOnce = { locked = true }
 
-bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"), mediaRepeat)
-bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), mediaRepeat)
-bind("XF86AudioMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), mediaOnce)
-bind("XF86AudioMicMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"), mediaOnce)
-bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), mediaOnce)
-bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), mediaOnce)
-bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), mediaOnce)
-bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), mediaOnce)
-bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("brightnessctl --class backlight set 5%+"), mediaRepeat)
-bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl --class backlight set 5%-"), mediaRepeat)
-bind("XF86Display", hl.dsp.exec_cmd("wdisplays"), mediaOnce)
-bind("XF86WLAN", hl.dsp.exec_cmd("bash " .. fnKeys .. " wifi"), mediaOnce)
-bind("XF86Tools", hl.dsp.exec_cmd("bash " .. fnKeys .. " settings"), mediaOnce)
-bind("XF86Bluetooth", hl.dsp.exec_cmd("bash " .. fnKeys .. " bluetooth"), mediaOnce)
-bind("XF86Keyboard", hl.dsp.exec_cmd("bash " .. fnKeys .. " kbd-backlight"), mediaOnce)
-bind("XF86Search", hl.dsp.exec_cmd("dotshell msg launcher toggle"), mediaOnce)
-bind("XF86Favorites", hl.dsp.exec_cmd("dotshell msg launcher toggle"), mediaOnce)
+bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"), "Media: Volume", mediaRepeat)
+bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), "Media: Volume", mediaRepeat)
+bind("XF86AudioMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), "Media: Mute", mediaOnce)
+bind("XF86AudioMicMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"), "Media: Mute mic", mediaOnce)
+bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), "Media: Play / pause", mediaOnce)
+bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), "Media: Play / pause", mediaOnce)
+bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), "Media: Previous / next", mediaOnce)
+bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), "Media: Previous / next", mediaOnce)
+bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("brightnessctl --class backlight set 5%+"), "Media: Brightness", mediaRepeat)
+bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl --class backlight set 5%-"), "Media: Brightness", mediaRepeat)
+bind("XF86Display", hl.dsp.exec_cmd("wdisplays"), "Media: Displays", mediaOnce)
+bind("XF86WLAN", hl.dsp.exec_cmd("bash " .. fnKeys .. " wifi"), "Media: Wi-Fi", mediaOnce)
+bind("XF86Tools", hl.dsp.exec_cmd("bash " .. fnKeys .. " settings"), "Media: Settings", mediaOnce)
+bind("XF86Bluetooth", hl.dsp.exec_cmd("bash " .. fnKeys .. " bluetooth"), "Media: Bluetooth", mediaOnce)
+bind("XF86Keyboard", hl.dsp.exec_cmd("bash " .. fnKeys .. " kbd-backlight"), "Media: Keyboard light", mediaOnce)
+bind("XF86Search", hl.dsp.exec_cmd("dotshell msg launcher toggle"), "Launch: Launcher", mediaOnce)
+bind("XF86Favorites", hl.dsp.exec_cmd("dotshell msg launcher toggle"), "Launch: Launcher", mediaOnce)
 
 local function borderRule(name, match, colors)
   hl.window_rule({
@@ -405,10 +419,11 @@ hl.layer_rule({
   ignore_alpha = 0.3,
 })
 
--- The launcher is only its sheet; Hyprland dims the rest of the screen.
+-- The launcher and the cheatsheet are only their sheets; Hyprland dims the
+-- rest of the screen.
 hl.layer_rule({
   name = "dotshell-launcher-dim",
-  match = { namespace = "^dotshell-launcher$" },
+  match = { namespace = "^dotshell-(launcher|cheats)$" },
   dim_around = true,
 })
 

@@ -5,6 +5,8 @@
 use super::apps::{self, EMBLEM_N, PALETTE};
 use super::calc::{self, Answer};
 use super::{emoji, Ask, Data, Mode, MODES};
+use crate::timer;
+use crate::ui::chip;
 use crate::art;
 use crate::theme::*;
 use crate::ui::dots::{self, Cell};
@@ -29,6 +31,16 @@ const TILE_H: f32 = 54.0;
 const KEY_N: u32 = 49;
 const KEY_P: u32 = 25;
 const PROMPT: &[&str] = &["#....", ".#...", "..#..", "...#.", "..#..", ".#...", "#...."];
+// The prefixed lists' row icons.
+const RUN: &[&str] = &["#......", ".#.....", "..#....", ".#.....", "#......", ".......", "...####"];
+const TERM: &[&str] = &["#######", "#.....#", "#.#...#", "#..#..#", "#.#.###", "#.....#", "#######"];
+const GLOBE: &[&str] = &["..###..", ".#.#.#.", "#..#..#", "#######", "#..#..#", ".#.#.#.", "..###.."];
+const WINDOW: &[&str] = &["#######", "#######", "#.....#", "#.....#", "#.....#", "#.....#", "#######"];
+const FOLDER: &[&str] = &["###....", "#..####", "#######", "#.....#", "#.....#", "#.....#", "#######"];
+const HOURGLASS: &[&str] = &["#######", ".#...#.", "..#.#..", "...#...", "..#.#..", ".#####.", "#######"];
+const STOP: &[&str] = &[".......", ".#####.", ".#####.", ".#####.", ".#####.", ".#####.", "......."];
+/// What ? searches with, when it is not given an address.
+const SEARCH: &str = "https://www.google.com/search?q=";
 
 #[derive(Clone)]
 enum Act {
@@ -37,6 +49,13 @@ enum Act {
     Emoji(&'static str),
     Power(usize),
     Clip(String),
+    /// A window, by address.
+    Focus(String),
+    Shell(String),
+    Term(String),
+    Web(String),
+    Dir(String),
+    Timer(timer::Cmd),
 }
 
 /// Every list is rows of these.
@@ -100,6 +119,8 @@ pub struct LauncherView {
     /// Sheet coordinates.
     pointer: Option<(f32, f32)>,
     hits: Vec<(f32, f32, f32, f32, HitId)>,
+    /// Ctrl held with Enter: the other way to open it.
+    alt: bool,
 }
 
 fn room(mode: Mode) -> usize {
@@ -117,6 +138,63 @@ fn accent_of(mode: Mode, tint: Rgba) -> Rgba {
         Mode::Clip => PEACH,
         Mode::Emoji => YELLOW,
         Mode::Power => RED,
+        Mode::Windows => SKY,
+        Mode::Run => PINK,
+        Mode::Term => TEAL,
+        Mode::Web => BLUE,
+        Mode::Dirs => LAVENDER,
+    }
+}
+
+/// The desktop entry a window's class belongs to, for its emblem.
+fn app_of(list: &[apps::Entry], class: &str) -> Option<usize> {
+    let c = class.to_lowercase();
+    if c.is_empty() {
+        return None;
+    }
+    let dotted = format!(".{c}");
+    list.iter().position(|e| {
+        let id = e.id.to_lowercase();
+        id == c || id.ends_with(&dotted) || e.icon.to_lowercase() == c || e.name.to_lowercase() == c
+    })
+}
+
+/// $HOME as ~.
+fn tilde(path: &str) -> String {
+    match std::env::var("HOME").ok().filter(|h| !h.is_empty() && path.starts_with(h.as_str())) {
+        Some(h) => format!("~{}", &path[h.len()..]),
+        None => path.to_string(),
+    }
+}
+
+/// Text that is an address rather than a search: a scheme, or a dotted name with no spaces.
+fn is_url(q: &str) -> bool {
+    let q = q.trim();
+    q.contains("://") || (!q.contains(' ') && q.contains('.') && !q.starts_with('.') && !q.ends_with('.') && q.split('/').next().map_or(false, |host| host.split('.').all(|p| !p.is_empty())))
+}
+
+fn percent(q: &str) -> String {
+    q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else if b == b' ' { "+".into() } else { format!("%{b:02X}") }).collect()
+}
+
+/// A command for Ghostty, run in the login shell so aliases work, which
+/// stays open afterwards.
+fn in_ghostty(cmd: &str) -> String {
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into());
+    let inner = format!("{cmd}; exec {}", apps::sh_quote(&shell));
+    format!("ghostty -e {} -ic {}", apps::sh_quote(&shell), apps::sh_quote(&inner))
+}
+
+/// The input's placeholder, per list.
+fn hint(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Apps => "@ windows   > run   $ terminal   ? web   ~ folders   t 25m timer",
+        Mode::Windows => "an open window",
+        Mode::Run => "a command to run   ·   ctrl ⏎ in Ghostty",
+        Mode::Term => "a command to run in Ghostty",
+        Mode::Web => "search the web, or an address",
+        Mode::Dirs => "a folder   ·   ctrl ⏎ opens Ghostty there",
+        _ => "",
     }
 }
 
@@ -137,23 +215,121 @@ impl LauncherView {
             sheet_w: 1080.0,
             pointer: None,
             hits: vec![],
+            alt: false,
         }
     }
 
-    fn rows(&self, d: &Data) -> Vec<Row> {
+    fn list(&self, st: &crate::state::State) -> Vec<Row> {
+        self.rows(&st.launcher, st.timer.current.as_ref(), crate::when::now(st))
+    }
+
+    fn rows(&self, d: &Data, timer: Option<&timer::Timer>, now: i64) -> Vec<Row> {
         let q = self.input.as_str();
+        let needle = q.trim().to_lowercase();
+        let qc: Vec<char> = needle.chars().collect();
+        let icon = |mut r: Row, i: &'static [&'static str]| {
+            r.icon = i;
+            r
+        };
         match d.mode {
-            Mode::Apps => apps::search(&d.apps, &d.history, d.demo, q, 60)
-                .into_iter()
-                .map(|(i, lit)| {
+            Mode::Apps => {
+                // "t 25m tea" or "pomo" offers a timer above the apps.
+                let mut out = vec![];
+                match timer::parse_command(q) {
+                    Some(timer::Cmd::Start(secs, label)) => {
+                        let title = if label.is_empty() { format!("Timer for {}", timer::spoken(secs)) } else { format!("Timer for {}: {label}", timer::spoken(secs)) };
+                        out.push(icon(Row::new(title, if timer.is_some() { "replaces the one running".into() } else { String::new() }, Act::Timer(timer::Cmd::Start(secs, label))), HOURGLASS));
+                    }
+                    Some(timer::Cmd::Pomodoro) => out.push(icon(Row::new("Pomodoro".into(), "25 min on, 5 off, until stopped".into(), Act::Timer(timer::Cmd::Pomodoro)), HOURGLASS)),
+                    Some(timer::Cmd::Stop) => {}
+                    None => {}
+                }
+                if let Some(t) = timer.filter(|_| matches!(needle.as_str(), "t" | "timer" | "t stop" | "timer stop" | "pomo")) {
+                    out.push(icon(Row::new(format!("Stop {}", t.name().to_lowercase()), format!("{} left", timer::spoken(t.left(now))), Act::Timer(timer::Cmd::Stop)), STOP));
+                }
+                out.extend(apps::search(&d.apps, &d.history, d.demo, q, 60).into_iter().map(|(i, lit)| {
                     let e = &d.apps[i];
                     let note = if e.generic.is_empty() { e.comment.clone() } else { e.generic.clone() };
                     let mut r = Row::new(e.name.clone(), note, Act::App(i));
                     r.lit = lit;
                     r.app = Some(i);
                     r
-                })
-                .collect(),
+                }));
+                out
+            }
+            // The window before this one first, this one last.
+            Mode::Windows => {
+                let mut list: Vec<&super::Window> = d.windows.iter().collect();
+                list.sort_by_key(|w| if w.focus == 0 { i64::MAX } else { w.focus });
+                let mut hits: Vec<(u8, usize, Row)> = vec![];
+                for (n, w) in list.into_iter().enumerate() {
+                    let title: Vec<char> = w.title.to_lowercase().chars().collect();
+                    let m = if qc.is_empty() { Some((0, vec![])) } else { apps::matches(&title, &qc).or_else(|| apps::matches(&w.class.to_lowercase().chars().collect::<Vec<_>>(), &qc).map(|(k, _)| (k + 4, vec![]))) };
+                    let Some((kind, lit)) = m else { continue };
+                    let short = w.class.rsplit('.').next().unwrap_or(&w.class).to_string();
+                    let space = if let Some(s) = w.workspace.strip_prefix("special:") { format!("scratchpad {s}") } else { format!("on {}", w.workspace.trim_start_matches("name:")) };
+                    let mut r = Row::new(if w.title.is_empty() { short.clone() } else { w.title.clone() }, format!("{short}  ·  {space}"), Act::Focus(w.address.clone()));
+                    r.lit = lit;
+                    r.app = app_of(&d.apps, &w.class);
+                    if r.app.is_none() {
+                        r.icon = WINDOW;
+                    }
+                    hits.push((kind, n, r));
+                }
+                hits.sort_by_key(|h| (h.0, h.1));
+                hits.into_iter().map(|h| h.2).collect()
+            }
+            Mode::Run | Mode::Term => {
+                let term = d.mode == Mode::Term;
+                let act = |c: &str| if term { Act::Term(c.to_string()) } else { Act::Shell(c.to_string()) };
+                let mut out = vec![];
+                if !needle.is_empty() {
+                    out.push(icon(Row::new(q.trim().to_string(), if term { "in Ghostty".into() } else { "run".into() }, act(q.trim())), if term { TERM } else { RUN }));
+                }
+                for c in d.runs.iter().filter(|c| c.to_lowercase().contains(&needle) && c.as_str() != q.trim()) {
+                    out.push(icon(Row::new(c.clone(), String::new(), act(c)), if term { TERM } else { RUN }));
+                }
+                out
+            }
+            Mode::Web => {
+                if needle.is_empty() {
+                    return vec![];
+                }
+                let q = q.trim();
+                let mut out = vec![];
+                if is_url(q) {
+                    out.push(icon(Row::new(format!("Open {q}"), "Helium".into(), Act::Web(q.to_string())), GLOBE));
+                }
+                out.push(icon(Row::new(format!("Search for “{q}”"), "Helium".into(), Act::Web(format!("?{q}"))), GLOBE));
+                out
+            }
+            Mode::Dirs => {
+                let mut out = vec![];
+                // A path typed out in full opens even if zoxide has never seen it.
+                let typed = q.trim();
+                if typed.starts_with('/') || typed.starts_with('~') {
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    let full = if let Some(rest) = typed.strip_prefix('~') { format!("{home}{rest}") } else { typed.to_string() };
+                    if std::path::Path::new(&full).is_dir() && !d.dirs.contains(&full) {
+                        out.push(icon(Row::new(tilde(&full), "open".into(), Act::Dir(full)), FOLDER));
+                    }
+                }
+                let mut hits: Vec<(u8, usize, Row)> = vec![];
+                for (n, p) in d.dirs.iter().enumerate() {
+                    let shown = tilde(p);
+                    let m = if qc.is_empty() { Some((0, vec![])) } else { apps::matches(&shown.to_lowercase().chars().collect::<Vec<_>>(), &qc) };
+                    let Some((kind, lit)) = m else { continue };
+                    let mut r = icon(Row::new(shown, String::new(), Act::Dir(p.clone())), FOLDER);
+                    r.lit = lit;
+                    // The last part matching beats a match higher up the path.
+                    let last = p.rsplit('/').next().unwrap_or("").to_lowercase();
+                    let k = if !qc.is_empty() && last.contains(&needle) { 0 } else { kind + 1 };
+                    hits.push((k, n, r));
+                }
+                hits.sort_by_key(|h| (h.0, h.1));
+                out.extend(hits.into_iter().map(|h| h.2));
+                out
+            }
             Mode::Calc => d.sums.iter().map(|s| Row::new(s.ask.clone(), format!("{}{}", if s.approx { "≈ " } else { "= " }, s.got), Act::Copy(s.got.clone()))).collect(),
             Mode::Emoji => emoji::search(&d.emoji, q)
                 .into_iter()
@@ -257,11 +433,9 @@ impl LauncherView {
             }
             self.seen = Some(mode);
             self.fresh();
-            if mode == Mode::Clip {
-                cx.out.push(Out::Launcher(Ask::Clips { held: cx.st.launcher.thumbs.keys().cloned().collect() }));
-            }
+            self.entered(cx, mode);
         }
-        let rows = self.rows(&cx.st.launcher);
+        let rows = self.list(cx.st);
         self.keep(mode, rows.len());
         let hit = rows.get(self.at(rows.len()));
         let d = &mut cx.st.launcher;
@@ -286,15 +460,37 @@ impl LauncherView {
         }
     }
 
+    /// A list was opened: read what it shows (only now, never in the background).
+    fn entered(&mut self, cx: &mut Cx, mode: Mode) {
+        match mode {
+            Mode::Clip => cx.out.push(Out::Launcher(Ask::Clips { held: cx.st.launcher.thumbs.keys().cloned().collect() })),
+            Mode::Windows => cx.out.push(Out::Launcher(Ask::Windows)),
+            Mode::Dirs => cx.out.push(Out::Launcher(Ask::Dirs)),
+            _ => {}
+        }
+    }
+
     fn typed(&mut self, cx: &mut Cx) {
         self.sel = 0;
         self.first = 0;
+        // A prefix typed (or pasted) first into the apps list opens its list,
+        // keeping whatever came after it.
+        if cx.st.launcher.mode == Mode::Apps {
+            if let Some(m) = self.input.chars().next().and_then(Mode::of_prefix) {
+                self.input = self.input.chars().skip(1).collect::<String>().trim_start().to_string();
+                self.cursor = self.input.chars().count();
+                cx.st.launcher.mode = m;
+                self.seen = Some(m);
+                self.entered(cx, m);
+            }
+        }
         if cx.st.launcher.mode == Mode::Calc {
             self.answer = calc::eval(&self.input);
         }
     }
 
-    fn enter(&mut self, cx: &mut Cx) {
+    fn enter(&mut self, cx: &mut Cx, alt: bool) {
+        self.alt = alt;
         let mode = cx.st.launcher.mode;
         if mode == Mode::Calc {
             if let Some(a) = self.answer.clone() {
@@ -306,7 +502,7 @@ impl LauncherView {
                 return;
             }
         }
-        let rows = self.rows(&cx.st.launcher);
+        let rows = self.list(cx.st);
         if let Some(r) = rows.get(self.at(rows.len())).cloned() {
             self.run(cx, &r);
         }
@@ -342,6 +538,31 @@ impl LauncherView {
                 _ => Out::Launcher(Ask::Power("Hibernate")),
             }),
             Act::Clip(id) => cx.out.push(Out::Launcher(Ask::CopyClip(id.clone()))),
+            Act::Focus(address) => cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))),
+            // Ctrl+Enter runs a > command in Ghostty instead.
+            Act::Shell(c) | Act::Term(c) => {
+                d.ran(c);
+                let term = matches!(r.act, Act::Term(_)) || self.alt;
+                cx.out.push(Out::Hypr(apps::exec(&if term { in_ghostty(c) } else { c.clone() })));
+            }
+            Act::Web(q) => {
+                let url = match q.strip_prefix('?') {
+                    Some(words) => format!("{SEARCH}{}", percent(words)),
+                    None if q.contains("://") => q.clone(),
+                    None => format!("https://{q}"),
+                };
+                cx.out.push(Out::Hypr(apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))));
+            }
+            Act::Dir(p) => {
+                let q = apps::sh_quote(p);
+                // Picked here counts as a visit, as cd would.
+                let open = if self.alt { format!("ghostty --working-directory={q}") } else { format!("nautilus --new-window {q}") };
+                cx.out.push(Out::Hypr(apps::exec(&format!("zoxide add {q}; {open}"))));
+            }
+            Act::Timer(c) => {
+                timer::run(cx.st, c);
+                cx.out.push(Out::Changed);
+            }
         }
         cx.out.push(Out::Close);
     }
@@ -366,7 +587,7 @@ impl LauncherView {
         self.hits.push((0.0, 0.0, w, SHEET_H, HitId::Sheet));
         rrect(pm, 0.0, 0.0, w, SHEET_H, RADIUS, CRUST.a(0.96));
         rrect_border(pm, 0.0, 0.0, w, SHEET_H, RADIUS, TEXT.a(0.1));
-        let rows = self.rows(&cx.st.launcher);
+        let rows = self.list(cx.st);
         let mode = cx.st.launcher.mode;
         let at = self.at(rows.len());
         let hit = rows.get(at);
@@ -380,7 +601,12 @@ impl LauncherView {
         dots::icon_sized(pm, mx + 28.0, 32.0, PROMPT, 2.0, 1.0, accent, GLOW);
         let input_y = (32.0 + ph / 2.0 - 18.0_f32).round();
         let _ = pw;
-        self.draw_input(cx, pm, mx + 56.0, input_y, mw - 56.0 - 230.0, accent);
+        // A prefixed list names itself in a chip before what is typed.
+        let mut ix = mx + 56.0;
+        if mode.prefix().is_some() {
+            ix += chip::chip(pm, ix, input_y + 6.0, mode.name(), accent) + 12.0;
+        }
+        self.draw_input(cx, pm, ix, input_y, mx + mw - 230.0 - ix, accent, hint(mode));
 
         // The tabs, right-aligned.
         let tab = 20.0;
@@ -392,7 +618,7 @@ impl LauncherView {
                 Mode::Calc => art::CALC,
                 Mode::Clip => art::CLIP,
                 Mode::Emoji => art::EMOJI,
-                Mode::Power => art::POWER,
+                _ => art::POWER,
             };
             dots::icon(pm, tx, 32.0, rows, if on { accent } else { OVERLAY0 }, if on { GLOW } else { 0.0 }, &[]);
             self.hits.push((tx - 9.0, 32.0 - 9.0, tab + 18.0, tab + 18.0, HitId::Tab(m)));
@@ -442,7 +668,8 @@ impl LauncherView {
         }
     }
 
-    fn draw_input(&mut self, cx: &mut Cx, pm: &mut Pixmap, x: f32, y: f32, w: f32, accent: Rgba) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_input(&mut self, cx: &mut Cx, pm: &mut Pixmap, x: f32, y: f32, w: f32, accent: Rgba, hint: &str) {
         let st = Style::new(20.0, TEXT);
         let lh = (20.0f32 * 1.3).round();
         let before: String = self.input.chars().take(self.cursor).collect();
@@ -451,6 +678,11 @@ impl LauncherView {
         let scroll = (cur + 2.0 - w).max(0.0);
         if let Some(mut clip) = Pixmap::new(w.max(1.0) as u32, 36) {
             cx.text.draw(&mut clip, -scroll, 18.0 - lh / 2.0, &self.input, st, None);
+            if self.input.is_empty() && !hint.is_empty() {
+                let hs = Style::new(14.0, OVERLAY0);
+                let hh = (14.0f32 * 1.3).round();
+                cx.text.draw(&mut clip, 10.0, 18.0 - hh / 2.0, hint, hs, None);
+            }
             rrect(&mut clip, cur - scroll, 6.0, 2.0, 24.0, 1.0, accent);
             pm.draw_pixmap(x as i32, y as i32, clip.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
@@ -472,7 +704,7 @@ impl LauncherView {
             if on {
                 rrect(pm, lx, cy - 13.0, 3.0, 26.0, 1.5, accent);
             }
-            if mode == Mode::Apps {
+            if matches!(mode, Mode::Apps | Mode::Windows) {
                 if let Some(a) = item.app {
                     emblem(pm, lx + 14.0, cy - (EMBLEM_N as f32 * 3.0) / 2.0, &emblem_cells(&d.apps[a]), if on { 3.0 } else { 0.0 }, if on { 1.0 } else { 0.8 });
                 }
@@ -481,9 +713,12 @@ impl LauncherView {
                 let s = format!("{:02}", rank + 1);
                 dots::text(pm, lx + 72.0 - dots::text_w(&s), cy - dots::TEXT_H / 2.0, &s, if on { accent } else { OVERLAY0 }, if on { GLOW } else { 0.0 }, 1);
             }
-            if mode == Mode::Power && !item.icon.is_empty() {
-                let (_, ih) = dots::icon_sized_size(item.icon, 2.0, 1.0);
-                dots::icon_sized(pm, lx + 22.0, cy - ih / 2.0, item.icon, 2.0, 1.0, if on { accent } else { OVERLAY1 }, if on { GLOW } else { 0.0 });
+            if !item.icon.is_empty() && item.app.is_none() {
+                let (iw, ih) = dots::icon_sized_size(item.icon, 2.0, 1.0);
+                // In the apps list (a timer row) and windows, centred where emblems sit.
+                let ix = if matches!(mode, Mode::Apps | Mode::Windows) { lx + 14.0 + (EMBLEM_N as f32 * 3.0 - iw) / 2.0 } else { lx + 22.0 };
+                let c = if on { accent } else if mode == Mode::Apps { PEACH } else { OVERLAY1 };
+                dots::icon_sized(pm, ix, cy - ih / 2.0, item.icon, 2.0, 1.0, c, if on { GLOW } else { 0.0 });
             }
             let thumb = item.image.is_some();
             if let Some(id) = &item.image {
@@ -493,7 +728,7 @@ impl LauncherView {
                 }
             }
             let spark = mode == Mode::Apps;
-            let tx = if mode == Mode::Apps { 64.0 } else if counted { if thumb { 156.0 } else { 88.0 } } else { 56.0 };
+            let tx = if matches!(mode, Mode::Apps | Mode::Windows) { 64.0 } else if counted { if thumb { 156.0 } else { 88.0 } } else { 56.0 };
             let size = 15.0;
             let lh = (size * 1.3f32).round();
             let name: String = collapse(&item.title).chars().take(160).collect();
@@ -854,9 +1089,10 @@ impl View for LauncherView {
                     None => {}
                     Some(HitId::Tab(m)) => self.pick(cx, m),
                     Some(HitId::Row(rank) | HitId::Tile(rank)) => {
-                        let rows = self.rows(&cx.st.launcher);
+                        let rows = self.list(cx.st);
                         if let Some(r) = rows.get(rank).cloned() {
                             self.sel = rank as i64;
+                            self.alt = false;
                             self.run(cx, &r);
                         }
                     }
@@ -870,7 +1106,7 @@ impl View for LauncherView {
                     return;
                 }
                 let mode = cx.st.launcher.mode;
-                let n = self.rows(&cx.st.launcher).len();
+                let n = self.list(cx.st).len();
                 let by = if mode == Mode::Emoji { GRID_COLS as i64 } else { 1 };
                 self.step(mode, n, -dir as i64 * by);
                 self.sync(cx);
@@ -882,13 +1118,19 @@ impl View for LauncherView {
         self.intro = None;
         let mode = cx.st.launcher.mode;
         let grid = mode == Mode::Emoji;
-        let n = self.rows(&cx.st.launcher).len();
+        let n = self.list(cx.st).len();
         let down = if grid { GRID_COLS as i64 } else { 1 };
         let room = room(mode) as i64;
         let c = k.ctrl;
         match k.code {
             keys::ESC => cx.out.push(Out::Close),
-            keys::ENTER | keys::KPENTER => self.enter(cx),
+            keys::ENTER | keys::KPENTER => self.enter(cx, c),
+            // Backspace with nothing typed leaves a prefixed list for the apps.
+            keys::BACKSPACE if self.input.is_empty() && mode.prefix().is_some() => {
+                cx.st.launcher.mode = Mode::Apps;
+                self.seen = Some(Mode::Apps);
+                self.typed(cx);
+            }
             keys::DOWN => self.step(mode, n, down),
             KEY_N | keys::J if c => self.step(mode, n, down),
             keys::UP => self.step(mode, n, -down),

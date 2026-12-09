@@ -1,14 +1,15 @@
 // ClockPanel.qml: the date, a month calendar (scroll to change month, click
 // the date to come back), today's hours, five days as thermal candles, a
 // month of moons, and the year with its daylight underneath. Laid out wide in
-// three columns: the forecast; the calendar in the middle, under the clock;
-// the moons over the year.
+// three columns: the forecast with a timer under it; the calendar in the
+// middle, under the clock; the moons over the year.
 use super::kit::{right, rule, R};
 use super::Panel;
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::dots::{grid, js_round, text, text_sized, text_sized_w, text_w, Cell, TEXT_H};
-use crate::ui::{fill, Ui};
+use crate::ui::draw::Rgba;
+use crate::ui::{fill, rrect, rrect_border, Ui};
 use crate::view::Cx;
 use crate::weather::{self, Status};
 use crate::when::{self, DAYS, MONTHS};
@@ -23,6 +24,76 @@ impl Clock {
     pub fn new(st: &mut State) -> Clock {
         weather::refresh(st);
         Clock { offset: 0 }
+    }
+}
+
+/// A dot-text button; returns its width.
+fn button(ui: &mut Ui, x: f32, y: f32, label: &str, id: &str, c: Rgba) -> f32 {
+    let (w, h) = (text_w(label) + 24.0, 36.0);
+    let hot = ui.hovered(x, y, w, h);
+    let lit = ui.ease(&format!("hover:{id}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
+    ui.paint(|pm, _| {
+        rrect(pm, x, y, w, h, 9.0, c.a(0.05 + 0.11 * lit));
+        rrect_border(pm, x, y, w, h, 9.0, c.a(0.2 + 0.3 * lit));
+        text(pm, x + 12.0, y + ((h - TEXT_H) / 2.0).round(), label, c, GLOW, 1);
+    });
+    ui.hit(x, y, w, h, id);
+    w
+}
+
+/// The weather column's foot: presets that start a timer, or the running
+/// one in big minutes with its row of dots going out.
+fn timer(ui: &mut Ui, st: &State, now: i64) {
+    use crate::timer;
+    let x = ui.x;
+    let running = st.timer.current.as_ref();
+    let y = ui.next(14.0);
+    ui.paint(|pm, _| text(pm, x, y, "TIMER", TEXT, GLOW, 1));
+    match running {
+        Some(t) => {
+            let end = when::local(t.end);
+            let h = if crate::theme::CLOCK24 { end.hour } else if end.hour % 12 == 0 { 12 } else { end.hour % 12 };
+            let name = if t.label.is_empty() && t.kind == timer::Kind::Plain { String::new() } else { format!("{}  ", t.name()) };
+            right(ui, y, TEXT_H, 12.0, &[R::text(format!("{name}ENDS {h}:{:02}", end.min), OVERLAY1)]);
+        }
+        None => {
+            right(ui, y, TEXT_H, 12.0, &[R::text("OR T 25M TEA", OVERLAY0)]);
+        }
+    }
+    ui.advance(TEXT_H);
+    let y = ui.next(0.0);
+    match running {
+        Some(t) => {
+            let c = t.color();
+            let left = t.left(now);
+            let big = ((left + 59) / 60).to_string();
+            let bw = text_sized_w(&big, 4.0, 2.0);
+            let big_h = 8.0 * 6.0 - 2.0;
+            ui.paint(|pm, _| {
+                text_sized(pm, x, y, &big, 4.0, 2.0, c, GLOW, 1);
+                text(pm, x + bw + 12.0, y + big_h - TEXT_H, "MIN", OVERLAY1, GLOW, 1);
+            });
+            let stop_w = text_w("STOP") + 24.0;
+            let add_w = text_w("+5") + 24.0;
+            let bx = x + ui.w - stop_w - 10.0 - add_w;
+            button(ui, bx, y + 5.0, "+5", "timer:add", c);
+            button(ui, bx + add_w + 10.0, y + 5.0, "STOP", "timer:stop", OVERLAY1);
+            ui.advance(big_h);
+            // The same 47 columns as the hours above, going out left to right.
+            let y = ui.next(0.0);
+            let lit = t.lit(now, 47);
+            let cells: Vec<Cell> = (0..47).map(|i| if i < lit { Cell::Lit(c) } else { Cell::Ghost }).collect();
+            ui.paint(|pm, _| grid(pm, x, y, 47, &cells, 6.0, 3.0, GLOW, GHOST));
+            ui.advance(6.0);
+        }
+        None => {
+            let mut bx = x;
+            for m in [5, 10, 25, 50] {
+                bx += button(ui, bx, y, &m.to_string(), &format!("timer:{}", m * 60), PEACH) + 10.0;
+            }
+            button(ui, bx, y, "POMO", "timer:pomo", RED);
+            ui.advance(36.0);
+        }
     }
 }
 
@@ -194,6 +265,8 @@ impl Panel for Clock {
             }
         });
         ui.advance(99.0);
+
+        timer(ui, st, now);
         bottom = bottom.max(ui.y);
 
         ui.column(col(2.0), y0, COL);
@@ -277,9 +350,18 @@ impl Panel for Clock {
         ui.column(x0, bottom, 3.0 * COL + 2.0 * GAP);
     }
 
-    fn click(&mut self, id: &str, _: &mut Cx) {
-        if id == "today" {
-            self.offset = 0;
+    fn click(&mut self, id: &str, cx: &mut Cx) {
+        use crate::timer::{self, Kind};
+        match id {
+            "today" => self.offset = 0,
+            "timer:pomo" => timer::start(cx.st, timer::FOCUS, "", Kind::Focus(1)),
+            "timer:stop" => timer::stop(cx.st),
+            "timer:add" => timer::add(cx.st, 5 * 60),
+            _ => {
+                if let Some(secs) = id.strip_prefix("timer:").and_then(|m| m.parse().ok()) {
+                    timer::start(cx.st, secs, "", Kind::Plain);
+                }
+            }
         }
     }
 

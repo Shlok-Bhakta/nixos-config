@@ -1,7 +1,9 @@
 // `dotshell --shot <what> <out.png>` draws one surface offscreen from demo
 // data (State::demo), with no Wayland: for comparing against Quickshell's
 // screenshots in artifacts/refs. <what>: bar, panel:<Name>, launcher:<mode>,
-// toasts, lock, lock:typed.
+// launcher:<mode>:<typed text>, cheats, toasts, lock, lock:typed. A
+// "+timer" suffix starts the demo timer first; "+flash" adds the flash a
+// timer's end gives the bar.
 use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
@@ -24,7 +26,21 @@ pub fn run(what: &str, out: &str) -> i32 {
     }
     let mut st = State::demo();
     let mut text = Text::default();
+    let (what, flash) = what.strip_suffix("+flash").map_or((what, false), |w| (w, true));
+    let what = match what.strip_suffix("+timer") {
+        Some(w) => {
+            crate::timer::demo(&mut st);
+            w
+        }
+        None => what,
+    };
+    if flash {
+        // A quarter second into the flash at the frame that is kept.
+        st.timer.flash = Some(Instant::now() + Duration::from_secs(6) - Duration::from_millis(250));
+    }
+    let mut typed = None;
     let mut view: Box<dyn View> = match what.split_once(':') {
+        None if what == "cheats" => Box::new(crate::cheats::CheatsView::new(crate::cheats::demo())),
         None if what == "bar" => {
             // Some unread notifications, so the bell's beads show.
             use crate::theme::{BLUE, GREEN, PEACH};
@@ -53,6 +69,8 @@ pub fn run(what: &str, out: &str) -> i32 {
             }
         }
         Some(("launcher", mode)) => {
+            let (mode, t) = mode.split_once(':').map_or((mode, None), |(m, t)| (m, Some(t)));
+            typed = t;
             st.launcher.mode = crate::launcher::Mode::parse(mode).unwrap_or_default();
             Box::new(crate::launcher::LauncherView::new())
         }
@@ -65,6 +83,11 @@ pub fn run(what: &str, out: &str) -> i32 {
     // Far enough in the future that opening animations have finished.
     let now = Instant::now() + Duration::from_secs(5);
     let mut cx = Cx { st: &mut st, text: &mut text, out: &mut outs, now, screen_w: 1920.0, screen_h: 1080.0 };
+    // Text typed into the launcher, as if pasted (prefixes switch lists).
+    if let Some(t) = typed {
+        view.draw(&mut cx, &mut Pixmap::new(1, 1).unwrap());
+        view.paste(&mut cx, t);
+    }
     let (w, h) = view.size(&mut cx);
     // 0 is "stretch": a surface over the whole monitor.
     let h = if h == 0 { 1080 } else { h };

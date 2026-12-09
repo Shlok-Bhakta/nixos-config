@@ -15,6 +15,7 @@ mod audio;
 mod bar;
 mod bt;
 mod bus;
+mod cheats;
 mod body;
 mod dbus;
 mod github;
@@ -36,6 +37,7 @@ mod shot;
 mod sources;
 mod state;
 mod theme;
+mod timer;
 mod tip;
 mod toasts;
 mod ui;
@@ -156,6 +158,7 @@ fn main() {
     let _ = launcher.send(launcher::Ask::LoadApps);
     let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, net, bt, media, notify, launcher });
     app.st.launcher = launcher::Data::load();
+    timer::load(&mut app.st);
     let t = tx.clone();
     weather::start(move |f| {
         let _ = t.send(Msg::Weather(f));
@@ -365,6 +368,8 @@ fn main() {
             app.st.notifs.minute();
             app.dirty_all();
         }
+        // A running timer rides on this check rather than waking on its own.
+        timer::tick(app);
         TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))
     })
     .unwrap();

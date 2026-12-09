@@ -27,6 +27,10 @@ pub enum Ask {
     Lock,
     /// A logind Manager method: Suspend, Hibernate, Reboot, PowerOff.
     Power(&'static str),
+    /// Hyprland's window list.
+    Windows,
+    /// zoxide's directories.
+    Dirs,
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +55,8 @@ pub enum Fact {
     Thumbs { ready: Vec<String>, new: Vec<(String, Pixmap)> },
     Peek(String, String),
     Look(String, Pixmap),
+    Windows(Vec<super::Window>),
+    Dirs(Vec<String>),
 }
 
 pub fn thumb_dir() -> PathBuf {
@@ -123,10 +129,31 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 Ask::Power(method) => {
                     std::thread::spawn(move || async_io::block_on(logind(method)));
                 }
+                Ask::Windows => report(Fact::Windows(windows())),
+                Ask::Dirs => {
+                    std::thread::spawn(move || {
+                        let Ok(o) = Command::new("zoxide").args(["query", "--list"]).stdin(Stdio::null()).stderr(Stdio::null()).output() else { return };
+                        let list = String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()).take(500).map(String::from).collect();
+                        report(Fact::Dirs(list));
+                    });
+                }
             }
         }
     });
     tx
+}
+
+/// The mapped windows, from Hyprland's socket.
+fn windows() -> Vec<super::Window> {
+    let Some(Ok(serde_json::Value::Array(list))) = crate::sources::hypr("j/clients").map(|t| serde_json::from_str(&t)) else { return vec![] };
+    list.iter()
+        .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+        .map(|c| {
+            let s = |k: &str| c[k].as_str().unwrap_or("").to_string();
+            super::Window { address: s("address"), class: s("class"), title: s("title"), workspace: c["workspace"]["name"].as_str().unwrap_or("").to_string(), focus: c["focusHistoryID"].as_i64().unwrap_or(99) }
+        })
+        .filter(|w| !w.address.is_empty())
+        .collect()
 }
 
 async fn logind(method: &str) {

@@ -2,6 +2,7 @@
 // something they show changes (immediate mode); the expensive part, the dot
 // bloom, is cached per widget look where it repeats.
 pub mod anim;
+pub mod chip;
 pub mod dots;
 pub mod draw;
 pub mod text;

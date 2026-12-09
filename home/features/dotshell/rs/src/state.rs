@@ -36,6 +36,8 @@ pub struct State {
     pub fixed_now: Option<i64>,
     /// The launcher's lists and what outlives its window.
     pub launcher: crate::launcher::Data,
+    /// The running timer, if any.
+    pub timer: crate::timer::Timers,
 }
 
 #[derive(Clone, Debug, PartialEq)]

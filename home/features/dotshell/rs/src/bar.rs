@@ -109,6 +109,8 @@ pub struct Data {
     pub quiet: bool,
     /// The power profile, when the machine has them; tints the battery icon.
     pub profile: Option<crate::machine::Profile>,
+    /// A running timer's draining row (timer.rs).
+    pub timer: Option<crate::timer::Look>,
 }
 
 impl Default for Data {
@@ -140,6 +142,7 @@ impl Default for Data {
             beads: vec![None; 6],
             quiet: false,
             profile: None,
+            timer: None,
         }
     }
 }
@@ -240,6 +243,19 @@ fn strip(pm: &mut Pixmap, w: f32, s: f32) {
     }
 }
 
+/// A running timer right of the clock: its dots going out one by one, then
+/// the minutes left. Returns where it ends.
+fn timer_row(pm: &mut Pixmap, sp: &mut Sprites, x: f32, s: f32, t: &crate::timer::Look, fx: (f32, f32, f32)) -> f32 {
+    let n = crate::timer::DOTS;
+    let cells: Vec<Cell> = (0..n).map(|i| if i < t.lit { Cell::Lit(t.color) } else { Cell::Ghost }).collect();
+    let dw = n as f32 * PITCH - LED_GAP;
+    sp.put_fx(pm, format!("timer{}{:?}", t.lit, t.color), x, js_round((s - LED_DOT) / 2.0), dw, LED_DOT, fx, |p, ox, oy| grid(p, ox, oy, n, &cells, LED_DOT, LED_GAP, GLOW, TEXT.a(0.2)));
+    let tx = x + dw + 10.0;
+    let lw = led_text_w(&t.text);
+    sp.put_fx(pm, format!("t{}{:?}", t.text, t.color), tx, js_round((s - LED_H) / 2.0), lw, LED_H, fx, |p, ox, oy| led_text(p, ox, oy, &t.text, t.color, GLOW, 1));
+    tx + lw
+}
+
 pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx) -> Vec<Hit> {
     pm.fill(tiny_skia::Color::TRANSPARENT);
     let w = pm.width() as f32;
@@ -270,6 +286,10 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     let cx = js_round((w - tw.ceil()) / 2.0);
     sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, GLOW, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
+    if let Some(t) = &d.timer {
+        let x1 = timer_row(pm, sp, cx + tw.ceil() + 20.0, s, t, fx(&Act::Panel("Clock")));
+        hits.push(Hit { x0: cx + tw.ceil(), x1, act: Act::Panel("Clock") });
+    }
 
     // Status icons, right to left in reading order.
     let mut items: Vec<(Item, Act)> = vec![];
@@ -355,6 +375,8 @@ pub struct BarView {
     inset: (i32, i32),
     /// The idle hop as last drawn (for animating()).
     jolt: Option<(usize, Instant)>,
+    /// When a timer last ended: the strip flashes.
+    flash: Option<Instant>,
 }
 
 use std::time::Instant;
@@ -376,6 +398,7 @@ impl BarView {
             awake: false,
             tipping: false,
             jolt: None,
+            flash: None,
         }
     }
 
@@ -527,6 +550,11 @@ impl View for BarView {
         self.sprites = sprites;
         self.hits = hits;
         self.jolt = jolt;
+        // A timer just ended: the strip pulses peach three times.
+        self.flash = cx.st.timer.flash;
+        if let Some(k) = crate::timer::flash(self.flash, now) {
+            crate::ui::rrect(pm, 0.0, -12.0, pm.width() as f32, STRIP as f32 + 12.0, 12.0, PEACH.a(0.35 * k));
+        }
         self.drawn = Some(real);
     }
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
@@ -537,7 +565,7 @@ impl View for BarView {
         !matches!(self.at(x), None | Some(Act::Empty))
     }
     fn animating(&self, now: Instant) -> bool {
-        self.moving(now, self.jolt)
+        self.moving(now, self.jolt) || crate::timer::flash(self.flash, now).is_some()
     }
     fn icon_of(&self, panel: &str) -> Option<f32> {
         BarView::icon_of(self, panel)

@@ -1,6 +1,8 @@
 // Launcher.qml: a floating sheet with a pane down its left side and a list
-// on its right. Five lists share it: apps, a calculator, the clipboard
-// history, emoji and the power menu. What outlives the window (the mode,
+// on its right. Five lists share it, each with a tab: apps, a calculator,
+// the clipboard history, emoji and the power menu. Five more are reached by
+// typing a prefix into the apps list: @ open windows, > a command, $ a
+// command in Ghostty, ? a web search, ~ folders zoxide knows. What outlives the window (the mode,
 // sums, the clipboard as last read, launch and pick counts) is kept here in
 // State; the window itself is view.rs.
 pub mod apps;
@@ -25,13 +27,21 @@ pub enum Mode {
     Clip,
     Emoji,
     Power,
+    Windows,
+    Run,
+    Term,
+    Web,
+    Dirs,
 }
 
+/// The lists with tabs, in tab order.
 pub const MODES: [Mode; 5] = [Mode::Apps, Mode::Calc, Mode::Clip, Mode::Emoji, Mode::Power];
+/// The lists a prefix opens.
+pub const PREFIXED: [Mode; 5] = [Mode::Windows, Mode::Run, Mode::Term, Mode::Web, Mode::Dirs];
 
 impl Mode {
     pub fn parse(s: &str) -> Option<Mode> {
-        MODES.iter().copied().find(|m| m.name().eq_ignore_ascii_case(s))
+        MODES.iter().chain(PREFIXED.iter()).copied().find(|m| m.name().eq_ignore_ascii_case(s))
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -40,8 +50,38 @@ impl Mode {
             Mode::Clip => "CLIP",
             Mode::Emoji => "EMOJI",
             Mode::Power => "POWER",
+            Mode::Windows => "WINDOWS",
+            Mode::Run => "RUN",
+            Mode::Term => "TERM",
+            Mode::Web => "WEB",
+            Mode::Dirs => "DIRS",
         }
     }
+    /// The character that opens it from the apps list.
+    pub fn prefix(self) -> Option<char> {
+        match self {
+            Mode::Windows => Some('@'),
+            Mode::Run => Some('>'),
+            Mode::Term => Some('$'),
+            Mode::Web => Some('?'),
+            Mode::Dirs => Some('~'),
+            _ => None,
+        }
+    }
+    pub fn of_prefix(c: char) -> Option<Mode> {
+        PREFIXED.iter().copied().find(|m| m.prefix() == Some(c))
+    }
+}
+
+/// An open window, as Hyprland lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    pub workspace: String,
+    /// 0 is the focused one, 1 the one before, and so on.
+    pub focus: i64,
 }
 
 #[derive(Default)]
@@ -67,6 +107,12 @@ pub struct Data {
     pub look_want: String,
     pub look: Option<(String, Pixmap)>,
     pub emoji: emoji::Uses,
+    /// Open windows, read when their list is entered.
+    pub windows: Vec<Window>,
+    /// zoxide's directories, best first, read when their list is entered.
+    pub dirs: Vec<String>,
+    /// Commands run from > and $, newest first.
+    pub runs: Vec<String>,
 }
 
 fn state_dir() -> PathBuf {
@@ -87,13 +133,27 @@ impl Data {
     /// Launch counts and emoji picks from the last session.
     pub fn load() -> Data {
         let read = |n: &str| std::fs::read_to_string(state_dir().join(n)).unwrap_or_default();
-        Data { history: apps::read_history(&read("launcher.json")), emoji: emoji::read_uses(&read("emoji.json")), ..Default::default() }
+        let runs = read("commands").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+        Data { history: apps::read_history(&read("launcher.json")), emoji: emoji::read_uses(&read("emoji.json")), runs, ..Default::default() }
+    }
+
+    /// Keeps a command at the top of the history (and on disk).
+    pub fn ran(&mut self, cmd: &str) {
+        let cmd = cmd.trim().to_string();
+        self.runs.retain(|c| *c != cmd);
+        self.runs.insert(0, cmd);
+        self.runs.truncate(50);
+        if !self.demo {
+            save("commands", &(self.runs.join("\n") + "\n"));
+        }
     }
 
     pub fn apply(&mut self, f: Fact) {
         match f {
             Fact::Apps(list) => self.apps = list,
             Fact::Clips(list) => self.clips = list,
+            Fact::Windows(list) => self.windows = list,
+            Fact::Dirs(list) => self.dirs = list,
             Fact::Thumbs { ready, new } => {
                 self.ready = ready.into_iter().collect();
                 self.thumbs.extend(new);
@@ -122,6 +182,8 @@ impl Data {
         self.peek_text.clear();
         self.look_want.clear();
         self.look = None;
+        // Windows come and go; the next look reads them afresh.
+        self.windows.clear();
     }
 
     /// DOTSHELL_DEMO=1's launcher: the apps, clips and pictures the
@@ -166,9 +228,22 @@ impl Data {
             }
             look = scaled(&art, (576.0 / art.width() as f32).min(1020.0 / art.height() as f32).min(1.0)).map(|p| ("170".to_string(), p));
         }
+        let win = |address: &str, class: &str, title: &str, workspace: &str, focus| Window { address: address.into(), class: class.into(), title: title.into(), workspace: workspace.into(), focus };
+        let windows = vec![
+            win("0x1", "com.mitchellh.ghostty", "~/Projects/nixos-config: nvim launcher/view.rs", "1", 0),
+            win("0x2", "helium", "dotshell · Shlok-Bhakta/nixos-config · GitHub", "2", 1),
+            win("0x3", "org.gnome.Nautilus", "Projects", "3", 2),
+            win("0x4", "com.mitchellh.ghostty", "btop", "1", 3),
+            win("0x5", "vesktop", "#rice · Discord", "C", 4),
+        ];
+        let dirs = ["/home/shlok/nixos-config", "/home/shlok/Projects", "/home/shlok/Projects/neetcode150", "/home/shlok/Projects/Programming/rustlings", "/home/shlok/Projects/obsidian_agent", "/home/shlok/Downloads", "/home/shlok/nixos-config/home/features/dotshell/rs"].iter().map(|s| s.to_string()).collect();
+        let runs = ["cargo build --release", "nix flake update", "systemctl --user restart pipewire", "btop"].iter().map(|s| s.to_string()).collect();
         Data {
             demo: true,
             apps: list,
+            windows,
+            dirs,
+            runs,
             clips,
             ready: ["170".to_string(), "167".to_string()].into_iter().collect(),
             thumbs,

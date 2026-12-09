@@ -287,6 +287,12 @@ pub fn tick(app: &mut App) -> Option<Duration> {
     for a in outbox {
         use crate::notify::Ask;
         match a {
+            // A timer's buttons; its notifications never reach the bus.
+            Ask::Action(id, key) if crate::timer::ours(id) => {
+                crate::timer::action(&mut app.st, &key);
+                app.dirty_all();
+            }
+            Ask::Closed(id, _) if crate::timer::ours(id) => {}
             // Our dialogs answer their asker, not the bus.
             Ask::Action(id, key) if id >= crate::notifs::DIALOG => app.answer(id, if key == "accept" { 0 } else { 1 }),
             Ask::Closed(id, why) if id >= crate::notifs::DIALOG => app.answer(id, if why == crate::notifs::EXPIRED { 2 } else { 3 }),
