@@ -1,6 +1,5 @@
-// Dot painting, matching dotshell's Draw.js: rounded-square dots (corner
-// radius 0.3 of the size), a Gaussian bloom in the dots' own colour under
-// them, then the crisp dots on top.
+// Dot painting: round dots, like the boot splash's, a Gaussian bloom in the
+// dots' own colour under them, then the crisp dots on top.
 use tiny_skia::{
     BlendMode, Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8,
     Rect, Transform,
@@ -33,15 +32,18 @@ fn rounded(pb: &mut PathBuilder, x: f32, y: f32, s: f32, r: f32) {
         pb.push_rect(Rect::from_xywh(x, y, s, s).unwrap());
         return;
     }
+    // Quarter circles (cubic, kappa), so a radius of half the side is a
+    // true circle rather than a squircle.
+    let k = 0.552_284_8 * r;
     pb.move_to(x + r, y);
     pb.line_to(x + s - r, y);
-    pb.quad_to(x + s, y, x + s, y + r);
+    pb.cubic_to(x + s - r + k, y, x + s, y + r - k, x + s, y + r);
     pb.line_to(x + s, y + s - r);
-    pb.quad_to(x + s, y + s, x + s - r, y + s);
+    pb.cubic_to(x + s, y + s - r + k, x + s - r + k, y + s, x + s - r, y + s);
     pb.line_to(x + r, y + s);
-    pb.quad_to(x, y + s, x, y + s - r);
+    pb.cubic_to(x + r - k, y + s, x, y + s - r + k, x, y + s - r);
     pb.line_to(x, y + r);
-    pb.quad_to(x, y, x + r, y);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
 }
 
@@ -56,16 +58,9 @@ pub fn fill_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
 fn dots_path(cells: &[(f32, f32)], size: f32) -> Option<tiny_skia::Path> {
     let mut pb = PathBuilder::new();
     for &(x, y) in cells {
-        rounded(&mut pb, x, y, size, size * 0.3);
+        rounded(&mut pb, x, y, size, size * 0.5);
     }
     pb.finish()
-}
-
-/// Square solid cells with no rounding and no bloom (the icon inside a ring).
-pub fn squares(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba) {
-    for &(x, y) in cells {
-        fill_rect(pm, x, y, size, size, c);
-    }
 }
 
 /// One colour's dots: `passes` blurred copies (when glow > 0), then the dots.

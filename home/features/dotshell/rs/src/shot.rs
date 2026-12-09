@@ -25,7 +25,12 @@ pub fn run(what: &str, out: &str) -> i32 {
     let mut st = State::demo();
     let mut text = Text::default();
     let mut view: Box<dyn View> = match what.split_once(':') {
-        None if what == "bar" => Box::new(crate::bar::BarView::new("DEMO".into())),
+        None if what == "bar" => {
+            // Some unread notifications, so the bell's beads show.
+            use crate::theme::{BLUE, GREEN, PEACH};
+            st.bar.beads = vec![None, None, None, Some((BLUE, false)), Some((GREEN, false)), Some((PEACH, false))];
+            Box::new(crate::bar::BarView::new("DEMO".into()))
+        }
         None if what == "toasts" => {
             st.notifs.demo_toasts();
             Box::new(crate::toasts::Toasts::new())
@@ -65,6 +70,11 @@ pub fn run(what: &str, out: &str) -> i32 {
     let h = if h == 0 { 1080 } else { h };
     let Some(mut pm) = Pixmap::new(if w == 0 { 1920 } else { w }, h.max(1)) else { return 1 };
     let first = Instant::now();
+    view.draw(&mut cx, &mut pm);
+    // Some views (the launcher) start their opening animation at their first
+    // frame; draw again once it has finished.
+    cx.now += Duration::from_secs(1);
+    pm.fill(tiny_skia::Color::TRANSPARENT);
     view.draw(&mut cx, &mut pm);
     // DOTSHELL_BENCH=n: draw n more times and report (first frame apart).
     if let Some(n) = std::env::var("DOTSHELL_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
