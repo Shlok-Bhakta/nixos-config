@@ -3,7 +3,9 @@
 // temperature and uptime are read from /proc and /sys only while the
 // dropdown is open. The services wall comes from systemd's managers over
 // D-Bus (system and user), listed each time the dropdown opens; the battery's
-// time left from UPower, following its change signals.
+// time left from UPower, following its change signals. The power profile
+// (ThinkPad only) is read once at start and again each time the dropdown
+// opens, never polled.
 use crate::app::{App, Kind};
 use crate::state::State;
 use crate::when;
@@ -50,6 +52,14 @@ pub struct Machine {
     pub battery_history: Vec<(i64, i32)>,
     /// System services then the user's.
     pub units: Vec<Unit>,
+    /// `thinkpad-power-profile` is on PATH (the laptop; not the desktop).
+    pub profiles: bool,
+    /// The profile last read; None until read (or when it reads as unknown).
+    pub profile: Option<Profile>,
+    /// A switch in flight, until the re-read comes back.
+    pub profile_want: Option<Profile>,
+    /// The last switch did not take.
+    pub profile_failed: bool,
     temp_file: Option<PathBuf>,
     recording: bool,
     demo: bool,
@@ -66,11 +76,88 @@ impl Default for Machine {
             battery_time: 0.0,
             battery_history: vec![],
             units: vec![],
+            profiles: false,
+            profile: None,
+            profile_want: None,
+            profile_failed: false,
             temp_file: None,
             recording: false,
             demo: false,
         }
     }
+}
+
+/// thinkpad-power-profile's four profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Saver,
+    Balanced,
+    TurboLite,
+    Performance,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 4] = [Profile::Saver, Profile::Balanced, Profile::TurboLite, Profile::Performance];
+
+    /// The name the command takes and prints.
+    pub fn name(self) -> &'static str {
+        match self {
+            Profile::Saver => "power-saver",
+            Profile::Balanced => "balanced",
+            Profile::TurboLite => "turbo-lite",
+            Profile::Performance => "performance",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Profile> {
+        Profile::ALL.into_iter().find(|p| p.name() == s.trim())
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Profile::Saver => "Saver",
+            Profile::Balanced => "Balanced",
+            Profile::TurboLite => "Turbo lite",
+            Profile::Performance => "Performance",
+        }
+    }
+
+    /// What it does to the processor (power-profile-status's notes).
+    pub fn note(self) -> &'static str {
+        match self {
+            Profile::Saver => "CPU 40%",
+            Profile::Balanced => "NO TURBO",
+            Profile::TurboLite => "2.9 GHZ",
+            Profile::Performance => "TURBO",
+        }
+    }
+
+    /// Balanced is the quiet default; the others wear a colour.
+    pub fn tint(self) -> crate::ui::draw::Rgba {
+        use crate::theme::*;
+        match self {
+            Profile::Saver => TEAL,
+            Profile::Balanced => MAUVE,
+            Profile::TurboLite => YELLOW,
+            Profile::Performance => PEACH,
+        }
+    }
+}
+
+const PROFILE_CMD: &str = "thinkpad-power-profile";
+
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").map_or(false, |p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// Runs `set` (when asked) then `get`; blocking, so off the UI thread.
+fn run_profile(set: Option<Profile>) -> Option<Profile> {
+    use std::process::{Command, Stdio};
+    if let Some(p) = set {
+        let _ = Command::new(PROFILE_CMD).args(["set", p.name()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    let out = Command::new(PROFILE_CMD).arg("get").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    Profile::parse(&String::from_utf8_lossy(&out.stdout))
 }
 
 impl Machine {
@@ -173,6 +260,29 @@ pub fn opened(st: &mut State) {
     st.machine.slow();
     if let Some(tx) = ASK.get() {
         let _ = tx.try_send(Ask::Units);
+        if st.machine.profiles && st.machine.profile_want.is_none() {
+            let _ = tx.try_send(Ask::Profile(None));
+        }
+    }
+}
+
+/// Switches the power profile; the dropdown shows the choice at once and the
+/// re-read settles it. Ignored while a switch is still going.
+pub fn set_profile(st: &mut State, p: Profile) {
+    let m = &mut st.machine;
+    if !m.profiles || m.profile_want.is_some() || m.profile == Some(p) {
+        return;
+    }
+    m.profile_failed = false;
+    if m.demo {
+        m.profile = Some(p);
+        st.bar.profile = Some(p);
+        return;
+    }
+    if let Some(tx) = ASK.get() {
+        if tx.try_send(Ask::Profile(Some(p))).is_ok() {
+            m.profile_want = Some(p);
+        }
     }
 }
 
@@ -238,11 +348,15 @@ pub fn battery_seen(app: &mut App) {
 pub enum Fact {
     Units(Vec<Unit>),
     BatteryTime(f64),
+    /// The profile read back (after a switch to the one given, if any).
+    Profile(Option<Profile>, Option<Profile>),
 }
 
 #[derive(Debug)]
 pub enum Ask {
     Units,
+    /// Read the power profile, switching to this one first.
+    Profile(Option<Profile>),
 }
 
 static ASK: OnceLock<async_channel::Sender<Ask>> = OnceLock::new();
@@ -283,9 +397,14 @@ async fn battery_time(c: &Connection) -> f64 {
 /// Starts the D-Bus thread and finds the temperature sensor.
 pub fn start(st: &mut State, send: impl Fn(Fact) + Send + Clone + 'static) {
     st.machine.temp_file = probe_temp();
+    st.machine.profiles = on_path(PROFILE_CMD);
     let now = when::now(st);
     load_history(&mut st.machine, now);
     let (tx, rx) = async_channel::unbounded::<Ask>();
+    if st.machine.profiles {
+        // Once, for the bar's battery tint; after this only on opening.
+        let _ = tx.try_send(Ask::Profile(None));
+    }
     let _ = ASK.set(tx);
     std::thread::spawn(move || {
         let ex = async_executor::LocalExecutor::new();
@@ -337,6 +456,11 @@ pub fn start(st: &mut State, send: impl Fn(Fact) + Send + Clone + 'static) {
                         }
                         send(Fact::Units(all));
                     }
+                    Ask::Profile(set) => {
+                        // sudo and TLP take a moment; keep D-Bus moving.
+                        let s = send.clone();
+                        std::thread::spawn(move || s(Fact::Profile(set, run_profile(set))));
+                    }
                 }
             }
         }));
@@ -347,6 +471,18 @@ pub fn apply(app: &mut App, f: Fact) {
     match f {
         Fact::Units(u) => app.st.machine.units = u,
         Fact::BatteryTime(t) => app.st.machine.battery_time = t,
+        Fact::Profile(set, got) => {
+            let m = &mut app.st.machine;
+            if set.is_some() {
+                m.profile_want = None;
+                m.profile_failed = got != set;
+            }
+            m.profile = got;
+            if app.st.bar.profile != got {
+                app.st.bar.profile = got;
+                app.dirty_all();
+            }
+        }
     }
     if app.st.open.as_ref().map_or(false, |o| o.panel == "Sys") {
         app.dirty_all();
@@ -370,6 +506,10 @@ pub fn demo(st: &mut State) {
     m.uptime = (75 * 24 + 22) as f64 * 3600.0 + 600.0;
     m.mem = Mem { total: 14_260_000.0, apps: 4_823_000.0, cache: 5_352_000.0, free: 4_085_000.0, swap_total: 8_000_000.0, swap_used: 7_900_000.0 };
     m.battery_time = 11520.0;
+    m.profiles = true;
+    m.profile = Some(Profile::TurboLite);
+    st.bar.profile = m.profile;
+    let m = &mut st.machine;
     let minutes = when::js_round(now as f64 / 60.0) as i64;
     m.battery_history = (0..288)
         .rev()
@@ -392,4 +532,18 @@ pub fn demo(st: &mut State) {
     wall[57] = Unit { name: "fwupd-refresh.service".into(), active: "failed".into(), sub: "failed".into() };
     wall[131] = Unit { name: "nix-gc.service".into(), active: "activating".into(), sub: "start".into() };
     m.units = wall;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Profile;
+
+    #[test]
+    fn profile_names_round_trip() {
+        for p in Profile::ALL {
+            assert_eq!(Profile::parse(p.name()), Some(p));
+        }
+        assert_eq!(Profile::parse("turbo-lite\n"), Some(Profile::TurboLite));
+        assert_eq!(Profile::parse("unknown"), None);
+    }
 }

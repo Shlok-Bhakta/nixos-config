@@ -1,14 +1,15 @@
-// SysPanel.qml: uptime, processor, memory, battery, backlight and the wall
-// of systemd services. 380px between the margins: 32 dots of 8 + 4, or 63
+// SysPanel.qml: uptime, processor, memory, battery, the power profile (on
+// the ThinkPad), backlight and the wall of systemd services. 380px between the margins: 32 dots of 8 + 4, or 63
 // of 4 + 2.
 use super::kit::{section, R};
 use super::Panel;
-use crate::machine;
+use crate::machine::{self, Profile};
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::dots::{grid, meter, meter_w, text, Cell, TEXT_H};
 use crate::ui::draw::Rgba;
-use crate::ui::Ui;
+use crate::ui::text::Style;
+use crate::ui::{rrect, rrect_border, Ui};
 use crate::view::Cx;
 use crate::when;
 
@@ -68,6 +69,44 @@ fn dots_grid(ui: &mut Ui, cols: usize, cells: Vec<Cell>, dot: f32, gap: f32, glo
     ui.advance(rows as f32 * (dot + gap) - gap);
 }
 
+/// The profile picker: four segments in a well, the chosen one lit in its
+/// colour (dimmer while the switch is going), the light sliding between them.
+fn profiles(ui: &mut Ui, on: Option<Profile>, busy: bool) {
+    const H: f32 = 30.0;
+    const PAD: f32 = 3.0;
+    const GAP: f32 = 2.0;
+    let y = ui.next(0.0);
+    let (x, w) = (ui.x, ui.w);
+    let n = Profile::ALL.len() as f32;
+    let cw = ((w - 2.0 * PAD - (n - 1.0) * GAP) / n).floor();
+    let cell_x = |i: usize| x + PAD + i as f32 * (cw + GAP);
+    ui.paint(|pm, _| rrect(pm, x, y, w, H, 10.0, TEXT.a(0.05)));
+    if let Some(p) = on {
+        let i = Profile::ALL.iter().position(|q| *q == p).unwrap_or(0);
+        let lx = ui.ease("profile:x", cell_x(i), 180);
+        let (tint, a) = (p.tint(), if busy { 0.08 } else { 0.16 });
+        ui.paint(|pm, _| {
+            rrect(pm, lx, y + PAD, cw, H - 2.0 * PAD, 7.0, tint.a(a));
+            rrect_border(pm, lx, y + PAD, cw, H - 2.0 * PAD, 7.0, tint.a(if busy { 0.2 } else { 0.35 }));
+        });
+    }
+    for (i, p) in Profile::ALL.into_iter().enumerate() {
+        let cx = cell_x(i);
+        let chosen = on == Some(p);
+        let hot = !chosen && !busy && ui.hovered(cx, y, cw, H);
+        let lit = ui.ease(&format!("hover:profile:{}", p.name()), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
+        if lit > 0.0 {
+            ui.paint(|pm, _| rrect(pm, cx, y + PAD, cw, H - 2.0 * PAD, 7.0, TEXT.a(0.05 * lit)));
+        }
+        let c = if chosen { p.tint() } else if hot { TEXT } else { SUBTEXT0 };
+        let style = Style::new(12.0, c).lines(1);
+        let (lw, _) = ui.measure(p.label(), style, Some(cw - 4.0));
+        ui.label((cx + (cw - lw) / 2.0).round(), y + (H - 18.0) / 2.0 + 1.0, p.label(), style, Some(cw - 4.0));
+        ui.hit(cx, y, cw, H, format!("profile:{}", p.name()));
+    }
+    ui.advance(H);
+}
+
 impl Panel for Sys {
     fn ui(&mut self, ui: &mut Ui, st: &State) {
         let m = &st.machine;
@@ -107,6 +146,17 @@ impl Panel for Sys {
             section(ui, 4.0, "BATTERY", &[], OVERLAY1, &items);
             let series = if m.battery_history.is_empty() { vec![] } else { m.battery_series(60, when::now(st)) };
             dots_grid(ui, 60, bars(&series, 60, 5, GREEN), 4.0, 2.0, GLOW);
+        }
+
+        if m.profiles {
+            let note = match (m.profile_want, m.profile) {
+                (Some(_), _) => R::text("SWITCHING", OVERLAY1),
+                _ if m.profile_failed => R::text("FAILED", RED),
+                (None, Some(p)) => R::text(p.note(), p.tint()),
+                (None, None) => R::text("UNKNOWN", OVERLAY1),
+            };
+            section(ui, 4.0, "POWER", &[], OVERLAY1, &[note]);
+            profiles(ui, m.profile_want.or(m.profile), m.profile_want.is_some());
         }
 
         if brightness >= 0.0 {
@@ -173,6 +223,12 @@ impl Panel for Sys {
                 }
             });
             ui.advance(lines.len() as f32 * (TEXT_H + 6.0) - 6.0);
+        }
+    }
+
+    fn click(&mut self, id: &str, cx: &mut Cx) {
+        if let Some(p) = id.strip_prefix("profile:").and_then(Profile::parse) {
+            machine::set_profile(cx.st, p);
         }
     }
 

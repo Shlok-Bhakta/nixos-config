@@ -92,6 +92,8 @@ pub struct Data {
     pub beads: Vec<Option<(Rgba, bool)>>,
     /// Do not disturb.
     pub quiet: bool,
+    /// The power profile, when the machine has them; tints the battery icon.
+    pub profile: Option<crate::machine::Profile>,
 }
 
 impl Default for Data {
@@ -122,6 +124,7 @@ impl Default for Data {
             walk: None,
             beads: vec![None; 6],
             quiet: false,
+            profile: None,
         }
     }
 }
@@ -286,7 +289,9 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     items.push((Item::Ring(d.volume, MAUVE, art::SPEAKER, if d.muted { RED } else { TEXT }), Act::Sound));
     if d.battery >= 0.0 {
         let c = if d.battery <= 0.2 && !d.charging { RED } else { GREEN };
-        items.push((Item::Ring(d.battery, c, if d.charging { art::BOLT } else { art::BATTERY }, TEXT), Act::Panel("Sys")));
+        // Off balanced, the icon takes the profile's colour.
+        let ic = d.profile.filter(|p| *p != crate::machine::Profile::Balanced).map_or(TEXT, |p| p.tint());
+        items.push((Item::Ring(d.battery, c, if d.charging { art::BOLT } else { art::BATTERY }, ic), Act::Panel("Sys")));
     }
     items.push((Item::Bell(d.beads.clone(), d.quiet), Act::Panel("Notif")));
 
