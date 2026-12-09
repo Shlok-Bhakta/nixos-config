@@ -78,6 +78,7 @@ in
     nautilus
     gnome-calculator
     gnome-disk-utility
+    impression # flash ISOs to USB sticks; the recovery path if a machine breaks
     parabolic
     mpv
     pavucontrol
