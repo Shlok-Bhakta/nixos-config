@@ -28,6 +28,7 @@ mod machine;
 mod notifs;
 mod notify;
 mod launcher;
+mod look;
 mod lock;
 mod messages;
 mod panels;

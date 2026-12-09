@@ -3,7 +3,8 @@
 // only when what it shows changes.
 use crate::art;
 use crate::ui::draw::Rgba;
-use crate::ui::dots::{core_cells, grid, icon, icon_size, js_round, ring, text, text_w, Cell, TEXT_H};
+use crate::look::{look, Ghost};
+use crate::ui::dots::{core_cells, grid, icon_sized, icon_sized_size, js_round, led_text, led_text_h, led_text_w, ring_with, Cell};
 use std::collections::HashMap;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -47,6 +48,64 @@ impl Sprites {
 
 pub const STRIP: u32 = 32;
 pub const HEIGHT: u32 = STRIP + 14;
+
+/// The strip and the surface (the strip plus room for bloom below), per the look.
+pub fn strip_h() -> u32 {
+    look().strip
+}
+pub fn height() -> u32 {
+    strip_h() + 14
+}
+
+/// Bar text in the look's font and dots.
+fn text_w(s: &str) -> f32 {
+    let l = look();
+    led_text_w(s, l.font, l.dot, l.gap)
+}
+fn text_h() -> f32 {
+    let l = look();
+    led_text_h(l.font, l.dot, l.gap)
+}
+fn text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, passes: u32) {
+    let l = look();
+    let ghost = (l.ghost == Ghost::Cells).then(|| TEXT.a(0.10));
+    led_text(pm, ox, oy, s, l.font, l.dot, l.gap, c, glow, passes, ghost);
+}
+fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
+    let l = look();
+    let mut keys: Vec<char> = vec![];
+    for r in rows {
+        for k in r.chars() {
+            if k != '.' && !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    }
+    for k in keys {
+        let only: Vec<String> = rows.iter().map(|r| r.chars().map(|ch| if ch == k { '#' } else { '.' }).collect()).collect();
+        let only: Vec<&str> = only.iter().map(|s| s.as_str()).collect();
+        let (col, g) = slots.iter().find(|s| s.0 == k).map(|s| (s.1, s.2)).unwrap_or((c, glow));
+        icon_sized(pm, ox, oy, &only, l.dot, l.gap, col, g);
+    }
+}
+fn icon_size(rows: &[&str]) -> (f32, f32) {
+    let l = look();
+    icon_sized_size(rows, l.dot, l.gap)
+}
+fn bead_w() -> f32 {
+    let l = look();
+    6.0 * (l.grid_dot + l.grid_gap) - l.grid_gap
+}
+
+/// Puts `v` on the band's grid (pitch from `origin`), for the panel look.
+fn snap(v: f32, origin: f32) -> f32 {
+    let l = look();
+    if l.ghost != Ghost::Band {
+        return v;
+    }
+    let p = l.dot + l.gap;
+    origin + ((v - origin) / p).round() * p
+}
 
 
 use crate::theme::*;
@@ -160,16 +219,25 @@ impl Item {
     fn size(&self) -> (f32, f32) {
         match self {
             Item::Icon(rows, ..) => icon_size(rows),
-            Item::Ring(..) => (24.0, 24.0),
-            Item::Cores(cols, cells) => (*cols as f32 * 4.0 - 1.0, (cells.len() / cols) as f32 * 4.0 - 1.0),
-            Item::Bell(..) => (53.0, 20.0),
+            Item::Ring(..) => (look().ring_d, look().ring_d),
+            Item::Cores(cols, cells) => {
+                let p = look().grid_dot + look().grid_gap;
+                (*cols as f32 * p - look().grid_gap, (cells.len() / cols) as f32 * p - look().grid_gap)
+            }
+            Item::Bell(..) => {
+                let (bw, bh) = icon_size(crate::look::icon_for(art::BELL));
+                (bead_w() + look().grid_gap + look().dot + look().gap + bw, bh)
+            }
         }
     }
     fn draw(&self, pm: &mut Pixmap, x: f32, y: f32) {
         match self {
             Item::Icon(rows, c, g, slots) => icon(pm, x, y, rows, *c, *g, slots),
-            Item::Ring(level, c, rows, ic) => ring(pm, x, y, *level, *c, rows, *ic),
-            Item::Cores(cols, cells) => grid(pm, x, y, *cols, cells, 3.0, 1.0, GLOW, TEXT.a(0.07)),
+            Item::Ring(level, c, rows, ic) => {
+                let l = look();
+                ring_with(pm, x, y, *level, *c, crate::look::icon_for(rows), *ic, l.ring_d, l.ring_n, l.ring_dot, l.in_dot, l.in_gap, l.in_glow)
+            }
+            Item::Cores(cols, cells) => grid(pm, x, y, *cols, cells, look().grid_dot, look().grid_gap, GLOW, TEXT.a(0.07)),
             // One bead per unread notification in its app's colour, newest
             // by the bell, red and brighter if critical. Empty places show as
             // faint dots so the row reads as six places to fill.
@@ -180,9 +248,13 @@ impl Item {
                     Some((_, true)) => Cell::Hole,
                 }).collect();
                 let loud: Vec<Cell> = beads.iter().map(|b| if matches!(b, Some((_, true))) { Cell::Lit(RED) } else { Cell::Hole }).collect();
-                grid(pm, x, y + 9.0, 6, &calm, 3.0, 2.0, GLOW, TEXT.a(0.18));
-                grid(pm, x, y + 9.0, 6, &loud, 3.0, 2.0, 6.0, TEXT.a(0.18));
-                icon(pm, x + 33.0, y, art::BELL, if *quiet { OFF } else { SUBTEXT1 }, GLOW, &[]);
+                let l = look();
+                let p = l.dot + l.gap;
+                // In line with the bell's widest row.
+                let by = y + 3.0 * p + js_round((l.dot - l.grid_dot) / 2.0);
+                grid(pm, x, by, 6, &calm, l.grid_dot, l.grid_gap, GLOW, TEXT.a(0.18));
+                grid(pm, x, by, 6, &loud, l.grid_dot, l.grid_gap, 6.0, TEXT.a(0.18));
+                icon(pm, x + bead_w() + l.grid_gap + p, y, crate::look::icon_for(art::BELL), if *quiet { OFF } else { SUBTEXT1 }, GLOW, &[]);
             }
         }
     }
@@ -223,8 +295,11 @@ fn strip(pm: &mut Pixmap, w: f32, s: f32) {
 pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx) -> Vec<Hit> {
     pm.fill(tiny_skia::Color::TRANSPARENT);
     let w = pm.width() as f32;
-    let s = STRIP as f32;
+    let s = strip_h() as f32;
     strip(pm, w, s);
+    let lk = look();
+    let pitch = lk.dot + lk.gap;
+    let (gx0, gy0) = (8.0, js_round((s - text_h()) / 2.0));
     let mut hits = vec![Hit { x0: 0.0, x1: w, act: Act::Empty }];
 
     // Workspaces.
@@ -240,41 +315,41 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
         let hot = current && focused;
         let (g, n) = if hot { (HOT, 2) } else { (GLOW, 1) };
         let act = Act::Space(ws.id, ws.name.clone());
-        sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), x + js_round((cw - lw) / 2.0), js_round((s - TEXT_H) / 2.0), lw, TEXT_H, fx(&act), |p, ox, oy| text(p, ox, oy, &label, c, g, n));
+        sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), snap(x + js_round((cw - lw) / 2.0), gx0), gy0, lw, text_h(), fx(&act), |p, ox, oy| text(p, ox, oy, &label, c, g, n));
         hits.push(Hit { x0: x, x1: x + cw, act });
         x += cw + 1.0;
     }
 
     // Clock.
     let tw = text_w(&d.time);
-    let cx = js_round((w - tw.ceil()) / 2.0);
-    sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - TEXT_H) / 2.0), tw, TEXT_H, fx(&Act::Panel("Clock")), |p, ox, oy| text(p, ox, oy, &d.time, TEXT, GLOW, 1));
+    let cx = snap(js_round((w - tw.ceil()) / 2.0), gx0);
+    sp.put_fx(pm, format!("t{}", d.time), cx, gy0, tw, text_h(), fx(&Act::Panel("Clock")), |p, ox, oy| text(p, ox, oy, &d.time, TEXT, GLOW, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
 
     // Status icons, right to left in reading order.
     let mut items: Vec<(Item, Act)> = vec![];
     if d.media {
-        items.push((Item::Icon(art::NOTE, if d.playing { GREEN } else { OVERLAY1 }, GLOW, vec![]), Act::Panel("Music")));
+        items.push((Item::Icon(crate::look::icon_for(art::NOTE), if d.playing { GREEN } else { OVERLAY1 }, GLOW, vec![]), Act::Panel("Music")));
     }
-    items.push((Item::Icon(art::CUP, if d.awake { FLAMINGO } else { OFF }, if d.awake { GLOW } else { 0.0 }, vec![]), Act::Cup));
+    items.push((Item::Icon(crate::look::icon_for(art::CUP), if d.awake { FLAMINGO } else { OFF }, if d.awake { GLOW } else { 0.0 }, vec![]), Act::Cup));
     if d.bt_present {
         let c = if !d.bt_on { OFF } else if d.bt_connected > 0 { BLUE } else { SUBTEXT1 };
-        items.push((Item::Icon(art::BT, c, GLOW, vec![]), Act::Panel("Bt")));
+        items.push((Item::Icon(crate::look::icon_for(art::BT), c, GLOW, vec![]), Act::Panel("Bt")));
     }
     let net = match d.wifi {
         Some(sig) => {
             let tier = |t: i32| if sig >= t { SUBTEXT1 } else { OFF };
             let a = if d.vpn { GREEN } else { tier(66) };
-            Item::Icon(art::WIFI, SUBTEXT1, GLOW, vec![('a', a, if d.vpn { 5.0 } else { GLOW }), ('b', tier(33), GLOW), ('c', SUBTEXT1, GLOW)])
+            Item::Icon(crate::look::icon_for(art::WIFI), SUBTEXT1, GLOW, vec![('a', a, if d.vpn { 5.0 } else { GLOW }), ('b', tier(33), GLOW), ('c', SUBTEXT1, GLOW)])
         }
-        None if d.wired => Item::Icon(art::WIRED, if d.vpn { GREEN } else { SUBTEXT1 }, GLOW, vec![]),
-        None => Item::Icon(art::OFFLINE, OFF, GLOW, vec![]),
+        None if d.wired => Item::Icon(crate::look::icon_for(art::WIRED), if d.vpn { GREEN } else { SUBTEXT1 }, GLOW, vec![]),
+        None => Item::Icon(crate::look::icon_for(art::OFFLINE), OFF, GLOW, vec![]),
     };
     items.push((net, Act::Panel("Wifi")));
-    if let Some((level, c, ic)) = d.phone {
+    if let Some((level, c, ic)) = d.phone.filter(|_| !lk.trim) {
         items.push((Item::Ring(level, c, art::PHONE, ic), Act::Panel("Phone")));
     }
-    if let (Some((level, c)), Some(walk)) = (d.plate, d.walk) {
+    if let (Some((level, c)), Some(walk), false) = (d.plate, d.walk, lk.trim) {
         items.push((Item::Ring(level, c, art::FORK, TEXT), Act::Panel("Body")));
         items.push((Item::Ring(walk, TEAL, art::FOOT, TEXT), Act::Panel("Body")));
     }
@@ -296,13 +371,38 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     items.push((Item::Bell(d.beads.clone(), d.quiet), Act::Panel("Notif")));
 
     let widths: Vec<f32> = items.iter().map(|(it, _)| it.size().0.ceil()).collect();
-    let total: f32 = widths.iter().sum::<f32>() + 14.0 * (items.len() as f32 - 1.0);
+    let gapx = lk.spacing;
+    let total: f32 = widths.iter().sum::<f32>() + gapx * (items.len() as f32 - 1.0);
     let mut x = w - 8.0 - total;
+    let mut placed = vec![];
     for ((it, act), iw) in items.iter().zip(widths) {
         let (bw, bh) = it.size();
-        sp.put_fx(pm, format!("{it:?}"), x + js_round((iw - bw) / 2.0), js_round((s - bh) / 2.0), bw, bh, fx(act), |p, ox, oy| it.draw(p, ox, oy));
+        let ring = matches!(it, Item::Ring(..));
+        let (ix, iy) = (x + js_round((iw - bw) / 2.0), js_round((s - bh) / 2.0));
+        let (ix, iy) = if ring { (ix, iy) } else { (snap(ix, gx0), snap(iy, gy0)) };
+        placed.push((ix, iy, bw, bh, ring));
         hits.push(Hit { x0: x, x1: x + iw, act: act.clone() });
-        x += iw + 14.0;
+        x += iw + gapx;
+    }
+    // The panel look: one band of off-LEDs the width of the strip, the rings
+    // (which are not on its grid) cut out.
+    if lk.ghost == Ghost::Band {
+        let mut cells = vec![];
+        let rows = crate::look::rows(lk.font);
+        let mut gx = gx0;
+        while gx + lk.dot <= w - 8.0 {
+            let clear = placed.iter().all(|&(ix, _, bw, _, ring)| !ring || gx + lk.dot + lk.gap <= ix || gx >= ix + bw + lk.gap);
+            if clear {
+                for r in 0..rows {
+                    cells.push((gx, gy0 + r as f32 * pitch));
+                }
+            }
+            gx += pitch;
+        }
+        crate::ui::draw::dots(pm, &cells, lk.dot, TEXT.a(0.06), 0.0, 0);
+    }
+    for ((it, act), (ix, iy, bw, bh, _)) in items.iter().zip(placed) {
+        sp.put_fx(pm, format!("{it:?}"), ix, iy, bw, bh, fx(act), |p, ox, oy| it.draw(p, ox, oy));
     }
     sp.sweep();
     hits
@@ -455,7 +555,7 @@ impl View for BarView {
         Spec {
             layer: Layer::Top,
             anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
-            exclusive: STRIP as i32,
+            exclusive: strip_h() as i32,
             keyboard: KeyboardInteractivity::None,
             namespace: "dotshell-bar",
             margin: (0, self.inset.1, 0, self.inset.0),
@@ -464,7 +564,7 @@ impl View for BarView {
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
         let g = cx.st.gaps_out;
         self.inset = (g[3].max(0), g[1].max(0));
-        (0, HEIGHT)
+        (0, height())
     }
     fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
         let now = cx.now;
@@ -511,7 +611,7 @@ impl View for BarView {
     }
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
         // Only the strip takes the pointer; the bloom below it is click-through.
-        Some(vec![(0, 0, 1 << 15, STRIP as i32)])
+        Some(vec![(0, 0, 1 << 15, strip_h() as i32)])
     }
     fn clickable(&self, x: f32, _: f32) -> bool {
         !matches!(self.at(x), None | Some(Act::Empty))

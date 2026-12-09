@@ -56,7 +56,7 @@ pub fn fill_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
 fn dots_path(cells: &[(f32, f32)], size: f32) -> Option<tiny_skia::Path> {
     let mut pb = PathBuilder::new();
     for &(x, y) in cells {
-        rounded(&mut pb, x, y, size, size * 0.3);
+        rounded(&mut pb, x, y, size, size * crate::look::look().radius);
     }
     pb.finish()
 }

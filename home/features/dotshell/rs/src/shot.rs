@@ -13,7 +13,7 @@ fn icon_x(st: &mut State, text: &mut Text, name: &str) -> Option<f32> {
     let mut bar = crate::bar::BarView::new("DEMO".into());
     let mut outs = vec![];
     let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), screen_w: 1920.0, screen_h: 1080.0 };
-    let mut pm = Pixmap::new(1920, crate::bar::HEIGHT)?;
+    let mut pm = Pixmap::new(1920, crate::bar::height())?;
     bar.draw(&mut cx, &mut pm);
     bar.icon_of(name)
 }
@@ -25,7 +25,12 @@ pub fn run(what: &str, out: &str) -> i32 {
     let mut st = State::demo();
     let mut text = Text::default();
     let mut view: Box<dyn View> = match what.split_once(':') {
-        None if what == "bar" => Box::new(crate::bar::BarView::new("DEMO".into())),
+        None if what == "bar" => {
+            // Some unread notifications, so the bell's beads show.
+            use crate::theme::{BLUE, GREEN, PEACH};
+            st.bar.beads = vec![None, None, None, Some((BLUE, false)), Some((GREEN, false)), Some((PEACH, false))];
+            Box::new(crate::bar::BarView::new("DEMO".into()))
+        }
         None if what == "toasts" => {
             st.notifs.demo_toasts();
             Box::new(crate::toasts::Toasts::new())

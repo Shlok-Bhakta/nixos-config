@@ -33,10 +33,6 @@ pub fn text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, pass
     dots(pm, &cells, 2.0, c, glow, passes);
 }
 
-pub fn icon_size(rows: &[&str]) -> (f32, f32) {
-    (rows[0].len() as f32 * 3.0 - 1.0, rows.len() as f32 * 3.0 - 1.0)
-}
-
 /// `slots` recolours lettered cells: (letter, colour, glow).
 pub fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
     let mut keys: Vec<char> = vec![];
@@ -61,8 +57,11 @@ pub fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32
     }
 }
 
-pub fn ring(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str], icon_c: Rgba) {
-    let (d, p, count) = (24.0f32, 2.0f32, 20);
+/// A ring of `count` dots (today's bar: 24 wide, 20 dots of 2px, the icon
+/// in solid 2px squares) `p` across, `d` wide, with the icon inside drawn
+/// in `in_dot` dots `in_gap` apart (gap 0: solid squares, as the bar has them).
+#[allow(clippy::too_many_arguments)]
+pub fn ring_with(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str], icon_c: Rgba, d: f32, count: usize, p: f32, in_dot: f32, in_gap: f32, in_glow: f32) {
     let r = d / 2.0 - p / 2.0;
     let lit = js_round(level.clamp(0.0, 1.0) * count as f32) as i32;
     let unlit = Rgba(204, 214, 245, 0.24);
@@ -70,21 +69,70 @@ pub fn ring(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, c: Rgba, rows: &[&str
     for k in 0..count {
         let a = 2.0 * std::f32::consts::PI * k as f32 / count as f32;
         let at = (ox + js_round(d / 2.0 + r * a.sin() - p / 2.0), oy + js_round(d / 2.0 - r * a.cos() - p / 2.0));
-        if k < lit { on.push(at) } else { off.push(at) }
+        if (k as i32) < lit { on.push(at) } else { off.push(at) }
     }
     dots(pm, &off, p, unlit, 0.0, 0);
     dots(pm, &on, p, c, GLOW, 1);
-    let w = rows[0].len() as f32 * 2.0;
-    let h = rows.len() as f32 * 2.0;
+    let pitch = in_dot + in_gap;
+    let w = rows[0].len() as f32 * pitch - in_gap;
+    let h = rows.len() as f32 * pitch - in_gap;
     let mut cells = vec![];
     for (y, row) in rows.iter().enumerate() {
         for (x, ch) in row.chars().enumerate() {
             if ch != '.' {
-                cells.push((ox + js_round((d - w) / 2.0) + x as f32 * 2.0, oy + js_round((d - h) / 2.0) + y as f32 * 2.0));
+                cells.push((ox + js_round((d - w) / 2.0) + x as f32 * pitch, oy + js_round((d - h) / 2.0) + y as f32 * pitch));
             }
         }
     }
-    squares(pm, &cells, 2.0, icon_c);
+    if in_gap == 0.0 {
+        squares(pm, &cells, in_dot, icon_c);
+    } else {
+        dots(pm, &cells, in_dot, icon_c, in_glow, 1);
+    }
+}
+
+// ---- the bar study's text: any font, dot and gap, optional off-LEDs ---------------
+
+use crate::look::{self, Font};
+
+pub fn led_text_w(s: &str, font: Font, dot: f32, gap: f32) -> f32 {
+    let mut cols = 0usize;
+    for (i, ch) in s.to_uppercase().chars().enumerate() {
+        if i > 0 {
+            cols += look::spacing(font);
+        }
+        cols += look::glyph(font, ch)[0].len();
+    }
+    if cols == 0 { 0.0 } else { cols as f32 * (dot + gap) - gap }
+}
+
+pub fn led_text_h(font: Font, dot: f32, gap: f32) -> f32 {
+    look::rows(font) as f32 * (dot + gap) - gap
+}
+
+/// Text in `font`; with `ghost`, the unlit dots of each glyph cell show dim.
+#[allow(clippy::too_many_arguments)]
+pub fn led_text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, font: Font, dot: f32, gap: f32, c: Rgba, glow: f32, passes: u32, ghost: Option<Rgba>) {
+    let pitch = dot + gap;
+    let (mut on, mut off) = (vec![], vec![]);
+    let mut col = 0usize;
+    for (i, ch) in s.to_uppercase().chars().enumerate() {
+        if i > 0 {
+            col += look::spacing(font);
+        }
+        let g = look::glyph(font, ch);
+        for (y, row) in g.iter().enumerate() {
+            for (x, k) in row.chars().enumerate() {
+                let at = (ox + (col + x) as f32 * pitch, oy + y as f32 * pitch);
+                if k == '#' { on.push(at) } else { off.push(at) }
+            }
+        }
+        col += g[0].len();
+    }
+    if let Some(gc) = ghost {
+        dots(pm, &off, dot, gc, 0.0, 0);
+    }
+    dots(pm, &on, dot, c, glow, passes);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
