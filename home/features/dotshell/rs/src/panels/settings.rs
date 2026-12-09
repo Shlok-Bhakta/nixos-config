@@ -196,7 +196,21 @@ fn tiles(ui: &mut Ui, st: &State) {
 // ---- the ring tabs ----------------------------------------------------------------
 
 const RING: f32 = 42.0;
-const WELL: f32 = 50.0;
+/// A tab: the ring with its page's name under it.
+const WELL_W: f32 = 50.0;
+const WELL_H: f32 = 66.0;
+
+fn tab_name(page: &str) -> &'static str {
+    match page {
+        "Wifi" => "Wi-Fi",
+        "Bt" => "Bluetooth",
+        "Sound" => "Sound",
+        "Power" => "Power",
+        "Sys" => "System",
+        "Phone" => "Phone",
+        _ => "Body",
+    }
+}
 
 /// A page's ring: level, colour, icon, icon colour.
 fn ring_of(st: &State, page: &str) -> (f32, Rgba, &'static [&'static str], Rgba) {
@@ -236,25 +250,29 @@ fn tabs(ui: &mut Ui, st: &State, cur: &str) {
     let slot = ui.w / list.len() as f32;
     for (i, p) in list.iter().enumerate() {
         let cx = ui.x + slot * (i as f32 + 0.5);
-        let wx = (cx - WELL / 2.0).round();
+        let wx = (cx - WELL_W / 2.0).round();
         let chosen = *p == cur;
-        let hot = !chosen && ui.hovered(cx - slot / 2.0, y, slot, WELL);
+        let hot = !chosen && ui.hovered(cx - slot / 2.0, y, slot, WELL_H);
         let lit = ui.ease(&format!("hover:tab:{p}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
         let (level, c, icon, ic) = ring_of(st, p);
         let level = ui.ease(&format!("ring:{p}"), level, 400).clamp(0.0, 1.0);
         ui.paint(|pm, _| {
             if chosen {
-                rrect(pm, wx, y, WELL, WELL, 14.0, c.a(0.12));
-                rrect_border(pm, wx, y, WELL, WELL, 14.0, c.a(0.35));
+                rrect(pm, wx, y, WELL_W, WELL_H, 14.0, c.a(0.12));
+                rrect_border(pm, wx, y, WELL_W, WELL_H, 14.0, c.a(0.35));
             } else if lit > 0.0 {
-                rrect(pm, wx, y, WELL, WELL, 14.0, TEXT.a(0.05 * lit));
+                rrect(pm, wx, y, WELL_W, WELL_H, 14.0, TEXT.a(0.05 * lit));
             }
-            let o = ((WELL - RING) / 2.0).round();
+            let o = ((WELL_W - RING) / 2.0).round();
             ring_with(pm, wx + o, y + o, RING, 16, 4.0, level, c, icon, ic);
         });
-        ui.hit(cx - slot / 2.0, y, slot, WELL, format!("tab:{p}"));
+        let style = Style::new(11.0, if chosen { TEXT } else { OVERLAY1 }).lines(1);
+        let name = tab_name(p);
+        let (lw, _) = ui.measure(name, style, Some(slot));
+        ui.label((cx - lw / 2.0).round(), y + RING + 7.0, name, style, Some(slot));
+        ui.hit(cx - slot / 2.0, y, slot, WELL_H, format!("tab:{p}"));
     }
-    ui.advance(WELL);
+    ui.advance(WELL_H);
 }
 
 impl Panel for Settings {
