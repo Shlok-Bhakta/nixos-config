@@ -618,7 +618,7 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
                     Some(e) => e.day() - d0,
                     None => r.duration.map_or(1, |s| s / 86400),
                 }
-                .max(1);
+                .clamp(1, 400);
                 let local = z.local.clone();
                 let span = |d: i64| (instant(&local, d, 0), instant(&local, d + days, 0));
                 let rule = r.rrule.as_deref().filter(|_| r.rid.is_none()).and_then(rule);
@@ -657,7 +657,8 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
                     (None, Some(d)) => d,
                     (None, None) => 0,
                 }
-                .max(0);
+                // Nothing runs for over a year (and no bad DTEND overflows).
+                .clamp(0, 400 * 86400);
                 let rule = r.rrule.as_deref().filter(|_| r.rid.is_none()).and_then(rule);
                 if rule.is_none() && (r.rdate.is_empty() || r.rid.is_some()) {
                     push(s0, s0 + len, false);
