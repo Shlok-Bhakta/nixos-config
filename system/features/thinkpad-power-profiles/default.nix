@@ -118,7 +118,10 @@ in
   systemd.services.thinkpad-power-default = {
     description = "Apply the default ThinkPad power profile (turbo lite)";
     after = [ "tlp.service" ];
-    wantedBy = [ "tlp.service" ];
+    wantedBy = [
+      "tlp.service"
+      "multi-user.target"
+    ];
     partOf = [ "tlp.service" ];
     serviceConfig = {
       Type = "oneshot";
