@@ -131,7 +131,7 @@ struct Tile {
 }
 
 const TILE_H: f32 = 62.0;
-const TILE_GAP: f32 = 8.0;
+const TILE_GAP: f32 = 6.0;
 
 fn tiles_of(st: &State) -> Vec<Tile> {
     let mut out = vec![];
@@ -150,7 +150,8 @@ fn tiles_of(st: &State) -> Vec<Tile> {
         let label = match p {
             Some(Profile::Saver) => "Saver",
             Some(Profile::Balanced) => "Balanced",
-            Some(Profile::TurboLite) => "Turbo lite",
+            // (Its cap: "Turbo lite" doesn't fit 70px of the monospace UI font.)
+            Some(Profile::TurboLite) => "Turbo 2.9",
             Some(Profile::Performance) => "Turbo",
             None => "Profile",
         }
@@ -185,9 +186,9 @@ fn tiles(ui: &mut Ui, st: &State) {
         let c = if t.on { tint } else { OVERLAY1 };
         let rows = t.icon;
         ui.paint(|pm, _| icon_slots(pm, ix, iy, rows, 3.0, 1.0, c, if t.on { GLOW } else { 0.0 }, &[]));
-        let style = Style::new(12.0, if t.on { TEXT } else { SUBTEXT0 }).lines(1);
-        let (lw, _) = ui.measure(&t.label, style, Some(tw - 10.0));
-        ui.label((x + (tw - lw) / 2.0).round(), y + TILE_H - 9.0 - 16.0, &t.label, style, Some(tw - 10.0));
+        let style = Style::new(11.0, if t.on { TEXT } else { SUBTEXT0 }).lines(1);
+        let (lw, _) = ui.measure(&t.label, style, Some(tw - 6.0));
+        ui.label((x + (tw - lw) / 2.0).round(), y + TILE_H - 9.0 - 15.0, &t.label, style, Some(tw - 6.0));
         ui.hit(x, y, tw, TILE_H, format!("tile:{}", t.id));
     }
     ui.advance(TILE_H);
