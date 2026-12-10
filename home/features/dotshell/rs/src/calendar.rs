@@ -176,8 +176,10 @@ pub fn parse_config(text: &str) -> Vec<Source> {
         let first = words.remove(0);
         let url = if let Some(rest) = first.strip_prefix("webcal://").or_else(|| first.strip_prefix("webcals://")) {
             format!("https://{rest}")
-        } else if first.starts_with("https://") || first.starts_with("http://") {
+        } else if first.starts_with("https://") || first.starts_with("http://") || first.starts_with("file://") {
             first.to_string()
+        } else if first.starts_with('/') {
+            format!("file://{first}")
         } else {
             continue;
         };
@@ -195,13 +197,15 @@ pub fn parse_config(text: &str) -> Vec<Source> {
 fn read_config() -> Option<Vec<Source>> {
     let path = config_path()?;
     let text = std::fs::read_to_string(&path).ok()?;
-    // Say so (once) if others can read the addresses.
+    let sources = parse_config(&text);
+    // Say so (once) if others can read web addresses (local files are no secret).
     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::os::unix::fs::PermissionsExt;
-    if std::fs::metadata(&path).map_or(false, |m| m.permissions().mode() & 0o077 != 0) && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    let secret = sources.iter().any(|s| !s.url.starts_with("file://"));
+    if secret && std::fs::metadata(&path).map_or(false, |m| m.permissions().mode() & 0o077 != 0) && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         eprintln!("dotshell: {} can be read by others; chmod 600 it", path.display());
     }
-    Some(parse_config(&text))
+    Some(sources)
 }
 
 /// Labels and colours as the file gives them (None: the calendar's own name).
@@ -282,8 +286,13 @@ fn fetch(sources: &[Source], now: i64) -> Vec<Option<ics::Parsed>> {
     sources
         .iter()
         .map(|s| {
-            let mut res = agent.get(&s.url).call().ok()?;
-            let text = res.body_mut().with_config().limit(64 << 20).read_to_string().ok()?;
+            // Local files: e.g. ICS exported elsewhere and synced in.
+            let text = if let Some(path) = s.url.strip_prefix("file://") {
+                std::fs::read_to_string(path).ok()?
+            } else {
+                let mut res = agent.get(&s.url).call().ok()?;
+                res.body_mut().with_config().limit(64 << 20).read_to_string().ok()?
+            };
             // A login page or an error, not a calendar.
             if !text.trim_start().starts_with("BEGIN:VCALENDAR") {
                 return None;
