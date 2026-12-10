@@ -214,13 +214,18 @@ pub fn refresh(st: &mut State) {
 
 /// An agent with rustls over a pure-Rust crypto provider.
 pub fn agent() -> ureq::Agent {
+    agent_with(10)
+}
+
+/// The same, giving a whole request (body too) `secs` to finish.
+pub fn agent_with(secs: u64) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(RootCerts::WebPki)
         .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_graviola::default_provider()))
         .build();
-    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(10))).build().into()
+    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(secs))).build().into()
 }
 
 fn get_json(agent: &ureq::Agent, url: &str) -> Option<serde_json::Value> {

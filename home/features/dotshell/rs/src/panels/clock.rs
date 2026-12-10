@@ -2,13 +2,18 @@
 // the date to come back), today's hours, five days as thermal candles, a
 // month of moons, and the year with its daylight underneath. Laid out wide in
 // three columns: the forecast with a timer under it; the calendar in the
-// middle, under the clock; the moons over the year.
+// middle, under the clock; the moons over the year. With calendars set up
+// (calendar.rs), dates carry a dot per event and can be clicked, and an
+// agenda under the month lists the chosen day, or what is next.
 use super::kit::{right, rule, R};
 use super::Panel;
+use crate::calendar::{Calendars, Event};
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::dots::{grid, js_round, text, text_sized, text_sized_w, text_w, Cell, TEXT_H};
 use crate::ui::draw::Rgba;
+use crate::ui::chip::{mini, mini_w};
+use crate::ui::text::Style;
 use crate::ui::{fill, rrect, rrect_border, Ui};
 use crate::view::Cx;
 use crate::weather::{self, Status};
@@ -18,13 +23,165 @@ use std::f64::consts::PI;
 pub struct Clock {
     /// Months from this one; each opening starts on this month.
     offset: i32,
+    /// The day whose events the agenda lists: (year, month 0-11, day).
+    selected: Option<(i32, i32, i32)>,
 }
 
 impl Clock {
     pub fn new(st: &mut State) -> Clock {
         weather::refresh(st);
-        Clock { offset: 0 }
+        crate::calendar::opened(st);
+        let selected = st.calendar.pick.take();
+        let t = when::local(when::now(st));
+        let offset = selected.map_or(0, |(y, m, _)| (y * 12 + m) - (t.year * 12 + t.month));
+        Clock { offset, selected }
     }
+}
+
+/// The agenda's rows, always all of them so the panel keeps its height.
+const ROWS: usize = 4;
+const ROW_H: f32 = 28.0;
+/// The bar's small LED font: 2px dots 1px apart, 14px tall.
+const MINI: (f32, f32) = (2.0, 1.0);
+const MINI_H: f32 = 14.0;
+
+/// "4:30" and "PM" (or the 24-hour time and nothing).
+fn clock_time(t: i64) -> (String, &'static str) {
+    let tm = when::local(t);
+    if crate::theme::CLOCK24 {
+        return (format!("{}:{:02}", tm.hour, tm.min), "");
+    }
+    let h = if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 };
+    (format!("{h}:{:02}", tm.min), if tm.hour < 12 { "AM" } else { "PM" })
+}
+
+/// Under the month: the chosen day's events, or today's and what comes next.
+fn agenda(ui: &mut Ui, cal: &Calendars, picked: Option<(i32, i32, i32)>, now: i64) {
+    rule(ui);
+    let (x, w) = (ui.x, ui.w);
+    let y = ui.next(0.0);
+    let t = when::local(now);
+    let today = when::make(t.year, t.month, t.day, 0);
+    let (title, items, day) = match picked {
+        Some((yy, mm, dd)) => {
+            let (from, to) = (when::make(yy, mm, dd, 0), when::make(yy, mm, dd + 1, 0));
+            let d = when::date(yy, mm, dd);
+            let title = if from == today { "TODAY".to_string() } else { format!("{} {} {}", DAYS[d.wday as usize], d.day, MONTHS[d.month as usize]) };
+            (title, cal.day(from, to), Some(from))
+        }
+        None => ("NEXT UP".to_string(), cal.upcoming(now, ROWS), None),
+    };
+    let tw = text_w(&title);
+    ui.paint(|pm, _| text(pm, x, y, &title, if picked.is_some() { MAUVE } else { TEXT }, GLOW, 1));
+    if picked.is_some() {
+        // Back to what is next.
+        ui.hit(x, y - 4.0, tw + 8.0, TEXT_H + 8.0, "cal:back");
+    }
+    // The calendars on the right, a dot and a name each; just the dots when
+    // the names do not fit.
+    let names: Vec<(f32, &str, Rgba)> = cal.cals.iter().map(|c| (ui.measure(&c.label, Style::new(12.0, OVERLAY1), Some(160.0)).0, c.label.as_str(), c.color())).collect();
+    let full: f32 = names.iter().map(|n| 10.0 + n.0).sum::<f32>() + 14.0 * names.len().saturating_sub(1) as f32;
+    let with_names = full <= w - tw - 24.0;
+    let mut lx = x + w - if with_names { full } else { names.len() as f32 * 12.0 - 8.0 };
+    for (nw, label, c) in names {
+        let ly = y + ((TEXT_H - 4.0) / 2.0).round();
+        ui.paint(|pm, _| crate::ui::draw::dots(pm, &[(lx, ly)], 4.0, c, GLOW, 1));
+        if with_names {
+            ui.label(lx + 10.0, y + 3.0, label, Style::new(12.0, OVERLAY1), Some(160.0));
+            lx += 10.0 + nw + 14.0;
+        } else {
+            lx += 12.0;
+        }
+    }
+    ui.advance(TEXT_H);
+
+    let y = ui.next(2.0);
+    let fits = if items.len() > ROWS { ROWS - 1 } else { items.len() };
+    let labels: Vec<(String, &str)> = items.iter().take(fits).map(|e| when_label(e, now, today, day)).collect();
+    // Titles line up after the widest time.
+    let time_w = labels.iter().map(|(m, s)| mini_w(m, MINI.0, MINI.1) + if s.is_empty() { 0.0 } else { 4.0 + mini_w(s, MINI.0, MINI.1) }).fold(60.0, f32::max) + 18.0;
+    for (k, (e, label)) in items.iter().zip(&labels).enumerate() {
+        event_row(ui, cal, e, x, y + k as f32 * ROW_H, w, now, label, time_w);
+    }
+    if items.len() > ROWS {
+        let more = format!("+{} MORE", items.len() - fits);
+        let ry = y + fits as f32 * ROW_H + ((ROW_H - MINI_H) / 2.0).round();
+        ui.paint(|pm, _| mini(pm, x + 14.0, ry, &more, MINI.0, MINI.1, OVERLAY1, GLOW));
+    }
+    if items.is_empty() {
+        let note = if day.is_some() { "Nothing on the calendar" } else { "Nothing coming up" };
+        ui.label(x + 14.0, y + 5.0, note, Style::new(13.0, OVERLAY0), None);
+    }
+    ui.advance(ROWS as f32 * ROW_H - 4.0);
+}
+
+/// When an agenda row's event is, for its time column: words, then a dim suffix.
+fn when_label(e: &Event, now: i64, today: i64, day: Option<i64>) -> (String, &'static str) {
+    let t = when::local(today);
+    let tomorrow = when::make(t.year, t.month, t.day + 1, 0);
+    match day {
+        Some(from) if e.all_day => (if e.end - e.start > 86400 + 3600 { day_span(e, from) } else { "ALL DAY".into() }, ""),
+        // Began the day before: when it ends.
+        Some(from) if e.start < from => {
+            let (h, s) = clock_time(e.end);
+            (format!("TO {h}"), s)
+        }
+        Some(_) => clock_time(e.start),
+        None if e.all_day => (if e.start < tomorrow { "TODAY".into() } else { day_name(e.start, today) }, ""),
+        None if e.start <= now => ("NOW".into(), ""),
+        None if e.start < tomorrow => clock_time(e.start),
+        None => {
+            let (h, s) = clock_time(e.start);
+            (format!("{} {h}", day_name(e.start, today)), s)
+        }
+    }
+}
+
+/// One event: its calendar's colour, when (LED digits), the title, and the
+/// place when it is short. Finished ones are dimmed.
+#[allow(clippy::too_many_arguments)]
+fn event_row(ui: &mut Ui, cal: &Calendars, e: &Event, x: f32, y: f32, w: f32, now: i64, label: &(String, &str), time_w: f32) {
+    let c = cal.color(e);
+    let fade = if e.end.max(e.start + 60) <= now { 0.45 } else { 1.0 };
+    let (main, suffix) = (label.0.as_str(), label.1);
+    let (mx, my) = (x + 14.0, y + ((ROW_H - MINI_H) / 2.0).round());
+    let now_c = if main == "NOW" { GREEN } else { TEXT };
+    ui.paint(|pm, _| {
+        // Three dots stacked: the calendar.
+        let cells: Vec<(f32, f32)> = (0..3).map(|i| (x, y + 6.0 + i as f32 * 6.0)).collect();
+        crate::ui::draw::dots(pm, &cells, 4.0, c.a(fade), GLOW, 1);
+        mini(pm, mx, my, main, MINI.0, MINI.1, now_c.a(fade), GLOW);
+        if !suffix.is_empty() {
+            let sx = mx + mini_w(main, MINI.0, MINI.1) + 4.0;
+            mini(pm, sx, my, suffix, MINI.0, MINI.1, OVERLAY1.a(fade), GLOW);
+        }
+    });
+    let tx = x + 14.0 + time_w;
+    let room = (x + w - tx).max(1.0);
+    let (tw, _) = ui.label(tx, y + 4.0, &e.title, Style::new(14.0, TEXT.a(fade)), Some(room));
+    // A short place (up to its first comma) where it fits.
+    let place = e.location.split(',').next().unwrap_or("").trim();
+    let left = room - tw - 12.0;
+    if !place.is_empty() && place.chars().count() <= 24 && left >= 48.0 {
+        ui.label(tx + tw + 12.0, y + 6.0, place, Style::new(12.0, OVERLAY1.a(fade)), Some(left));
+    }
+}
+
+/// "MON" within the week, "DEC 12" beyond it.
+fn day_name(t: i64, today: i64) -> String {
+    let d = when::local(t);
+    if when::days_between(today, when::make(d.year, d.month, d.day, 0)) < 7 {
+        DAYS[d.wday as usize].to_string()
+    } else {
+        format!("{} {}", MONTHS[d.month as usize], d.day)
+    }
+}
+
+/// Day n of m for an all-day event over several days.
+fn day_span(e: &Event, from: i64) -> String {
+    let n = when::days_between(e.start, from) + 1;
+    let m = when::days_between(e.start, e.end);
+    format!("DAY {n}/{m}")
 }
 
 /// A dot-text button; returns its width.
@@ -154,9 +311,38 @@ impl Panel for Clock {
         ui.advance(big_h);
 
         // Monday first, always six weeks so the panel never changes height.
-        // The neighbouring months fill the ends, faintly.
+        // The neighbouring months fill the ends, faintly. With calendars, up
+        // to three dots under a date for its events, and dates to click.
         let y = ui.next(4.0);
-        let row = TEXT_H + 7.0;
+        let cal = &st.calendar;
+        // A little more room between weeks for the dots.
+        let row = if cal.shown() { TEXT_H + 11.0 } else { TEXT_H + 7.0 };
+        let today_start = when::make(year, month, date, 0);
+        let days: Vec<(when::Tm, i64, i64)> = (0..42)
+            .map(|i| {
+                let d = when::date(shown.year, shown.month, i - blanks + 1);
+                (d, when::make(d.year, d.month, d.day, 0), when::make(d.year, d.month, d.day + 1, 0))
+            })
+            .collect();
+        let mut marks: Vec<Vec<Rgba>> = vec![vec![]; 42];
+        if cal.shown() {
+            for (i, (d, from, to)) in days.iter().enumerate() {
+                marks[i] = cal.events.iter().filter(|e| e.during(*from, *to)).take(3).map(|e| cal.color(e)).collect();
+                let (cx, ty) = (x + (i % 7) as f32 * 60.0, y + (1 + i / 7) as f32 * row);
+                let picked = self.selected == Some((d.year, d.month, d.day));
+                let hot = ui.hovered(cx, ty - 4.0, 60.0, row);
+                let lit = ui.ease(&format!("hover:day{i}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
+                if picked || lit > 0.0 {
+                    ui.paint(|pm, _| {
+                        rrect(pm, cx + 8.0, ty - 4.0, 44.0, row - 1.0, 8.0, if picked { MAUVE.a(0.12) } else { TEXT.a(0.05 * lit) });
+                        if picked {
+                            rrect_border(pm, cx + 8.0, ty - 4.0, 44.0, row - 1.0, 8.0, MAUVE.a(0.45));
+                        }
+                    });
+                }
+                ui.hit(cx, ty - 4.0, 60.0, row, format!("day:{}:{}:{}", d.year, d.month, d.day));
+            }
+        }
         ui.paint(|pm, _| {
             for (c, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
                 text(pm, x + c as f32 * 60.0 + 23.0, y, l, OVERLAY0, GLOW, 1);
@@ -176,10 +362,22 @@ impl Panel for Clock {
                     (SUBTEXT1, GLOW, 1)
                 };
                 let cx = x + (i % 7) as f32 * 60.0 + js_round((60.0 - text_w(&s)) / 2.0);
-                text(pm, cx, y + (1 + i / 7) as f32 * row, &s, c, g, n);
+                let ty = y + (1 + i / 7) as f32 * row;
+                text(pm, cx, ty, &s, c, g, n);
+                // 3px dots 2px apart in the gap under the digits; dimmer for
+                // days gone and the neighbouring months.
+                let m = &marks[i as usize];
+                let fade = if !in_month { 0.3 } else if days[i as usize].1 < today_start { 0.55 } else { 1.0 };
+                let dx = x + (i % 7) as f32 * 60.0 + js_round((60.0 - (m.len() as f32 * 5.0 - 2.0)) / 2.0);
+                for (k, mc) in m.iter().enumerate() {
+                    crate::ui::draw::dots(pm, &[(dx + k as f32 * 5.0, ty + TEXT_H + 2.0)], 3.0, mc.a(fade), 2.0, 1);
+                }
             }
         });
-        ui.advance(7.0 * TEXT_H + 6.0 * 7.0);
+        ui.advance(TEXT_H + 6.0 * row);
+        if cal.shown() {
+            agenda(ui, cal, self.selected, now);
+        }
         let mut bottom = ui.y;
 
         ui.column(col(0.0), y0, COL);
@@ -353,7 +551,24 @@ impl Panel for Clock {
     fn click(&mut self, id: &str, cx: &mut Cx) {
         use crate::timer::{self, Kind};
         match id {
-            "today" => self.offset = 0,
+            "today" => {
+                self.offset = 0;
+                self.selected = None;
+            }
+            "cal:back" => self.selected = None,
+            _ if id.starts_with("day:") => {
+                let v: Vec<i32> = id[4..].split(':').filter_map(|n| n.parse().ok()).collect();
+                if let [y, m, d] = v[..] {
+                    if self.selected == Some((y, m, d)) {
+                        self.selected = None;
+                    } else {
+                        // A date in a neighbouring month brings that month in.
+                        self.selected = Some((y, m, d));
+                        let t = when::local(when::now(cx.st));
+                        self.offset = (y * 12 + m) - (t.year * 12 + t.month);
+                    }
+                }
+            }
             "timer:pomo" => timer::start(cx.st, timer::FOCUS, "", Kind::Focus(1)),
             "timer:stop" => timer::stop(cx.st),
             "timer:add" => timer::add(cx.st, 5 * 60),

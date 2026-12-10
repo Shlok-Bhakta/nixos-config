@@ -113,6 +113,8 @@ pub struct Data {
     pub timer: Option<crate::timer::Look>,
     /// Being captured: microphone, camera, screen (privacy.rs).
     pub privacy: [bool; 3],
+    /// An event starts within 15 minutes: its calendar's colour (calendar.rs).
+    pub soon: Option<Rgba>,
 }
 
 impl Default for Data {
@@ -146,6 +148,7 @@ impl Default for Data {
             profile: None,
             timer: None,
             privacy: [false; 3],
+            soon: None,
         }
     }
 }
@@ -293,6 +296,12 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     let cx = js_round((w - tw.ceil()) / 2.0);
     sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, GLOW, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
+    if let Some(c) = d.soon {
+        // A calendar event starting soon: one still dot left of the clock.
+        let x = cx - 14.0 - LED_DOT;
+        sp.put_fx(pm, format!("soon{c:?}"), x, js_round((s - LED_DOT) / 2.0), LED_DOT, LED_DOT, fx(&Act::Panel("Clock")), |p, ox, oy| grid(p, ox, oy, 1, &[Cell::Lit(c)], LED_DOT, LED_GAP, GLOW, TEXT.a(0.2)));
+        hits.push(Hit { x0: x - 6.0, x1: cx, act: Act::Panel("Clock") });
+    }
     if let Some(t) = &d.timer {
         let x1 = timer_row(pm, sp, cx + tw.ceil() + 20.0, s, t, fx(&Act::Panel("Clock")));
         hits.push(Hit { x0: cx + tw.ceil(), x1, act: Act::Panel("Clock") });

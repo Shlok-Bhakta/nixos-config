@@ -28,6 +28,8 @@ wayland-client = "0.31"
 # Weather over HTTPS: rustls with a pure-Rust crypto provider (no C compiler).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls-graviola = "0.4"
+# Calendar times: IANA zones from the system's zoneinfo (no bundled database).
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 # For iterating: optimised, but quick to link.
 [profile.fast]
