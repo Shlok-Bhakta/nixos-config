@@ -4,7 +4,9 @@
 // launcher:<mode>, launcher:<mode>:<typed text>, cheats, toasts, lock,
 // lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>, idle,
 // tip:privacy. A "+timer" suffix starts the demo timer first; "+flash"
-// adds the flash a timer's end gives the bar.
+// adds the flash a timer's end gives the bar; "+cal" loads demo calendars
+// (calendar.rs), and "+day" or "+day<n>" also opens the clock dropdown on
+// a day of December.
 use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
@@ -28,6 +30,19 @@ pub fn run(what: &str, out: &str) -> i32 {
     let mut st = State::demo();
     let mut text = Text::default();
     let (what, flash) = what.strip_suffix("+flash").map_or((what, false), |w| (w, true));
+    // "+day" opens on Wednesday 9 December (a moved 1:1, a long place, three
+    // calendars); "+day19" on another day of the demo's December.
+    let (what, day) = match what.rsplit_once("+day") {
+        Some((w, n)) if n.bytes().all(|b| b.is_ascii_digit()) => (w, Some(n.parse().unwrap_or(9))),
+        _ => (what, None),
+    };
+    let (what, cal) = what.strip_suffix("+cal").map_or((what, day.is_some()), |w| (w, true));
+    if cal {
+        crate::calendar::demo(&mut st);
+    }
+    if let Some(d) = day {
+        st.calendar.pick = Some((2026, 11, d));
+    }
     let what = match what.strip_suffix("+timer") {
         Some(w) => {
             crate::timer::demo(&mut st);

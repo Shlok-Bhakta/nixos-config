@@ -15,11 +15,13 @@ mod audio;
 mod bar;
 mod bt;
 mod bus;
+mod calendar;
 mod cheats;
 mod body;
 mod dbus;
 mod github;
 mod grab;
+mod ics;
 mod idle;
 mod imsg;
 mod ipc;
@@ -81,6 +83,7 @@ enum Msg {
     Bt(bt::Bt),
     Media(media::Media),
     Weather(Option<weather::Forecast>),
+    Calendar(calendar::Fetched),
     Github(Option<String>),
     Machine(machine::Fact),
     Body(String),
@@ -169,6 +172,10 @@ fn main() {
         let _ = t.send(Msg::Weather(f));
     });
     let t = tx.clone();
+    calendar::start(&mut app.st, move |f| {
+        let _ = t.send(Msg::Calendar(f));
+    });
+    let t = tx.clone();
     github::start(&mut app.st, move |f| {
         let _ = t.send(Msg::Github(f));
     });
@@ -206,6 +213,7 @@ fn main() {
         let ChanEvent::Msg(m) = ev else { return };
         let m = match m {
             Msg::Weather(f) => return weather::apply(app, f),
+            Msg::Calendar(f) => return calendar::apply(app, f),
             Msg::Github(f) => {
                 github::apply(&mut app.st, f);
                 return app.dirty_all();
@@ -391,6 +399,8 @@ fn main() {
         }
         // A running timer rides on this check rather than waking on its own.
         timer::tick(app);
+        // So do calendar fetches (every 15 minutes) and the bar's soon dot.
+        calendar::tick(app);
         TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))
     })
     .unwrap();

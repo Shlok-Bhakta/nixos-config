@@ -25,6 +25,8 @@ pub struct State {
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
     pub weather: crate::weather::Weather,
+    /// Calendar events from ICS addresses (calendar.rs), when set up.
+    pub calendar: crate::calendar::Calendars,
     /// GitHub contributions (the launcher shows them).
     pub github: crate::github::Github,
     pub machine: crate::machine::Machine,
