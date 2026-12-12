@@ -139,7 +139,9 @@ pub fn paint(pm: &mut Pixmap, ox: f32, oy: f32, f: &Frame, show: &dyn Fn(usize, 
     // Light first, so the dots sit crisp on their own glow.
     for &(x, y, c, v, g) in &lit {
         if g > 0.0 {
-            halo(pm, x, y, c, (0.16 + 0.22 * g) * v.min(1.3) * bloom, 4.2 + 1.6 * g.min(1.5));
+            // Quantised sigma, so the falloff tables are few and reused.
+            let sigma = ((3.4 + 2.2 * g.min(1.5)) * 2.0).round() / 2.0;
+            halo(pm, x, y, c, (0.19 + 0.3 * g) * v.min(1.3) * bloom, sigma);
         }
     }
     let disks: Vec<Dot> = lit.iter().map(|&(x, y, c, v, _)| pt(x, y, LED * (0.8 + 0.2 * v.min(1.0)), c)).collect();

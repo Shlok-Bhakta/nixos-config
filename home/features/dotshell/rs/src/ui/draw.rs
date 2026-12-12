@@ -210,28 +210,40 @@ pub fn blur(pm: &mut Pixmap, sigma: f32) {
 
 /// Neon halo: a soft Gaussian of `c` around (cx, cy), added to what is
 /// there (light adds up, as LEDs do). `k` scales it; sigma is in pixels.
-/// Analytic and table-driven: no allocation, no blur pass.
+/// Table-driven integer adds: no allocation, no blur pass.
 pub fn halo(pm: &mut Pixmap, cx: f32, cy: f32, c: Rgba, k: f32, sigma: f32) {
     use std::cell::RefCell;
     thread_local! {
-        static LUT: RefCell<(u32, Vec<f32>)> = const { RefCell::new((0, Vec::new())) };
+        // Per sigma: the falloff by squared distance (in quarter pixels), x256.
+        static LUT: RefCell<Vec<(u32, Vec<u16>)>> = const { RefCell::new(Vec::new()) };
     }
-    if k <= 0.003 {
+    let k = k * c.3;
+    if k <= 0.01 {
         return;
     }
+    // Out to where it falls under ~3%.
     let reach = (sigma * 2.6).ceil();
     let r2max = reach * reach;
     LUT.with(|l| {
         let mut l = l.borrow_mut();
-        if l.0 != sigma.to_bits() {
-            let n = (r2max * 4.0) as usize + 2;
-            l.1 = (0..n).map(|i| (-(i as f32 / 4.0) / (2.0 * sigma * sigma)).exp()).collect();
-            l.0 = sigma.to_bits();
-        }
-        let lut = &l.1;
+        let key = sigma.to_bits();
+        let at = match l.iter().position(|e| e.0 == key) {
+            Some(i) => i,
+            None => {
+                if l.len() > 32 {
+                    l.clear();
+                }
+                let n = (r2max * 4.0) as usize + 2;
+                l.push((key, (0..n).map(|i| ((-(i as f32 / 4.0) / (2.0 * sigma * sigma)).exp() * 256.0) as u16).collect()));
+                l.len() - 1
+            }
+        };
+        let lut = &l[at].1;
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let data = pm.data_mut();
-        let (r, g, b) = (c.0 as f32 * c.3, c.1 as f32 * c.3, c.2 as f32 * c.3);
+        let kk = (k.min(4.0) * 256.0) as u32;
+        // Colour x k, 8.8 fixed point.
+        let (r, g, b, a) = (c.0 as u32 * kk >> 8, c.1 as u32 * kk >> 8, c.2 as u32 * kk >> 8, 255 * kk >> 8);
         let y0 = ((cy - reach) as i32).max(0);
         let y1 = ((cy + reach) as i32).min(h - 1);
         let x0 = ((cx - reach) as i32).max(0);
@@ -239,6 +251,9 @@ pub fn halo(pm: &mut Pixmap, cx: f32, cy: f32, c: Rgba, k: f32, sigma: f32) {
         for iy in y0..=y1 {
             let dy = iy as f32 + 0.5 - cy;
             let dy2 = dy * dy;
+            if dy2 >= r2max {
+                continue;
+            }
             let row = (iy * w) as usize * 4;
             for ix in x0..=x1 {
                 let dx = ix as f32 + 0.5 - cx;
@@ -246,21 +261,14 @@ pub fn halo(pm: &mut Pixmap, cx: f32, cy: f32, c: Rgba, k: f32, sigma: f32) {
                 if d2 >= r2max {
                     continue;
                 }
-                let a = lut[(d2 * 4.0) as usize] * k;
-                if a < 0.004 {
-                    continue;
-                }
+                let f = lut[(d2 * 4.0) as usize] as u32;
                 let i = row + ix as usize * 4;
-                let add = |v: u8, x: f32| (v as f32 + x).min(255.0) as u8;
-                data[i] = add(data[i], r * a);
-                data[i + 1] = add(data[i + 1], g * a);
-                data[i + 2] = add(data[i + 2], b * a);
-                data[i + 3] = add(data[i + 3], 255.0 * a * c.3);
-                // Premultiplied: colour never above alpha.
-                let al = data[i + 3];
-                data[i] = data[i].min(al);
-                data[i + 1] = data[i + 1].min(al);
-                data[i + 2] = data[i + 2].min(al);
+                let px = &mut data[i..i + 4];
+                let al = (px[3] as u32 + (a * f >> 8)).min(255);
+                px[3] = al as u8;
+                px[0] = (px[0] as u32 + (r * f >> 8)).min(al) as u8;
+                px[1] = (px[1] as u32 + (g * f >> 8)).min(al) as u8;
+                px[2] = (px[2] as u32 + (b * f >> 8)).min(al) as u8;
             }
         }
     });

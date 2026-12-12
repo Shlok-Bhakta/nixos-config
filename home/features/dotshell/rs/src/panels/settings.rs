@@ -295,17 +295,11 @@ fn rack(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         let top = y + 6. + step * i as f32;
         let cy = top + step * 0.5;
         let on = page == cur;
-        let hot = ui.hovered(x - 7., top, 249., step);
-        let c = if on {
-            GOLD
-        } else if hot {
-            LILAC
-        } else {
-            FG
-        };
+        let (hot, k) = hover(ui, page, x - 7., top, 249., step);
+        let c = if on { GOLD } else { mix(FG, LILAC, k) };
         ui.paint(|pm, _| {
-            if hot {
-                rrect(pm, x + 15., top + 1., 227., step - 2., 7., FG.a(0.055))
+            if k > 0.01 {
+                rrect(pm, x + 15., top + 1., 227., step - 2., 7., FG.a(0.055 * k))
             }
             crate::ui::draw::dots(pm, &[(x - 2., cy - 7.5)], 15., Rgba::hex(0x12111c), 0., 0);
             if on {
@@ -405,17 +399,17 @@ fn number(ui: &mut Ui, x: f32, y: f32, v: f32, alpha: f32) {
     ui.paint(|pm, _| text_sized(pm, left, y, &txt, 4.5, 1.35, FG.a(alpha), 1.3, 1));
     label(ui, left + tw + 5., y + 18., 24., "%", 18., MUT.a(alpha), false);
 }
+/// Under the pointer, and how far its hover has eased in (about 120 ms).
+fn hover(ui: &mut Ui, id: &str, x: f32, y: f32, w: f32, h: f32) -> (bool, f32) {
+    let hot = ui.hovered(x, y, w, h);
+    let k = ui.ease(&format!("hover:{id}"), if hot { 1. } else { 0. }, 120);
+    (hot, k.clamp(0., 1.))
+}
 fn control(ui: &mut Ui, x: f32, y: f32, w: f32, text: &str, id: &str, on: bool) {
-    let hover = ui.hovered(x, y, w, 34.);
-    let c = if on {
-        GOLD
-    } else if hover {
-        FG
-    } else {
-        MUT
-    };
+    let (_, k) = hover(ui, id, x, y, w, 34.);
+    let c = if on { GOLD } else { mix(MUT, FG, k) };
     ui.paint(|pm, _| {
-        rrect(pm, x, y, w, 34., 7., c.a(if hover { 0.16 } else { 0.06 }));
+        rrect(pm, x, y, w, 34., 7., c.a(0.06 + 0.1 * k));
         if on {
             crate::ui::rrect_border(pm, x, y, w, 34., 7., c.a(0.45))
         }
@@ -682,8 +676,9 @@ fn spoke_at(s: &State, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Option<us
 /// A row under the matrix: a marker dot, a name, and a value on the right.
 #[allow(clippy::too_many_arguments)]
 fn row(ui: &mut Ui, x: f32, ry: f32, mark: Rgba, glow: bool, name: &str, sub: &str, value: &str, active: bool, id: &str) {
-    if ui.hovered(x + 6., ry, 362., 38.) {
-        ui.paint(|pm, _| rrect(pm, x + 6., ry, 362., 38., 7., FG.a(0.065)))
+    let (_, k) = hover(ui, id, x + 6., ry, 362., 38.);
+    if k > 0.01 {
+        ui.paint(|pm, _| rrect(pm, x + 6., ry, 362., 38., 7., FG.a(0.065 * k)))
     }
     ui.paint(|pm, _| {
         if glow {
@@ -817,8 +812,7 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             control(ui, x + 269., y + 9., 96., "Awake", "tile:awake", b.awake);
             centred(ui, x + MX, y + LIST_Y - 2., 300., &time_left(s), 17., FG, true);
             if b.battery >= 0. {
-                let pct = format!("{}% {}", (b.battery * 100.).round(), if b.charging { "· plugged in" } else { "· on battery" });
-                centred(ui, x + MX, y + LIST_Y + 23., 300., &pct, 14., MUT, false);
+                centred(ui, x + MX, y + LIST_Y + 23., 300., if b.charging { "Plugged in" } else { "On battery" }, 14., MUT, false);
             }
             if s.machine.profiles {
                 for (i, p) in Profile::ALL.into_iter().enumerate() {
@@ -875,7 +869,6 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                     draw(pm, 0., 0., &lit);
                 });
             }
-            ui.hit(x + MX - glyph::RADIUS, y + MY - glyph::RADIUS, 2. * glyph::RADIUS, 2. * glyph::RADIUS, "spokes");
             control(ui, x + 15., bottom, 350., "History & services", "details", false);
         }
         "Body" => {
@@ -936,8 +929,9 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             }
             for (i, t) in p.threads.iter().take(3).enumerate() {
                 let ty = y + LIST_Y + 18. + i as f32 * 48.;
-                if ui.hovered(x + 6., ty, 362., 46.) {
-                    ui.paint(|pm, _| rrect(pm, x + 6., ty, 362., 46., 7., FG.a(0.07)))
+                let (_, k) = hover(ui, &format!("thread{i}"), x + 6., ty, 362., 46.);
+                if k > 0.01 {
+                    ui.paint(|pm, _| rrect(pm, x + 6., ty, 362., 46., 7., FG.a(0.07 * k)))
                 }
                 icon(ui, x + 28., ty + 23., art::BUBBLE, 3., if t.unread { GOLD } else { LILAC }, if t.unread { 2. } else { 0. });
                 label(ui, x + 54., ty + 3., 300., &t.name, 15., FG, true);
