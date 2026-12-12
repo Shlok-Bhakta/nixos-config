@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# ab.sh [SECONDS] — dotshell's CPU renderer against its GPU renderer, live.
+#
+# Run as the session user (over ssh is fine), with the sudo password on stdin
+# (for RAPL, which only root may read):
+#   printf '%s\n' "$pw" | ssh laptop bash /path/to/ab.sh
+# No password (empty line or closed stdin) still runs; power reads "n/a".
+#
+# For each backend it restarts dotshell through Hyprland, then for each scene
+# (bar idle, the Settings, Power, Sound, Wifi and Notif panels, bar idle again)
+# lets it settle 2 s and samples SECONDS (default 15): dotshell's CPU%,
+# Hyprland's CPU%, dotshell's PSS, and package power. It ends by restarting
+# the default dotshell (no DOTSHELL_RENDER) and printing one table.
+set -u
+secs=${1:-15}
+settle=2
+
+read -r pw || true
+pkg=/sys/class/powercap/intel-rapl:0
+rapl() { # energy in uJ, or empty
+  [ -n "$pw" ] || return 0
+  printf '%s\n' "$pw" | sudo -S -p '' cat "$pkg/energy_uj" 2>/dev/null
+}
+range=$(printf '%s\n' "$pw" | sudo -S -p '' cat "$pkg/max_energy_range_uj" 2>/dev/null)
+[ -n "$range" ] || { range=0; [ -n "$pw" ] && echo "ab: could not read RAPL (wrong password?); power is n/a" >&2; pw=; }
+
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export WAYLAND_DISPLAY=wayland-1
+if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+  HYPRLAND_INSTANCE_SIGNATURE=$(ls -t "$XDG_RUNTIME_DIR/hypr" | head -1)
+  export HYPRLAND_INSTANCE_SIGNATURE
+fi
+tck=$(getconf CLK_TCK 2>/dev/null || echo 100)
+
+# The shell itself only: `dotshell lock` renames itself dotshell-lock, and
+# `dotshell msg` lives for a moment, so -x dotshell with the oldest pid.
+shell_pid() { pgrep -o -x dotshell; }
+hypr_pid() { pgrep -o -x Hyprland || pgrep -o -f '(^|/)\.?Hyprland(-wrapped)?( |$)'; }
+ticks() { # utime+stime of a pid (fields after the ")" of comm)
+  awk '{ sub(/.*\) /, ""); print $12 + $13 }' "/proc/$1/stat" 2>/dev/null
+}
+pss() { awk '/^Pss:/ { print $2 }' "/proc/$1/smaps_rollup" 2>/dev/null; }
+
+stop() {
+  pkill -x dotshell
+  for _ in $(seq 50); do pgrep -x dotshell >/dev/null || return 0; sleep 0.1; done
+  pkill -9 -x dotshell
+  sleep 0.5
+}
+start() { # extra env, e.g. "DOTSHELL_RENDER=gpu"
+  stop
+  hyprctl dispatch "hl.dsp.exec_cmd(\"QS_ICON_THEME=candy-icons $1 dotshell\")" >/dev/null
+  for _ in $(seq 100); do shell_pid >/dev/null && break; sleep 0.1; done
+  sleep 3 # first frames, fonts, the bar's readers
+}
+
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+
+sample() { # backend scene
+  local p h t0 s0 h0 e0 t1 s1 h1 e1 rss gpu
+  p=$(shell_pid); h=$(hypr_pid)
+  if [ -z "$p" ]; then echo "$1 $2 dead - - - - -" >>"$out"; return; fi
+  sleep "$settle"
+  e0=$(rapl); t0=$(date +%s.%N); s0=$(ticks "$p"); h0=$(ticks "$h")
+  sleep "$secs"
+  e1=$(rapl); t1=$(date +%s.%N); s1=$(ticks "$p"); h1=$(ticks "$h")
+  rss=$(pss "$p")
+  # Did the GPU renderer really come up (or fall back to the CPU)?
+  if grep -q 'libvulkan_\|libvulkan\.so' "/proc/$p/maps" 2>/dev/null; then gpu=vk
+  elif grep -q 'libEGL_mesa' "/proc/$p/maps" 2>/dev/null; then gpu=gl
+  else gpu=cpu; fi
+  awk -v b="$1" -v sc="$2" -v t0="$t0" -v t1="$t1" -v s0="${s0:-0}" -v s1="${s1:-0}" \
+      -v h0="${h0:-0}" -v h1="${h1:-0}" -v e0="${e0:-}" -v e1="${e1:-}" -v r="$range" \
+      -v k="${rss:-0}" -v tck="$tck" -v g="$gpu" 'BEGIN {
+    dt = t1 - t0
+    w = "n/a"
+    if (e0 != "" && e1 != "") { d = e1 - e0; if (d < 0) d += r; w = sprintf("%.2f", d / 1e6 / dt) }
+    printf "%s %s %.1f %.1f %.1f %s %s\n", b, sc, 100 * (s1 - s0) / tck / dt, 100 * (h1 - h0) / tck / dt, k / 1024, w, g
+  }' >>"$out"
+}
+
+scene() { # backend scene [panel]
+  if [ -n "${3:-}" ]; then dotshell msg panel open "$3" >/dev/null; fi
+  sample "$1" "$2"
+  if [ -n "${3:-}" ]; then dotshell msg panel close >/dev/null; sleep 0.5; fi
+  printf '  %-4s %-9s done\n' "$1" "$2" >&2
+}
+
+inhibit=
+if command -v systemd-inhibit >/dev/null; then
+  systemd-inhibit --what=idle:sleep --who=dotshell-ab --why=measuring sleep infinity &
+  inhibit=$!
+fi
+
+for b in cpu gpu; do
+  echo "== $b" >&2
+  start "DOTSHELL_RENDER=$b"
+  scene "$b" bar-idle
+  for p in Settings Power Sound Wifi Notif; do scene "$b" "$p" "$p"; done
+  scene "$b" bar-idle2
+done
+
+[ -n "$inhibit" ] && kill "$inhibit" 2>/dev/null
+# Back to the default dotshell.
+start ""
+pw=
+
+awk '
+  { k = $2; cpu[$1, k] = $3; hy[$1, k] = $4; mem[$1, k] = $5; w[$1, k] = $6; g[$1, k] = $7
+    if (!(k in seen)) { seen[k] = 1; order[n++] = k } }
+  END {
+    printf "%-10s | %18s | %18s | %18s | %18s | %s\n", "scene", "dotshell CPU% c/g", "Hyprland CPU% c/g", "PSS MiB c/g", "package W c/g", "gpu"
+    printf "%s\n", "-----------+--------------------+--------------------+--------------------+--------------------+----"
+    for (i = 0; i < n; i++) {
+      k = order[i]
+      printf "%-10s | %8s %9s | %8s %9s | %8s %9s | %8s %9s | %s\n", k, cpu["cpu", k], cpu["gpu", k], hy["cpu", k], hy["gpu", k], mem["cpu", k], mem["gpu", k], w["cpu", k], w["gpu", k], g["gpu", k]
+    }
+  }' "$out"
+echo "(${secs}s per scene after ${settle}s settle; CPU% of one core; PSS at the end of each scene; gpu = what the GPU run really used)"
