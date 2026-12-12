@@ -9,8 +9,8 @@
 // packs blooms into an atlas they stay in while they don't change: new ones
 // are drawn there and blurred across then down (separable Gaussian, the
 // CPU's sigma) ahead of the main pass, which lays them over at the bloom's
-// strength. A frame is one command buffer and one submit; on screen, the
-// present names only the tiles that changed (damage.rs).
+// strength. A frame is one command buffer and one submit; on screen, with
+// DOTSHELL_DAMAGE=1, the present names only the tiles that changed (damage.rs).
 use super::damage::Damage;
 use super::list::{Cmd, Glyph, ListData};
 use super::vk::{self, Blend as Pipe, Tex, Vk};
@@ -1001,6 +1001,10 @@ pub struct Surface {
     damage: Damage,
     /// Configure again before the next frame (suboptimal, out of date, an error).
     redo: bool,
+    /// Presents name what changed (DOTSHELL_DAMAGE=1). Off by default: on
+    /// Hyprland 0.57 a dmabuf commit costs the compositor the same whatever
+    /// it damages (measured), and hashing the frame for it is not free.
+    damaged: bool,
 }
 
 impl Surface {
@@ -1012,7 +1016,8 @@ impl Surface {
         }
         with(|g| {
             let swap = unsafe { g.vk.swap(display, surface) }?;
-            Ok(Surface { swap: Some(swap), damage: Damage::default(), redo: false })
+            let damaged = std::env::var("DOTSHELL_DAMAGE").is_ok_and(|v| v == "1");
+            Ok(Surface { swap: Some(swap), damage: Damage::default(), redo: false, damaged })
         })
         .unwrap_or_else(|| Err("no GPU".into()))
     }
@@ -1061,7 +1066,7 @@ impl Surface {
                 }
             };
             stat(|s| s.acquire_ns += ta.elapsed().as_nanos() as u64);
-            let changed = self.damage.update(&l.d);
+            let changed = if self.damaged { self.damage.update(&l.d) } else { None };
             if let Err(e) = g.draw(&l.d, Target::Out(swap.target(i)), Some((sem, swap.done(i))), None) {
                 // The acquire's semaphore may be left signalled: start over.
                 self.redo = true;
