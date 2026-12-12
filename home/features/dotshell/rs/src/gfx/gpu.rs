@@ -54,6 +54,69 @@ thread_local! {
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
 }
 
+/// What frames cost, counted (DOTSHELL_STATS, DOTSHELL_BENCH).
+#[derive(Default, Clone, Debug)]
+pub struct Stats {
+    pub frames: u64,
+    pub passes: u64,
+    pub draws: u64,
+    pub inst: u64,
+    /// Bytes through queue.write_buffer / write_texture, and how many calls.
+    pub buf_bytes: u64,
+    pub buf_writes: u64,
+    pub tex_bytes: u64,
+    pub tex_writes: u64,
+    pub tex_new: u64,
+    /// Nanoseconds: planning, encoding + submit, acquire, present.
+    pub plan_ns: u64,
+    pub encode_ns: u64,
+    pub acquire_ns: u64,
+    pub present_ns: u64,
+    /// GPU time from timestamp queries (DOTSHELL_GPU_TIME), when supported.
+    pub gpu_ns: u64,
+    pub gpu_frames: u64,
+}
+
+impl Stats {
+    pub fn line(&self) -> String {
+        let n = self.frames.max(1) as f64;
+        let ms = |v: u64| v as f64 / n / 1e6;
+        let mut s = format!(
+            "{} frames: {:.1} passes, {:.1} draws, {:.0} inst, {:.1} buf writes ({:.0} B), {:.2} tex writes ({:.0} B), {:.2} new tex; plan {:.3} ms, encode+submit {:.3} ms, acquire {:.3} ms, present {:.3} ms",
+            self.frames,
+            self.passes as f64 / n,
+            self.draws as f64 / n,
+            self.inst as f64 / n,
+            self.buf_writes as f64 / n,
+            self.buf_bytes as f64 / n,
+            self.tex_writes as f64 / n,
+            self.tex_bytes as f64 / n,
+            self.tex_new as f64 / n,
+            ms(self.plan_ns),
+            ms(self.encode_ns),
+            ms(self.acquire_ns),
+            ms(self.present_ns),
+        );
+        if self.gpu_frames > 0 {
+            s += &format!(", GPU {:.3} ms", self.gpu_ns as f64 / self.gpu_frames as f64 / 1e6);
+        }
+        s
+    }
+}
+
+thread_local! {
+    pub static STATS: RefCell<Stats> = RefCell::new(Stats::default());
+}
+
+fn stat(f: impl FnOnce(&mut Stats)) {
+    STATS.with(|s| f(&mut s.borrow_mut()));
+}
+
+/// The counts so far, reset.
+pub fn take_stats() -> Stats {
+    STATS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
 /// A texture and what draws from it.
 struct Tex {
     uid: u64,
@@ -399,6 +462,7 @@ impl Gpu {
         if target {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         }
+        stat(|s| s.tex_new += 1);
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
@@ -468,6 +532,10 @@ impl Gpu {
 
     fn upload(&mut self, w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8], bpp: u32) -> Rc<Tex> {
         let t = self.texture(w, h, format, false);
+        stat(|s| {
+            s.tex_writes += 1;
+            s.tex_bytes += data.len() as u64;
+        });
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             data,
@@ -502,6 +570,10 @@ impl Gpu {
         if data.len() < (gl.w * gl.h * bpp) as usize {
             return None;
         }
+        stat(|s| {
+            s.tex_writes += 1;
+            s.tex_bytes += (gl.w * gl.h * bpp) as u64;
+        });
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &atlas.tex.tex, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
             data,
@@ -849,6 +921,7 @@ impl Gpu {
     /// Plans and draws `root` into `view`; returns false if it could not.
     fn draw(&mut self, root: &Rc<ListData>, view: wgpu::TextureView, format: wgpu::TextureFormat, extra: Option<(&wgpu::Texture, &wgpu::Buffer, u32)>) -> bool {
         self.frame += 1;
+        let t0 = Instant::now();
         let mut fr = Frame { inst: vec![], passes: vec![], bloom_h: 0, full: false };
         self.plan(&mut fr, root, Target::View(view.clone(), format));
         if fr.full {
@@ -906,6 +979,16 @@ impl Gpu {
         }
         let (ubuf, _) = self.uniforms.as_ref().unwrap();
         self.queue.write_buffer(ubuf, 0, &uni);
+        stat(|s| {
+            s.buf_writes += 1 + u64::from(!fr.inst.is_empty());
+            s.buf_bytes += uni.len() as u64 + (fr.inst.len() * std::mem::size_of::<Inst>()) as u64;
+            s.frames += 1;
+            s.passes += fr.passes.len() as u64;
+            s.draws += fr.passes.iter().map(|p| p.draws.len() as u64).sum::<u64>();
+            s.inst += fr.inst.len() as u64;
+            s.plan_ns += t0.elapsed().as_nanos() as u64;
+        });
+        let t1 = Instant::now();
         if !fr.inst.is_empty() {
             let bytes = unsafe { std::slice::from_raw_parts(fr.inst.as_ptr() as *const u8, fr.inst.len() * std::mem::size_of::<Inst>()) };
             self.queue.write_buffer(&self.instances.as_ref().unwrap().0, 0, bytes);
@@ -986,6 +1069,7 @@ impl Gpu {
         self.queue.submit([enc.finish()]);
         // Layers not used this frame go back to the pool (soon after, freed).
         self.trim(false);
+        stat(|s| s.encode_ns += t1.elapsed().as_nanos() as u64);
         true
     }
 }
@@ -1105,6 +1189,7 @@ impl Surface {
                 self.config = Some(c);
             }
             let mut tries = 0;
+            let ta = Instant::now();
             let frame = loop {
                 match self.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => break f,
@@ -1121,9 +1206,12 @@ impl Surface {
                     }
                 }
             };
+            stat(|s| s.acquire_ns += ta.elapsed().as_nanos() as u64);
             let view = frame.texture.create_view(&Default::default());
             g.draw(&l.d, view, self.format, None);
+            let tp = Instant::now();
             g.queue.present(frame);
+            stat(|s| s.present_ns += tp.elapsed().as_nanos() as u64);
             Ok(())
         })
         .unwrap_or_else(|| Err("no GPU".into()))

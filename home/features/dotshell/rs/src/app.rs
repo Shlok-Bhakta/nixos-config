@@ -263,6 +263,7 @@ impl App {
     /// Draws every surface that needs it.
     pub fn render(&mut self) {
         let now = Instant::now();
+        stats::tick(now);
         let mut outs = vec![];
         for i in 0..self.wins.len() {
             let animating = self.wins[i].view.animating(now);
@@ -304,6 +305,7 @@ impl App {
                 w.view.invalidate();
             }
             w.view.draw(&mut cx, pm);
+            stats::drew(drew.elapsed());
             w.dirty = false;
             if w.kind == Kind::Launcher {
                 if let Some(t0) = self.trace {
@@ -387,6 +389,7 @@ impl App {
                 w.frame_pending = true;
             }
             if buffer.attach_to(surface).is_ok() {
+                stats::shown(w.kind);
                 w.layer.commit();
                 w.shown = look;
             }
@@ -1087,5 +1090,89 @@ fn frame_hash(px: &[u8], size: (u32, u32), input: &Option<Vec<(i32, i32, i32, i3
     match input {
         None => mix(h, 1),
         Some(rects) => rects.iter().fold(mix(h, 2), |h, r| mix(h, (r.0 as u64) << 48 ^ (r.1 as u64) << 32 ^ (r.2 as u64) << 16 ^ r.3 as u64)),
+    }
+}
+
+/// DOTSHELL_STATS=1: every 5 s, what the shell drew and what it cost (frames
+/// committed per surface kind, CPU time, and the GPU renderer's counts).
+mod stats {
+    use super::Kind;
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct S {
+        on: Option<bool>,
+        since: Option<Instant>,
+        cpu: f64,
+        draw: Duration,
+        draws: u64,
+        shown: Vec<(Kind, u64)>,
+    }
+
+    thread_local! {
+        static S: RefCell<S> = RefCell::new(S::default());
+    }
+
+    fn on(s: &mut S) -> bool {
+        *s.on.get_or_insert_with(|| std::env::var_os("DOTSHELL_STATS").is_some())
+    }
+
+    fn cpu_time() -> f64 {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+        ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+    }
+
+    pub fn tick(now: Instant) {
+        S.with(|s| {
+            let mut s = s.borrow_mut();
+            if !on(&mut s) {
+                return;
+            }
+            let Some(since) = s.since else {
+                s.since = Some(now);
+                s.cpu = cpu_time();
+                return;
+            };
+            let dt = now.duration_since(since).as_secs_f64();
+            if dt < 5.0 {
+                return;
+            }
+            let cpu = cpu_time();
+            let shown: Vec<String> = s.shown.iter().map(|(k, n)| format!("{k:?} {:.1}/s", *n as f64 / dt)).collect();
+            #[allow(unused_mut)]
+            let mut line = format!(
+                "dotshell stats: cpu {:.1}%, view.draw {:.3} ms x{} ({})",
+                (cpu - s.cpu) / dt * 100.0,
+                s.draw.as_secs_f64() * 1000.0 / s.draws.max(1) as f64,
+                s.draws,
+                shown.join(", ")
+            );
+            #[cfg(feature = "gpu")]
+            if crate::gfx::backend() == crate::gfx::Backend::Gpu {
+                line += &format!("; gpu: {}", crate::gfx::gpu::take_stats().line());
+            }
+            eprintln!("{line}");
+            *s = S { on: Some(true), since: Some(now), cpu, ..Default::default() };
+        });
+    }
+
+    pub fn drew(d: Duration) {
+        S.with(|s| {
+            let mut s = s.borrow_mut();
+            s.draw += d;
+            s.draws += 1;
+        });
+    }
+
+    pub fn shown(k: Kind) {
+        S.with(|s| {
+            let mut s = s.borrow_mut();
+            match s.shown.iter_mut().find(|e| e.0 == k) {
+                Some(e) => e.1 += 1,
+                None => s.shown.push((k, 1)),
+            }
+        });
     }
 }

@@ -300,6 +300,8 @@ pub fn run(what: &str, out: &str) -> i32 {
         // With the frame put out as the shell would (DOTSHELL_BENCH_PRESENT=0: drawing only).
         let put = std::env::var("DOTSHELL_BENCH_PRESENT").map_or(true, |v| v != "0");
         let mut buf = vec![];
+        #[cfg(feature = "gpu")]
+        crate::gfx::gpu::take_stats();
         let cpu0 = cpu_time();
         for _ in 0..n {
             cx.now += Duration::from_millis(16);
@@ -316,6 +318,10 @@ pub fn run(what: &str, out: &str) -> i32 {
         let wall = t.elapsed().as_secs_f64() * 1000.0 / n;
         let cpu = (cpu_time() - cpu0) * 1000.0 / n;
         eprintln!("{what}: first {ms0:.1} ms, then {wall:.2} ms a frame ({cpu:.2} ms CPU)");
+        #[cfg(feature = "gpu")]
+        if matches!(pm, Canvas::Gpu(_)) {
+            eprintln!("  {}", crate::gfx::gpu::take_stats().line());
+        }
     }
     save(&mut pm, out)
 }

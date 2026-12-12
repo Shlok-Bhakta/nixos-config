@@ -4,35 +4,7 @@
 # to it with `dotshell msg ...`; `dotshell-lock` runs `dotshell lock`.
 { pkgs, ... }:
 let
-  dotshell = pkgs.rustPlatform.buildRustPackage {
-    pname = "dotshell";
-    version = "0.1.0";
-    src = ./rs;
-    cargoLock.lockFile = ./rs/Cargo.lock;
-    # The unit tests draw offscreen and want the shell's fonts; the build
-    # sandbox has none.
-    doCheck = false;
-    # The GPU renderer (wgpu) and the system libwayland-client are dlopened at
-    # run time, so nothing links them; the binary's RUNPATH says where they
-    # are. vulkan-loader reads the Mesa ICDs (anv, radv) from
-    # /run/opengl-driver/share/vulkan/icd.d; addDriverRunpath adds
-    # /run/opengl-driver/lib for the GL fallback's EGL vendor libraries.
-    # RUNPATH rather than a wrapper's LD_LIBRARY_PATH, which every app the
-    # launcher starts would inherit. postFixup runs after the rpath shrink.
-    # DOTSHELL_RENDER=cpu (or no usable GPU) draws on the CPU as before.
-    nativeBuildInputs = [ pkgs.addDriverRunpath ];
-    postFixup = ''
-      patchelf --add-rpath ${
-        pkgs.lib.makeLibraryPath [
-          pkgs.vulkan-loader
-          pkgs.wayland
-          pkgs.libGL
-        ]
-      } $out/bin/dotshell
-      addDriverRunpath $out/bin/dotshell
-    '';
-    meta.mainProgram = "dotshell";
-  };
+  dotshell = pkgs.callPackage ./package.nix { };
 
   # The iPhone's screen in a window (./mirror): separate so the shell never
   # carries tokio or the device stack. winit loads Wayland and xkbcommon at
