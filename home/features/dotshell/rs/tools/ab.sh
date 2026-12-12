@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# ab.sh [SECONDS] — dotshell's CPU renderer against its GPU renderer, live.
+# ab.sh [SECONDS] [A B] — two dotshells against each other, live. By default
+# its CPU renderer against its GPU renderer; A and B can name any two runs as
+# label=command, e.g. two builds:
+#   ab.sh 15 old=/nix/store/...-dotshell-0.1.0/bin/dotshell new=/nix/store/...-dotshell-0.1.0/bin/dotshell
+# (a command may start with environment settings: "cpu=DOTSHELL_RENDER=cpu dotshell").
 #
 # Run as the session user (over ssh is fine), with the sudo password on stdin
 # (for RAPL, which only root may read):
 #   printf '%s\n' "$pw" | ssh laptop bash /path/to/ab.sh
 # No password (empty line or closed stdin) still runs; power reads "n/a".
 #
-# For each backend it restarts dotshell through Hyprland, then for each scene
+# For each run it restarts dotshell through Hyprland, then for each scene
 # (bar idle, the Settings, Power, Sound, Wifi and Notif panels, bar idle again)
 # lets it settle 2 s and samples SECONDS (default 15): dotshell's CPU%,
 # Hyprland's CPU%, dotshell's PSS, and package power. It ends by restarting
@@ -14,6 +18,10 @@
 set -u
 secs=${1:-15}
 settle=2
+runA=${2:-cpu=DOTSHELL_RENDER=cpu dotshell}
+runB=${3:-gpu=DOTSHELL_RENDER=gpu dotshell}
+la=${runA%%=*}; ca=${runA#*=}
+lb=${runB%%=*}; cb=${runB#*=}
 
 read -r pw || true
 pkg=/sys/class/powercap/intel-rapl:0
@@ -32,8 +40,11 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 fi
 tck=$(getconf CLK_TCK 2>/dev/null || echo 100)
 
-# Can the GPU renderer present here at all? (Otherwise the gpu run is the CPU.)
-dotshell --gpu-probe >&2 || echo "ab: the GPU renderer will fall back to the CPU here" >&2
+# Can the GPU renderer present here at all? (Otherwise a gpu run is the CPU.)
+for c in "$ca" "$cb"; do
+  # shellcheck disable=SC2086 # the command's words, settings first
+  env $c --gpu-probe >&2 || echo "ab: $c: the GPU renderer will fall back to the CPU here" >&2
+done
 
 # The shell itself only: `dotshell lock` renames itself dotshell-lock, and
 # `dotshell msg` lives for a moment, so -x dotshell with the oldest pid.
@@ -50,9 +61,9 @@ stop() {
   pkill -9 -x dotshell
   sleep 0.5
 }
-start() { # extra env, e.g. "DOTSHELL_RENDER=gpu"
+start() { # command, e.g. "DOTSHELL_RENDER=gpu dotshell"
   stop
-  hyprctl dispatch "hl.dsp.exec_cmd(\"QS_ICON_THEME=candy-icons $1 dotshell\")" >/dev/null
+  hyprctl dispatch "hl.dsp.exec_cmd(\"QS_ICON_THEME=candy-icons $1\")" >/dev/null
   for _ in $(seq 100); do shell_pid >/dev/null && break; sleep 0.1; done
   sleep 3 # first frames, fonts, the bar's readers
 }
@@ -96,9 +107,10 @@ if command -v systemd-inhibit >/dev/null; then
   inhibit=$!
 fi
 
-for b in cpu gpu; do
-  echo "== $b" >&2
-  start "DOTSHELL_RENDER=$b"
+for run in "$runA" "$runB"; do
+  b=${run%%=*}
+  echo "== $b: ${run#*=}" >&2
+  start "${run#*=}"
   scene "$b" bar-idle
   for p in Settings Power Sound Wifi Notif; do scene "$b" "$p" "$p"; done
   scene "$b" bar-idle2
@@ -106,18 +118,19 @@ done
 
 [ -n "$inhibit" ] && kill "$inhibit" 2>/dev/null
 # Back to the default dotshell.
-start ""
+start dotshell
 pw=
 
-awk '
+awk -v A="$la" -v B="$lb" '
   { k = $2; cpu[$1, k] = $3; hy[$1, k] = $4; mem[$1, k] = $5; w[$1, k] = $6; g[$1, k] = $7
     if (!(k in seen)) { seen[k] = 1; order[n++] = k } }
   END {
-    printf "%-10s | %18s | %18s | %18s | %18s | %s\n", "scene", "dotshell CPU% c/g", "Hyprland CPU% c/g", "PSS MiB c/g", "package W c/g", "gpu"
+    printf "%-10s | %18s | %18s | %18s | %18s | %s\n", "scene", "dotshell CPU% a/b", "Hyprland CPU% a/b", "PSS MiB a/b", "package W a/b", "gpu a/b"
     printf "%s\n", "-----------+--------------------+--------------------+--------------------+--------------------+----"
     for (i = 0; i < n; i++) {
       k = order[i]
-      printf "%-10s | %8s %9s | %8s %9s | %8s %9s | %8s %9s | %s\n", k, cpu["cpu", k], cpu["gpu", k], hy["cpu", k], hy["gpu", k], mem["cpu", k], mem["gpu", k], w["cpu", k], w["gpu", k], g["gpu", k]
+      printf "%-10s | %8s %9s | %8s %9s | %8s %9s | %8s %9s | %s/%s\n", k, cpu[A, k], cpu[B, k], hy[A, k], hy[B, k], mem[A, k], mem[B, k], w[A, k], w[B, k], g[A, k], g[B, k]
     }
   }' "$out"
-echo "(${secs}s per scene after ${settle}s settle; CPU% of one core; PSS at the end of each scene; gpu = what the GPU run really used)"
+echo "(a = $la: $ca; b = $lb: $cb)"
+echo "(${secs}s per scene after ${settle}s settle; CPU% of one core; PSS at the end of each scene; gpu = what each run really used)"

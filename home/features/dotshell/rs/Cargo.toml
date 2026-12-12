@@ -5,7 +5,11 @@ edition = "2021"
 
 [features]
 default = ["gpu"]
-gpu = ["dep:wgpu", "dep:raw-window-handle", "dep:pollster", "wayland-backend/client_system", "wayland-backend/dlopen"]
+gpu = ["dep:ash", "dep:naga", "wayland-backend/client_system", "wayland-backend/dlopen"]
+
+[build-dependencies]
+# Compiles the GPU renderer's WGSL to SPIR-V at build time.
+naga = { version = "30", optional = true, features = ["wgsl-in", "spv-out"] }
 
 [dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
@@ -28,14 +32,12 @@ resvg = { version = "0.50", default-features = false }
 fend-core = "1"
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
-# The GPU renderer (gfx/gpu): wgpu over Vulkan (GL as a fallback); text goes
-# through its own glyph atlas filled from the same cosmic-text/swash bitmaps. Wayland goes through the system
-# libwayland-client (dlopened) so wgpu can share the connection; libvulkan
+# The GPU renderer (gfx/gpu, gfx/vk): Vulkan, straight through ash (libvulkan
+# dlopened); text goes through its own glyph atlas filled from the same
+# cosmic-text/swash bitmaps. Wayland goes through the system
+# libwayland-client (dlopened) so Vulkan can share the connection; libvulkan
 # and libwayland are found through the binary's rpath on NixOS.
-wgpu = { version = "30", optional = true, default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
-
-raw-window-handle = { version = "0.6", optional = true }
-pollster = { version = "0.4", optional = true }
+ash = { version = "0.38", optional = true, default-features = false, features = ["loaded", "std", "debug"] }
 wayland-client = "0.31"
 # Weather over HTTPS: rustls with a pure-Rust crypto provider (no C compiler).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

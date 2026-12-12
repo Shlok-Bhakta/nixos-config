@@ -1,6 +1,6 @@
 // Where surfaces draw. A Canvas is either a tiny-skia pixmap (the CPU
 // renderer, as dotshell always drew) or a list of commands the GPU renderer
-// (gfx/gpu) plays back with wgpu. Which one is decided once per process
+// (gfx/gpu) plays back with Vulkan. Which one is decided once per process
 // (DOTSHELL_RENDER=cpu|gpu); views and the ui kit draw the same calls into
 // either. The CPU arm of every call is the code that was here before, so the
 // CPU renderer's pixels do not change.
@@ -9,11 +9,15 @@
 #[cfg(all(feature = "gpu", target_env = "musl"))]
 compile_error!("the GPU renderer needs dlopen (libwayland-client, libvulkan): build musl with --no-default-features");
 #[cfg(feature = "gpu")]
+pub mod damage;
+#[cfg(feature = "gpu")]
 pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod list;
 #[cfg(feature = "gpu")]
 pub mod probe;
+#[cfg(feature = "gpu")]
+pub mod vk;
 
 use crate::ui::draw::Rgba;
 use std::cell::Cell;

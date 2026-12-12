@@ -1,26 +1,31 @@
-// The GPU renderer: plays back recorded canvases (list.rs) with wgpu, onto
-// a layer surface's swapchain or into an offscreen texture.
+// The GPU renderer: plays back recorded canvases (list.rs) on the GPU, onto
+// a layer surface's swapchain or into an offscreen image (vk.rs does the
+// Vulkan).
 //
 // A frame is planned first, then encoded: walking the list collects
 // instances (one quad per dot, rect, glyph, texture...) into draws, renders
 // layers that need their own texture (group opacity, subpixel moves, or a
 // layer that stayed the same since last frame: cached and re-blitted), and
-// packs every bloom of the target into an atlas: the dots drawn there, blurred
-// across then down (separable Gaussian, the CPU's sigma), then laid over in
-// the main pass at the bloom's strength. Everything goes out in one submit.
+// packs blooms into an atlas they stay in while they don't change: new ones
+// are drawn there and blurred across then down (separable Gaussian, the
+// CPU's sigma) ahead of the main pass, which lays them over at the bloom's
+// strength. A frame is one command buffer and one submit; on screen, the
+// present names only the tiles that changed (damage.rs).
+use super::damage::Damage;
 use super::list::{Cmd, Glyph, ListData};
+use super::vk::{self, Blend as Pipe, Tex, Vk};
 use crate::ui::draw::Rgba;
+use ash::vk as v;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const SURFACE_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
-const LAYER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const LAYER: v::Format = v::Format::R8G8B8A8_UNORM;
 /// The blurred light: 8 bits, as the CPU's bloom sprites are.
-const BLOOM_A: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const BLOOM_A: v::Format = v::Format::R8G8B8A8_UNORM;
 /// Between the two blur passes: kept fine, as the CPU keeps it in floats.
-const BLOOM_B: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const BLOOM_B: v::Format = v::Format::R16G16B16A16_SFLOAT;
 
 const K_SOLID: u32 = 0;
 const K_RRECT: u32 = 1;
@@ -43,12 +48,7 @@ struct Inst {
     kind: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Pipe {
-    Over,
-    Add,
-    Replace,
-}
+const _: () = assert!(std::mem::size_of::<Inst>() == vk::INST_SIZE as usize);
 
 thread_local! {
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
@@ -61,7 +61,7 @@ pub struct Stats {
     pub passes: u64,
     pub draws: u64,
     pub inst: u64,
-    /// Bytes through queue.write_buffer / write_texture, and how many calls.
+    /// Bytes written to buffers and textures, and how many writes.
     pub buf_bytes: u64,
     pub buf_writes: u64,
     pub tex_bytes: u64,
@@ -75,6 +75,9 @@ pub struct Stats {
     /// GPU time from timestamp queries (DOTSHELL_GPU_TIME), when supported.
     pub gpu_ns: u64,
     pub gpu_frames: u64,
+    /// Presents that named what changed, and the pixels they named.
+    pub damaged: u64,
+    pub damage_px: u64,
 }
 
 impl Stats {
@@ -97,6 +100,9 @@ impl Stats {
             ms(self.acquire_ns),
             ms(self.present_ns),
         );
+        if self.damaged > 0 {
+            s += &format!(", damage {:.0} px/present", self.damage_px as f64 / self.damaged as f64);
+        }
         if self.gpu_frames > 0 {
             s += &format!(", GPU {:.3} ms", self.gpu_ns as f64 / self.gpu_frames as f64 / 1e6);
         }
@@ -117,23 +123,13 @@ pub fn take_stats() -> Stats {
     STATS.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
-/// A texture and what draws from it.
-struct Tex {
-    uid: u64,
-    tex: wgpu::Texture,
-    view: wgpu::TextureView,
-    w: u32,
-    h: u32,
-    /// Bind groups: nearest, smooth.
-    bg: [wgpu::BindGroup; 2],
-}
 
 /// What a draw samples.
 #[derive(Clone)]
 enum Src {
     None,
     Tex(Rc<Tex>),
-    /// The bloom atlas, after its blur (bound once its size is known).
+    /// The bloom atlas (A: blurred; B: blurred across only).
     BloomA,
     BloomB,
 }
@@ -142,7 +138,7 @@ impl Src {
     fn key(&self) -> u64 {
         match self {
             Src::None => 0,
-            Src::Tex(t) => t.uid,
+            Src::Tex(t) => t.uid + 16,
             Src::BloomA => 1,
             Src::BloomB => 2,
         }
@@ -159,7 +155,10 @@ struct Draw {
 }
 
 enum Target {
-    View(wgpu::TextureView, wgpu::TextureFormat),
+    /// A texture (a layer, or an offscreen frame), sampled afterwards.
+    Tex(Rc<Tex>),
+    /// A swapchain image, presented afterwards.
+    Out(vk::Target),
     BloomA,
     BloomB,
 }
@@ -167,7 +166,8 @@ enum Target {
 struct Pass {
     target: Target,
     size: (u32, u32),
-    clear: Option<wgpu::Color>,
+    /// Premultiplied clear colour, or None to draw over what is there.
+    clear: Option<[f32; 4]>,
     draws: Vec<Draw>,
 }
 
@@ -252,29 +252,11 @@ struct Cached {
     at: Instant,
 }
 
+
 pub struct Gpu {
-    pub instance: wgpu::Instance,
-    pub adapter: wgpu::Adapter,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
     pub info: String,
-    module: wgpu::ShaderModule,
-    globals_bgl: wgpu::BindGroupLayout,
-    tex_bgl: wgpu::BindGroupLayout,
-    layout: wgpu::PipelineLayout,
-    pipes: HashMap<(Pipe, wgpu::TextureFormat), wgpu::RenderPipeline>,
-    samplers: [wgpu::Sampler; 2],
     /// Bound where a draw samples nothing.
     dummy: Option<Rc<Tex>>,
-    next_uid: u64,
-    uniforms: Option<(wgpu::Buffer, u64)>,
-    /// What the uniform buffer holds (it is only written when that changes).
-    uni_last: Option<(wgpu::Buffer, Vec<u8>)>,
-    belt: Option<wgpu::util::StagingBelt>,
-    /// Last frame's plan, emptied, for its vectors' room.
-    spare: Option<Frame>,
-    globals_bg: Option<wgpu::BindGroup>,
-    instances: Option<(wgpu::Buffer, u64)>,
     layers: HashMap<u64, Cached>,
     images: HashMap<u64, Cached>,
     masks: HashMap<u64, Cached>,
@@ -287,78 +269,59 @@ pub struct Gpu {
     /// again unchanged gets a texture and is blitted from then on.
     seen: HashMap<u64, (u64, Instant)>,
     frame: u64,
+    /// Last frame's plan, emptied, for its vectors' room.
+    spare: Option<Frame>,
+    /// When the caches were last looked over.
+    trimmed: Instant,
+    /// Something could not be made this frame (out of memory, a lost device).
+    err: Option<String>,
     /// Something was drawn without a picture it needed (evicted): redraw.
     pub missing: bool,
+    /// Last: dropped after every texture above.
+    vk: Vk,
 }
 
 // ---- set-up ------------------------------------------------------------------
 
-/// The Wayland display behind the shell's connection, for wgpu (GLES needs it
-/// up front; Vulkan takes it per surface).
+/// The Wayland display behind the shell's connection (a wl_display*).
 #[derive(Debug, Clone, Copy)]
 pub struct Display(pub *mut std::ffi::c_void);
-unsafe impl Send for Display {}
-unsafe impl Sync for Display {}
 
-impl raw_window_handle::HasDisplayHandle for Display {
-    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
-        let p = std::ptr::NonNull::new(self.0).ok_or(raw_window_handle::HandleError::Unavailable)?;
-        let raw = raw_window_handle::RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(p));
-        Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
-    }
-}
-
-fn instance(display: Option<Display>, backends: wgpu::Backends) -> wgpu::Instance {
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = backends;
-    desc.flags = wgpu::InstanceFlags::empty();
-    if let Some(d) = display {
-        desc = desc.with_display_handle(Box::new(d));
-    }
-    wgpu::Instance::new(desc)
-}
-
-/// Brings the GPU up: the low-power adapter, Vulkan first, GL if there is no
-/// Vulkan. `display` is the shell's Wayland connection (None offscreen).
+/// Brings the GPU up: Vulkan 1.3 on the integrated GPU first. `display` is
+/// the shell's Wayland connection (None offscreen).
 pub fn init(display: Option<Display>) -> Result<String, String> {
     if let Some(info) = GPU.with(|g| g.borrow().as_ref().map(|g| g.info.clone())) {
         return Ok(info);
     }
-    let force_gl = std::env::var("DOTSHELL_GPU_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("gl"));
-    let order: &[wgpu::Backends] = if force_gl { &[wgpu::Backends::GL] } else { &[wgpu::Backends::VULKAN, wgpu::Backends::GL] };
-    let mut why = String::from("no adapter");
-    for &b in order {
-        let inst = instance(display, b);
-        let opts = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() };
-        let adapter = match pollster::block_on(inst.request_adapter(&opts)) {
-            Ok(a) => a,
-            Err(e) => {
-                why = format!("{b:?}: {e}");
-                continue;
-            }
-        };
-        let desc = wgpu::DeviceDescriptor {
-            label: Some("dotshell"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            trace: wgpu::Trace::Off,
-        };
-        let (device, queue) = match pollster::block_on(adapter.request_device(&desc)) {
-            Ok(d) => d,
-            Err(e) => {
-                why = format!("{b:?}: {e}");
-                continue;
-            }
-        };
-        let ai = adapter.get_info();
-        let info = format!("{} ({:?}, {:?}, {})", ai.name, ai.backend, ai.device_type, ai.driver_info);
-        let g = Gpu::new(inst, adapter, device, queue, info.clone());
-        GPU.with(|c| *c.borrow_mut() = Some(g));
-        return Ok(info);
+    if std::env::var("DOTSHELL_GPU_BACKEND").is_ok_and(|v| !v.eq_ignore_ascii_case("vulkan")) {
+        return Err("the GPU renderer is Vulkan only".into());
     }
-    Err(why)
+    let vk = Vk::new(display.map(|d| d.0))?;
+    let info = vk.info.clone();
+    let mut g = Gpu {
+        info: info.clone(),
+        dummy: None,
+        layers: HashMap::new(),
+        images: HashMap::new(),
+        masks: HashMap::new(),
+        pool: vec![],
+        glyphs: None,
+        colors: None,
+        bloom: None,
+        blooms: BloomCache::default(),
+        seen: HashMap::new(),
+        frame: 0,
+        spare: None,
+        trimmed: Instant::now(),
+        err: None,
+        missing: false,
+        vk,
+    };
+    let d = g.texture(1, 1, LAYER, false);
+    g.vk.clear(&d)?;
+    g.dummy = Some(d);
+    GPU.with(|c| *c.borrow_mut() = Some(g));
+    Ok(info)
 }
 
 /// For --shot: the GPU without a display.
@@ -414,139 +377,16 @@ pub fn has_image(key: u64) -> bool {
 }
 
 impl Gpu {
-    fn new(instance: wgpu::Instance, adapter: wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, info: String) -> Gpu {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("dotshell"), source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()) });
-        let globals_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(16) },
-                count: None,
-            }],
-        });
-        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&globals_bgl), Some(&tex_bgl)], immediate_size: 0 });
-        let sampler = |f: wgpu::FilterMode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                mag_filter: f,
-                min_filter: f,
-                ..Default::default()
-            })
-        };
-        let samplers = [sampler(wgpu::FilterMode::Nearest), sampler(wgpu::FilterMode::Linear)];
-        let mut g = Gpu {
-            instance,
-            adapter,
-            device,
-            queue,
-            info,
-            module,
-            globals_bgl,
-            tex_bgl,
-            layout,
-            pipes: HashMap::new(),
-            samplers,
-            dummy: None,
-            next_uid: 16,
-            uniforms: None,
-            uni_last: None,
-            belt: None,
-            spare: None,
-            globals_bg: None,
-            instances: None,
-            layers: HashMap::new(),
-            images: HashMap::new(),
-            masks: HashMap::new(),
-            pool: vec![],
-            glyphs: None,
-            colors: None,
-            bloom: None,
-            blooms: BloomCache::default(),
-            seen: HashMap::new(),
-            frame: 0,
-            missing: false,
-        };
-        g.dummy = Some(g.texture(1, 1, LAYER, false));
-        g
-    }
-
-    fn texture(&mut self, w: u32, h: u32, format: wgpu::TextureFormat, target: bool) -> Rc<Tex> {
-        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        if target {
-            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
-        }
+    fn texture(&mut self, w: u32, h: u32, format: v::Format, target: bool) -> Rc<Tex> {
         stat(|s| s.tex_new += 1);
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage,
-            view_formats: &[],
-        });
-        let view = tex.create_view(&Default::default());
-        let bg = |s: &wgpu::Sampler| {
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.tex_bgl,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) }],
-            })
-        };
-        let bgs = [bg(&self.samplers[0]), bg(&self.samplers[1])];
-        self.next_uid += 1;
-        Rc::new(Tex { uid: self.next_uid, tex, view, w: w.max(1), h: h.max(1), bg: bgs })
-    }
-
-    fn pipeline(&mut self, pipe: Pipe, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {
-        let (device, module, layout) = (&self.device, &self.module, &self.layout);
-        self.pipes.entry((pipe, format)).or_insert_with(|| {
-            let blend = match pipe {
-                Pipe::Over => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                Pipe::Add => Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                }),
-                Pipe::Replace => None,
-            };
-            let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Uint32];
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Inst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        })
+        match self.vk.texture(w, h, format, target) {
+            Ok(t) => t,
+            Err(e) => {
+                // Drawn with nothing in its place; the frame reports failure.
+                self.err.get_or_insert(e);
+                self.dummy.clone().expect("the dummy texture")
+            }
+        }
     }
 
     /// A render target from the pool (or a new one).
@@ -557,37 +397,44 @@ impl Gpu {
         self.texture(w, h, LAYER, true)
     }
 
-    fn upload(&mut self, w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8], bpp: u32) -> Rc<Tex> {
+    fn upload(&mut self, w: u32, h: u32, format: v::Format, data: &[u8]) -> Rc<Tex> {
         let t = self.texture(w, h, format, false);
         stat(|s| {
             s.tex_writes += 1;
             s.tex_bytes += data.len() as u64;
         });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: None },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
+        if let Err(e) = self.vk.upload(&t, 0, 0, w, h, data) {
+            self.err.get_or_insert(e);
+        }
         t
     }
 
+    /// The bloom atlas, `h` rows tall, empty.
+    fn new_bloom(&mut self, h: u32) {
+        let a = self.texture(ATLAS_W, h, BLOOM_A, true);
+        let b = self.texture(ATLAS_W, h, BLOOM_B, true);
+        for t in [&a, &b] {
+            if let Err(e) = self.vk.clear(t) {
+                self.err.get_or_insert(e);
+            }
+        }
+        self.bloom = Some((a, b));
+        self.blooms = BloomCache::default();
+    }
+
     fn atlas(&mut self, colored: bool, side: u32) -> Atlas {
-        let fmt = if colored { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::R8Unorm };
+        let fmt = if colored { v::Format::R8G8B8A8_UNORM } else { v::Format::R8_UNORM };
         Atlas { tex: self.texture(side, side, fmt, false), shelves: vec![], bottom: 0, at: HashMap::new() }
     }
 
     /// Where a glyph's bitmap is in its atlas, putting it there if needed.
     /// None: the atlas is full (the frame is planned again over a bigger one).
     fn glyph(&mut self, gl: &Glyph) -> Option<(Rc<Tex>, [u32; 2])> {
-        let slot = if gl.colored { &mut self.colors } else { &mut self.glyphs };
-        if slot.is_none() {
+        if (if gl.colored { &self.colors } else { &self.glyphs }).is_none() {
             let a = self.atlas(gl.colored, if gl.colored { 512 } else { 1024 });
-            let slot = if gl.colored { &mut self.colors } else { &mut self.glyphs };
-            *slot = Some(a);
+            *(if gl.colored { &mut self.colors } else { &mut self.glyphs }) = Some(a);
         }
-        let slot = if gl.colored { &mut self.colors } else { &mut self.glyphs };
-        let atlas = slot.as_mut().unwrap();
+        let atlas = (if gl.colored { &mut self.colors } else { &mut self.glyphs }).as_mut().unwrap();
         if let Some(p) = atlas.at.get(&gl.key) {
             return Some((atlas.tex.clone(), *p));
         }
@@ -597,18 +444,16 @@ impl Gpu {
         if data.len() < (gl.w * gl.h * bpp) as usize {
             return None;
         }
+        atlas.at.insert(gl.key, [x, y]);
+        let tex = atlas.tex.clone();
         stat(|s| {
             s.tex_writes += 1;
             s.tex_bytes += (gl.w * gl.h * bpp) as u64;
         });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &atlas.tex.tex, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-            data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(gl.w * bpp), rows_per_image: None },
-            wgpu::Extent3d { width: gl.w, height: gl.h, depth_or_array_layers: 1 },
-        );
-        atlas.at.insert(gl.key, [x, y]);
-        Some((atlas.tex.clone(), [x, y]))
+        if let Err(e) = self.vk.upload(&tex, x, y, gl.w, gl.h, &data[..(gl.w * gl.h * bpp) as usize]) {
+            self.err.get_or_insert(e);
+        }
+        Some((tex, [x, y]))
     }
 
     /// Lets go of what has not been drawn from lately (layers, kept for
@@ -616,6 +461,7 @@ impl Gpu {
     /// (after a big surface closes).
     pub fn trim(&mut self, all: bool) {
         let now = Instant::now();
+        self.trimmed = now;
         let old = |at: Instant, s: u64| now.saturating_duration_since(at) > Duration::from_secs(s);
         let mut freed = vec![];
         self.layers.retain(|_, c| {
@@ -644,14 +490,9 @@ impl Gpu {
                 self.glyphs = None;
             }
             self.colors = None;
-            self.instances = None;
-            self.uniforms = None;
-            self.uni_last = None;
-            self.belt = None;
             self.spare = None;
-            self.globals_bg = None;
+            self.vk.trim();
         }
-        let _ = self.device.poll(wgpu::PollType::Poll);
     }
 }
 
@@ -713,11 +554,11 @@ impl Gpu {
     fn plan(&mut self, fr: &mut Frame, l: &Rc<ListData>, target: Target) {
         let mut b = Build { draws: vec![] };
         let full = [0, 0, l.w as i32, l.h as i32];
-        let mut clear = Some(wgpu::Color::TRANSPARENT);
+        let mut clear = Some([0.0f32; 4]);
         if let Some(Cmd::Fill(c)) = l.cmds.first() {
             // A fill first is the clear colour (premultiplied).
-            let a = c.3 as f64;
-            clear = Some(wgpu::Color { r: c.0 as f64 / 255.0 * a, g: c.1 as f64 / 255.0 * a, b: c.2 as f64 / 255.0 * a, a });
+            let a = c.3;
+            clear = Some([c.0 as f32 / 255.0 * a, c.1 as f32 / 255.0 * a, c.2 as f32 / 255.0 * a, a]);
         }
         let skip = usize::from(matches!(l.cmds.first(), Some(Cmd::Fill(_))));
         self.walk(fr, &mut b, l, skip, 0.0, 0.0, full, 0);
@@ -735,9 +576,7 @@ impl Gpu {
         let jobs = std::mem::take(&mut fr.blooms);
         if self.bloom.is_none() {
             let need = jobs.iter().map(|j| j.h).sum::<u32>().div_ceil(128).clamp(2, 32) * 128;
-            let a = self.texture(ATLAS_W, need, BLOOM_A, true);
-            let b = self.texture(ATLAS_W, need, BLOOM_B, true);
-            self.bloom = Some((a, b));
+            self.new_bloom(need);
         }
         let ah = self.bloom.as_ref().map_or(0, |(a, _)| a.h);
         let mut stamp = Build { draws: vec![] };
@@ -801,7 +640,7 @@ impl Gpu {
             None => self.target(src.w, src.h),
         };
         if depth < 12 {
-            self.plan(fr, src, Target::View(tex.view.clone(), LAYER));
+            self.plan(fr, src, Target::Tex(tex.clone()));
         }
         self.layers.insert(src.id, Cached { gen: src.gen, tex: tex.clone(), used: self.frame, at: Instant::now() });
         tex
@@ -838,7 +677,7 @@ impl Gpu {
                             e.tex.clone()
                         }
                         None => {
-                            let t = self.upload(m.w, m.h, wgpu::TextureFormat::R8Unorm, &m.data, 1);
+                            let t = self.upload(m.w, m.h, v::Format::R8_UNORM, &m.data);
                             self.masks.insert(m.key, Cached { gen: 0, tex: t.clone(), used: self.frame, at: Instant::now() });
                             t
                         }
@@ -927,7 +766,7 @@ impl Gpu {
                         }
                         None => match &img.data {
                             Some(p) => {
-                                let t = self.upload(img.w, img.h, wgpu::TextureFormat::Rgba8Unorm, p.data(), 4);
+                                let t = self.upload(img.w, img.h, v::Format::R8G8B8A8_UNORM, p.data());
                                 self.images.insert(img.key, Cached { gen: 0, tex: t.clone(), used: self.frame, at: Instant::now() });
                                 t
                             }
@@ -984,16 +823,26 @@ impl Gpu {
         }
     }
 
+
     // ---- encoding ------------------------------------------------------------------
 
-    /// Plans and draws `root` into `view`; returns false if it could not.
-    fn draw(&mut self, root: &Rc<ListData>, view: wgpu::TextureView, format: wgpu::TextureFormat, extra: Option<(&wgpu::Texture, &wgpu::Buffer, u32)>) -> bool {
+    /// Plans and records `root` drawn into `out`, then submits it: waiting on
+    /// and signalling `sync` (a swapchain image's acquire and present), and
+    /// copying the result into a buffer after if `copy` says so.
+    fn draw(&mut self, root: &Rc<ListData>, out: Target, sync: Option<(v::Semaphore, v::Semaphore)>, copy: Option<(&Rc<Tex>, v::Buffer)>) -> Result<(), String> {
+        self.vk.begin()?;
         self.frame += 1;
         let t0 = Instant::now();
         let mut fr = self.spare.take().unwrap_or_default();
         let mut tries = 0;
+        let out_size = (root.w, root.h);
         loop {
-            self.plan(&mut fr, root, Target::View(view.clone(), format));
+            let target = match &out {
+                Target::Tex(t) => Target::Tex(t.clone()),
+                Target::Out(t) => Target::Out(*t),
+                _ => unreachable!(),
+            };
+            self.plan(&mut fr, root, target);
             self.plan_blooms(&mut fr);
             if !(fr.full || fr.bloom_full) || tries == 2 {
                 break;
@@ -1009,10 +858,7 @@ impl Gpu {
             if fr.bloom_full {
                 // The bloom atlas filled up: start it over, taller.
                 let h = self.bloom.as_ref().map_or(256, |(a, _)| (a.h * 2).min(4096));
-                let a = self.texture(ATLAS_W, h, BLOOM_A, true);
-                let b = self.texture(ATLAS_W, h, BLOOM_B, true);
-                self.bloom = Some((a, b));
-                self.blooms = BloomCache::default();
+                self.new_bloom(h);
             }
             // What the failed plan drew (layers, bloom places) was never drawn.
             self.layers.retain(|_, c| c.used < self.frame);
@@ -1021,47 +867,12 @@ impl Gpu {
             }
             fr = Frame::default();
         }
-        // Instances and one uniform slot per pass.
-        let ib = std::mem::size_of::<Inst>() as u64 * fr.inst.len().max(1) as u64;
-        if self.instances.as_ref().map_or(true, |(_, cap)| *cap < ib) {
-            let cap = ib.next_power_of_two().max(64 * 1024);
-            let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: cap, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            self.instances = Some((buf, cap));
-        }
-        let ub = 256 * fr.passes.len().max(1) as u64;
-        if self.uniforms.as_ref().map_or(true, |(_, cap)| *cap < ub) {
-            let cap = ub.next_power_of_two().max(4096);
-            let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: cap, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            self.globals_bg = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.globals_bgl,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buf, offset: 0, size: wgpu::BufferSize::new(16) }) }],
-            }));
-            self.uniforms = Some((buf, cap));
-        }
-        let bloom_size = self.bloom.as_ref().map(|(a, _)| (a.w, a.h)).unwrap_or((1, 1));
-        let mut uni = vec![0u8; ub as usize];
-        for (k, p) in fr.passes.iter().enumerate() {
-            let size = match p.target {
-                Target::View(..) => p.size,
-                _ => bloom_size,
-            };
-            let v = [size.0 as f32, size.1 as f32, 0.0, 0.0];
-            for (j, f) in v.iter().enumerate() {
-                uni[k * 256 + j * 4..k * 256 + j * 4 + 4].copy_from_slice(&f.to_le_bytes());
-            }
-        }
-        // The sizes rarely change: written only when they do.
-        let (ubuf, _) = self.uniforms.as_ref().unwrap();
-        let uni_new = self.uni_last.as_ref().map_or(true, |(b, last)| b != ubuf || *last != uni);
-        if uni_new {
-            self.queue.write_buffer(ubuf, 0, &uni);
-            self.uni_last = Some((ubuf.clone(), uni));
-        }
-        let ibytes = (fr.inst.len() * std::mem::size_of::<Inst>()) as u64;
+        debug_assert_eq!(out_size, fr.passes.last().map_or(out_size, |p| p.size));
+        let bytes = unsafe { std::slice::from_raw_parts(fr.inst.as_ptr() as *const u8, fr.inst.len() * std::mem::size_of::<Inst>()) };
+        let ibuf = self.vk.instances(bytes)?;
         stat(|s| {
-            s.buf_writes += u64::from(uni_new) + u64::from(ibytes > 0);
-            s.buf_bytes += ibytes + if uni_new { ub } else { 0 };
+            s.buf_writes += u64::from(!bytes.is_empty());
+            s.buf_bytes += bytes.len() as u64;
             s.frames += 1;
             s.passes += fr.passes.len() as u64;
             s.draws += fr.passes.iter().map(|p| p.draws.len() as u64).sum::<u64>();
@@ -1069,102 +880,78 @@ impl Gpu {
             s.plan_ns += t0.elapsed().as_nanos() as u64;
         });
         let t1 = Instant::now();
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        // Instances go through the staging belt, copied inside this frame's
-        // encoder: queue.write_buffer would make a staging buffer and a
-        // command buffer of its own every frame.
-        if let Some(size) = wgpu::BufferSize::new(ibytes) {
-            let bytes = unsafe { std::slice::from_raw_parts(fr.inst.as_ptr() as *const u8, ibytes as usize) };
-            let belt = self.belt.get_or_insert_with(|| wgpu::util::StagingBelt::new(self.device.clone(), 256 * 1024));
-            belt.write_buffer(&mut enc, &self.instances.as_ref().unwrap().0, 0, size).copy_from_slice(bytes);
-            belt.finish();
-        }
-        // Pipelines for every target format used.
-        let mut wanted = vec![];
+        let (bloom_a, bloom_b) = match &self.bloom {
+            Some((a, b)) => (Some(a.clone()), Some(b.clone())),
+            None => (None, None),
+        };
+        let dummy = self.dummy.clone().expect("the dummy texture");
         for p in &fr.passes {
-            let fmt = match &p.target {
-                Target::View(_, f) => *f,
-                Target::BloomA => BLOOM_A,
-                Target::BloomB => BLOOM_B,
-            };
-            for d in &p.draws {
-                wanted.push((d.pipe, fmt));
-            }
-        }
-        for (pipe, fmt) in wanted {
-            self.pipeline(pipe, fmt);
-        }
-        let globals = self.globals_bg.as_ref().unwrap();
-        let ibuf = &self.instances.as_ref().unwrap().0;
-        for (k, p) in fr.passes.iter().enumerate() {
-            let (view, fmt, size) = match &p.target {
-                Target::View(v, f) => (v.clone(), *f, p.size),
-                Target::BloomA => {
-                    let a = &self.bloom.as_ref().unwrap().0;
-                    (a.view.clone(), BLOOM_A, (a.w, a.h))
-                }
-                Target::BloomB => {
-                    let b = &self.bloom.as_ref().unwrap().1;
-                    (b.view.clone(), BLOOM_B, (b.w, b.h))
+            let (tex, t) = match &p.target {
+                Target::Tex(t) => (Some(t), vk::Target { image: t.image, view: t.view, format: t.format, w: t.w, h: t.h }),
+                Target::Out(t) => (None, *t),
+                Target::BloomA | Target::BloomB => {
+                    let t = if matches!(p.target, Target::BloomA) { bloom_a.as_ref() } else { bloom_b.as_ref() };
+                    let t = t.expect("the bloom atlas");
+                    (Some(t), vk::Target { image: t.image, view: t.view, format: t.format, w: t.w, h: t.h })
                 }
             };
-            let load = match p.clear {
-                Some(c) => wgpu::LoadOp::Clear(c),
-                None => wgpu::LoadOp::Load,
-            };
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            rp.set_bind_group(0, globals, &[(k * 256) as u32]);
-            rp.set_vertex_buffer(0, ibuf.slice(..));
+            let from = tex.map_or(v::ImageLayout::UNDEFINED, |t| t.layout.get());
+            self.vk.begin_pass(t, from, p.clear, ibuf);
             let mut cur: Option<Pipe> = None;
             for d in &p.draws {
-                let c = isect(d.clip, [0, 0, size.0 as i32, size.1 as i32]);
+                let c = isect(d.clip, [0, 0, t.w as i32, t.h as i32]);
                 if c[0] >= c[2] || c[1] >= c[3] {
                     continue;
                 }
                 if cur != Some(d.pipe) {
-                    rp.set_pipeline(&self.pipes[&(d.pipe, fmt)]);
+                    let pipe = self.vk.pipeline(d.pipe, t.format)?;
+                    self.vk.bind(pipe);
                     cur = Some(d.pipe);
                 }
                 let s = usize::from(d.smooth);
-                let bg = match &d.src {
-                    Src::None => &self.dummy.as_ref().unwrap().bg[0],
-                    Src::Tex(t) => &t.bg[s],
-                    Src::BloomA => &self.bloom.as_ref().unwrap().0.bg[s],
-                    Src::BloomB => &self.bloom.as_ref().unwrap().1.bg[s],
+                let set = match &d.src {
+                    Src::None => dummy.sets[0],
+                    Src::Tex(x) => x.sets[s],
+                    Src::BloomA => bloom_a.as_ref().map_or(dummy.sets[0], |x| x.sets[s]),
+                    Src::BloomB => bloom_b.as_ref().map_or(dummy.sets[0], |x| x.sets[s]),
                 };
-                rp.set_bind_group(1, bg, &[]);
-                rp.set_scissor_rect(c[0] as u32, c[1] as u32, (c[2] - c[0]) as u32, (c[3] - c[1]) as u32);
-                rp.draw(0..4, d.start..d.end);
+                self.vk.draw(set, c, d.start, d.end);
+            }
+            match tex {
+                Some(x) => {
+                    self.vk.end_pass(t.image, v::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                    x.layout.set(v::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                }
+                None => self.vk.end_pass(t.image, v::ImageLayout::PRESENT_SRC_KHR),
             }
         }
-        if let Some((tex, buf, bpr)) = extra {
-            enc.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: None } },
-                wgpu::Extent3d { width: root.w, height: root.h, depth_or_array_layers: 1 },
-            );
+        if let Some((tex, buf)) = copy {
+            self.vk.copy_out(tex, buf);
         }
-        self.queue.submit([enc.finish()]);
-        if let Some(b) = self.belt.as_mut() {
-            b.recall();
-        }
+        let (wait, signal) = sync.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+        let r = self.vk.submit(wait, signal);
         // The frame's vectors are kept for the next one.
         fr.inst.clear();
         fr.passes.clear();
         fr.placed.clear();
         (fr.full, fr.bloom_full) = (false, false);
         self.spare = Some(fr);
-        // Layers not used this frame go back to the pool (soon after, freed).
-        self.trim(false);
-        stat(|s| s.encode_ns += t1.elapsed().as_nanos() as u64);
-        true
+        // Now and then: layers not drawn from lately go back to the pool
+        // (soon after, freed).
+        if self.trimmed.elapsed() > Duration::from_millis(500) {
+            self.trim(false);
+        }
+        let gpu = self.vk.gpu_time();
+        stat(|s| {
+            s.encode_ns += t1.elapsed().as_nanos() as u64;
+            s.gpu_frames += gpu.len() as u64;
+            s.gpu_ns += gpu.iter().sum::<u64>();
+        });
+        if let Some(e) = self.err.take() {
+            eprintln!("dotshell: GPU: {e}");
+            self.missing = true;
+        }
+        r
     }
 }
 
@@ -1174,21 +961,12 @@ impl Gpu {
 pub fn read_back(l: &super::list::List) -> Option<tiny_skia::Pixmap> {
     with(|g| {
         let (w, h) = (l.w(), l.h());
-        let tex = g.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, true);
-        let bpr = (w * 4).div_ceil(256) * 256;
-        let buf = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (bpr * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-        g.draw(&l.d, tex.view.clone(), wgpu::TextureFormat::Rgba8Unorm, Some((&tex.tex, &buf, bpr)));
-        let slice = buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        g.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        let data = slice.get_mapped_range().ok()?;
-        let mut px = Vec::with_capacity((w * h * 4) as usize);
-        for row in 0..h {
-            let s = (row * bpr) as usize;
-            px.extend_from_slice(&data[s..s + (w * 4) as usize]);
-        }
-        drop(data);
-        buf.unmap();
+        let tex = g.texture(w, h, LAYER, true);
+        let buf = g.vk.buffer((w * h * 4) as u64, v::BufferUsageFlags::TRANSFER_DST).ok()?;
+        g.draw(&l.d, Target::Tex(tex.clone()), None, Some((&tex, buf.buf))).ok()?;
+        g.vk.wait();
+        let mut px = unsafe { std::slice::from_raw_parts(buf.ptr, (w * h * 4) as usize) }.to_vec();
+        drop(buf);
         // Premultiplied RGBA, as tiny-skia keeps it.
         for p in px.chunks_exact_mut(4) {
             p[0] = p[0].min(p[3]);
@@ -1205,11 +983,13 @@ pub fn bench_frame(l: &super::list::List) {
     with(|g| {
         let tex = match g.layers.get(&u64::MAX) {
             Some(c) if c.tex.w == l.w() && c.tex.h == l.h() => c.tex.clone(),
-            _ => g.texture(l.w(), l.h(), wgpu::TextureFormat::Rgba8Unorm, true),
+            _ => g.texture(l.w(), l.h(), LAYER, true),
         };
-        g.draw(&l.d, tex.view.clone(), wgpu::TextureFormat::Rgba8Unorm, None);
+        if let Err(e) = g.draw(&l.d, Target::Tex(tex.clone()), None, None) {
+            eprintln!("dotshell: bench frame: {e}");
+        }
         g.layers.insert(u64::MAX, Cached { gen: 0, tex, used: g.frame, at: Instant::now() });
-        let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+        g.vk.wait();
     });
 }
 
@@ -1217,97 +997,112 @@ pub fn bench_frame(l: &super::list::List) {
 
 /// A layer surface's swapchain.
 pub struct Surface {
-    surface: wgpu::Surface<'static>,
-    config: Option<wgpu::SurfaceConfiguration>,
-    format: wgpu::TextureFormat,
-    alpha: wgpu::CompositeAlphaMode,
-    mode: wgpu::PresentMode,
+    swap: Option<vk::Swap>,
+    damage: Damage,
+    /// Configure again before the next frame (suboptimal, out of date, an error).
+    redo: bool,
 }
 
 impl Surface {
     /// # Safety
     /// `display` and `surface` must outlive the returned Surface.
     pub unsafe fn new(display: *mut std::ffi::c_void, surface: *mut std::ffi::c_void) -> Result<Surface, String> {
+        if display.is_null() || surface.is_null() {
+            return Err("no surface".into());
+        }
         with(|g| {
-            let d = std::ptr::NonNull::new(display).ok_or("no display")?;
-            let s = std::ptr::NonNull::new(surface).ok_or("no surface")?;
-            let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(d))),
-                raw_window_handle: raw_window_handle::RawWindowHandle::Wayland(raw_window_handle::WaylandWindowHandle::new(s)),
-            };
-            let surface = unsafe { g.instance.create_surface_unsafe(target) }.map_err(|e| e.to_string())?;
-            let caps = surface.get_capabilities(&g.adapter);
-            let format = SURFACE_FORMATS.iter().copied().find(|f| caps.formats.contains(f)).ok_or_else(|| format!("no plain 8-bit format in {:?}", caps.formats))?;
-            // The bar and panels are see-through: premultiplied alpha or nothing
-            // (wgpu's GL surfaces on Wayland only offer Opaque).
-            let alpha = wgpu::CompositeAlphaMode::PreMultiplied;
-            if !caps.alpha_modes.contains(&alpha) {
-                return Err(format!("no premultiplied alpha (only {:?})", caps.alpha_modes));
-            }
-            // Never block in present: frames are paced by our own frame
-            // callbacks, and FIFO waits for one forever on a surface the
-            // compositor isn't repainting (an output that is off), which would
-            // freeze the whole shell. GL on Wayland is FIFO only, so in practice
-            // the GPU renderer means Vulkan; otherwise the CPU draws.
-            let mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
-                .into_iter()
-                .find(|m| caps.present_modes.contains(m))
-                .ok_or_else(|| format!("presenting would block (only {:?})", caps.present_modes))?;
-            Ok(Surface { surface, config: None, format, alpha, mode })
+            let swap = unsafe { g.vk.swap(display, surface) }?;
+            Ok(Surface { swap: Some(swap), damage: Damage::default(), redo: false })
         })
         .unwrap_or_else(|| Err("no GPU".into()))
     }
 
     /// Present mode, format and alpha mode, for logs.
     pub fn describe(&self) -> String {
-        format!("{:?}, {:?}, {:?}", self.mode, self.format, self.alpha)
+        match &self.swap {
+            Some(s) => {
+                let inc = with(|g| g.vk.incremental).unwrap_or(false);
+                format!("{:?}, {:?}, premultiplied{}", s.mode, s.format, if inc { ", incremental present" } else { "" })
+            }
+            None => "none".into(),
+        }
     }
 
-    /// Draws `l` and presents it (which commits the wl_surface).
+    /// Draws `l` and presents it (which commits the wl_surface), telling the
+    /// compositor which parts changed.
     pub fn present(&mut self, l: &super::list::List) -> Result<(), String> {
         let (w, h) = (l.w(), l.h());
+        let Some(swap) = self.swap.as_mut() else { return Err("no swapchain".into()) };
         with(|g| {
-            if self.config.as_ref().map(|c| (c.width, c.height)) != Some((w, h)) {
-                let c = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: self.format,
-                    color_space: Default::default(),
-                    width: w,
-                    height: h,
-                    present_mode: self.mode,
-                    desired_maximum_frame_latency: 1,
-                    alpha_mode: self.alpha,
-                    view_formats: vec![],
-                };
-                self.surface.configure(&g.device, &c);
-                self.config = Some(c);
+            if self.redo || !swap.configured() || (swap.w, swap.h) != (w, h) {
+                self.redo = true;
+                g.vk.configure(swap, w, h)?;
+                self.redo = false;
             }
-            let mut tries = 0;
+            g.vk.begin()?;
             let ta = Instant::now();
-            let frame = loop {
-                match self.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => break f,
-                    other => {
-                        // Lost or outdated: configure again, once, now.
-                        tries += 1;
-                        if tries > 1 {
-                            self.config = None;
-                            return Err(format!("{other:?}"));
+            let (i, sem) = match g.vk.acquire(swap) {
+                Ok(x) => x,
+                Err(None) => {
+                    // Out of date: configure again, once, now.
+                    self.redo = true;
+                    g.vk.configure(swap, w, h)?;
+                    match g.vk.acquire(swap) {
+                        Ok(x) => {
+                            self.redo = false;
+                            x
                         }
-                        if let Some(c) = &self.config {
-                            self.surface.configure(&g.device, c);
-                        }
+                        Err(e) => return Err(e.unwrap_or_else(|| "out of date".into())),
                     }
+                }
+                Err(Some(e)) => {
+                    self.redo = true;
+                    return Err(e);
                 }
             };
             stat(|s| s.acquire_ns += ta.elapsed().as_nanos() as u64);
-            let view = frame.texture.create_view(&Default::default());
-            g.draw(&l.d, view, self.format, None);
+            let changed = self.damage.update(&l.d);
+            if let Err(e) = g.draw(&l.d, Target::Out(swap.target(i)), Some((sem, swap.done(i))), None) {
+                // The acquire's semaphore may be left signalled: start over.
+                self.redo = true;
+                self.damage.reset();
+                return Err(e);
+            }
+            let rects: Option<Vec<v::RectLayerKHR>> = match changed {
+                _ if swap.stale => None,
+                None => None,
+                Some(r) if r.is_empty() => Some(vec![rect([0, 0, 1, 1])]),
+                Some(r) => Some(r.into_iter().map(rect).collect()),
+            };
+            swap.stale = false;
+            if let Some(r) = &rects {
+                stat(|s| {
+                    s.damaged += 1;
+                    s.damage_px += r.iter().map(|r| (r.extent.width * r.extent.height) as u64).sum::<u64>();
+                });
+            }
             let tp = Instant::now();
-            g.queue.present(frame);
+            let fine = g.vk.present(swap, i, rects.as_deref());
             stat(|s| s.present_ns += tp.elapsed().as_nanos() as u64);
+            if !fine? {
+                self.redo = true;
+                self.damage.reset();
+            }
             Ok(())
         })
         .unwrap_or_else(|| Err("no GPU".into()))
+    }
+}
+
+fn rect(r: [i32; 4]) -> v::RectLayerKHR {
+    v::RectLayerKHR { offset: v::Offset2D { x: r[0], y: r[1] }, extent: v::Extent2D { width: r[2] as u32, height: r[3] as u32 }, layer: 0 }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        if let Some(s) = self.swap.take() {
+            // Without the GPU (gone already) the swapchain is let go of with it.
+            with(|g| g.vk.drop_swap(s));
+        }
     }
 }

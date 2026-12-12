@@ -25,7 +25,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
 }
 
 pub fn run() -> i32 {
-    // The GPU goes before the connection it was made on (EGL holds the
+    // The GPU goes before the connection it was made on (its WSI holds the
     // wl_display), as start_gpu does on failure.
     let fail = |what: &str| {
         gpu::shutdown();

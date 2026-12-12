@@ -8,9 +8,10 @@ struct Globals {
     _pad: vec2<f32>,
 };
 
-@group(0) @binding(0) var<uniform> g: Globals;
-@group(1) @binding(0) var tex: texture_2d<f32>;
-@group(1) @binding(1) var samp: sampler;
+// The target's size, pushed per pass.
+var<immediate> g: Globals;
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
 
 const K_SOLID: u32 = 0u;
 const K_RRECT: u32 = 1u;
