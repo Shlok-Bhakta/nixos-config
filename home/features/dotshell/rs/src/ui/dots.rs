@@ -3,7 +3,7 @@
 use crate::art;
 use crate::theme::*;
 use crate::ui::draw::{dots, Rgba};
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 pub fn js_round(v: f32) -> f32 {
     (v + 0.5).floor()
@@ -17,7 +17,7 @@ pub fn text_w(s: &str) -> f32 {
 }
 pub const TEXT_H: f32 = 8.0 * 3.0 - 1.0;
 
-pub fn text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, passes: u32) {
+pub fn text(pm: &mut Canvas, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, passes: u32) {
     let pitch = 3.0;
     let mut cells = vec![];
     for (i, ch) in s.to_uppercase().chars().enumerate() {
@@ -34,13 +34,13 @@ pub fn text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, pass
 }
 
 /// `slots` recolours lettered cells: (letter, colour, glow).
-pub fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
+pub fn icon(pm: &mut Canvas, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
     icon_slots(pm, ox, oy, rows, 2.0, 1.0, c, glow, slots);
 }
 
 /// A dot icon at any dot size, `slots` recolouring lettered cells.
 #[allow(clippy::too_many_arguments)]
-pub fn icon_slots(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
+pub fn icon_slots(pm: &mut Canvas, ox: f32, oy: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
     let pitch = dot + gap;
     let mut keys: Vec<char> = vec![];
     for r in rows {
@@ -92,7 +92,7 @@ pub fn led_text_w(s: &str) -> f32 {
     if cols == 0 { 0.0 } else { cols as f32 * (LED_DOT + LED_GAP) - LED_GAP }
 }
 
-pub fn led_text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, passes: u32) {
+pub fn led_text(pm: &mut Canvas, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, passes: u32) {
     let pitch = LED_DOT + LED_GAP;
     let mut cells = vec![];
     for (col, g) in led_layout(s).0 {
@@ -114,7 +114,7 @@ pub enum Cell {
     Hole,
 }
 
-pub fn grid(pm: &mut Pixmap, ox: f32, oy: f32, cols: usize, cells: &[Cell], dot: f32, gap: f32, glow: f32, ghost: Rgba) {
+pub fn grid(pm: &mut Canvas, ox: f32, oy: f32, cols: usize, cells: &[Cell], dot: f32, gap: f32, glow: f32, ghost: Rgba) {
     let pitch = dot + gap;
     let at = |i: usize| (ox + (i % cols) as f32 * pitch, oy + (i / cols) as f32 * pitch);
     let faint: Vec<_> = cells.iter().enumerate().filter(|(_, c)| **c == Cell::Ghost).map(|(i, _)| at(i)).collect();
@@ -154,7 +154,7 @@ pub fn core_cells(levels: &[u8]) -> (usize, Vec<Cell>) {
 
 
 /// A row of dots, `level` of them lit (DotMeter.qml).
-pub fn meter(pm: &mut Pixmap, ox: f32, oy: f32, level: f32, total: usize, dot: f32, gap: f32, c: Rgba) {
+pub fn meter(pm: &mut Canvas, ox: f32, oy: f32, level: f32, total: usize, dot: f32, gap: f32, c: Rgba) {
     let lit = js_round(level.clamp(0.0, 1.0) * total as f32) as usize;
     let at = |i: usize| (ox + i as f32 * (dot + gap), oy);
     let off: Vec<_> = (lit..total).map(at).collect();
@@ -168,7 +168,7 @@ pub fn meter_w(total: usize, dot: f32, gap: f32) -> f32 {
 }
 
 /// Dot text at any dot size (DotText.qml's dot/gap).
-pub fn text_sized(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, dot: f32, gap: f32, c: Rgba, glow: f32, passes: u32) {
+pub fn text_sized(pm: &mut Canvas, ox: f32, oy: f32, s: &str, dot: f32, gap: f32, c: Rgba, glow: f32, passes: u32) {
     let pitch = dot + gap;
     let mut cells = vec![];
     for (i, ch) in s.to_uppercase().chars().enumerate() {
@@ -189,7 +189,7 @@ pub fn text_sized_w(s: &str, dot: f32, gap: f32) -> f32 {
 }
 
 /// A dot icon at any dot size.
-pub fn icon_sized(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32) {
+pub fn icon_sized(pm: &mut Canvas, ox: f32, oy: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32) {
     let pitch = dot + gap;
     let mut cells = vec![];
     for (y, r) in rows.iter().enumerate() {

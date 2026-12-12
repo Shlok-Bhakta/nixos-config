@@ -13,7 +13,8 @@ use crate::ui::{fill, rrect, rrect_border};
 use crate::view::{keys, out_cubic, Cx, Key, Out, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PixmapPaint, Transform};
 
 /// One way to press a row's action: modifiers, then any one of the keys.
 #[derive(Clone, Debug, PartialEq)]
@@ -230,7 +231,7 @@ pub struct CheatsView {
     rows: Vec<Row>,
     filter: String,
     since: Option<Instant>,
-    card: Option<Pixmap>,
+    card: Option<Canvas>,
     /// Laid out once from every row, so filtering never resizes the sheet.
     size: (f32, f32),
     keys_w: f32,
@@ -310,7 +311,7 @@ impl CheatsView {
         self.top = ((screen_h - self.size.1) * 0.45).round().max(0.0);
     }
 
-    fn draw_card(&self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw_card(&self, cx: &mut Cx, pm: &mut Canvas) {
         let (w, h) = self.size;
         rrect(pm, 0.0, 0.0, w, h, 16.0, CRUST.a(0.96));
         rrect_border(pm, 0.0, 0.0, w, h, 16.0, TEXT.a(0.1));
@@ -401,13 +402,13 @@ impl View for CheatsView {
         (self.size.0 as u32, self.size.1 as u32)
     }
 
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let since = *self.since.get_or_insert(cx.now);
         let (pw, ph) = (pm.width(), pm.height());
         let card = match self.card.take().filter(|c| c.width() == pw && c.height() == ph) {
             Some(c) => c,
             None => {
-                let Some(mut c) = Pixmap::new(pw, ph) else { return };
+                let Some(mut c) = Canvas::new(pw, ph) else { return };
                 self.draw_card(cx, &mut c);
                 c
             }
@@ -416,7 +417,7 @@ impl View for CheatsView {
         let p = crate::ui::anim::t(since, cx.now, 140);
         let pp = PixmapPaint { opacity: out_cubic(p), ..Default::default() };
         let drop = (-8.0 * (1.0 - out_cubic(p))).round() as i32;
-        pm.draw_pixmap(0, drop, card.as_ref(), &pp, Transform::identity(), None);
+        pm.draw_canvas(0, drop, &card, &pp, Transform::identity());
         self.card = Some(card);
     }
 

@@ -15,7 +15,8 @@ use smithay_client_toolkit::reexports::calloop::{
 };
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PixmapPaint, Transform};
 
 #[derive(Default)]
 pub struct Idle {
@@ -112,14 +113,14 @@ impl View for IdleView {
         ((width() + 2.0 * MARGIN) as u32, (H + 2.0 * MARGIN) as u32)
     }
 
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let Some((start, end)) = cx.st.idle.run else { return };
         let since = *self.since.get_or_insert(cx.now);
         let total = end.saturating_duration_since(start).as_secs_f32().max(0.001);
         let left = end.saturating_duration_since(cx.now).as_secs_f32();
         let Some(card) = card(left / total, left.ceil() as u32, pm.width(), pm.height()) else { return };
         let opacity = crate::ui::anim::t(since, cx.now, 160);
-        pm.draw_pixmap(0, 0, card.as_ref(), &PixmapPaint { opacity, ..Default::default() }, Transform::identity(), None);
+        pm.draw_canvas(0, 0, &card, &PixmapPaint { opacity, ..Default::default() }, Transform::identity());
     }
 
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
@@ -133,8 +134,8 @@ impl View for IdleView {
 }
 
 /// The pill: padlock, the dots still lit, the seconds left.
-fn card(level: f32, secs: u32, w: u32, h: u32) -> Option<Pixmap> {
-    let mut pm = Pixmap::new(w, h)?;
+fn card(level: f32, secs: u32, w: u32, h: u32) -> Option<Canvas> {
+    let mut pm = Canvas::new(w, h)?;
     let (x0, y0, cw) = (MARGIN, MARGIN, width());
     rrect(&mut pm, x0, y0, cw, H, H / 2.0, BASE.a(0.96));
     rrect_border(&mut pm, x0, y0, cw, H, H / 2.0, TEXT.a(0.14));

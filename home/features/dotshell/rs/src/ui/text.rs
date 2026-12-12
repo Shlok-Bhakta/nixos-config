@@ -3,7 +3,9 @@
 // Colour emoji come through as colour glyphs.
 use super::draw::Rgba;
 use cosmic_text::{Attrs, Buffer, Color, Ellipsize, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
+#[cfg(feature = "gpu")]
+use std::rc::Rc;
 
 pub const FONT: &str = "CaskaydiaCove Nerd Font";
 
@@ -145,37 +147,13 @@ impl Text {
     }
 
     /// Draws with its top-left at (x, y); returns the size drawn.
-    pub fn draw(&mut self, pm: &mut Pixmap, x: f32, y: f32, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
+    pub fn draw(&mut self, pm: &mut Canvas, x: f32, y: f32, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
         if s.is_empty() {
             return (0.0, 0.0);
         }
         let key = self.layout(s, st, max_w);
         let b = self.layouts.get_mut(&key).unwrap();
-        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
-        let data = pm.data_mut();
-        let base = Color::rgba(st.color.0, st.color.1, st.color.2, (st.color.3 * 255.0) as u8);
-        let (ox, oy) = (x.round() as i32, y.round() as i32);
-        b.draw(&mut self.fs, &mut self.cache, base, |gx, gy, w, h, c| {
-            let a = c.a() as u32;
-            if a == 0 {
-                return;
-            }
-            for yy in 0..h as i32 {
-                for xx in 0..w as i32 {
-                    let (px, py) = (ox + gx + xx, oy + gy + yy);
-                    if px < 0 || py < 0 || px >= pw || py >= ph {
-                        continue;
-                    }
-                    let i = ((py * pw + px) * 4) as usize;
-                    // Source over, premultiplied destination.
-                    let inv = 255 - a;
-                    data[i] = ((c.r() as u32 * a + data[i] as u32 * inv) / 255) as u8;
-                    data[i + 1] = ((c.g() as u32 * a + data[i + 1] as u32 * inv) / 255) as u8;
-                    data[i + 2] = ((c.b() as u32 * a + data[i + 2] as u32 * inv) / 255) as u8;
-                    data[i + 3] = (a + data[i + 3] as u32 * inv / 255) as u8;
-                }
-            }
-        });
+        lay_glyphs(&mut self.fs, &mut self.cache, b, pm, x, y, st.color);
         let mut w: f32 = 0.0;
         let mut h: f32 = 0.0;
         for run in b.layout_runs() {
@@ -184,6 +162,76 @@ impl Text {
         }
         (w.ceil(), h.ceil())
     }
+}
+
+/// A shaped buffer's glyphs onto the canvas, top-left at (x, y) rounded.
+fn lay_glyphs(fs: &mut FontSystem, cache: &mut SwashCache, b: &mut Buffer, cv: &mut Canvas, x: f32, y: f32, color: Rgba) {
+    let base = Color::rgba(color.0, color.1, color.2, (color.3 * 255.0) as u8);
+    let (ox, oy) = (x.round() as i32, y.round() as i32);
+    let pm = match cv {
+        Canvas::Cpu(pm) => pm,
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => {
+            // Where Buffer::draw puts each glyph's bitmap; the GPU draws the
+            // same bitmaps from its atlas.
+            let mut out = vec![];
+            for run in b.layout_runs() {
+                for glyph in run.glyphs {
+                    let pg = glyph.physical((0., run.line_y), 1.0);
+                    let c = glyph.color_opt.unwrap_or(base);
+                    let Some(img) = cache.get_image(fs, pg.cache_key) else { continue };
+                    let colored = match img.content {
+                        cosmic_text::SwashContent::Mask => false,
+                        cosmic_text::SwashContent::Color => true,
+                        // Buffer::draw skips these too.
+                        cosmic_text::SwashContent::SubpixelMask => continue,
+                    };
+                    let (w, h) = (img.placement.width, img.placement.height);
+                    if w == 0 || h == 0 {
+                        continue;
+                    }
+                    let data = (!crate::gfx::gpu::has_glyph(pg.cache_key)).then(|| Rc::from(img.data.as_slice()));
+                    out.push(crate::gfx::list::Glyph {
+                        key: pg.cache_key,
+                        x: ox + pg.x + img.placement.left,
+                        y: oy + pg.y - img.placement.top,
+                        w,
+                        h,
+                        color: [c.r(), c.g(), c.b()],
+                        colored,
+                        data,
+                    });
+                }
+            }
+            if !out.is_empty() {
+                l.push(crate::gfx::list::Cmd::Glyphs(out.into()));
+            }
+            return;
+        }
+    };
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let data = pm.data_mut();
+    b.draw(fs, cache, base, |gx, gy, w, h, c| {
+        let a = c.a() as u32;
+        if a == 0 {
+            return;
+        }
+        for yy in 0..h as i32 {
+            for xx in 0..w as i32 {
+                let (px, py) = (ox + gx + xx, oy + gy + yy);
+                if px < 0 || py < 0 || px >= pw || py >= ph {
+                    continue;
+                }
+                let i = ((py * pw + px) * 4) as usize;
+                // Source over, premultiplied destination.
+                let inv = 255 - a;
+                data[i] = ((c.r() as u32 * a + data[i] as u32 * inv) / 255) as u8;
+                data[i + 1] = ((c.g() as u32 * a + data[i + 1] as u32 * inv) / 255) as u8;
+                data[i + 2] = ((c.b() as u32 * a + data[i + 2] as u32 * inv) / 255) as u8;
+                data[i + 3] = (a + data[i + 3] as u32 * inv / 255) as u8;
+            }
+        }
+    });
 }
 
 // ---- the launcher's text: coloured runs, wrapped blocks ---------------------------
@@ -196,31 +244,8 @@ pub struct Span<'a> {
 }
 
 impl Text {
-    fn blend(&mut self, b: &mut Buffer, pm: &mut Pixmap, x: f32, y: f32, color: Rgba) {
-        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
-        let data = pm.data_mut();
-        let base = Color::rgba(color.0, color.1, color.2, (color.3 * 255.0) as u8);
-        let (ox, oy) = (x.round() as i32, y.round() as i32);
-        b.draw(&mut self.fs, &mut self.cache, base, |gx, gy, w, h, c| {
-            let a = c.a() as u32;
-            if a == 0 {
-                return;
-            }
-            for yy in 0..h as i32 {
-                for xx in 0..w as i32 {
-                    let (px, py) = (ox + gx + xx, oy + gy + yy);
-                    if px < 0 || py < 0 || px >= pw || py >= ph {
-                        continue;
-                    }
-                    let i = ((py * pw + px) * 4) as usize;
-                    let inv = 255 - a;
-                    data[i] = ((c.r() as u32 * a + data[i] as u32 * inv) / 255) as u8;
-                    data[i + 1] = ((c.g() as u32 * a + data[i + 1] as u32 * inv) / 255) as u8;
-                    data[i + 2] = ((c.b() as u32 * a + data[i + 2] as u32 * inv) / 255) as u8;
-                    data[i + 3] = (a + data[i + 3] as u32 * inv / 255) as u8;
-                }
-            }
-        });
+    fn blend(&mut self, b: &mut Buffer, pm: &mut Canvas, x: f32, y: f32, color: Rgba) {
+        lay_glyphs(&mut self.fs, &mut self.cache, b, pm, x, y, color);
     }
 
     fn extent(b: &Buffer) -> (f32, f32) {
@@ -233,7 +258,7 @@ impl Text {
     }
 
     /// Coloured runs on one line, elided at `max_w`. Measures only without a pixmap.
-    pub fn spans(&mut self, pm: Option<&mut Pixmap>, x: f32, y: f32, spans: &[Span], size: f32, max_w: Option<f32>) -> (f32, f32) {
+    pub fn spans(&mut self, pm: Option<&mut Canvas>, x: f32, y: f32, spans: &[Span], size: f32, max_w: Option<f32>) -> (f32, f32) {
         let line = (size * 1.3).round();
         let mut b = Buffer::new(&mut self.fs, Metrics::new(size, line));
         b.set_wrap(Wrap::None);
@@ -257,7 +282,7 @@ impl Text {
     /// `leading` times the usual height, at most `lines` lines (0: as many as
     /// fit in `h`), the last elided; centred lines when `center`.
     #[allow(clippy::too_many_arguments)]
-    pub fn block(&mut self, pm: Option<&mut Pixmap>, x: f32, y: f32, s: &str, st: Style, w: f32, h: f32, leading: f32, lines: usize, center: bool, anywhere: bool) -> (f32, f32) {
+    pub fn block(&mut self, pm: Option<&mut Canvas>, x: f32, y: f32, s: &str, st: Style, w: f32, h: f32, leading: f32, lines: usize, center: bool, anywhere: bool) -> (f32, f32) {
         // Qt's natural line for the font is about 1.16 of its size.
         let line = (st.size * 1.16 * leading).round();
         let mut b = Buffer::new(&mut self.fs, Metrics::new(st.size, line));
@@ -276,7 +301,7 @@ impl Text {
 
     /// An emoji at `size`, in the colour emoji font as Qt picks it for a
     /// Text with no family. Measures only without a pixmap.
-    pub fn emoji(&mut self, pm: Option<&mut Pixmap>, x: f32, y: f32, s: &str, size: f32) -> (f32, f32) {
+    pub fn emoji(&mut self, pm: Option<&mut Canvas>, x: f32, y: f32, s: &str, size: f32) -> (f32, f32) {
         // Qt sizes the bitmap strike by its ppem (109 of its 128 rows).
         let line = size.round();
         let mut b = Buffer::new(&mut self.fs, Metrics::new(size * 109.0 / 128.0, line));

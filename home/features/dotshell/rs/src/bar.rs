@@ -7,13 +7,14 @@ use crate::ui::draw::Rgba;
 use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H};
 use crate::ui::draw::dots;
 use std::collections::HashMap;
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PixmapPaint, Transform};
 
 /// Each widget drawn once per look into its own small image, bloom and all;
 /// the bar is these images laid on the strip. A change re-renders one widget.
 #[derive(Default)]
 pub struct Sprites {
-    map: HashMap<String, (Pixmap, bool)>,
+    map: HashMap<String, (Canvas, bool)>,
 }
 
 const PAD: f32 = 16.0;
@@ -21,9 +22,9 @@ const PAD: f32 = 16.0;
 impl Sprites {
     /// With motion: (dx, dy) in fractional pixels, and `lit` (0-1) laid over
     /// again to brighten the dots and their bloom.
-    fn put_fx(&mut self, pm: &mut Pixmap, key: String, x: f32, y: f32, w: f32, h: f32, fx: (f32, f32, f32), f: impl FnOnce(&mut Pixmap, f32, f32)) {
+    fn put_fx(&mut self, pm: &mut Canvas, key: String, x: f32, y: f32, w: f32, h: f32, fx: (f32, f32, f32), f: impl FnOnce(&mut Canvas, f32, f32)) {
         let e = self.map.entry(key).or_insert_with(|| {
-            let mut sp = Pixmap::new((w + 2.0 * PAD).ceil() as u32, (h + 2.0 * PAD).ceil() as u32).unwrap();
+            let mut sp = Canvas::new((w + 2.0 * PAD).ceil() as u32, (h + 2.0 * PAD).ceil() as u32).unwrap();
             crate::ui::draw::with_bloom(NEON, || f(&mut sp, PAD, PAD));
             (sp, true)
         });
@@ -31,26 +32,26 @@ impl Sprites {
         let (dx, dy, lit) = fx;
         let (px, py) = (x - PAD + dx, y - PAD + dy);
         if dx == 0.0 && dy == 0.0 {
-            pm.draw_pixmap(px as i32, py as i32, e.0.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            pm.draw_canvas(px as i32, py as i32, &e.0, &PixmapPaint::default(), Transform::identity());
         } else {
             let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-            pm.draw_pixmap(0, 0, e.0.as_ref(), &pp, Transform::from_translate(px, py), None);
+            pm.draw_canvas(0, 0, &e.0, &pp, Transform::from_translate(px, py));
         }
         if lit > 0.01 {
             let pp = PixmapPaint { opacity: lit.min(1.0), quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-            pm.draw_pixmap(0, 0, e.0.as_ref(), &pp, Transform::from_translate(px.round(), py), None);
+            pm.draw_canvas(0, 0, &e.0, &pp, Transform::from_translate(px.round(), py));
         }
     }
     /// A sprite laid at `opacity` only (a glow that comes and goes).
-    fn glow(&mut self, pm: &mut Pixmap, key: &str, x: f32, y: f32, w: f32, h: f32, opacity: f32, f: impl FnOnce(&mut Pixmap, f32, f32)) {
+    fn glow(&mut self, pm: &mut Canvas, key: &str, x: f32, y: f32, w: f32, h: f32, opacity: f32, f: impl FnOnce(&mut Canvas, f32, f32)) {
         let e = self.map.entry(key.to_string()).or_insert_with(|| {
-            let mut sp = Pixmap::new((w + 2.0 * PAD).ceil() as u32, (h + 2.0 * PAD).ceil() as u32).unwrap();
+            let mut sp = Canvas::new((w + 2.0 * PAD).ceil() as u32, (h + 2.0 * PAD).ceil() as u32).unwrap();
             f(&mut sp, PAD, PAD);
             (sp, true)
         });
         e.1 = true;
         let pp = PixmapPaint { opacity: opacity.clamp(0.0, 1.0), ..Default::default() };
-        pm.draw_pixmap((x - PAD).round() as i32, (y - PAD).round() as i32, e.0.as_ref(), &pp, Transform::identity(), None);
+        pm.draw_canvas((x - PAD).round() as i32, (y - PAD).round() as i32, &e.0, &pp, Transform::identity());
     }
     /// Forget widgets that were not drawn this time.
     fn sweep(&mut self) {
@@ -81,7 +82,7 @@ const PITCH: f32 = LED_DOT + LED_GAP;
 /// The space between status items.
 const SPACING: f32 = 16.0;
 
-fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
+fn icon(pm: &mut Canvas, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
     icon_slots(pm, ox, oy, rows, LED_DOT, LED_GAP, c, glow, slots);
 }
 fn icon_size(rows: &[&str]) -> (f32, f32) {
@@ -210,7 +211,7 @@ enum Item {
 }
 
 /// A dotted cell with a live charge level. The terminal lights when charging.
-pub(crate) fn battery(pm:&mut Pixmap,x:f32,y:f32,pct:u32,charging:bool,c:Rgba){
+pub(crate) fn battery(pm:&mut Canvas,x:f32,y:f32,pct:u32,charging:bool,c:Rgba){
     let mut lit=vec![];
     let mut dim=vec![];
     for i in 0..9 {
@@ -235,7 +236,7 @@ impl Item {
             Item::Privacy(on) => crate::privacy::size(*on),
         }
     }
-    fn draw(&self, pm: &mut Pixmap, x: f32, y: f32) {
+    fn draw(&self, pm: &mut Canvas, x: f32, y: f32) {
         match self {
             Item::Icon(rows, c, g, slots) => icon(pm, x, y, rows, *c, *g, slots),
             Item::Battery(pct, charging, c) => battery(pm, x, y, *pct, *charging, *c),
@@ -256,8 +257,8 @@ pub type Fx<'a> = &'a dyn Fn(&Act) -> (f32, f32, f32);
 
 /// The strip: flat along the top edge, its bottom corners rounded to match
 /// the dropdowns, with a hairline following the bottom.
-fn strip(pm: &mut Pixmap, w: f32, s: f32) {
-    use tiny_skia::{FillRule, PathBuilder, Stroke};
+fn strip(pm: &mut Canvas, w: f32, s: f32) {
+    use tiny_skia::PathBuilder;
     let r = 12.0;
     let k = 0.552_284_8 * r;
     let mut pb = PathBuilder::new();
@@ -269,7 +270,7 @@ fn strip(pm: &mut Pixmap, w: f32, s: f32) {
     pb.cubic_to(r - k, s, 0.0, s - r + k, 0.0, s - r);
     pb.close();
     if let Some(p) = pb.finish() {
-        pm.fill_path(&p, &crate::ui::paint(CRUST.a(0.93)), FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(&p, CRUST.a(0.93));
     }
     let mut edge = PathBuilder::new();
     let (b, r2) = (s - 0.5, r - 0.5);
@@ -279,13 +280,13 @@ fn strip(pm: &mut Pixmap, w: f32, s: f32) {
     edge.line_to(w - 0.5 - r2, b);
     edge.cubic_to(w - 0.5 - r2 + k2, b, w - 0.5, s - r + k2, w - 0.5, s - r);
     if let Some(p) = edge.finish() {
-        pm.stroke_path(&p, &crate::ui::paint(TEXT.a(0.09)), &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
+        pm.stroke_path(&p, TEXT.a(0.09), 1.0);
     }
 }
 
 /// A running timer right of the clock: its dots going out one by one, then
 /// the minutes left. Returns where it ends.
-fn timer_row(pm: &mut Pixmap, sp: &mut Sprites, x: f32, s: f32, t: &crate::timer::Look, fx: (f32, f32, f32)) -> f32 {
+fn timer_row(pm: &mut Canvas, sp: &mut Sprites, x: f32, s: f32, t: &crate::timer::Look, fx: (f32, f32, f32)) -> f32 {
     let n = crate::timer::DOTS;
     let cells: Vec<Cell> = (0..n).map(|i| if i < t.lit { Cell::Lit(t.color) } else { Cell::Ghost }).collect();
     let dw = n as f32 * PITCH - LED_GAP;
@@ -296,8 +297,8 @@ fn timer_row(pm: &mut Pixmap, sp: &mut Sprites, x: f32, s: f32, t: &crate::timer
     tx + lw
 }
 
-pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx) -> Vec<Hit> {
-    pm.fill(tiny_skia::Color::TRANSPARENT);
+pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx) -> Vec<Hit> {
+    pm.clear();
     let w = pm.width() as f32;
     let s = STRIP as f32;
     strip(pm, w, s);
@@ -554,7 +555,7 @@ impl View for BarView {
         self.inset = (g[3].max(0), g[1].max(0));
         (0, HEIGHT)
     }
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let now = cx.now;
         let real = cx.st.bar.clone();
         self.notice(&real, now);
@@ -703,7 +704,7 @@ pub fn bench() {
     d.brightness = 0.5;
     d.wifi = Some(70);
     d.volume = 0.4;
-    let mut pm = Pixmap::new(1920, HEIGHT).unwrap();
+    let mut pm = Canvas::new(1920, HEIGHT).unwrap();
     let mut sp = Sprites::default();
     let still = |_: &Act| (0.0, 0.0, 0.0);
     render(&mut pm, &mut sp, &d, "M", &still);

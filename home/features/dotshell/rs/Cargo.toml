@@ -3,6 +3,10 @@ name = "dotshell"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:raw-window-handle", "dep:pollster", "wayland-backend/client_system", "wayland-backend/dlopen"]
+
 [dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
@@ -24,6 +28,14 @@ resvg = { version = "0.50", default-features = false }
 fend-core = "1"
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
+# The GPU renderer (gfx/gpu): wgpu over Vulkan (GL as a fallback), text by
+# glyphon from the same cosmic-text buffers. Wayland goes through the system
+# libwayland-client (dlopened) so wgpu can share the connection; libvulkan
+# and libwayland are found through the binary's rpath on NixOS.
+wgpu = { version = "30", optional = true, default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
+
+raw-window-handle = { version = "0.6", optional = true }
+pollster = { version = "0.4", optional = true }
 wayland-client = "0.31"
 # Weather over HTTPS: rustls with a pure-Rust crypto provider (no C compiler).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

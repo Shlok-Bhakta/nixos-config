@@ -25,7 +25,8 @@ use crate::ui::{rrect, rrect_border, Hit, Ui};
 use crate::view::{out_cubic, Cx, Key, Out, Pointer, Spec, View, keys};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
-use tiny_skia::{FillRule, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PathBuilder, PixmapPaint, Transform};
 
 /// What a dropdown implements.
 pub trait Panel {
@@ -122,7 +123,7 @@ pub struct PanelView {
     tweens: crate::ui::anim::Tweens,
     /// The card as last laid out and drawn, without the live layer: frames
     /// that only breathe lay this down and draw the live layer over it.
-    base: Option<Pixmap>,
+    base: Option<Canvas>,
     /// Something changed since the base was drawn.
     stale: bool,
     /// The base was redrawn for a transition last frame: once it ends, one
@@ -185,7 +186,7 @@ impl View for PanelView {
         (w as u32, (TOP + NECK + self.height + 1.0).ceil() as u32)
     }
 
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let w = self.panel.width();
         use crate::ui::anim::t;
         let since = *self.since.get_or_insert(cx.now);
@@ -203,7 +204,7 @@ impl View for PanelView {
         self.moving = moving;
         let card_y = TOP + NECK;
         if rebuild {
-            let mut layer = Pixmap::new(pw, ph).unwrap();
+            let mut layer = Canvas::new(pw, ph).unwrap();
             rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, Rgba::hex(0x12111c).a(0.99));
             rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
             neck(&mut layer, self.point - self.x, w);
@@ -219,11 +220,11 @@ impl View for PanelView {
         }
         let Some(base) = self.base.as_ref() else { return };
         let whole = opacity >= 0.999 && settle.round() == 0.0;
-        let mut copy = if whole { None } else { Some(base.clone()) };
-        let target: &mut Pixmap = match copy.as_mut() {
+        let mut copy = if whole { None } else { Some(base.snapshot()) };
+        let target: &mut Canvas = match copy.as_mut() {
             Some(c) => c,
             None => {
-                pm.data_mut().copy_from_slice(base.data());
+                pm.copy_from(base);
                 pm
             }
         };
@@ -234,7 +235,7 @@ impl View for PanelView {
         if let Some(layer) = copy {
             let pp = PixmapPaint { opacity, ..Default::default() };
             // The whole card (neck too) drops in.
-            pm.draw_pixmap(0, settle.round() as i32, layer.as_ref(), &pp, Transform::identity(), None);
+            pm.draw_canvas(0, settle.round() as i32, &layer, &pp, Transform::identity());
         }
     }
 
@@ -309,7 +310,7 @@ impl View for PanelView {
 }
 
 /// The neck: narrow at the icon, flaring into the card's top edge.
-fn neck(pm: &mut Pixmap, point: f32, width: f32) {
+fn neck(pm: &mut Canvas, point: f32, width: f32) {
     let tip = point.clamp(30.0, width - 30.0);
     let base = TOP + NECK + 1.0;
     let top = TOP + 0.5;
@@ -330,7 +331,6 @@ fn neck(pm: &mut Pixmap, point: f32, width: f32) {
         }
     }
     // The fill reaches 1px into the card, over its border, so the two read as one.
-    pm.fill_path(&fill, &crate::ui::paint(BASE.a(0.96)), FillRule::Winding, Transform::identity(), None);
-    let s = Stroke { width: 1.0, ..Default::default() };
-    pm.stroke_path(&path, &crate::ui::paint(TEXT.a(0.14)), &s, Transform::identity(), None);
+    pm.fill_path(&fill, BASE.a(0.96));
+    pm.stroke_path(&path, TEXT.a(0.14), 1.0);
 }

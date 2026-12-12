@@ -10,7 +10,7 @@ mod keyring;
 
 use crate::kbd::Kbd;
 use crate::view::{keys, Key};
-use face::{Canvas, Damage, Face, Finger};
+use face::{Damage, Face, Finger, Screen};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_session_lock, delegate_shm,
@@ -62,7 +62,7 @@ struct Surf {
     output: wl_output::WlOutput,
     ls: SessionLockSurface,
     size: (u32, u32),
-    canvas: Option<Canvas>,
+    canvas: Option<Screen>,
     bufs: Vec<Buf>,
     dirty: bool,
     frame_pending: bool,
@@ -421,7 +421,7 @@ impl Locker {
                 continue;
             }
             if s.canvas.as_ref().map(|c| (c.pm.width(), c.pm.height())) != Some(s.size) {
-                s.canvas = Canvas::new(s.size.0, s.size.1, self.wall.as_ref(), now);
+                s.canvas = Screen::new(s.size.0, s.size.1, self.wall.as_ref(), now);
                 s.bufs.clear();
                 s.dirty = true;
             }
@@ -453,7 +453,9 @@ impl Locker {
             let b = &mut s.bufs[idx];
             let Some(dst) = self.pool.canvas(&b.buf) else { continue };
             if let Some(r) = b.stale.take() {
-                copy(dst, &cv.pm, r);
+                if let Some(px) = cv.pm.pixmap() {
+                    copy(dst, px, r);
+                }
             }
             let surface = s.ls.wl_surface();
             surface.damage_buffer(dmg.0, dmg.1, dmg.2, dmg.3);

@@ -1,0 +1,264 @@
+// Where surfaces draw. A Canvas is either a tiny-skia pixmap (the CPU
+// renderer, as dotshell always drew) or a list of commands the GPU renderer
+// (gfx/gpu) plays back with wgpu. Which one is decided once per process
+// (DOTSHELL_RENDER=cpu|gpu); views and the ui kit draw the same calls into
+// either. The CPU arm of every call is the code that was here before, so the
+// CPU renderer's pixels do not change.
+#[cfg(feature = "gpu")]
+pub mod gpu;
+#[cfg(feature = "gpu")]
+pub mod list;
+
+use crate::ui::draw::Rgba;
+use std::cell::Cell;
+use tiny_skia::{FillRule, Path, Pixmap, PixmapPaint, Stroke, Transform};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backend {
+    Cpu,
+    Gpu,
+}
+
+thread_local! {
+    static MODE: Cell<Backend> = const { Cell::new(Backend::Cpu) };
+}
+
+/// What new canvases are made of.
+pub fn backend() -> Backend {
+    MODE.with(|m| m.get())
+}
+
+pub fn set_backend(b: Backend) {
+    MODE.with(|m| m.set(b));
+}
+
+/// The renderer DOTSHELL_RENDER asks for (gpu unless it says cpu, or the
+/// build has no GPU renderer).
+pub fn wanted() -> Backend {
+    let v = std::env::var("DOTSHELL_RENDER").unwrap_or_default();
+    if v.eq_ignore_ascii_case("cpu") || !cfg!(feature = "gpu") {
+        Backend::Cpu
+    } else {
+        Backend::Gpu
+    }
+}
+
+pub enum Canvas {
+    Cpu(Pixmap),
+    #[cfg(feature = "gpu")]
+    Gpu(list::List),
+}
+
+impl Canvas {
+    /// A transparent canvas of the current backend.
+    pub fn new(w: u32, h: u32) -> Option<Canvas> {
+        match backend() {
+            Backend::Cpu => Pixmap::new(w, h).map(Canvas::Cpu),
+            #[cfg(feature = "gpu")]
+            Backend::Gpu => (w > 0 && h > 0).then(|| Canvas::Gpu(list::List::new(w, h))),
+            #[cfg(not(feature = "gpu"))]
+            Backend::Gpu => Pixmap::new(w, h).map(Canvas::Cpu),
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        match self {
+            Canvas::Cpu(p) => p.width(),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => l.w(),
+        }
+    }
+
+    pub fn height(&self) -> u32 {
+        match self {
+            Canvas::Cpu(p) => p.height(),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => l.h(),
+        }
+    }
+
+    /// The pixels, on the CPU renderer.
+    pub fn pixmap(&self) -> Option<&Pixmap> {
+        match self {
+            Canvas::Cpu(p) => Some(p),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(_) => None,
+        }
+    }
+
+    pub fn pixmap_mut(&mut self) -> Option<&mut Pixmap> {
+        match self {
+            Canvas::Cpu(p) => Some(p),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(_) => None,
+        }
+    }
+
+    /// Everything transparent again.
+    pub fn clear(&mut self) {
+        match self {
+            Canvas::Cpu(p) => p.fill(tiny_skia::Color::TRANSPARENT),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => l.clear(),
+        }
+    }
+
+    /// Every pixel this colour (opaque fills: the lock's crust).
+    pub fn fill(&mut self, c: Rgba) {
+        match self {
+            Canvas::Cpu(p) => p.fill(tiny_skia::Color::from_rgba8(c.0, c.1, c.2, (c.3 * 255.0).round() as u8)),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => {
+                l.clear();
+                l.push(list::Cmd::Fill(c));
+            }
+        }
+    }
+
+    /// An antialiased path, filled (nonzero).
+    pub fn fill_path(&mut self, p: &Path, c: Rgba) {
+        match self {
+            Canvas::Cpu(pm) => pm.fill_path(p, &crate::ui::paint(c), FillRule::Winding, Transform::identity(), None),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => l.path(p, None, c),
+        }
+    }
+
+    /// An antialiased path, stroked `width` wide.
+    pub fn stroke_path(&mut self, p: &Path, c: Rgba, width: f32) {
+        match self {
+            Canvas::Cpu(pm) => {
+                let s = Stroke { width, ..Default::default() };
+                pm.stroke_path(p, &crate::ui::paint(c), &s, Transform::identity(), None)
+            }
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => l.path(p, Some(width), c),
+        }
+    }
+
+    /// Another canvas laid on this one, as tiny-skia's draw_pixmap does it
+    /// (offset in whole pixels, then the transform; opacity and filter from `pp`).
+    pub fn draw_canvas(&mut self, x: i32, y: i32, src: &Canvas, pp: &PixmapPaint, t: Transform) {
+        match (self, src) {
+            (Canvas::Cpu(pm), Canvas::Cpu(s)) => pm.draw_pixmap(x, y, s.as_ref(), pp, t, None),
+            #[cfg(feature = "gpu")]
+            (Canvas::Gpu(l), Canvas::Gpu(s)) => l.layer(s, x, y, pp, t),
+            #[cfg(feature = "gpu")]
+            (Canvas::Gpu(l), Canvas::Cpu(s)) => l.image(s, x, y, pp, t, None),
+            #[cfg(feature = "gpu")]
+            (Canvas::Cpu(_), Canvas::Gpu(_)) => {}
+        }
+    }
+
+    /// A picture (decoded pixels: art, icons, the wallpaper) laid on.
+    pub fn draw_image(&mut self, x: i32, y: i32, img: &Pixmap, pp: &PixmapPaint, t: Transform) {
+        match self {
+            Canvas::Cpu(pm) => pm.draw_pixmap(x, y, img.as_ref(), pp, t, None),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => l.image(img, x, y, pp, t, None),
+        }
+    }
+
+    /// A picture clipped to a rounded rectangle (x, y, w, h, r).
+    pub fn draw_image_clipped(&mut self, img: &Pixmap, pp: &PixmapPaint, t: Transform, clip: (f32, f32, f32, f32, f32)) {
+        match self {
+            Canvas::Cpu(pm) => {
+                let (x, y, w, h, r) = clip;
+                let mask = crate::ui::rrect_path(x, y, w, h, r).and_then(|p| {
+                    let mut m = tiny_skia::Mask::new(pm.width(), pm.height())?;
+                    m.fill_path(&p, FillRule::Winding, true, Transform::identity());
+                    Some(m)
+                });
+                pm.draw_pixmap(0, 0, img.as_ref(), pp, t, mask.as_ref());
+            }
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => l.image(img, 0, 0, pp, t, Some(clip)),
+        }
+    }
+
+    /// Becomes a copy of `src` (same size).
+    pub fn copy_from(&mut self, src: &Canvas) {
+        match (self, src) {
+            (Canvas::Cpu(pm), Canvas::Cpu(s)) => pm.data_mut().copy_from_slice(s.data()),
+            #[cfg(feature = "gpu")]
+            (Canvas::Gpu(l), Canvas::Gpu(s)) => {
+                l.clear();
+                l.layer(s, 0, 0, &PixmapPaint::default(), Transform::identity());
+            }
+            #[cfg(feature = "gpu")]
+            _ => {}
+        }
+    }
+
+    /// A copy to draw more on (on the GPU: a new list that starts with this one).
+    pub fn snapshot(&self) -> Canvas {
+        match self {
+            Canvas::Cpu(p) => Canvas::Cpu(p.clone()),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(s) => {
+                let mut l = list::List::new(s.w(), s.h());
+                l.layer(s, 0, 0, &PixmapPaint::default(), Transform::identity());
+                Canvas::Gpu(l)
+            }
+        }
+    }
+
+    /// `src` laid at (ox, oy) row by row, each row at its own opacity
+    /// `reveal(row)`, sliding up by up to `slide` px as it appears.
+    pub fn lay_rows(&mut self, src: &Canvas, ox: i32, oy: i32, reveal: &dyn Fn(f32) -> f32, slide: f32) {
+        match (self, src) {
+            (Canvas::Cpu(d), Canvas::Cpu(s)) => lay_rows_cpu(d, s, ox, oy, reveal, slide),
+            #[cfg(feature = "gpu")]
+            (Canvas::Gpu(l), Canvas::Gpu(s)) => {
+                let rows = (0..s.h() as i32)
+                    .filter_map(|r| {
+                        let a = reveal(r as f32).clamp(0., 1.);
+                        if a <= 0.004 {
+                            return None;
+                        }
+                        let sr = r - ((1. - a) * slide).round() as i32;
+                        (sr >= 0 && sr < s.h() as i32).then_some((sr, oy + r, (a * 256.) as u32 as f32 / 256.))
+                    })
+                    .collect();
+                l.rows(s, ox, rows);
+            }
+            #[cfg(feature = "gpu")]
+            _ => {}
+        }
+    }
+}
+
+fn lay_rows_cpu(dst: &mut Pixmap, src: &Pixmap, ox: i32, oy: i32, reveal: &dyn Fn(f32) -> f32, slide: f32) {
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let s = src.data();
+    let d = dst.data_mut();
+    for r in 0..sh {
+        let a = reveal(r as f32).clamp(0., 1.);
+        if a <= 0.004 {
+            continue;
+        }
+        let sr = r - ((1. - a) * slide).round() as i32;
+        let dr = oy + r;
+        if sr < 0 || sr >= sh || dr < 0 || dr >= dh {
+            continue;
+        }
+        let k = (a * 256.) as u32;
+        for c in 0..sw {
+            let dc = ox + c;
+            if dc < 0 || dc >= dw {
+                continue;
+            }
+            let si = ((sr * sw + c) * 4) as usize;
+            let sa = (s[si + 3] as u32 * k) >> 8;
+            if sa == 0 {
+                continue;
+            }
+            let di = ((dr * dw + dc) * 4) as usize;
+            for ch in 0..4 {
+                let sv = (s[si + ch] as u32 * k) >> 8;
+                d[di + ch] = (sv + (d[di + ch] as u32 * (255 - sa) + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}

@@ -10,6 +10,7 @@ pub mod text;
 use crate::theme::*;
 use draw::Rgba;
 use text::{Style, Text};
+pub use crate::gfx::Canvas;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 // ---- shapes --------------------------------------------------------------------
@@ -43,36 +44,53 @@ pub fn paint(c: Rgba) -> Paint<'static> {
     p
 }
 
-pub fn rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+pub fn rrect(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+    let pm = match cv {
+        Canvas::Cpu(pm) => pm,
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => {
+            if w > 0.0 && h > 0.0 {
+                l.push(crate::gfx::list::Cmd::RRect([x, y, w, h, r.min(w / 2.0).min(h / 2.0).max(0.0)], c));
+            }
+            return;
+        }
+    };
     if let Some(p) = rrect_path(x, y, w, h, r) {
         pm.fill_path(&p, &paint(c), FillRule::Winding, Transform::identity(), None);
     }
 }
 
 /// A 1px border inside the rectangle, as QML's Rectangle border draws it.
-pub fn rrect_border(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+pub fn rrect_border(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+    let pm = match cv {
+        Canvas::Cpu(pm) => pm,
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => {
+            if w > 1.0 && h > 1.0 {
+                // The stroke's centre line: inset half a pixel.
+                let r = (r - 0.5).max(0.0).min((w - 1.0) / 2.0).min((h - 1.0) / 2.0);
+                l.push(crate::gfx::list::Cmd::Border([x + 0.5, y + 0.5, w - 1.0, h - 1.0, r], c));
+            }
+            return;
+        }
+    };
     if let Some(p) = rrect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, (r - 0.5).max(0.0)) {
         let s = Stroke { width: 1.0, ..Default::default() };
         pm.stroke_path(&p, &paint(c), &s, Transform::identity(), None);
     }
 }
 
-pub fn fill(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+pub fn fill(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
     draw::fill_rect(pm, x, y, w, h, c);
 }
 
 /// An image scaled to cover (w, h), clipped to a rounded rectangle.
-pub fn image(pm: &mut Pixmap, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
+pub fn image(pm: &mut Canvas, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
     let s = (w / img.width() as f32).max(h / img.height() as f32);
     let (iw, ih) = (img.width() as f32 * s, img.height() as f32 * s);
     let t = Transform::from_row(s, 0.0, 0.0, s, x + (w - iw) / 2.0, y + (h - ih) / 2.0);
-    let mask = rrect_path(x, y, w, h, r).and_then(|p| {
-        let mut m = tiny_skia::Mask::new(pm.width(), pm.height())?;
-        m.fill_path(&p, FillRule::Winding, true, Transform::identity());
-        Some(m)
-    });
     let pp = PixmapPaint { opacity, quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-    pm.draw_pixmap(0, 0, img.as_ref(), &pp, t, mask.as_ref());
+    pm.draw_image_clipped(img, &pp, t, (x, y, w, h, r));
 }
 
 // ---- panel layout kit ------------------------------------------------------------
@@ -96,7 +114,7 @@ impl Hit {
 /// A column being laid out top to bottom. Run once with no pixmap to measure,
 /// then again to draw; the same code does both.
 pub struct Ui<'a> {
-    pub pm: Option<&'a mut Pixmap>,
+    pub pm: Option<&'a mut Canvas>,
     pub text: &'a mut Text,
     pub x: f32,
     pub y: f32,
@@ -111,7 +129,7 @@ pub struct Ui<'a> {
 }
 
 impl<'a> Ui<'a> {
-    pub fn new(pm: Option<&'a mut Pixmap>, text: &'a mut Text, x: f32, y: f32, w: f32, pointer: Option<(f32, f32)>) -> Ui<'a> {
+    pub fn new(pm: Option<&'a mut Canvas>, text: &'a mut Text, x: f32, y: f32, w: f32, pointer: Option<(f32, f32)>) -> Ui<'a> {
         Ui { pm, text, x, y, w, spacing: 10.0, hits: vec![], pointer, anim: None, now: std::time::Instant::now(), first: true }
     }
 
@@ -152,7 +170,7 @@ impl<'a> Ui<'a> {
     }
 
     /// Runs `f` on the pixmap when drawing.
-    pub fn paint(&mut self, f: impl FnOnce(&mut Pixmap, &mut Text)) {
+    pub fn paint(&mut self, f: impl FnOnce(&mut Canvas, &mut Text)) {
         if let Some(pm) = self.pm.as_deref_mut() {
             f(pm, self.text);
         }

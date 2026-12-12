@@ -7,7 +7,8 @@ use crate::theme::*;
 use crate::ui::dots::{text_sized, text_sized_w};
 use crate::ui::draw::Rgba;
 use super::glyph::{self, Frame};
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PixmapPaint, Transform};
 
 use crate::ui::{fill, rrect, Hit, Ui};
 use crate::view::{Cx, Key, Out};
@@ -508,7 +509,7 @@ fn deck(ui: &mut Ui, s: &State, x: f32, y: f32) {
 
 /// The music card's moving part: the disc and the level line, which roll
 /// while something plays, and the playhead.
-fn deck_live(pm: &mut Pixmap, s: &State, x: f32, y: f32, t: f32, breath: f32) {
+fn deck_live(pm: &mut Canvas, s: &State, x: f32, y: f32, t: f32, breath: f32) {
     let m = &s.media;
     let mut cloud = Vec::new();
     // The disc turns while it plays.
@@ -575,43 +576,6 @@ fn ms(since: Instant, now: Instant) -> f32 {
     now.saturating_duration_since(since).as_secs_f32() * 1000.
 }
 
-/// Lays `src` on `dst` at (ox, oy) row by row: each row at its own opacity,
-/// `reveal(row)`, sliding up into place by up to `slide` px as it appears.
-fn lay_rows(dst: &mut Pixmap, src: &Pixmap, ox: i32, oy: i32, reveal: &dyn Fn(f32) -> f32, slide: f32) {
-    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
-    let (sw, sh) = (src.width() as i32, src.height() as i32);
-    let s = src.data();
-    let d = dst.data_mut();
-    for r in 0..sh {
-        let a = reveal(r as f32).clamp(0., 1.);
-        if a <= 0.004 {
-            continue;
-        }
-        let sr = r - ((1. - a) * slide).round() as i32;
-        let dr = oy + r;
-        if sr < 0 || sr >= sh || dr < 0 || dr >= dh {
-            continue;
-        }
-        let k = (a * 256.) as u32;
-        for c in 0..sw {
-            let dc = ox + c;
-            if dc < 0 || dc >= dw {
-                continue;
-            }
-            let si = ((sr * sw + c) * 4) as usize;
-            let sa = (s[si + 3] as u32 * k) >> 8;
-            if sa == 0 {
-                continue;
-            }
-            let di = ((dr * dw + dc) * 4) as usize;
-            for ch in 0..4 {
-                let sv = (s[si + ch] as u32 * k) >> 8;
-                d[di + ch] = (sv + (d[di + ch] as u32 * (255 - sa) + 127) / 255).min(255) as u8;
-            }
-        }
-    }
-}
-
 /// Draws `f` into its own layer at (ox, oy) and lays it down row by row
 /// (lay_rows). Fully shown, it draws straight onto the card instead.
 #[allow(clippy::too_many_arguments)]
@@ -624,7 +588,7 @@ fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, keep: bool, reveal: &dy
         }
         return;
     }
-    let Some(mut canvas) = Pixmap::new(w.ceil() as u32, h.ceil() as u32) else { return };
+    let Some(mut canvas) = Canvas::new(w.ceil() as u32, h.ceil() as u32) else { return };
     let hits = {
         let mut sub = Ui::new(Some(&mut canvas), ui.text, 0., 0., w, ui.pointer.map(|(px, py)| (px - ox, py - oy)));
         sub.now = ui.now;
@@ -639,7 +603,7 @@ fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, keep: bool, reveal: &dy
             ui.hits.push(hit);
         }
     }
-    ui.paint(|pm, _| lay_rows(pm, &canvas, ox.round() as i32, oy.round() as i32, reveal, 9.));
+    ui.paint(|pm, _| pm.lay_rows(&canvas, ox.round() as i32, oy.round() as i32, reveal, 9.));
 }
 
 /// A network's place on the radar: stable per name, nudged off its
@@ -1104,7 +1068,7 @@ impl Panel for Settings {
             } else {
                 H - header - 13.
             };
-            let mut canvas = Pixmap::new(380, h as u32).unwrap();
+            let mut canvas = Canvas::new(380, h as u32).unwrap();
             let (off, hits) = loop {
                 let off = self.offset.min(self.limit).max(0.).round();
                 self.offset = off;
@@ -1130,7 +1094,7 @@ impl Panel for Settings {
                 // The list shrank. Repeat with the new bottom in the viewport.
                 drop(sub);
                 self.offset = self.limit.floor();
-                canvas.fill(tiny_skia::Color::TRANSPARENT);
+                canvas.clear();
             };
             for mut hit in hits {
                 let end = (hit.y + hit.h).min(h);
@@ -1144,13 +1108,12 @@ impl Panel for Settings {
                 ui.hits.push(hit);
             }
             ui.paint(|pm, _| {
-                pm.draw_pixmap(
+                pm.draw_canvas(
                     x as i32,
                     (y + header) as i32,
-                    canvas.as_ref(),
+                    &canvas,
                     &PixmapPaint::default(),
                     Transform::identity(),
-                    None,
                 );
                 if self.limit > 0. {
                     let thumb = h * h / (h + self.limit);
@@ -1448,7 +1411,7 @@ mod tests {
         });
         let mut panel = Settings::new(&mut st, "Light");
         let mut text = crate::ui::text::Text::default();
-        let mut pm = Pixmap::new(680, (H + 95.) as u32).unwrap();
+        let mut pm = Canvas::new(680, (H + 95.) as u32).unwrap();
         let mut out = vec![];
         let mut cx = Cx {
             st: &mut st,

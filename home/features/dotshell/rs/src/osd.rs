@@ -21,7 +21,8 @@ use smithay_client_toolkit::reexports::calloop::{
 };
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PixmapPaint, Transform};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum What {
@@ -214,7 +215,7 @@ fn look(s: &Show) -> (&'static [&'static str], Rgba, Rgba, String, Rgba) {
 #[derive(Default)]
 pub struct OsdView {
     /// What the card shows, so a frame that only fades reuses it.
-    card: Option<(Show, Pixmap)>,
+    card: Option<(Show, Canvas)>,
     /// The latest picture (its clocks move on while the card stays).
     at: Option<Show>,
 }
@@ -235,7 +236,7 @@ impl View for OsdView {
         ((width() + 2.0 * MARGIN) as u32, (H + 2.0 * MARGIN + RISE) as u32)
     }
 
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let Some(s) = cx.st.osd.shown else { return };
         self.at = Some(s);
         let now = cx.now;
@@ -254,7 +255,7 @@ impl View for OsdView {
         let opacity = intro.min(1.0 - outro);
         let dy = RISE * (1.0 - hypr(t(s.since, now, 220))) + 4.0 * outro * outro;
         let pp = PixmapPaint { opacity, ..Default::default() };
-        pm.draw_pixmap(0, dy.round() as i32, card.as_ref(), &pp, Transform::identity(), None);
+        pm.draw_canvas(0, dy.round() as i32, card, &pp, Transform::identity());
     }
 
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
@@ -272,8 +273,8 @@ impl View for OsdView {
 }
 
 /// The pill at full opacity, at rest (y = MARGIN).
-fn card(s: &Show, w: u32, h: u32) -> Option<Pixmap> {
-    let mut pm = Pixmap::new(w, h)?;
+fn card(s: &Show, w: u32, h: u32) -> Option<Canvas> {
+    let mut pm = Canvas::new(w, h)?;
     let (x0, y0, cw) = (MARGIN, MARGIN, width());
     rrect(&mut pm, x0, y0, cw, H, H / 2.0, BASE.a(0.96));
     rrect_border(&mut pm, x0, y0, cw, H, H / 2.0, TEXT.a(0.14));

@@ -20,6 +20,7 @@ mod cheats;
 mod body;
 mod dbus;
 mod github;
+mod gfx;
 mod grab;
 mod ics;
 mod idle;

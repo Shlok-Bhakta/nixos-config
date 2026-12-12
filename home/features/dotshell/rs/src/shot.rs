@@ -15,19 +15,69 @@ use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
 use std::time::{Duration, Instant};
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 /// Where a dropdown's icon sits on the demo bar.
 fn icon_x(st: &mut State, text: &mut Text, name: &str) -> Option<f32> {
     let mut bar = crate::bar::BarView::new("DEMO".into());
     let mut outs = vec![];
     let mut cx = Cx { st, text, out: &mut outs, now: Instant::now(), screen_w: 1920.0, screen_h: 1080.0 };
-    let mut pm = Pixmap::new(1920, crate::bar::HEIGHT)?;
+    let mut pm = Canvas::new(1920, crate::bar::HEIGHT)?;
     bar.draw(&mut cx, &mut pm);
     bar.icon_of(name)
 }
 
+/// Writes a canvas as a PNG (a GPU canvas is rendered offscreen and read back).
+pub fn save(cv: &mut Canvas, out: &str) -> i32 {
+    let res = match cv {
+        Canvas::Cpu(pm) => pm.save_png(out),
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => match crate::gfx::gpu::read_back(l) {
+            Some(pm) => pm.save_png(out),
+            None => {
+                eprintln!("the GPU could not draw it");
+                return 1;
+            }
+        },
+    };
+    match res {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// One frame as the shell would put it on screen, for DOTSHELL_BENCH: the
+/// CPU renderer's pixels into a buffer, or the GPU's frame drawn and done.
+fn present(cv: &mut Canvas, buf: &mut Vec<u8>) {
+    match cv {
+        Canvas::Cpu(pm) => {
+            buf.resize(pm.data().len(), 0);
+            for (d, s) in buf.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+        }
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => crate::gfx::gpu::bench_frame(l),
+    }
+}
+
 pub fn run(what: &str, out: &str) -> i32 {
+    // DOTSHELL_RENDER=gpu draws with the GPU renderer, offscreen; the CPU
+    // renderer otherwise.
+    #[cfg(feature = "gpu")]
+    if std::env::var("DOTSHELL_RENDER").is_ok_and(|v| v.eq_ignore_ascii_case("gpu")) {
+        if let Err(e) = crate::gfx::gpu::init_headless() {
+            eprintln!("dotshell: no GPU ({e})");
+            return 1;
+        }
+        crate::gfx::set_backend(crate::gfx::Backend::Gpu);
+    }
     if what == "lock" || what == "lock:typed" {
         return crate::lock::face::shot(what, out);
     }
@@ -184,13 +234,13 @@ pub fn run(what: &str, out: &str) -> i32 {
     let mut cx = Cx { st: &mut st, text: &mut text, out: &mut outs, now, screen_w: 1920.0, screen_h: 1080.0 };
     // Text typed into the launcher, as if pasted (prefixes switch lists).
     if let Some(t) = typed {
-        view.draw(&mut cx, &mut Pixmap::new(1, 1).unwrap());
+        view.draw(&mut cx, &mut Canvas::new(1, 1).unwrap());
         view.paste(&mut cx, t);
     }
     let (w, h) = view.size(&mut cx);
     // 0 is "stretch": a surface over the whole monitor.
     let h = if h == 0 { 1080 } else { h };
-    let Some(mut pm) = Pixmap::new(if w == 0 { 1920 } else { w }, h.max(1)) else { return 1 };
+    let Some(mut pm) = Canvas::new(if w == 0 { 1920 } else { w }, h.max(1)) else { return 1 };
     let first = Instant::now();
     view.draw(&mut cx, &mut pm);
     if timed {
@@ -198,7 +248,7 @@ pub fn run(what: &str, out: &str) -> i32 {
         if let Some(page) = turn_to {
             // Settle on the first page, then turn.
             cx.now += Duration::from_millis(1500);
-            pm.fill(tiny_skia::Color::TRANSPARENT);
+            pm.clear();
             view.draw(&mut cx, &mut pm);
             if let Some(o) = cx.st.open.as_mut() {
                 o.panel = page.clone();
@@ -217,16 +267,15 @@ pub fn run(what: &str, out: &str) -> i32 {
             while t + Duration::from_millis(16) < at {
                 t += Duration::from_millis(16);
                 cx.now = t;
-                pm.fill(tiny_skia::Color::TRANSPARENT);
+                pm.clear();
                 view.draw(&mut cx, &mut pm);
             }
             t = at;
             cx.now = at;
-            pm.fill(tiny_skia::Color::TRANSPARENT);
+            pm.clear();
             view.draw(&mut cx, &mut pm);
             if frames.is_some() {
-                if let Err(e) = pm.save_png(format!("{stem}_{k:03}.png")) {
-                    eprintln!("{e}");
+                if save(&mut pm, &format!("{stem}_{k:03}.png")) != 0 {
                     return 1;
                 }
             }
@@ -238,7 +287,7 @@ pub fn run(what: &str, out: &str) -> i32 {
         // Some views (the launcher) start their opening animation at their first
         // frame; draw again once it has finished.
         cx.now += Duration::from_secs(1);
-        pm.fill(tiny_skia::Color::TRANSPARENT);
+        pm.clear();
         view.draw(&mut cx, &mut pm);
     }
     // DOTSHELL_BENCH=n: draw n more times and report (first frame apart).
@@ -248,21 +297,33 @@ pub fn run(what: &str, out: &str) -> i32 {
         // DOTSHELL_BENCH_STALE=1: as if the state changed every frame (the
         // whole card laid out again), not only time (the live layer).
         let stale = std::env::var("DOTSHELL_BENCH_STALE").is_ok();
+        // With the frame put out as the shell would (DOTSHELL_BENCH_PRESENT=0: drawing only).
+        let put = std::env::var("DOTSHELL_BENCH_PRESENT").map_or(true, |v| v != "0");
+        let mut buf = vec![];
+        let cpu0 = cpu_time();
         for _ in 0..n {
             cx.now += Duration::from_millis(16);
             if stale {
                 view.invalidate();
             }
-            pm.fill(tiny_skia::Color::TRANSPARENT);
+            pm.clear();
             view.draw(&mut cx, &mut pm);
+            if put {
+                present(&mut pm, &mut buf);
+            }
         }
-        eprintln!("{what}: first {ms0:.1} ms, then {:.2} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / n.max(1) as f64);
+        let n = n.max(1) as f64;
+        let wall = t.elapsed().as_secs_f64() * 1000.0 / n;
+        let cpu = (cpu_time() - cpu0) * 1000.0 / n;
+        eprintln!("{what}: first {ms0:.1} ms, then {wall:.2} ms a frame ({cpu:.2} ms CPU)");
     }
-    match pm.save_png(out) {
-        Ok(_) => 0,
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
+    save(&mut pm, out)
+}
+
+/// CPU time this process has used, in seconds (all threads: the GPU
+/// driver's work counts).
+fn cpu_time() -> f64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
 }

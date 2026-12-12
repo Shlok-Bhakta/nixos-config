@@ -7,7 +7,7 @@ use super::phase::{mix, pt, Dot, DIM, FG, GOLD, LILAC};
 use crate::theme::{PEACH, RED};
 use crate::ui::draw::{halo, Rgba};
 use std::f32::consts::{PI, TAU};
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 pub const N: usize = 27;
 const C: f32 = 13.0;
@@ -109,7 +109,7 @@ pub fn at(ox: f32, oy: f32, i: usize, j: usize) -> (f32, f32) {
 
 /// The screen at (ox, oy) (its centre). `show(i, j)` is each cell's 0-1
 /// presence (the boot sweep); `bloom` scales every halo (the breath).
-pub fn paint(pm: &mut Pixmap, ox: f32, oy: f32, f: &Frame, show: &dyn Fn(usize, usize) -> f32, bloom: f32) {
+pub fn paint(pm: &mut Canvas, ox: f32, oy: f32, f: &Frame, show: &dyn Fn(usize, usize) -> f32, bloom: f32) {
     let mut glass = Vec::with_capacity(N * N);
     let mut lit = Vec::with_capacity(N * N);
     for j in 0..N {

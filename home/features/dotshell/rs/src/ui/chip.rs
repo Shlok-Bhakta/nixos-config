@@ -4,7 +4,7 @@ use crate::art;
 use crate::theme::*;
 use crate::ui::draw::{dots, Rgba};
 use crate::ui::{rrect, rrect_border};
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 /// The few legends the 3x5 font lacks: arrows for the arrow keys.
 fn glyph(c: char) -> &'static [&'static str] {
@@ -39,7 +39,7 @@ pub fn mini_w(s: &str, dot: f32, gap: f32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn mini(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, dot: f32, gap: f32, c: Rgba, glow: f32) {
+pub fn mini(pm: &mut Canvas, ox: f32, oy: f32, s: &str, dot: f32, gap: f32, c: Rgba, glow: f32) {
     let pitch = dot + gap;
     let mut cells = vec![];
     for (col, g) in layout(s).0 {
@@ -65,7 +65,7 @@ pub fn keycap_w(s: &str) -> f32 {
 
 /// A key: its legend centred in an outlined cap, a shade lighter at the
 /// bottom like a real keycap's lip.
-pub fn keycap(pm: &mut Pixmap, x: f32, y: f32, s: &str, c: Rgba) -> f32 {
+pub fn keycap(pm: &mut Canvas, x: f32, y: f32, s: &str, c: Rgba) -> f32 {
     let w = keycap_w(s);
     rrect(pm, x, y, w, CAP_H, 5.0, SURFACE0.a(0.9));
     rrect(pm, x, y, w, CAP_H - 3.0, 5.0, BASE);
@@ -80,7 +80,7 @@ pub fn chip_w(s: &str) -> f32 {
 }
 
 /// A mode's name lit in its colour on a faint pill of the same.
-pub fn chip(pm: &mut Pixmap, x: f32, y: f32, s: &str, c: Rgba) -> f32 {
+pub fn chip(pm: &mut Canvas, x: f32, y: f32, s: &str, c: Rgba) -> f32 {
     let w = chip_w(s);
     rrect(pm, x, y, w, CAP_H + 2.0, 7.0, c.a(0.14));
     rrect_border(pm, x, y, w, CAP_H + 2.0, 7.0, c.a(0.45));

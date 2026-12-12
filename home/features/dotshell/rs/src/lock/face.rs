@@ -1,13 +1,14 @@
 // What one screen shows while locked (LockFace.qml): the wallpaper blurred to
 // soft lights, a dot clock, and a row of dots for what's typed. No boxes, no
 // words. `Face` is the lock's state and its animation clocks, shared by every
-// screen; `Canvas` is one screen's pixels and caches.
+// screen; `Screen` is one screen's canvas and caches.
 use crate::art;
 use crate::theme::*;
 use crate::ui::dots::{icon_sized, icon_sized_size, js_round, text_sized, text_sized_w};
 use crate::ui::draw::{blur, Rgba};
 use crate::view::{out_cubic, progress};
 use std::time::{Duration, Instant};
+use crate::gfx::Canvas;
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -311,7 +312,7 @@ fn geo(face: &Face, h: f32, now: Instant) -> Geo {
 }
 
 /// Clock and date, drawn once a minute (the clock's bloom is the costly part).
-fn clock(face: &Face, w: f32, g: &Geo) -> (Pixmap, i32) {
+fn clock(face: &Face, w: f32, g: &Geo) -> (Canvas, i32) {
     let u = g.u;
     let (cdot, cgap) = (js_round(12.0 * u), js_round(4.0 * u));
     let (ddot, dgap) = (js_round(3.0 * u), js_round(u).max(1.0));
@@ -320,7 +321,7 @@ fn clock(face: &Face, w: f32, g: &Geo) -> (Pixmap, i32) {
     let pad = (HOT * u * 2.0).ceil() + 1.0;
     let top = (g.col_y - pad).floor();
     let height = (g.col_y + clock_h + js_round(30.0 * u) + date_h + pad).ceil() - top;
-    let mut pm = Pixmap::new(w as u32, height.max(1.0) as u32).unwrap();
+    let mut pm = Canvas::new(w as u32, height.max(1.0) as u32).unwrap();
     let cw = text_sized_w(&face.time, cdot, cgap);
     text_sized(&mut pm, mid(w) - mid(cw), g.col_y - top, &face.time, cdot, cgap, TEXT, HOT * u, 1);
     let dw = text_sized_w(&face.date, ddot, dgap);
@@ -329,7 +330,7 @@ fn clock(face: &Face, w: f32, g: &Geo) -> (Pixmap, i32) {
 }
 
 /// The typed dots and the icon row, moved down by `dy`.
-fn band(pm: &mut Pixmap, face: &Face, w: f32, g: &Geo, dy: f32, now: Instant) {
+fn band(pm: &mut Canvas, face: &Face, w: f32, g: &Geo, dy: f32, now: Instant) {
     let u = g.u;
     let n = face.typed.min(32);
     if n > 0 {
@@ -342,7 +343,7 @@ fn band(pm: &mut Pixmap, face: &Face, w: f32, g: &Geo, dy: f32, now: Instant) {
         // MultiEffect's shadow at shadowBlur 0.5: a soft glow in the dots' colour.
         let sigma = 3.0 * u;
         let pad = (sigma * 3.0).ceil() + 2.0;
-        if let Some(mut tmp) = Pixmap::new((row_w + 2.0 * pad).ceil() as u32 + 1, (pip + 2.0 * pad).ceil() as u32 + 1) {
+        if let Some(mut tmp) = Canvas::new((row_w + 2.0 * pad).ceil() as u32 + 1, (pip + 2.0 * pad).ceil() as u32 + 1) {
             let fx = x0 - x0.floor();
             let fy = y0 - y0.floor();
             for i in 0..n {
@@ -352,12 +353,23 @@ fn band(pm: &mut Pixmap, face: &Face, w: f32, g: &Geo, dy: f32, now: Instant) {
                 let y = pad + fy + (pip - size) / 2.0;
                 crate::ui::rrect(&mut tmp, x, y, size, size, size * 0.3, tint.a(face.dot_alpha(i, now)));
             }
-            let mut glow = tmp.clone();
-            blur(&mut glow, sigma);
             let pp = PixmapPaint { quality: FilterQuality::Nearest, ..Default::default() };
             let (ox, oy) = ((x0.floor() - pad) as i32, (y0.floor() - pad) as i32);
-            pm.draw_pixmap(ox, oy, glow.as_ref(), &PixmapPaint { opacity: 0.72, ..pp }, Transform::identity(), None);
-            pm.draw_pixmap(ox, oy, tmp.as_ref(), &pp, Transform::identity(), None);
+            match (&mut *pm, &tmp) {
+                (Canvas::Cpu(pm), Canvas::Cpu(tmp)) => {
+                    let mut glow = tmp.clone();
+                    blur(&mut glow, sigma);
+                    pm.draw_pixmap(ox, oy, glow.as_ref(), &PixmapPaint { opacity: 0.72, ..pp }, Transform::identity(), None);
+                    pm.draw_pixmap(ox, oy, tmp.as_ref(), &pp, Transform::identity(), None);
+                }
+                #[cfg(feature = "gpu")]
+                (Canvas::Gpu(l), Canvas::Gpu(t)) => {
+                    l.push(crate::gfx::list::Cmd::Bloom { src: t.d.clone(), ox, oy, sigma, k: 0.72 });
+                    l.layer(t, ox, oy, &pp, Transform::identity());
+                }
+                #[cfg(feature = "gpu")]
+                _ => {}
+            }
         }
     }
 
@@ -376,7 +388,7 @@ fn band(pm: &mut Pixmap, face: &Face, w: f32, g: &Geo, dy: f32, now: Instant) {
 }
 
 /// Battery, bottom left, on machines that have one.
-fn battery(pm: &mut Pixmap, face: &Face, h: f32, u: f32, dy: f32) {
+fn battery(pm: &mut Canvas, face: &Face, h: f32, u: f32, dy: f32) {
     let Some((level, charging)) = face.battery else { return };
     let tint = if charging {
         GREEN
@@ -399,7 +411,7 @@ fn battery(pm: &mut Pixmap, face: &Face, h: f32, u: f32, dy: f32) {
 
 /// Now playing, bottom right, mirroring the battery: a note (green while it
 /// plays), the title, a dot, and the artist dimmer, in the battery's dot text.
-fn playing(pm: &mut Pixmap, face: &Face, w: f32, h: f32, u: f32, dy: f32) {
+fn playing(pm: &mut Canvas, face: &Face, w: f32, h: f32, u: f32, dy: f32) {
     let Some((title, artist, on)) = &face.media else { return };
     let dot = js_round(2.0 * u);
     let clip = |s: &str, n: usize| -> String {
@@ -492,15 +504,15 @@ pub fn backdrop(wall: &image::RgbaImage, w: u32, h: u32) -> Option<Pixmap> {
     Some(pm)
 }
 
-/// One screen: its pixels, and what it keeps between frames.
-pub struct Canvas {
-    pub pm: Pixmap,
+/// One screen: its canvas, and what it keeps between frames.
+pub struct Screen {
+    pub pm: Canvas,
     born: Instant,
     base: Option<Pixmap>,
     /// When the backdrop arrived (it fades in from then).
     base_at: Instant,
-    layer: Option<Pixmap>,
-    clock: Option<(String, Pixmap, i32)>,
+    layer: Option<Canvas>,
+    clock: Option<(String, Canvas, i32)>,
     last: Option<(Geo, String, Option<(i32, bool)>, Option<(String, String, bool)>)>,
     /// The next paint redraws everything.
     pub full: bool,
@@ -508,10 +520,10 @@ pub struct Canvas {
 
 pub type Damage = (i32, i32, i32, i32);
 
-impl Canvas {
-    pub fn new(w: u32, h: u32, wall: Option<&image::RgbaImage>, born: Instant) -> Option<Canvas> {
-        Some(Canvas {
-            pm: Pixmap::new(w, h)?,
+impl Screen {
+    pub fn new(w: u32, h: u32, wall: Option<&image::RgbaImage>, born: Instant) -> Option<Screen> {
+        Some(Screen {
+            pm: Canvas::new(w, h)?,
             born,
             base: wall.and_then(|i| backdrop(i, w, h)),
             base_at: born,
@@ -541,8 +553,10 @@ impl Canvas {
         let key = (g, face.time.clone() + &face.date, face.battery, face.media.clone());
         let intro = ms(now.saturating_duration_since(self.born)) < 480.0
             || (self.base.is_some() && ms(now.saturating_duration_since(self.base_at)) < 450.0);
-        let full = self.full || intro || face.leaving || self.last.as_ref() != Some(&key);
-        let Canvas { pm, base, layer, clock: cache, .. } = self;
+        // The GPU draws every frame whole (from cached textures): no bands.
+        let gpu = !matches!(self.pm, Canvas::Cpu(_));
+        let full = gpu || self.full || intro || face.leaving || self.last.as_ref() != Some(&key);
+        let Screen { pm, base, layer, clock: cache, .. } = self;
         let ck = format!("{}|{}|{}|{}", face.time, face.date, g.col_y, w);
         if cache.as_ref().map_or(true, |c| c.0 != ck) {
             let (p, top) = clock(face, w, &g);
@@ -558,12 +572,14 @@ impl Canvas {
             let y1 = ((g.row_y + g.row_h + pad).ceil() as i32).min(h as i32);
             let stride = w as usize * 4;
             let (a, b) = (y0 as usize * stride, y1 as usize * stride);
-            match base {
-                Some(bp) => pm.data_mut()[a..b].copy_from_slice(&bp.data()[a..b]),
-                None => {
-                    let c = [CRUST.0, CRUST.1, CRUST.2, 255];
-                    for px in pm.data_mut()[a..b].chunks_exact_mut(4) {
-                        px.copy_from_slice(&c);
+            if let Some(px) = pm.pixmap_mut() {
+                match base {
+                    Some(bp) => px.data_mut()[a..b].copy_from_slice(&bp.data()[a..b]),
+                    None => {
+                        let c = [CRUST.0, CRUST.1, CRUST.2, 255];
+                        for px in px.data_mut()[a..b].chunks_exact_mut(4) {
+                            px.copy_from_slice(&c);
+                        }
                     }
                 }
             }
@@ -571,10 +587,10 @@ impl Canvas {
             return (0, y0, w as i32, y1 - y0);
         }
 
-        pm.fill(tiny_skia::Color::from_rgba8(CRUST.0, CRUST.1, CRUST.2, 255));
+        pm.fill(CRUST);
         if let Some(bp) = base {
             let a = out_cubic(progress(self.base_at, now, 450));
-            pm.draw_pixmap(0, 0, bp.as_ref(), &PixmapPaint { opacity: a, ..pp }, Transform::identity(), None);
+            pm.draw_image(0, 0, bp, &PixmapPaint { opacity: a, ..pp }, Transform::identity());
         }
         // Comes in once (fade and rise); fades and swells away when the lock opens.
         let intro_a = out_cubic(progress(self.born, now, 380));
@@ -587,13 +603,13 @@ impl Canvas {
         if alpha > 0.0 {
             let direct = alpha >= 1.0 && scale == 1.0;
             if !direct && layer.as_ref().map(|l| (l.width(), l.height())) != Some((pm.width(), pm.height())) {
-                *layer = Pixmap::new(pm.width(), pm.height());
+                *layer = Canvas::new(pm.width(), pm.height());
             }
-            let target: &mut Pixmap = if direct { pm } else { layer.as_mut().unwrap() };
+            let target: &mut Canvas = if direct { pm } else { layer.as_mut().unwrap() };
             if !direct {
-                target.fill(tiny_skia::Color::TRANSPARENT);
+                target.clear();
             }
-            target.draw_pixmap(0, *clock_top + rise.round() as i32, clock_pm.as_ref(), &pp, Transform::identity(), None);
+            target.draw_canvas(0, *clock_top + rise.round() as i32, clock_pm, &pp, Transform::identity());
             band(target, face, w, &g, rise, now);
             battery(target, face, h, g.u, rise);
             playing(target, face, w, h, g.u, rise);
@@ -601,7 +617,7 @@ impl Canvas {
                 let t = Transform::from_translate(w / 2.0, h / 2.0).pre_scale(scale, scale).pre_translate(-w / 2.0, -h / 2.0);
                 let l = layer.as_ref().unwrap();
                 let q = if scale == 1.0 { FilterQuality::Nearest } else { FilterQuality::Bilinear };
-                pm.draw_pixmap(0, 0, l.as_ref(), &PixmapPaint { opacity: alpha, quality: q, ..Default::default() }, t, None);
+                pm.draw_canvas(0, 0, l, &PixmapPaint { opacity: alpha, quality: q, ..Default::default() }, t);
             }
         }
         self.full = false;
@@ -615,13 +631,7 @@ pub fn shot(what: &str, out: &str) -> i32 {
     let typed = if what == "lock:typed" { 3 } else { 0 };
     let face = Face::demo(typed);
     let wall = std::env::var("DOTSHELL_WALL").ok().and_then(|p| image::open(p).ok()).map(|i| i.to_rgba8());
-    let Some(mut cv) = Canvas::new(1920, 1080, wall.as_ref(), Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now)) else { return 1 };
+    let Some(mut cv) = Screen::new(1920, 1080, wall.as_ref(), Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now)) else { return 1 };
     cv.paint(&face, Instant::now());
-    match cv.pm.save_png(out) {
-        Ok(_) => 0,
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
+    crate::shot::save(&mut cv.pm, out)
 }

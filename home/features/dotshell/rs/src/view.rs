@@ -6,7 +6,7 @@ use crate::state::State;
 use crate::ui::text::Text;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 /// How a view's layer surface sits on its monitor.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -115,7 +115,7 @@ pub trait View {
     fn spec(&self) -> Spec;
     /// The size wanted; 0 width means "stretch between left and right anchors".
     fn size(&mut self, cx: &mut Cx) -> (u32, u32);
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap);
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas);
     /// Rectangles that take the pointer; None means all of it.
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
         None

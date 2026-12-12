@@ -56,6 +56,7 @@ use smithay_client_toolkit::{
 };
 use std::collections::HashMap;
 use std::time::Duration;
+use crate::gfx::Canvas;
 use tiny_skia::Pixmap;
 
 /// The conversation list's width.
@@ -431,8 +432,11 @@ impl Msgs {
             return;
         }
         let (w, h) = self.size;
-        let Some(mut pm) = Pixmap::new(w, h) else { return };
-        self.draw(&mut pm);
+        // Its own window, always drawn on the CPU.
+        let Some(pm) = Pixmap::new(w, h) else { return };
+        let mut cv = Canvas::Cpu(pm);
+        self.draw(&mut cv);
+        let Canvas::Cpu(pm) = cv else { return };
         self.dirty = false;
         let stride = w as i32 * 4;
         let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888) else { return };
@@ -450,7 +454,7 @@ impl Msgs {
         }
     }
 
-    fn draw(&mut self, pm: &mut Pixmap) {
+    fn draw(&mut self, pm: &mut Canvas) {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let now = now();
         let shown: Vec<Thread> = self.shown().into_iter().cloned().collect();

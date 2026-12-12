@@ -3,11 +3,12 @@
 use crate::theme::*;
 use crate::ui::anim::{hypr, t};
 use crate::ui::text::Style;
-use crate::ui::{paint, rrect, rrect_border};
+use crate::ui::{rrect, rrect_border};
 use crate::view::{Cx, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
-use tiny_skia::{FillRule, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PathBuilder, PixmapPaint, Transform};
 
 /// The quips caffeinate (pkgs/caffeinate) says goodbye with.
 const QUIPS: &[&str] = &[
@@ -81,7 +82,7 @@ impl View for TipView {
         (self.w as u32, (NECK + self.h + 4.0) as u32)
     }
 
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let now = cx.now;
         let since = *self.since.get_or_insert(now);
         let mut opacity = t(since, now, 100);
@@ -91,7 +92,7 @@ impl View for TipView {
             opacity = opacity.min(left / 250.0).clamp(0.0, 1.0);
         }
         let drop = -6.0 * (1.0 - hypr(t(since, now, 220)));
-        let Some(mut layer) = Pixmap::new(pm.width(), pm.height()) else { return };
+        let Some(mut layer) = Canvas::new(pm.width(), pm.height()) else { return };
         let (w, h) = (self.w, self.h);
         rrect(&mut layer, 0.0, NECK, w, h, 10.0, BASE.a(0.96));
         rrect_border(&mut layer, 0.0, NECK, w, h, 10.0, TEXT.a(0.14));
@@ -104,14 +105,14 @@ impl View for TipView {
         let open = pb.clone().finish();
         pb.close();
         if let Some(p) = pb.finish() {
-            layer.fill_path(&p, &paint(BASE.a(0.96)), FillRule::Winding, Transform::identity(), None);
+            layer.fill_path(&p, BASE.a(0.96));
         }
         if let Some(p) = open {
-            layer.stroke_path(&p, &paint(TEXT.a(0.14)), &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
+            layer.stroke_path(&p, TEXT.a(0.14), 1.0);
         }
         cx.text.draw(&mut layer, 12.0, NECK + 8.0, &self.text, Style::new(12.0, PEACH).lines(3), Some(MAX_W));
         let pp = PixmapPaint { opacity, ..Default::default() };
-        pm.draw_pixmap(0, drop.round() as i32, layer.as_ref(), &pp, Transform::identity(), None);
+        pm.draw_canvas(0, drop.round() as i32, &layer, &pp, Transform::identity());
     }
 
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {

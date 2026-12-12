@@ -11,7 +11,7 @@ use super::phase::{icon, label, FG, GOLD, MUT, LILAC};
 use crate::ui::{Hit, Ui};
 use crate::view::Cx;
 use std::time::{Duration, Instant};
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 pub struct NotifPanel {
     /// How far the list is scrolled.
@@ -75,7 +75,7 @@ const RING_R: f32 = 38.0;
 /// one was critical); quiet hours gone by are dim, hours to come hollow;
 /// the hour we are in is gold, and the newest arrival's hour pulses.
 /// `show` (0-1) brings the dots on clockwise and counts the number up.
-fn ring(pm: &mut Pixmap, cx: f32, cy: f32, d: &Day, unread: usize, show: f32, pulse: f32) {
+fn ring(pm: &mut Canvas, cx: f32, cy: f32, d: &Day, unread: usize, show: f32, pulse: f32) {
     use super::phase::{draw, pt, DIM, INK};
     use crate::ui::draw::halo;
     let mut back = vec![];
@@ -173,7 +173,7 @@ impl Panel for NotifPanel {
         self.scroll = self.scroll.clamp(0.0, (total - vis).max(0.0));
         ui.hit(x0, y0, w, vis, "list");
         let mut until = None;
-        let mut view = if ui.pm.is_some() { Pixmap::new(w.ceil() as u32, vis.ceil().max(1.0) as u32) } else { None };
+        let mut view = if ui.pm.is_some() { Canvas::new(w.ceil() as u32, vis.ceil().max(1.0) as u32) } else { None };
         for (n, (top, h)) in list.iter().zip(tops) {
             let cy = top - self.scroll;
             if cy + h < 0.0 || cy > vis {

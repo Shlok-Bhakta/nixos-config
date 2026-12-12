@@ -9,7 +9,7 @@ use crate::{
         Ui,
     },
 };
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 pub const GOLD: Rgba = Rgba::hex(0xffe1a0);
 pub const LILAC: Rgba = Rgba::hex(0xc4a5f8);
@@ -100,7 +100,18 @@ pub fn pt(x: f32, y: f32, r: f32, c: Rgba) -> Dot {
 }
 // Small analytical disks for the moving point mesh. No per-point paths,
 // blur allocations or GPU context. Pixels are premultiplied RGBA.
-pub fn draw(pm: &mut Pixmap, x: f32, y: f32, cloud: &[Dot]) {
+pub fn draw(cv: &mut Canvas, x: f32, y: f32, cloud: &[Dot]) {
+    let pm = match cv {
+        Canvas::Cpu(pm) => pm,
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => {
+            let d: Vec<_> = cloud.iter().filter(|p| p.r >= 0.1).map(|p| (x + p.x, y + p.y, p.r, p.c)).collect();
+            if !d.is_empty() {
+                l.push(crate::gfx::list::Cmd::Disks(d.into()));
+            }
+            return;
+        }
+    };
     let w = pm.width() as i32;
     let h = pm.height() as i32;
     let pixels = pm.data_mut();
@@ -131,7 +142,7 @@ pub fn draw(pm: &mut Pixmap, x: f32, y: f32, cloud: &[Dot]) {
 }
 /// The dial around the matrix: a tick per percent, lit to the value, and
 /// the knob. `show` (0-1) sweeps the ticks in from 0; `breath` is the glow.
-pub fn rim(pm: &mut Pixmap, cx: f32, cy: f32, rad: f32, v: f32, show: f32, breath: f32) {
+pub fn rim(pm: &mut Canvas, cx: f32, cy: f32, rad: f32, v: f32, show: f32, breath: f32) {
     let mut marks = Vec::new();
     for i in 0..=100 {
         if i as f32 > show * 100. + 0.5 {

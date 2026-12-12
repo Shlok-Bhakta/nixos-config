@@ -13,7 +13,8 @@ use crate::ui::{fill, rrect, rrect_border, Hit};
 use crate::view::{out_cubic, progress, Cx, Pointer, Spec, View, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use crate::gfx::Canvas;
+use tiny_skia::{PixmapPaint, Transform};
 
 // Qt's line heights for the font at 14, 13 and 12 px (ascent + descent).
 const SUMMARY_H: f32 = 16.0;
@@ -77,11 +78,11 @@ pub fn card_height(text: &mut Text, n: &Notif, w: f32) -> f32 {
 /// Draws one card into its own pixmap (w x height x fold: it clips as it
 /// folds). `bg` is the card's own fill (none when a toast holds it);
 /// `pointer` is in card coordinates. Hits come back in card coordinates.
-pub fn card(text: &mut Text, n: &Notif, age: &str, w: f32, fold: f32, bg: bool, pointer: Option<(f32, f32)>) -> (Option<Pixmap>, Vec<Hit>) {
+pub fn card(text: &mut Text, n: &Notif, age: &str, w: f32, fold: f32, bg: bool, pointer: Option<(f32, f32)>) -> (Option<Canvas>, Vec<Hit>) {
     let lay = layout(text, n, w);
     let h = (lay.h * fold).ceil();
     let mut hits = vec![Hit { x: 0.0, y: 0.0, w, h, id: format!("card:{}", n.id) }];
-    let Some(mut pm) = Pixmap::new(w.ceil() as u32, h.max(1.0) as u32) else { return (None, hits) };
+    let Some(mut pm) = Canvas::new(w.ceil() as u32, h.max(1.0) as u32) else { return (None, hits) };
     if bg {
         fill(&mut pm, 0., h-1., w, 1., TEXT.a(0.1));
     }
@@ -126,9 +127,9 @@ pub fn card(text: &mut Text, n: &Notif, age: &str, w: f32, fold: f32, bg: bool, 
 }
 
 /// Lays `src` on `dst` at (x, y) faded to `opacity`.
-pub fn lay(dst: &mut Pixmap, src: &Pixmap, x: f32, y: f32, opacity: f32) {
+pub fn lay(dst: &mut Canvas, src: &Canvas, x: f32, y: f32, opacity: f32) {
     let pp = PixmapPaint { opacity: opacity.clamp(0.0, 1.0), ..Default::default() };
-    dst.draw_pixmap(0, 0, src.as_ref(), &pp, Transform::from_translate(x.round(), y.round()), None);
+    dst.draw_canvas(0, 0, src, &pp, Transform::from_translate(x.round(), y.round()));
 }
 
 /// "card:3" or "act:3:1" to (id, button).
@@ -197,7 +198,7 @@ impl View for Toasts {
         (WIDTH as u32, h.ceil().max(1.0) as u32)
     }
 
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         self.hits.clear();
         self.frames.clear();
         self.until = None;
@@ -214,7 +215,7 @@ impl View for Toasts {
             let age = nf.age(id);
             let local = self.pointer.map(|(px, py)| (px - x, py - y));
             let (img, hits) = card(cx.text, n, &age, WIDTH, fold, false, local);
-            let Some(mut frame) = Pixmap::new(WIDTH as u32, h.ceil().max(1.0) as u32) else { continue };
+            let Some(mut frame) = Canvas::new(WIDTH as u32, h.ceil().max(1.0) as u32) else { continue };
             rrect(&mut frame, 0.0, 0.0, WIDTH, h, 10.0, BASE.a(0.96));
             rrect_border(&mut frame, 0.0, 0.0, WIDTH, h, 10.0, TEXT.a(0.14));
             if let Some(img) = img {

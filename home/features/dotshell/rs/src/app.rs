@@ -41,7 +41,7 @@ use smithay_client_toolkit::{
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
 use std::time::{Duration, Instant};
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -72,7 +72,7 @@ pub struct Win {
     configured: bool,
     pub dirty: bool,
     frame_pending: bool,
-    pixmap: Option<Pixmap>,
+    canvas: Option<Canvas>,
     /// What the committed frame looked like, to skip sending the same one again.
     shown: Option<u64>,
 }
@@ -189,7 +189,7 @@ impl App {
         apply_spec(&layer, &spec);
         layer.set_size(asked.0, asked.1);
         layer.commit();
-        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, pixmap: None, shown: None });
+        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None });
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
@@ -270,11 +270,11 @@ impl App {
             if pw == 0 || ph == 0 {
                 continue;
             }
-            if w.pixmap.as_ref().map(|p| (p.width(), p.height())) != Some((pw, ph)) {
-                w.pixmap = Pixmap::new(pw, ph);
+            if w.canvas.as_ref().map(|p| (p.width(), p.height())) != Some((pw, ph)) {
+                w.canvas = Canvas::new(pw, ph);
             }
-            let Some(pm) = w.pixmap.as_mut() else { continue };
-            pm.fill(tiny_skia::Color::TRANSPARENT);
+            let Some(pm) = w.canvas.as_mut() else { continue };
+            pm.clear();
             let drew = Instant::now();
             if w.dirty {
                 w.view.invalidate();
@@ -291,12 +291,13 @@ impl App {
             // re-blur under the bar for nothing.
             let input = w.view.input();
             let animating = w.view.animating(now);
-            let look = Some(frame_hash(pm.data(), (pw, ph), &input));
+            let Some(px) = pm.pixmap() else { continue };
+            let look = Some(frame_hash(px.data(), (pw, ph), &input));
             if !animating && look == w.shown {
                 continue;
             }
             let Ok((buffer, canvas)) = self.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Argb8888) else { continue };
-            for (dst, src) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+            for (dst, src) in canvas.chunks_exact_mut(4).zip(px.data().chunks_exact(4)) {
                 dst[0] = src[2];
                 dst[1] = src[1];
                 dst[2] = src[0];

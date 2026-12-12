@@ -17,6 +17,7 @@ use crate::view::{keys, out_cubic, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::sync::OnceLock;
 use std::time::Instant;
+use crate::gfx::Canvas;
 use tiny_skia::{FillRule, Pixmap, PixmapPaint, Transform};
 
 const SHEET_H: f32 = 576.0;
@@ -101,7 +102,7 @@ pub struct LauncherView {
     /// The first frame on screen; the intro runs from there.
     since: Option<Instant>,
     /// The sheet as drawn, reused while the intro only scales and fades it.
-    intro: Option<Pixmap>,
+    intro: Option<Canvas>,
     input: String,
     /// Cursor position in characters.
     cursor: usize,
@@ -581,7 +582,7 @@ impl LauncherView {
 
     // ---- drawing ---------------------------------------------------------------
 
-    fn draw_sheet(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw_sheet(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let w = self.sheet_w;
         self.hits.clear();
         self.hits.push((0.0, 0.0, w, SHEET_H, HitId::Sheet));
@@ -669,14 +670,14 @@ impl LauncherView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_input(&mut self, cx: &mut Cx, pm: &mut Pixmap, x: f32, y: f32, w: f32, accent: Rgba, hint: &str) {
+    fn draw_input(&mut self, cx: &mut Cx, pm: &mut Canvas, x: f32, y: f32, w: f32, accent: Rgba, hint: &str) {
         let st = Style::new(20.0, TEXT);
         let lh = (20.0f32 * 1.3).round();
         let before: String = self.input.chars().take(self.cursor).collect();
         let cur = if before.is_empty() { 0.0 } else { cx.text.measure(&before, st, None).0 };
         // Long input scrolls to keep the cursor in sight.
         let scroll = (cur + 2.0 - w).max(0.0);
-        if let Some(mut clip) = Pixmap::new(w.max(1.0) as u32, 36) {
+        if let Some(mut clip) = Canvas::new(w.max(1.0) as u32, 36) {
             cx.text.draw(&mut clip, -scroll, 18.0 - lh / 2.0, &self.input, st, None);
             if self.input.is_empty() && !hint.is_empty() {
                 let hs = Style::new(14.0, OVERLAY0);
@@ -684,12 +685,12 @@ impl LauncherView {
                 cx.text.draw(&mut clip, 10.0, 18.0 - hh / 2.0, hint, hs, None);
             }
             rrect(&mut clip, cur - scroll, 6.0, 2.0, 24.0, 1.0, accent);
-            pm.draw_pixmap(x as i32, y as i32, clip.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            pm.draw_canvas(x as i32, y as i32, &clip, &PixmapPaint::default(), Transform::identity());
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_list(&mut self, cx: &mut Cx, pm: &mut Pixmap, rows: &[Row], at: usize, lx: f32, ly: f32, lw: f32, accent: Rgba, mode: Mode) {
+    fn draw_list(&mut self, cx: &mut Cx, pm: &mut Canvas, rows: &[Row], at: usize, lx: f32, ly: f32, lw: f32, accent: Rgba, mode: Mode) {
         let counted = matches!(mode, Mode::Calc | Mode::Clip);
         let d = &cx.st.launcher;
         for i in 0..SHOWN_ROWS.min(room(mode)) {
@@ -778,7 +779,7 @@ impl LauncherView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_grid(&mut self, cx: &mut Cx, pm: &mut Pixmap, rows: &[Row], at: usize, mx: f32, mw: f32, accent: Rgba) {
+    fn draw_grid(&mut self, cx: &mut Cx, pm: &mut Canvas, rows: &[Row], at: usize, mx: f32, mw: f32, accent: Rgba) {
         let cell = ((mw - 40.0) / GRID_COLS as f32).floor();
         let gx = mx + ((mw - GRID_COLS as f32 * cell) / 2.0).round();
         let gy = 92.0;
@@ -799,10 +800,10 @@ impl LauncherView {
         }
     }
 
-    fn draw_side(&mut self, cx: &mut Cx, pm: &mut Pixmap, hit: Option<&Row>) {
+    fn draw_side(&mut self, cx: &mut Cx, pm: &mut Canvas, hit: Option<&Row>) {
         let (sx, sy, sw, sh) = (1.0, 1.0, SIDE_W, SHEET_H - 2.0);
         if let Some(a) = art_pane() {
-            pm.draw_pixmap(sx as i32, sy as i32, a.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            pm.draw_image(sx as i32, sy as i32, a, &PixmapPaint::default(), Transform::identity());
         }
         let d = &cx.st.launcher;
         // The closer look: a copied picture, a clip in full, or the emoji at size.
@@ -853,7 +854,7 @@ impl LauncherView {
                         let (w, h) = (p.width() as f32 * s, p.height() as f32 * s);
                         let t = Transform::from_row(s, 0.0, 0.0, s, bx + (bw - w) / 2.0, by + (bh - h) / 2.0);
                         let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-                        pm.draw_pixmap(0, 0, p.as_ref(), &pp, t, None);
+                        pm.draw_image(0, 0, p, &pp, t);
                     }
                 }
                 let note = hit.map_or("", |h| h.note.as_str());
@@ -908,7 +909,7 @@ fn collapse(s: &str) -> String {
 
 /// A DotIcon with one lettered slot recoloured.
 #[allow(clippy::too_many_arguments)]
-fn icon_tinted(pm: &mut Pixmap, x: f32, y: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32, slot: (char, Rgba)) {
+fn icon_tinted(pm: &mut Canvas, x: f32, y: f32, rows: &[&str], dot: f32, gap: f32, c: Rgba, glow: f32, slot: (char, Rgba)) {
     let p = dot + gap;
     let (mut plain, mut tinted) = (vec![], vec![]);
     for (j, r) in rows.iter().enumerate() {
@@ -930,11 +931,11 @@ fn emblem_cells(e: &apps::Entry) -> std::sync::Arc<Vec<(f32, i8)>> {
 }
 
 /// Emblem.qml at pitch 3: each cell a dot sized by its fill, in its palette colour.
-fn emblem(pm: &mut Pixmap, x: f32, y: f32, cells: &[(f32, i8)], glow: f32, opacity: f32) {
+fn emblem(pm: &mut Canvas, x: f32, y: f32, cells: &[(f32, i8)], glow: f32, opacity: f32) {
     let p = 3.0f32;
     let pad = 8.0;
     let side = EMBLEM_N as f32 * p + 2.0 * pad;
-    let Some(mut layer) = Pixmap::new(side as u32, side as u32) else { return };
+    let Some(mut layer) = Canvas::new(side as u32, side as u32) else { return };
     // (colour, size) -> dots
     let mut groups: Vec<(i8, f32, Vec<(f32, f32)>)> = vec![];
     for (i, &(f, c)) in cells.iter().enumerate() {
@@ -959,7 +960,7 @@ fn emblem(pm: &mut Pixmap, x: f32, y: f32, cells: &[(f32, i8)], glow: f32, opaci
         draw::dots(&mut layer, &g.2, g.1, PALETTE[g.0 as usize], 0.0, 0);
     }
     let pp = PixmapPaint { opacity, ..Default::default() };
-    pm.draw_pixmap((x - pad).round() as i32, (y - pad).round() as i32, layer.as_ref(), &pp, Transform::identity(), None);
+    pm.draw_canvas((x - pad).round() as i32, (y - pad).round() as i32, &layer, &pp, Transform::identity());
 }
 
 /// The pane's picture: DOTSHELL_ART, else the dragon.
@@ -990,6 +991,8 @@ fn art_pane() -> Option<&'static Pixmap> {
         let t = Transform::from_row(1.0 / sw, 0.0, 0.0, 1.0 / sw, -ox / sw, -oy / sw);
         let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
         pm.draw_pixmap(0, 0, src.as_ref(), &pp, t, None);
+        // A picture, so drawn on the CPU whatever the renderer (once).
+        let mut pm = Canvas::Cpu(pm);
         let p = 4.0;
         let mut gx = p - 1.0;
         while gx < w {
@@ -1001,6 +1004,7 @@ fn art_pane() -> Option<&'static Pixmap> {
             fill(&mut pm, 0.0, gy, w, 1.0, CRUST.a(0.5));
             gy += p;
         }
+        let Canvas::Cpu(mut pm) = pm else { return None };
         let shade = h * 0.5;
         let c = |a: f32| tiny_skia::Color::from_rgba8(CRUST.0, CRUST.1, CRUST.2, (a * 255.0).round() as u8);
         let stops = vec![tiny_skia::GradientStop::new(0.0, c(0.92)), tiny_skia::GradientStop::new(0.7, c(0.8)), tiny_skia::GradientStop::new(1.0, c(0.0))];
@@ -1042,7 +1046,7 @@ impl View for LauncherView {
         (self.sheet_w as u32, SHEET_H as u32)
     }
 
-    fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
+    fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         use crate::ui::anim::{hypr, t};
         self.sync(cx);
         let since = *self.since.get_or_insert(cx.now);
@@ -1059,13 +1063,13 @@ impl View for LauncherView {
         let sheet = match self.intro.take().filter(|s| s.width() == pw && s.height() == ph) {
             Some(s) => s,
             None => {
-                let Some(mut s) = Pixmap::new(pw, ph) else { return };
+                let Some(mut s) = Canvas::new(pw, ph) else { return };
                 self.draw_sheet(cx, &mut s);
                 s
             }
         };
         let pp = PixmapPaint { opacity, ..Default::default() };
-        pm.draw_pixmap(0, drop.round() as i32, sheet.as_ref(), &pp, Transform::identity(), None);
+        pm.draw_canvas(0, drop.round() as i32, &sheet, &pp, Transform::identity());
         self.intro = Some(sheet);
     }
 

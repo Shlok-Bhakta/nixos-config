@@ -9,7 +9,7 @@ use crate::{
     theme::RED,
     ui::{fill, rrect, rrect_border, text::Style, Ui},
 };
-use tiny_skia::Pixmap;
+use crate::gfx::Canvas;
 
 const HEAD: f32 = 39.;
 const FIELD: f32 = 42.;
@@ -49,7 +49,7 @@ impl Phone {
         ui.paint(|pm, _| fill(pm, x, y + HEAD - 1., w, 1., FG.a(0.1)));
         ui.hit(x, top, w, room, "msgs");
         if ui.pm.is_some() {
-            let mut history = Pixmap::new(w as u32, room as u32).unwrap();
+            let mut history = Canvas::new(w as u32, room as u32).unwrap();
             let mut body = Ui::new(Some(&mut history), ui.text, 0., 0., w, None);
             self.history(&mut body, c, st, room);
             ui.paint(|pm, _| crate::toasts::lay(pm, &history, x, top, 1.));
@@ -269,7 +269,7 @@ mod tests {
         phone.draft = "Almost!".into();
         for back in [0., 54., 1200., 99999.] {
             phone.back = back;
-            let mut pm = Pixmap::new(380, 383).unwrap();
+            let mut pm = Canvas::new(380, 383).unwrap();
             let mut ui = Ui::new(Some(&mut pm), &mut text, 0., 0., 380., None);
             phone.ui(&mut ui, &state);
             assert_eq!(ui.y, 383.);

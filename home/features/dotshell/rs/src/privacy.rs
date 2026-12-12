@@ -226,7 +226,7 @@ pub fn size(on: [bool; 3]) -> (f32, f32) {
     (w, LED_H)
 }
 
-pub fn draw(pm: &mut tiny_skia::Pixmap, x: f32, y: f32, on: [bool; 3]) {
+pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3]) {
     use crate::ui::dots::{icon_sized, icon_sized_size, LED_DOT, LED_GAP};
     let mut x = x;
     for (rows, c) in shown(on) {

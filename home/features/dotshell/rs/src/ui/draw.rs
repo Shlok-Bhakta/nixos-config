@@ -1,5 +1,8 @@
 // Dot painting: round dots, like the boot splash's, a Gaussian bloom in the
 // dots' own colour under them, then the crisp dots on top.
+use crate::gfx::Canvas;
+#[cfg(feature = "gpu")]
+use crate::gfx::list::Cmd;
 use tiny_skia::{
     BlendMode, Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8,
     Rect, Transform,
@@ -47,7 +50,20 @@ fn rounded(pb: &mut PathBuilder, x: f32, y: f32, s: f32, r: f32) {
     pb.close();
 }
 
-pub fn fill_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+pub fn fill_rect(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+    let pm = match cv {
+        Canvas::Cpu(pm) => pm,
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => {
+            // tiny-skia's unantialiased rect (Rect::round: its saturate_round,
+            // floor + 0.5 truncated), at least 1px.
+            if Rect::from_xywh(x, y, w, h).is_some() {
+                let r = |v: f32| (v.floor() + 0.5) as i32;
+                l.push(Cmd::Rect([r(x), r(y), r(w).max(1), r(h).max(1)], c));
+            }
+            return;
+        }
+    };
     if let Some(r) = Rect::from_xywh(x, y, w, h) {
         let mut p = paint_of(c);
         p.anti_alias = false;
@@ -64,7 +80,7 @@ fn dots_path(cells: &[(f32, f32)], size: f32) -> Option<tiny_skia::Path> {
 }
 
 /// One colour's dots: `passes` blurred copies (when glow > 0), then the dots.
-pub fn dots(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, passes: u32) {
+pub fn dots(pm: &mut Canvas, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, passes: u32) {
     dots_k(pm, cells, size, c, glow, passes as f32)
 }
 
@@ -83,11 +99,22 @@ pub fn with_bloom<R>(k: f32, f: impl FnOnce() -> R) -> R {
 
 /// As dots(), with the bloom's strength in passes, fractions allowed: 0.7
 /// is one copy at 70%, 1.4 one whole copy and another at 40%.
-pub fn dots_k(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, k: f32) {
+pub fn dots_k(cv: &mut Canvas, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, k: f32) {
     if cells.is_empty() {
         return;
     }
     let k = k * BLOOM.with(|b| b.get());
+    let pm = match cv {
+        Canvas::Cpu(pm) => pm,
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => {
+            if glow > 0.0 && k > 0.01 {
+                bloom_gpu(l, cells, size, c, glow, k);
+            }
+            l.push(Cmd::Dots(cells.into(), size, c));
+            return;
+        }
+    };
     if glow > 0.0 && k > 0.01 {
         bloom(pm, cells, size, c, glow, k);
     }
@@ -128,6 +155,29 @@ fn glow_sprite(size: f32, c: Rgba, glow: f32, fx: u8, fy: u8) -> Option<Pixmap> 
         cache.insert(key, sp.clone());
         Some(sp)
     })
+}
+
+/// The bloom over the same region the CPU uses: the dots drawn into their
+/// own small list, blurred and laid over on the GPU.
+#[cfg(feature = "gpu")]
+fn bloom_gpu(l: &mut crate::gfx::list::List, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, k: f32) {
+    let sigma = glow / 2.0;
+    let pad = (sigma * 3.0).ceil() as i32 + 1;
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for &(x, y) in cells {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x + size);
+        y1 = y1.max(y + size);
+    }
+    let ox = x0.floor() as i32 - pad;
+    let oy = y0.floor() as i32 - pad;
+    let w = (x1.ceil() as i32 - ox + pad + 2).max(1) as u32;
+    let h = (y1.ceil() as i32 - oy + pad + 2).max(1) as u32;
+    let mut sub = crate::gfx::list::List::new(w, h);
+    let local: Vec<(f32, f32)> = cells.iter().map(|&(x, y)| (x - ox as f32, y - oy as f32)).collect();
+    sub.push(Cmd::Dots(local.into(), size, c));
+    l.push(Cmd::Bloom { src: sub.d, ox, oy, sigma, k });
 }
 
 fn bloom(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, k: f32) {
@@ -211,8 +261,19 @@ pub fn blur(pm: &mut Pixmap, sigma: f32) {
 /// Neon halo: a soft Gaussian of `c` around (cx, cy), added to what is
 /// there (light adds up, as LEDs do). `k` scales it; sigma is in pixels.
 /// Table-driven integer adds: no allocation, no blur pass.
-pub fn halo(pm: &mut Pixmap, cx: f32, cy: f32, c: Rgba, k: f32, sigma: f32) {
+pub fn halo(cv: &mut Canvas, cx: f32, cy: f32, c: Rgba, k: f32, sigma: f32) {
     use std::cell::RefCell;
+    let pm = match cv {
+        Canvas::Cpu(pm) => pm,
+        #[cfg(feature = "gpu")]
+        Canvas::Gpu(l) => {
+            let k = k * c.3;
+            if k > 0.01 {
+                l.push(Cmd::Halo { x: cx, y: cy, c, k: k.min(4.0), sigma });
+            }
+            return;
+        }
+    };
     thread_local! {
         // Per sigma: the falloff by squared distance (in quarter pixels), x256.
         static LUT: RefCell<Vec<(u32, Vec<u16>)>> = const { RefCell::new(Vec::new()) };
