@@ -159,21 +159,21 @@ pub fn start(h: &LoopHandle<'static, App>) {
 
 // ---- the pill -----------------------------------------------------------------------
 
-/// Five-row glyphs in the bar's LED dot.
-const SPEAKER: &[&str] = &["..#..", ".##.#", "###.#", ".##.#", "..#.."];
-const SPEAKER_OFF: &[&str] = &["..#....", ".##.#.#", "###..#.", ".##.#.#", "..#...."];
-const SUN: &[&str] = &["#.#.#", ".###.", "##.##", ".###.", "#.#.#"];
-const KEYBOARD: &[&str] = &[".#.#.#.", ".......", "#######", "#.#.#.#", "#######"];
+/// Seven-row glyphs in the bar's LED dot.
+const SPEAKER: &[&str] = &["...#.....", "..##...#.", "####.#..#", "####.#..#", "####.#..#", "..##...#.", "...#....."];
+const SPEAKER_OFF: &[&str] = &["...#.....", "..##.....", "####.#.#.", "####..#..", "####.#.#.", "..##.....", "...#....."];
+const SUN: &[&str] = &["#..#..#", ".#...#.", "..###..", "#.###.#", "..###..", ".#...#.", "#..#..#"];
+const KEYBOARD: &[&str] = &["#########", "#.......#", "#.#.#.#.#", "#.......#", "#.#####.#", "#.......#", "#########"];
 
 const H: f32 = 52.0;
 const PAD_X: f32 = 20.0;
 /// Two dark LED columns between icon, meter and value, so all three sit on
 /// the same dot grid.
 const SPACE: f32 = 3.0 * (LED_DOT + LED_GAP) - LED_DOT;
-/// Room for the widest icon (seven columns) and value ("100", "OFF").
-const ICON_W: f32 = 7.0 * (LED_DOT + LED_GAP) - LED_GAP;
-const VALUE_W: f32 = 11.0 * (LED_DOT + LED_GAP) - LED_GAP;
-const DOTS: usize = 22;
+/// Room for the widest icon (nine columns) and value ("100", "OFF").
+const ICON_W: f32 = 9.0 * (LED_DOT + LED_GAP) - LED_GAP;
+const VALUE_W: f32 = 17.0 * (LED_DOT + LED_GAP) - LED_GAP;
+const DOTS: usize = 32;
 // The meter is in the LED dot too, on the glyphs' middle row: one grid.
 const DOT: f32 = LED_DOT;
 const DOT_GAP: f32 = LED_GAP;

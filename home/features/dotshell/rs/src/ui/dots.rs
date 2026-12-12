@@ -64,11 +64,13 @@ pub fn icon_slots(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], dot: f32, ga
     }
 }
 
-// ---- the bar's LED text: the 3x5 font in 4px dots, 2px apart ---------------
+// ---- the bar's LED text: the 5x7 font in 3px dots, 1px apart ---------------
+// (4px dots 2px apart read as thick; at 3px there is room for seven rows.)
 
-pub const LED_DOT: f32 = 4.0;
-pub const LED_GAP: f32 = 2.0;
-pub const LED_H: f32 = 5.0 * (LED_DOT + LED_GAP) - LED_GAP;
+pub const LED_DOT: f32 = 3.0;
+pub const LED_GAP: f32 = 1.0;
+pub const LED_ROWS: usize = 7;
+pub const LED_H: f32 = LED_ROWS as f32 * (LED_DOT + LED_GAP) - LED_GAP;
 
 /// Each character's glyph and the column it starts at; one column between.
 fn led_layout(s: &str) -> (Vec<(usize, &'static [&'static str])>, usize) {

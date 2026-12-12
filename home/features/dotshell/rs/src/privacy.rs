@@ -202,11 +202,12 @@ fn holders() -> Vec<String> {
 
 // ---- on the bar -----------------------------------------------------------------
 
-/// Five-row glyphs in the bar's LED dot: microphone, camera, screen.
-/// The microphone is its capsule in a cup (a three-pronged one read as a fork).
-pub const MIC: &[&str] = &["..###..", "#.###.#", "#.###.#", ".#...#.", "..###.."];
-pub const CAMERA: &[&str] = &["####..", "#..#.#", "#..###", "#..#.#", "####.."];
-pub const SCREEN: &[&str] = &["#####", "#...#", "#####", "..#..", ".###."];
+/// Seven-row glyphs in the bar's LED dot: microphone, camera, screen.
+/// The microphone is a capsule on a stand: with a holder's arms it read
+/// as a trophy.
+pub const MIC: &[&str] = &[".###.", "#####", "#####", "#####", ".###.", "..#..", ".###."];
+pub const CAMERA: &[&str] = &["#####...", "#...#..#", "#...#.##", "#...####", "#...#.##", "#...#..#", "#####..."];
+pub const SCREEN: &[&str] = &["#######", "#.....#", "#.....#", "#.....#", "#######", "...#...", "..###.."];
 
 /// Screen first (the loudest), then camera, then microphone; screen red,
 /// the others peach, each glowing a little more than the bar's icons.

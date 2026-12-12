@@ -4,7 +4,8 @@
 // and the bell. Drawn only when what it shows changes.
 use crate::art;
 use crate::ui::draw::Rgba;
-use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H};
+use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H, LED_ROWS};
+use crate::ui::draw::dots;
 use std::collections::HashMap;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -49,13 +50,11 @@ impl Sprites {
 pub const STRIP: u32 = 36;
 pub const HEIGHT: u32 = STRIP + 14;
 
-// Everything on the strip shares the LED dot: 4px, 2px apart, round. Text
-// is the 3x5 font, icons are five rows; both are 28px tall.
+// Everything on the strip shares the LED dot: 3px, 1px apart, round. Text
+// is the 5x7 font, icons are seven rows; both are 27px tall.
 const PITCH: f32 = LED_DOT + LED_GAP;
 /// The space between status items.
 const SPACING: f32 = 16.0;
-/// The bell's beads: six places.
-const BEADS_W: f32 = 6.0 * PITCH - LED_GAP;
 
 fn icon(pm: &mut Pixmap, ox: f32, oy: f32, rows: &[&str], c: Rgba, glow: f32, slots: &[(char, Rgba, f32)]) {
     icon_slots(pm, ox, oy, rows, LED_DOT, LED_GAP, c, glow, slots);
@@ -177,63 +176,65 @@ enum Item {
     Icon(&'static [&'static str], Rgba, f32, Vec<(char, Rgba, f32)>),
     /// Percent, charging, its colour.
     Battery(u32, bool, Rgba),
-    Bell(Vec<Option<(Rgba, bool)>>, bool),
+    /// The newest unread notification's colour (red if critical), quiet.
+    Bell(Option<Rgba>, bool),
     Privacy([bool; 3]),
 }
 
-/// The battery: a cell filled in thirds, then the percentage in LED digits.
-/// Charging, a bolt takes the cell's place.
-const CELL_W: f32 = 6.0 * PITCH - LED_GAP;
+/// The battery: a square of dots whose border is the charge, lit clockwise
+/// from the top centre like a watch ring and going out the way it came. The
+/// last lit dot glows a little more. Charging, a plus lights the middle.
+/// No number: hovering says it, clicking opens the power page.
+const SQUARE: usize = LED_ROWS;
 
-fn cell_rows(level: f32) -> Vec<String> {
-    let n = (level * 3.0).round().clamp(0.0, 3.0) as usize;
-    art::bar::CELL.iter().map(|r| r.chars().enumerate().map(|(i, k)| if k == 'f' && i > n { '.' } else { k }).collect()).collect()
+/// The border of the square, clockwise from the top centre.
+fn square_ring() -> Vec<(usize, usize)> {
+    let (n, m) = (SQUARE, SQUARE - 1);
+    let mut v: Vec<(usize, usize)> = (n / 2..n).map(|x| (x, 0)).collect();
+    v.extend((1..n).map(|y| (m, y)));
+    v.extend((0..m).rev().map(|x| (x, m)));
+    v.extend((0..m).rev().map(|y| (0, y)));
+    v.extend((1..n / 2).map(|x| (x, 0)));
+    v
 }
 
-fn battery_lead(charging: bool) -> f32 {
-    (if charging { icon_size(art::bar::BOLT).0 } else { CELL_W }) + LED_GAP + PITCH
+fn battery(pm: &mut Pixmap, x: f32, y: f32, pct: u32, charging: bool, c: Rgba) {
+    let ring = square_ring();
+    let lit = js_round(pct.min(100) as f32 / 100.0 * ring.len() as f32) as usize;
+    let at = |&(cx, cy): &(usize, usize)| (x + cx as f32 * PITCH, y + cy as f32 * PITCH);
+    let off: Vec<_> = ring[lit..].iter().map(at).collect();
+    dots(pm, &off, LED_DOT, TEXT.a(0.13), 0.0, 0);
+    let on: Vec<_> = ring[..lit].iter().map(at).collect();
+    dots(pm, &on, LED_DOT, c, GLOW, 1);
+    if let Some(head) = on.last() {
+        dots(pm, &[*head], LED_DOT, c, 5.0, 1);
+    }
+    if charging {
+        let m = SQUARE / 2;
+        let plus: Vec<_> = [(m, m - 1), (m - 1, m), (m, m), (m + 1, m), (m, m + 1)].iter().map(at).collect();
+        dots(pm, &plus, LED_DOT, c, HOT, 1);
+    }
 }
 
 impl Item {
     fn size(&self) -> (f32, f32) {
         match self {
             Item::Icon(rows, ..) => icon_size(rows),
-            Item::Battery(pct, charging, _) => (battery_lead(*charging) + led_text_w(&pct.to_string()), LED_H),
-            Item::Bell(..) => {
-                let (bw, bh) = icon_size(art::bar::BELL);
-                (BEADS_W + LED_GAP + PITCH + bw, bh)
-            }
+            Item::Battery(..) => (LED_H, LED_H),
+            Item::Bell(..) => icon_size(art::bar::BELL),
             Item::Privacy(on) => crate::privacy::size(*on),
         }
     }
     fn draw(&self, pm: &mut Pixmap, x: f32, y: f32) {
         match self {
             Item::Icon(rows, c, g, slots) => icon(pm, x, y, rows, *c, *g, slots),
-            Item::Battery(pct, charging, c) => {
-                if *charging {
-                    icon(pm, x, y, art::bar::BOLT, *c, GLOW, &[]);
-                } else {
-                    let rows = cell_rows(*pct as f32 / 100.0);
-                    let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
-                    icon(pm, x, y, &rows, SUBTEXT1.a(0.55), 0.0, &[('f', *c, GLOW)]);
-                }
-                led_text(pm, x + battery_lead(*charging), y, &pct.to_string(), *c, GLOW, 1);
-            }
-            // One bead per unread notification in its app's colour, newest
-            // by the bell, red and brighter if critical. Empty places show as
-            // faint dots so the row reads as six places to fill.
-            Item::Bell(beads, quiet) => {
-                let calm: Vec<Cell> = beads.iter().map(|b| match b {
-                    None => Cell::Ghost,
-                    Some((c, false)) => Cell::Lit(*c),
-                    Some((_, true)) => Cell::Hole,
-                }).collect();
-                let loud: Vec<Cell> = beads.iter().map(|b| if matches!(b, Some((_, true))) { Cell::Lit(RED) } else { Cell::Hole }).collect();
-                // Level with the bell's widest row.
-                let by = y + art::bar::BELL_WIDE as f32 * PITCH;
-                grid(pm, x, by, 6, &calm, LED_DOT, LED_GAP, GLOW, TEXT.a(0.18));
-                grid(pm, x, by, 6, &loud, LED_DOT, LED_GAP, 6.0, TEXT.a(0.18));
-                icon(pm, x + BEADS_W + LED_GAP + PITCH, y, art::bar::BELL, if *quiet { OFF } else { SUBTEXT1 }, GLOW, &[]);
+            Item::Battery(pct, charging, c) => battery(pm, x, y, *pct, *charging, *c),
+            // Unread: a badge on the bell in the newest one's colour.
+            Item::Bell(badge, quiet) => {
+                let c = if *quiet { OFF } else { SUBTEXT1 };
+                let rows: Vec<String> = art::bar::BELL.iter().map(|r| if badge.is_some() { r.to_string() } else { r.replace('b', ".") }).collect();
+                let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
+                icon(pm, x, y, &rows, c, GLOW, &[('b', badge.unwrap_or(c), 6.0)]);
             }
             Item::Privacy(on) => crate::privacy::draw(pm, x, y, *on),
         }
@@ -334,15 +335,18 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     }
     // Keep-awake only while it's on: the one setting easy to forget.
     if d.awake {
-        items.push((Item::Icon(art::bar::CUP, FLAMINGO, GLOW, vec![]), Act::Cup));
+        items.push((Item::Icon(art::bar::CUP, FLAMINGO, GLOW, vec![('a', FLAMINGO.a(0.5), 0.0)]), Act::Cup));
     }
     if d.battery >= 0.0 {
         let low = d.battery <= 0.2 && !d.charging;
-        let c = if low { RED } else if d.charging { GREEN } else { SUBTEXT1 };
+        let c = if low { RED } else if d.battery <= 0.35 && !d.charging { YELLOW } else { GREEN };
         items.push((Item::Battery(js_round(d.battery * 100.0) as u32, d.charging, c), Act::Panel("Power")));
     }
-    items.push((Item::Icon(art::bar::SETTINGS, SUBTEXT1, GLOW, vec![('a', SUBTEXT1.a(0.5), 0.0)]), Act::Panel("Settings")));
-    items.push((Item::Bell(d.beads.clone(), d.quiet), Act::Panel("Notif")));
+    items.push((Item::Icon(art::bar::GEAR, SUBTEXT1, GLOW, vec![]), Act::Panel("Settings")));
+    // The beads' last filled place is the newest.
+    let newest = d.beads.iter().rev().flatten().next().map(|&(c, critical)| if critical { RED } else { c });
+    let critical = d.beads.iter().flatten().any(|b| b.1);
+    items.push((Item::Bell(if critical { Some(RED) } else { newest }, d.quiet), Act::Panel("Notif")));
 
     let widths: Vec<f32> = items.iter().map(|(it, _)| it.size().0.ceil()).collect();
     let total: f32 = widths.iter().sum::<f32>() + SPACING * (items.len() as f32 - 1.0);
@@ -570,12 +574,18 @@ impl View for BarView {
             Pointer::Enter(x, _) | Pointer::Motion(x, _) => {
                 self.pointer = Some(x);
                 // Over the cup: one of caffeinate's quips, under it. Over the
-                // privacy dots: who is capturing what.
-                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy)).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
+                // privacy dots: who is capturing what. Over the battery: its
+                // percentage, which the bar no longer spells out.
+                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Panel("Power"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
                 match (over, self.tipping) {
                     (Some((a, c)), false) => {
                         self.tipping = true;
-                        let text = if a == Act::Privacy { cx.st.privacy.tip() } else { crate::tip::quip() };
+                        let b = &cx.st.bar;
+                        let text = match a {
+                            Act::Privacy => cx.st.privacy.tip(),
+                            Act::Panel(_) => format!("{}%{}", js_round(b.battery * 100.0), if b.charging { " · charging" } else { "" }),
+                            _ => crate::tip::quip(),
+                        };
                         cx.out.push(Out::Tip(Some((text, c, None))));
                     }
                     (None, true) => {
@@ -601,7 +611,13 @@ impl View for BarView {
                         cx.st.notifs.quiet = !cx.st.notifs.quiet;
                         cx.out.push(Out::Changed);
                     }
-                    Act::Panel(p) => cx.out.push(Out::Panel(p.into(), centre)),
+                    Act::Panel(p) => {
+                        if self.tipping {
+                            self.tipping = false;
+                            cx.out.push(Out::Tip(None));
+                        }
+                        cx.out.push(Out::Panel(p.into(), centre));
+                    }
                     Act::Cup => {
                         let on = !cx.st.bar.awake;
                         cx.out.push(Out::Bus(crate::dbus::Ask::Awake(on)));
