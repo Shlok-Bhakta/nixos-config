@@ -40,6 +40,12 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 fi
 tck=$(getconf CLK_TCK 2>/dev/null || echo 100)
 
+# A locked session is left alone (the lock screen is dotshell-lock or hyprlock).
+if pgrep -x dotshell-lock >/dev/null || pgrep -x hyprlock >/dev/null; then
+  echo "ab: the session is locked; not touching the shell" >&2
+  exit 1
+fi
+
 # Can the GPU renderer present here at all? (Otherwise a gpu run is the CPU.)
 for c in "$ca" "$cb"; do
   # shellcheck disable=SC2086 # the command's words, settings first
@@ -69,7 +75,10 @@ start() { # command, e.g. "DOTSHELL_RENDER=gpu dotshell"
 }
 
 out=$(mktemp)
-trap 'rm -f "$out"' EXIT
+# However it ends (^C, a dropped ssh), the default dotshell comes back.
+started=
+trap 'rm -f "$out"; [ -n "$started" ] && start dotshell; [ -n "${inhibit:-}" ] && kill "$inhibit" 2>/dev/null' EXIT
+trap 'exit 130' INT TERM HUP
 
 sample() { # backend scene
   local p h t0 s0 h0 e0 t1 s1 h1 e1 rss gpu
@@ -110,6 +119,7 @@ fi
 for run in "$runA" "$runB"; do
   b=${run%%=*}
   echo "== $b: ${run#*=}" >&2
+  started=1
   start "${run#*=}"
   scene "$b" bar-idle
   for p in Settings Power Sound Wifi Notif; do scene "$b" "$p" "$p"; done
@@ -117,8 +127,10 @@ for run in "$runA" "$runB"; do
 done
 
 [ -n "$inhibit" ] && kill "$inhibit" 2>/dev/null
+inhibit=
 # Back to the default dotshell.
 start dotshell
+started=
 pw=
 
 awk -v A="$la" -v B="$lb" '
