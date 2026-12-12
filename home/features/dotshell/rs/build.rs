@@ -15,7 +15,7 @@ fn main() {
         let mut opts = spv::Options::default();
         // Vulkan's clip space is y-down: flip in the vertex shader. No debug info.
         opts.flags = spv::WriterFlags::ADJUST_COORDINATE_SPACE;
-        // As wgpu compiled it before.
+        // As wgpu compiled it (the renderer used wgpu before).
         opts.bounds_check_policies = BoundsCheckPolicies {
             index: BoundsCheckPolicy::Restrict,
             buffer: BoundsCheckPolicy::Unchecked,

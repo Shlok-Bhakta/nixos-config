@@ -9,7 +9,7 @@ toasts, the launcher (apps, calculator, clipboard, emoji, power) and, as
 PORT.md for how it is put together.
 
 Layer surfaces are drawn only when what they show changes, by one of two
-renderers: on the GPU (wgpu over Vulkan, the default) or with tiny-skia into
+renderers: on the GPU (Vulkan, the default) or with tiny-skia into
 shared memory (`DOTSHELL_RENDER=cpu`, and the automatic fallback when there is
 no usable Vulkan device or swapchain). Both draw the same picture; see
 src/gfx/mod.rs. Facts come straight from the services: Hyprland's sockets,

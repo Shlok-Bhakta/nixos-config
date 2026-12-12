@@ -128,7 +128,7 @@ pub struct App {
     next_dialog: u32,
     pub st: State,
     pub text: Text,
-    /// The Wayland display, for wgpu surfaces (GPU renderer only).
+    /// The Wayland display, for Vulkan surfaces (GPU renderer only).
     #[cfg(feature = "gpu")]
     display: *mut std::ffi::c_void,
     pub services: crate::Services,
