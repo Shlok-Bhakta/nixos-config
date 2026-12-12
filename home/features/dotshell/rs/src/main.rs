@@ -105,6 +105,8 @@ fn main() {
         Some("--bench") => return bar::bench(),
         Some("--capture") => return privacy::watch(),
         Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
+        #[cfg(feature = "gpu")]
+        Some("--gpu-probe") => std::process::exit(gfx::probe::run()),
         _ => {}
     }
     // musl looks for zones only in fixed places; honour TZDIR (as on NixOS

@@ -1060,16 +1060,29 @@ impl Surface {
             let surface = unsafe { g.instance.create_surface_unsafe(target) }.map_err(|e| e.to_string())?;
             let caps = surface.get_capabilities(&g.adapter);
             let format = SURFACE_FORMATS.iter().copied().find(|f| caps.formats.contains(f)).ok_or_else(|| format!("no plain 8-bit format in {:?}", caps.formats))?;
-            let alpha = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::Inherit, wgpu::CompositeAlphaMode::Auto]
+            // The bar and panels are see-through: premultiplied alpha or nothing
+            // (wgpu's GL surfaces on Wayland only offer Opaque).
+            let alpha = wgpu::CompositeAlphaMode::PreMultiplied;
+            if !caps.alpha_modes.contains(&alpha) {
+                return Err(format!("no premultiplied alpha (only {:?})", caps.alpha_modes));
+            }
+            // Never block in present: frames are paced by our own frame
+            // callbacks, and FIFO waits for one forever on a surface the
+            // compositor isn't repainting (an output that is off), which would
+            // freeze the whole shell. GL on Wayland is FIFO only, so in practice
+            // the GPU renderer means Vulkan; otherwise the CPU draws.
+            let mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
                 .into_iter()
-                .find(|a| caps.alpha_modes.contains(a))
-                .unwrap_or(caps.alpha_modes[0]);
-            // Never block in present: frames are paced by our own frame callbacks,
-            // and FIFO could wait forever on a surface the compositor hides.
-            let mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate, wgpu::PresentMode::Fifo].into_iter().find(|m| caps.present_modes.contains(m)).unwrap_or(wgpu::PresentMode::Fifo);
+                .find(|m| caps.present_modes.contains(m))
+                .ok_or_else(|| format!("presenting would block (only {:?})", caps.present_modes))?;
             Ok(Surface { surface, config: None, format, alpha, mode })
         })
         .unwrap_or_else(|| Err("no GPU".into()))
+    }
+
+    /// Present mode, format and alpha mode, for logs.
+    pub fn describe(&self) -> String {
+        format!("{:?}, {:?}, {:?}", self.mode, self.format, self.alpha)
     }
 
     /// Draws `l` and presents it (which commits the wl_surface).

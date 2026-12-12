@@ -8,11 +8,16 @@ toasts, the launcher (apps, calculator, clipboard, emoji, power) and, as
 `dotshell lock`, the lock screen. Ported from the Quickshell version; see
 PORT.md for how it is put together.
 
-Layer surfaces are drawn with tiny-skia into shared memory, only when what
-they show changes. Facts come straight from the services: Hyprland's sockets,
+Layer surfaces are drawn only when what they show changes, by one of two
+renderers: on the GPU (wgpu over Vulkan, the default) or with tiny-skia into
+shared memory (`DOTSHELL_RENDER=cpu`, and the automatic fallback when there is
+no usable Vulkan device or swapchain). Both draw the same picture; see
+src/gfx/mod.rs. Facts come straight from the services: Hyprland's sockets,
 D-Bus (UPower, NetworkManager, BlueZ, MPRIS, logind, systemd, fprintd, and
 our own org.freedesktop.Notifications), the PulseAudio protocol, kernel
-uevents, /proc and /sys. It builds as a static pure-Rust binary.
+uevents, /proc and /sys. With the GPU renderer it loads libwayland-client
+and libvulkan at run time (the Nix package sets the RUNPATH); without it
+(`--no-default-features`) it builds as a static pure-Rust binary.
 
     dotshell                      run the shell (Hyprland starts it)
     dotshell msg panel toggle Sound | panel toggle Settings | launcher mode emoji | phone answer ...
@@ -20,8 +25,13 @@ uevents, /proc and /sys. It builds as a static pure-Rust binary.
     dotshell lock                 the lock screen (dotshell-lock wraps it)
     dotshell --capture            print who captures the mic, a camera, the screen
     dotshell --shot panel:Clock out.png   draw a surface offscreen from demo data
+                                  (DOTSHELL_RENDER=gpu draws it with the GPU renderer;
+                                  DOTSHELL_BENCH=200 times 200 animated frames)
+    dotshell --gpu-probe          can the GPU renderer present on this display?
+    tools/ab.sh                   live CPU-vs-GPU renderer comparison (CPU%, PSS, RAPL)
 
-    cargo build --profile fast --target x86_64-unknown-linux-musl
+    cargo build --profile fast
+    cargo build --profile fast --no-default-features --target x86_64-unknown-linux-musl   (CPU only, static)
 
 ## Measured on the ThinkPad (i7-8650U), RAPL package power
 

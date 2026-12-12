@@ -4,10 +4,16 @@
 // (DOTSHELL_RENDER=cpu|gpu); views and the ui kit draw the same calls into
 // either. The CPU arm of every call is the code that was here before, so the
 // CPU renderer's pixels do not change.
+// A static musl binary can't dlopen, and the GPU renderer dlopens libvulkan
+// and (through wayland-backend's client_system) libwayland-client.
+#[cfg(all(feature = "gpu", target_env = "musl"))]
+compile_error!("the GPU renderer needs dlopen (libwayland-client, libvulkan): build musl with --no-default-features");
 #[cfg(feature = "gpu")]
 pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod list;
+#[cfg(feature = "gpu")]
+pub mod probe;
 
 use crate::ui::draw::Rgba;
 use std::cell::Cell;
