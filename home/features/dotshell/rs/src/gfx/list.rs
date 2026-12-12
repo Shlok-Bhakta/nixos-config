@@ -168,13 +168,18 @@ impl List {
 
     /// What this list draws, as a number: an unchanged frame is not sent.
     pub fn digest(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.d.w, self.d.h).hash(&mut h);
-        for c in &self.d.cmds {
-            hash_cmd(c, &mut h);
-        }
-        h.finish()
+        digest(&self.d)
     }
+}
+
+/// What a list draws, as a number.
+pub fn digest(d: &ListData) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (d.w, d.h).hash(&mut h);
+    for c in &d.cmds {
+        hash_cmd(c, &mut h);
+    }
+    h.finish()
 }
 
 fn hf(h: &mut impl Hasher, v: &[f32]) {

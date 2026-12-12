@@ -171,30 +171,47 @@ struct Pass {
     draws: Vec<Draw>,
 }
 
-/// Bloom regions of one target, shelf-packed into the atlas.
+/// A bloom this frame draws: what it blurs, its size and sigma, and the
+/// main-pass instances that lay it over (their source rects are set once it
+/// has a place in the atlas).
+struct BloomJob {
+    key: u64,
+    src: Rc<ListData>,
+    w: u32,
+    h: u32,
+    sigma: f32,
+    insts: Vec<u32>,
+}
+
+/// Blurred blooms kept in the atlas between frames, by what they show: a
+/// bloom that did not change (a number's glow, breathing only in strength)
+/// is laid over again without being drawn and blurred again.
 #[derive(Default)]
-struct Packer {
+struct BloomCache {
     shelves: Vec<(u32, u32, u32)>, // y, height, next x
     bottom: u32,
-    jobs: Vec<(Rc<ListData>, [u32; 4], f32)>, // source, region, sigma
+    at: HashMap<u64, [u32; 4]>,
 }
 
 const ATLAS_W: u32 = 1024;
 
-impl Packer {
-    fn place(&mut self, w: u32, h: u32) -> (u32, u32) {
+impl BloomCache {
+    fn place(&mut self, w: u32, h: u32, ah: u32) -> Option<(u32, u32)> {
         let w = w.min(ATLAS_W);
         for s in &mut self.shelves {
             if s.1 >= h && s.1 <= h + h / 2 + 4 && s.2 + w <= ATLAS_W {
                 let at = (s.2, s.0);
                 s.2 += w;
-                return at;
+                return Some(at);
             }
+        }
+        if self.bottom + h > ah {
+            return None;
         }
         let y = self.bottom;
         self.shelves.push((y, h, w));
         self.bottom += h;
-        (0, y)
+        Some((0, y))
     }
 }
 
@@ -260,6 +277,7 @@ pub struct Gpu {
     glyphs: Option<Atlas>,
     colors: Option<Atlas>,
     bloom: Option<(Rc<Tex>, Rc<Tex>)>,
+    blooms: BloomCache,
     /// Layers drawn straight (not through a texture) last frame: one seen
     /// again unchanged gets a texture and is blitted from then on.
     seen: HashMap<u64, (u64, Instant)>,
@@ -449,6 +467,7 @@ impl Gpu {
             glyphs: None,
             colors: None,
             bloom: None,
+            blooms: BloomCache::default(),
             seen: HashMap::new(),
             frame: 0,
             missing: false,
@@ -610,6 +629,7 @@ impl Gpu {
         self.masks.retain(|_, c| !old(c.at, if all { 2 } else { 60 }));
         if all {
             self.bloom = None;
+            self.blooms = BloomCache::default();
             self.images.retain(|_, c| !old(c.at, 2));
             // Glyph atlases grow with what was shown: start small again.
             if self.glyphs.as_ref().is_some_and(|a| a.tex.w > 1024) {
@@ -626,12 +646,16 @@ impl Gpu {
 
 // ---- planning --------------------------------------------------------------------
 
+#[derive(Default)]
 struct Frame {
     inst: Vec<Inst>,
     passes: Vec<Pass>,
-    /// Bloom atlas height this frame needs.
-    bloom_h: u32,
+    blooms: Vec<BloomJob>,
+    /// Blooms placed in the atlas this frame (dropped if it is planned again).
+    placed: Vec<u64>,
+    /// A glyph atlas, or the bloom atlas, ran out of room.
     full: bool,
+    bloom_full: bool,
 }
 
 /// A pass being built.
@@ -677,7 +701,6 @@ impl Gpu {
     /// Plans `l` drawn into `target` (cleared first) as passes of `fr`.
     fn plan(&mut self, fr: &mut Frame, l: &Rc<ListData>, target: Target) {
         let mut b = Build { draws: vec![] };
-        let mut pk = Packer::default();
         let full = [0, 0, l.w as i32, l.h as i32];
         let mut clear = Some(wgpu::Color::TRANSPARENT);
         if let Some(Cmd::Fill(c)) = l.cmds.first() {
@@ -686,38 +709,67 @@ impl Gpu {
             clear = Some(wgpu::Color { r: c.0 as f64 / 255.0 * a, g: c.1 as f64 / 255.0 * a, b: c.2 as f64 / 255.0 * a, a });
         }
         let skip = usize::from(matches!(l.cmds.first(), Some(Cmd::Fill(_))));
-        self.walk(fr, &mut b, &mut pk, l, skip, 0.0, 0.0, full, 0);
-        if !pk.jobs.is_empty() {
-            self.plan_blooms(fr, &mut pk);
-        }
+        self.walk(fr, &mut b, l, skip, 0.0, 0.0, full, 0);
         fr.passes.push(Pass { target, size: (l.w, l.h), clear, draws: b.draws });
     }
 
-    /// The atlas passes for one target's blooms: their sources drawn into
-    /// their regions, blurred across into B, then down back into A.
-    fn plan_blooms(&mut self, fr: &mut Frame, pk: &mut Packer) {
-        let jobs = std::mem::take(&mut pk.jobs);
-        let h = pk.bottom.max(1);
-        fr.bloom_h = fr.bloom_h.max(h);
-        let size = (ATLAS_W, 0); // height filled in at encode time
+    /// The frame's blooms: those the atlas still holds are laid over from
+    /// there; the rest get a place, and three passes ahead of everything
+    /// else draw their sources into it, blur across into B, then down back
+    /// into A.
+    fn plan_blooms(&mut self, fr: &mut Frame) {
+        if fr.blooms.is_empty() {
+            return;
+        }
+        let jobs = std::mem::take(&mut fr.blooms);
+        if self.bloom.is_none() {
+            let need = jobs.iter().map(|j| j.h).sum::<u32>().div_ceil(128).clamp(2, 32) * 128;
+            let a = self.texture(ATLAS_W, need, BLOOM_A, true);
+            let b = self.texture(ATLAS_W, need, BLOOM_B, true);
+            self.bloom = Some((a, b));
+        }
+        let ah = self.bloom.as_ref().map_or(0, |(a, _)| a.h);
         let mut stamp = Build { draws: vec![] };
         let mut across = Build { draws: vec![] };
         let mut down = Build { draws: vec![] };
-        for (src, r, sigma) in &jobs {
-            let clip = [r[0] as i32, r[1] as i32, (r[0] + r[2]) as i32, (r[1] + r[3]) as i32];
-            let mut inner = Packer::default();
-            self.walk(fr, &mut stamp, &mut inner, src, 0, r[0] as f32, r[1] as f32, clip, 1);
-            let rad = (sigma * 3.0).ceil();
-            let rect = [clip[0] as f32, clip[1] as f32, clip[2] as f32, clip[3] as f32];
-            for (b, axis, from) in [(&mut across, 0.0, Src::BloomA), (&mut down, 1.0, Src::BloomB)] {
-                let i = Inst { rect, color: [0.0; 4], a: [*sigma, rad, axis, 0.0], b: rect, kind: K_BLUR };
-                fr.push(b, Pipe::Replace, from, false, clip, i);
+        for job in &jobs {
+            let r = match self.blooms.at.get(&job.key) {
+                Some(r) => *r,
+                None => {
+                    let Some((x, y)) = self.blooms.place(job.w, job.h, ah) else {
+                        fr.bloom_full = true;
+                        continue;
+                    };
+                    let r = [x, y, job.w, job.h];
+                    let clip = [x as i32, y as i32, (x + job.w) as i32, (y + job.h) as i32];
+                    let rect = [clip[0] as f32, clip[1] as f32, clip[2] as f32, clip[3] as f32];
+                    // The region starts empty (the atlas is kept, not cleared).
+                    fr.push(&mut stamp, Pipe::Replace, Src::None, false, clip, Inst { rect, kind: K_SOLID, ..Default::default() });
+                    self.walk(fr, &mut stamp, &job.src, 0, x as f32, y as f32, clip, 1);
+                    let rad = (job.sigma * 3.0).ceil();
+                    for (b, axis, from) in [(&mut across, 0.0, Src::BloomA), (&mut down, 1.0, Src::BloomB)] {
+                        let i = Inst { rect, color: [0.0; 4], a: [job.sigma, rad, axis, 0.0], b: rect, kind: K_BLUR };
+                        fr.push(b, Pipe::Replace, from, false, clip, i);
+                    }
+                    self.blooms.at.insert(job.key, r);
+                    fr.placed.push(job.key);
+                    r
+                }
+            };
+            for &i in &job.insts {
+                fr.inst[i as usize].b = [r[0] as f32, r[1] as f32, (r[0] + r[2]) as f32, (r[1] + r[3]) as f32];
             }
         }
-        let clear = Some(wgpu::Color::TRANSPARENT);
-        fr.passes.push(Pass { target: Target::BloomA, size, clear, draws: stamp.draws });
-        fr.passes.push(Pass { target: Target::BloomB, size, clear, draws: across.draws });
-        fr.passes.push(Pass { target: Target::BloomA, size, clear, draws: down.draws });
+        if stamp.draws.is_empty() {
+            return;
+        }
+        let size = (ATLAS_W, ah);
+        let passes = [
+            Pass { target: Target::BloomA, size, clear: None, draws: stamp.draws },
+            Pass { target: Target::BloomB, size, clear: None, draws: across.draws },
+            Pass { target: Target::BloomA, size, clear: None, draws: down.draws },
+        ];
+        fr.passes.splice(0..0, passes);
     }
 
     /// A layer's texture: cached if unchanged, else drawn now.
@@ -745,7 +797,7 @@ impl Gpu {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn walk(&mut self, fr: &mut Frame, b: &mut Build, pk: &mut Packer, l: &ListData, from: usize, dx: f32, dy: f32, clip: [i32; 4], depth: u32) {
+    fn walk(&mut self, fr: &mut Frame, b: &mut Build, l: &ListData, from: usize, dx: f32, dy: f32, clip: [i32; 4], depth: u32) {
         if clip[0] >= clip[2] || clip[1] >= clip[3] {
             return;
         }
@@ -817,20 +869,25 @@ impl Gpu {
                         continue;
                     }
                     let (w, h) = (src.w.min(ATLAS_W), src.h);
-                    let (ax, ay) = pk.place(w, h);
-                    pk.jobs.push((src.clone(), [ax, ay, w, h], *sigma));
+                    let key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut hs = std::collections::hash_map::DefaultHasher::new();
+                        (super::list::digest(src), sigma.to_bits(), w, h).hash(&mut hs);
+                        hs.finish()
+                    };
                     let (x, y) = (*ox as f32 + dx, *oy as f32 + dy);
+                    let mut insts = vec![];
                     let mut left = *k;
                     while left > 0.01 {
-                        let i = Inst {
-                            rect: [x, y, x + w as f32, y + h as f32],
-                            color: [left.min(1.0), 0.0, 0.0, 0.0],
-                            b: [ax as f32, ay as f32, (ax + w) as f32, (ay + h) as f32],
-                            kind: K_TEX,
-                            ..Default::default()
-                        };
+                        // Its place in the atlas is filled in by plan_blooms.
+                        let i = Inst { rect: [x, y, x + w as f32, y + h as f32], color: [left.min(1.0), 0.0, 0.0, 0.0], kind: K_TEX, ..Default::default() };
+                        insts.push(fr.inst.len() as u32);
                         fr.push(b, Pipe::Over, Src::BloomA, false, clip, i);
                         left -= 1.0;
+                    }
+                    match fr.blooms.iter_mut().find(|j| j.key == key) {
+                        Some(j) => j.insts.extend(insts),
+                        None => fr.blooms.push(BloomJob { key, src: src.clone(), w, h, sigma: *sigma, insts }),
                     }
                 }
                 Cmd::Layer { src, x, y, t, opacity, smooth } => {
@@ -842,7 +899,7 @@ impl Gpu {
                     if straight && !again {
                         self.seen.insert(src.id, (src.gen, Instant::now()));
                         let sub = isect(clip, [rect[0] as i32, rect[1] as i32, rect[2] as i32, rect[3] as i32]);
-                        self.walk(fr, b, pk, src, 0, rect[0], rect[1], sub, depth + 1);
+                        self.walk(fr, b, src, 0, rect[0], rect[1], sub, depth + 1);
                         continue;
                     }
                     let tex = self.layer_tex(fr, src, depth + 1);
@@ -922,30 +979,36 @@ impl Gpu {
     fn draw(&mut self, root: &Rc<ListData>, view: wgpu::TextureView, format: wgpu::TextureFormat, extra: Option<(&wgpu::Texture, &wgpu::Buffer, u32)>) -> bool {
         self.frame += 1;
         let t0 = Instant::now();
-        let mut fr = Frame { inst: vec![], passes: vec![], bloom_h: 0, full: false };
-        self.plan(&mut fr, root, Target::View(view.clone(), format));
-        if fr.full {
-            // A glyph atlas filled up: start them over, bigger, and plan again.
-            let side = |a: &Option<Atlas>| a.as_ref().map_or(1024, |a| (a.tex.w * 2).min(4096));
-            let (gs, cs) = (side(&self.glyphs), side(&self.colors));
-            self.glyphs = Some(self.atlas(false, gs));
-            self.colors = Some(self.atlas(true, cs));
-            // Layers drawn in the failed plan are stale.
-            self.layers.retain(|_, c| c.used < self.frame);
-            fr = Frame { inst: vec![], passes: vec![], bloom_h: 0, full: false };
-            self.plan(&mut fr, root, Target::View(view, format));
-        }
-        if fr.passes.iter().all(|p| p.draws.is_empty()) && fr.passes.len() == 1 && fr.inst.is_empty() {
-            // Nothing drawn: still clear the target.
-        }
-        // The bloom atlas, big enough for this frame.
-        if fr.bloom_h > 0 {
-            let need = fr.bloom_h.div_ceil(128) * 128;
-            if self.bloom.as_ref().map_or(true, |(a, _)| a.h < need) {
-                let a = self.texture(ATLAS_W, need, BLOOM_A, true);
-                let b = self.texture(ATLAS_W, need, BLOOM_B, true);
-                self.bloom = Some((a, b));
+        let mut fr = Frame::default();
+        let mut tries = 0;
+        loop {
+            self.plan(&mut fr, root, Target::View(view.clone(), format));
+            self.plan_blooms(&mut fr);
+            if !(fr.full || fr.bloom_full) || tries == 2 {
+                break;
             }
+            tries += 1;
+            if fr.full {
+                // A glyph atlas filled up: start them over, bigger.
+                let side = |a: &Option<Atlas>| a.as_ref().map_or(1024, |a| (a.tex.w * 2).min(4096));
+                let (gs, cs) = (side(&self.glyphs), side(&self.colors));
+                self.glyphs = Some(self.atlas(false, gs));
+                self.colors = Some(self.atlas(true, cs));
+            }
+            if fr.bloom_full {
+                // The bloom atlas filled up: start it over, taller.
+                let h = self.bloom.as_ref().map_or(256, |(a, _)| (a.h * 2).min(4096));
+                let a = self.texture(ATLAS_W, h, BLOOM_A, true);
+                let b = self.texture(ATLAS_W, h, BLOOM_B, true);
+                self.bloom = Some((a, b));
+                self.blooms = BloomCache::default();
+            }
+            // What the failed plan drew (layers, bloom places) was never drawn.
+            self.layers.retain(|_, c| c.used < self.frame);
+            for k in &fr.placed {
+                self.blooms.at.remove(k);
+            }
+            fr = Frame::default();
         }
         // Instances and one uniform slot per pass.
         let ib = std::mem::size_of::<Inst>() as u64 * fr.inst.len().max(1) as u64;
