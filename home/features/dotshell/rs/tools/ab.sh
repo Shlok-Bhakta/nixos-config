@@ -32,6 +32,9 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 fi
 tck=$(getconf CLK_TCK 2>/dev/null || echo 100)
 
+# Can the GPU renderer present here at all? (Otherwise the gpu run is the CPU.)
+dotshell --gpu-probe >&2 || echo "ab: the GPU renderer will fall back to the CPU here" >&2
+
 # The shell itself only: `dotshell lock` renames itself dotshell-lock, and
 # `dotshell msg` lives for a moment, so -x dotshell with the oldest pid.
 shell_pid() { pgrep -o -x dotshell; }
