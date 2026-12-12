@@ -65,6 +65,10 @@ pub struct Win {
     /// before the wl_surface it draws to.
     #[cfg(feature = "gpu")]
     swap: Option<crate::gfx::gpu::Surface>,
+    /// Presents that failed in a row; at 3 the swapchain is let go and the
+    /// window's frames are read back and sent as shm buffers instead.
+    #[cfg(feature = "gpu")]
+    gpu_fails: u8,
     pub layer: LayerSurface,
     pub output: wl_output::WlOutput,
     pub monitor: String,
@@ -205,6 +209,8 @@ impl App {
             kind,
             #[cfg(feature = "gpu")]
             swap,
+            #[cfg(feature = "gpu")]
+            gpu_fails: 0,
             layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None });
     }
 
@@ -309,6 +315,10 @@ impl App {
             // re-blur under the bar for nothing.
             let input = w.view.input();
             let animating = w.view.animating(now);
+            // A GPU frame the swapchain could not show, drawn offscreen and
+            // read back, goes out through shm like a CPU frame.
+            #[cfg(feature = "gpu")]
+            let mut readback = None;
             #[cfg(feature = "gpu")]
             if let Canvas::Gpu(l) = pm {
                 // The same check on what was drawn, as a list.
@@ -316,25 +326,47 @@ impl App {
                 if !animating && look == w.shown {
                     continue;
                 }
-                let Some(swap) = w.swap.as_mut() else { continue };
-                let surface = w.layer.wl_surface();
-                set_input(surface, &self.compositor, input);
-                if animating {
-                    surface.frame(&self.qh, surface.clone());
-                    w.frame_pending = true;
-                }
-                // Presenting commits the surface (and the input region and frame
-                // request with it).
-                match swap.present(l) {
-                    Ok(()) => w.shown = look,
-                    Err(e) => {
-                        eprintln!("dotshell: {:?} frame not shown ({e})", w.kind);
-                        w.frame_pending = false;
-                        w.shown = None;
+                if let Some(swap) = w.swap.as_mut() {
+                    let surface = w.layer.wl_surface();
+                    set_input(surface, &self.compositor, input.clone());
+                    if animating {
+                        surface.frame(&self.qh, surface.clone());
+                        w.frame_pending = true;
+                    }
+                    // Presenting commits the surface (and the input region and
+                    // frame request with it).
+                    match swap.present(l) {
+                        Ok(()) => {
+                            w.shown = look;
+                            w.gpu_fails = 0;
+                            continue;
+                        }
+                        Err(e) => {
+                            w.gpu_fails += 1;
+                            eprintln!("dotshell: {:?} frame not presented ({e}); sending it as shm", w.kind);
+                            if w.gpu_fails >= 3 {
+                                eprintln!("dotshell: {:?} swapchain let go; its frames are read back from now on", w.kind);
+                                w.swap = None;
+                            }
+                        }
                     }
                 }
-                continue;
+                readback = crate::gfx::gpu::read_back(l);
+                if readback.is_none() {
+                    w.frame_pending = false;
+                    w.shown = None;
+                    continue;
+                }
             }
+            #[cfg(feature = "gpu")]
+            let px = match readback.as_ref() {
+                Some(px) => px,
+                None => match pm.pixmap() {
+                    Some(px) => px,
+                    None => continue,
+                },
+            };
+            #[cfg(not(feature = "gpu"))]
             let Some(px) = pm.pixmap() else { continue };
             let look = Some(frame_hash(px.data(), (pw, ph), &input));
             if !animating && look == w.shown {

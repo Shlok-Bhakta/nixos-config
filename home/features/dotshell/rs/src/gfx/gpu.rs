@@ -1091,12 +1091,21 @@ impl Surface {
                 self.surface.configure(&g.device, &c);
                 self.config = Some(c);
             }
-            let frame = match self.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                other => {
-                    // Lost or outdated: configure again next time.
-                    self.config = None;
-                    return Err(format!("{other:?}"));
+            let mut tries = 0;
+            let frame = loop {
+                match self.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => break f,
+                    other => {
+                        // Lost or outdated: configure again, once, now.
+                        tries += 1;
+                        if tries > 1 {
+                            self.config = None;
+                            return Err(format!("{other:?}"));
+                        }
+                        if let Some(c) = &self.config {
+                            self.surface.configure(&g.device, c);
+                        }
+                    }
                 }
             };
             let view = frame.texture.create_view(&Default::default());
