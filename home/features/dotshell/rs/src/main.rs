@@ -96,6 +96,9 @@ enum Msg {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // Before any thread: it may set the Vulkan loader's driver filter.
+    #[cfg(feature = "gpu")]
+    gfx::gpu::pick_drivers();
     match args.get(1).map(|s| s.as_str()) {
         Some("msg") => std::process::exit(ipc::send(&args[2..])),
         Some("dialog") => std::process::exit(ipc::dialog(&args[2..])),

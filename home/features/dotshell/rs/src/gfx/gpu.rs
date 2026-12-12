@@ -285,6 +285,39 @@ pub fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
     GPU.with(|g| g.borrow_mut().as_mut().map(f))
 }
 
+/// The Vulkan loader opens every installed ICD to enumerate devices and keeps
+/// them mapped: lavapipe, nouveau, asahi, virtio... and lavapipe drags in
+/// libLLVM (about 40 MiB resident here). Unless the user chose already, tell
+/// it to load only the drivers for the GPUs this machine has. Must run before
+/// any thread starts (it sets an environment variable). Apps the launcher
+/// starts are Hyprland's children, so they never see it.
+pub fn pick_drivers() {
+    const SET: [&str; 4] = ["VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES"];
+    if super::wanted() == super::Backend::Cpu || SET.iter().any(|v| std::env::var_os(v).is_some()) {
+        return;
+    }
+    let Ok(dir) = std::fs::read_dir("/sys/class/drm") else { return };
+    let mut pats: Vec<&str> = vec![];
+    for e in dir.flatten() {
+        if !e.file_name().to_string_lossy().starts_with("renderD") {
+            continue;
+        }
+        let vendor = std::fs::read_to_string(e.path().join("device/vendor")).unwrap_or_default();
+        let p: &[&str] = match vendor.trim() {
+            "0x8086" => &["*intel*"],
+            "0x1002" => &["*radeon*"],
+            "0x10de" => &["*nvidia*", "*nouveau*"],
+            "0x1af4" => &["*virtio*"],
+            // A GPU we can't name: leave the loader alone.
+            _ => return,
+        };
+        pats.extend(p.iter().filter(|p| !pats.contains(p)).collect::<Vec<_>>());
+    }
+    if !pats.is_empty() {
+        std::env::set_var("VK_LOADER_DRIVERS_SELECT", pats.join(","));
+    }
+}
+
 /// Lets the GPU go (it could not draw to the screen after all).
 pub fn shutdown() {
     GPU.with(|g| *g.borrow_mut() = None);
