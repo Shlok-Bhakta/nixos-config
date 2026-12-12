@@ -201,9 +201,9 @@ impl<'a> Ui<'a> {
         let bg = if on { MAUVE.a(0.14) } else { TEXT.a(0.05 * lit) };
         self.paint(|pm, _| rrect(pm, x, y, w, h, 8.0, bg));
         let ny = y + (h - 18.0) / 2.0 + 1.0;
-        let (nw, _) = self.label(x + 11.0, ny, name, Style::new(14.0, TEXT), Some(190.0));
+        let (nw, _) = self.label(x + 11.0, ny, name, Style::new(14.0, TEXT).phase(on), Some(190.0));
         if !note.is_empty() {
-            self.label(x + 11.0 + nw + 10.0, ny, note, Style::new(12.0, OVERLAY1), Some((w - nw - 120.0).max(40.0)));
+            self.label(x + 11.0 + nw + 10.0, ny, note, Style::new(13.0, SUBTEXT0).phase(false), Some((w - nw - 120.0).max(40.0)));
         }
         if clickable {
             self.hit(x, y, w, h, id);

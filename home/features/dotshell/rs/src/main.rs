@@ -408,6 +408,7 @@ fn main() {
     h.insert_source(Timer::from_duration(Duration::from_secs(2)), move |_, _, app: &mut App| {
         if let Some(l) = cpu.sample() {
             app.st.bar.cores = l;
+            app.st.machine.threads.clone_from(&cpu.threads);
         }
         // The Sys dropdown's history accumulates whether or not it is open.
         machine::tick(app, cpu.total);
@@ -436,6 +437,7 @@ fn main() {
     // Services that work harder while their dropdown is open hear when it opens and closes.
     let mut was_open: Option<String> = None;
     // Sleeps until something happens or a toast's clock runs out.
+    let mut beat = std::time::Instant::now();
     let mut wait = None;
     loop {
         lp.dispatch(wait, &mut app).expect("dispatch");
@@ -453,6 +455,18 @@ fn main() {
                 let _ = app.services.media.try_send(media::Ask::Watch(settings(&open)));
             }
             was_open = open;
+        }
+        // Only the visible playing deck needs a pulse between MPRIS events.
+        if app.st.media.has && app.st.media.playing && was_open.as_deref().and_then(panels::settings_page).is_some() {
+            let now = std::time::Instant::now();
+            if now >= beat {
+                for w in app.wins.iter_mut().filter(|w| w.kind == app::Kind::Panel) {
+                    w.dirty = true;
+                }
+                beat = now + Duration::from_millis(83);
+            }
+            let delay = beat.saturating_duration_since(now);
+            wait = Some(wait.unwrap_or(delay).min(delay));
         }
         app.render();
     }

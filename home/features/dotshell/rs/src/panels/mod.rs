@@ -8,15 +8,17 @@ mod body;
 mod bt;
 mod clock;
 mod kit;
-mod music;
+mod skyline;
 pub(crate) mod phone;
 mod notif;
 mod settings;
+mod phase;
 mod sound;
 mod sys;
 mod wifi;
 
 use crate::state::State;
+use crate::ui::draw::Rgba;
 use crate::theme::*;
 use crate::ui::{rrect, rrect_border, Hit, Ui};
 use crate::view::{out_cubic, Cx, Key, Out, Pointer, Spec, View, keys};
@@ -26,6 +28,7 @@ use tiny_skia::{FillRule, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 /// What a dropdown implements.
 pub trait Panel {
+    fn prepare(&mut self, _cx: &mut Cx) {}
     fn width(&self) -> f32 {
         412.0
     }
@@ -35,6 +38,8 @@ pub trait Panel {
     fn click(&mut self, _id: &str, _cx: &mut Cx) {}
     fn scroll(&mut self, _id: &str, _dir: i32, _cx: &mut Cx) {}
     /// A press or drag on a "drag:" id; `frac` is 0-1 across the hit.
+    fn release(&mut self, _id: &str, _cx: &mut Cx) {}
+    fn drag_xy(&mut self,_id:&str,_x:f32,_y:f32,_start:bool,_cx:&mut Cx) {}
     fn drag(&mut self, _id: &str, _frac: f32, _cx: &mut Cx) {}
     /// A key the frame did not use (it takes Escape). True if handled.
     fn key(&mut self, _k: &Key, _cx: &mut Cx) -> bool {
@@ -56,7 +61,8 @@ pub fn settings_page(name: &str) -> Option<&'static str> {
         "wifi" | "net" | "network" => "Wifi",
         "bt" | "bluetooth" => "Bt",
         "sound" | "audio" | "volume" => "Sound",
-        "power" | "battery" | "brightness" => "Power",
+        "brightness" | "light" => "Light",
+        "power" | "battery" => "Power",
         "sys" | "system" | "cpu" => "Sys",
         "phone" => "Phone",
         "body" => "Body",
@@ -74,7 +80,7 @@ pub fn resolve(name: &str, st: &State) -> Option<String> {
         }
     }
     match settings_page(name)? {
-        "Settings" => Some(settings::PAGES.iter().find(|p| **p == st.page).unwrap_or(&"Wifi").to_string()),
+        "Settings" => Some(settings::PAGES.iter().find(|p| **p == st.page).unwrap_or(&"Light").to_string()),
         p => Some(p.into()),
     }
 }
@@ -129,10 +135,11 @@ impl PanelView {
         self.hits.iter().rev().find(|h| h.contains(x, y))
     }
 
-    fn drag_to(&mut self, id: &str, x: f32, cx: &mut Cx) {
+    fn drag_to(&mut self, id: &str, x: f32, y:f32, start:bool, cx: &mut Cx) {
         if let Some(h) = self.hits.iter().find(|h| h.id == id) {
             let frac = ((x - h.x) / h.w.max(1.0)).clamp(0.0, 1.0);
             let id = id.to_string();
+            self.panel.drag_xy(&id,x-h.x,y-h.y,start,cx);
             self.panel.drag(&id, frac, cx);
             cx.out.push(Out::Changed);
         }
@@ -152,6 +159,7 @@ impl View for PanelView {
     }
 
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
+        self.panel.prepare(cx);
         self.place(cx);
         let w = self.panel.width();
         let mut ui = Ui::new(None, cx.text, PAD, 0.0, w - 2.0 * PAD, None);
@@ -162,23 +170,23 @@ impl View for PanelView {
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Pixmap) {
         let w = self.panel.width();
-        use crate::ui::anim::{hypr, t};
+        use crate::ui::anim::t;
         let since = *self.since.get_or_insert(cx.now);
         // Opening: a quick fade, then it drops into place on Hyprland's curve
         // (a hair past, and back). A switch swaps at once and only settles.
         let opacity = if self.fresh { out_cubic(t(since, cx.now, 90)) } else { 1.0 };
-        let settle = (if self.fresh { -10.0 } else { -3.0 }) * (1.0 - hypr(t(since, cx.now, if self.fresh { 220 } else { 140 })));
+        let settle = if self.fresh { -5.0 * (1.0 - out_cubic(t(since, cx.now, 140))) } else { 0.0 };
 
         // Draw at full opacity into a layer, then lay it down faded. While the
         // intro runs and nothing was touched, the card drawn first is reused.
-        let moving = t(since, cx.now, if self.fresh { 220 } else { 140 }) < 1.0;
+        let moving = self.fresh && t(since, cx.now, 140) < 1.0 && !self.panel.animating(cx.now);
         let (pw, ph) = (pm.width(), pm.height());
         let layer = match self.intro.take().filter(|l| moving && l.width() == pw && l.height() == ph) {
             Some(l) => l,
             None => {
                 let mut layer = Pixmap::new(pm.width(), pm.height()).unwrap();
                 let card_y = TOP + NECK;
-                rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, BASE.a(0.96));
+                rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, Rgba::hex(0x12111c).a(0.99));
                 rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
                 neck(&mut layer, self.point - self.x, w);
                 let mut ui = Ui::new(Some(&mut layer), cx.text, PAD, card_y + PAD, w - 2.0 * PAD, self.pointer);
@@ -212,7 +220,7 @@ impl View for PanelView {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 self.pointer = Some((x, y));
                 if let Some(id) = self.pressed.clone().filter(|i| i.starts_with("drag:")) {
-                    self.drag_to(&id, x, cx);
+                    self.drag_to(&id,x,y,false,cx);
                 }
             }
             Pointer::Leave => self.pointer = None,
@@ -220,11 +228,15 @@ impl View for PanelView {
                 let id = self.hit_at(x, y).map(|h| h.id.clone());
                 self.pressed = id.clone();
                 if let Some(id) = id.filter(|i| i.starts_with("drag:")) {
-                    self.drag_to(&id, x, cx);
+                    self.drag_to(&id,x,y,true,cx);
                 }
             }
             Pointer::Release { x, y, .. } => {
                 let id = self.hit_at(x, y).map(|h| h.id.clone());
+                if let Some(p) = self.pressed.as_deref().filter(|s| s.starts_with("drag:")) {
+                    self.panel.release(p, cx);
+                    cx.out.push(Out::Changed);
+                }
                 if let (Some(id), Some(p)) = (id, self.pressed.take()) {
                     if id == p && !id.starts_with("drag:") {
                         self.panel.click(&id, cx);
@@ -255,7 +267,7 @@ impl View for PanelView {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.since.map_or(false, |s| crate::ui::anim::t(s, now, 220) < 1.0) || self.tweens.busy(now) || self.panel.animating(now)
+        (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now)
     }
 }
 

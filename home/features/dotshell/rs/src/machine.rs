@@ -41,6 +41,7 @@ pub struct Unit {
 pub struct Machine {
     /// Total load, 0-1, and its history, newest last.
     pub load: f32,
+    pub threads: Vec<f32>,
     pub history: Vec<f32>,
     /// Degrees Celsius, -1 when no sensor is readable.
     pub temp: f32,
@@ -69,6 +70,7 @@ impl Default for Machine {
     fn default() -> Self {
         Machine {
             load: 0.0,
+            threads: vec![],
             history: vec![],
             temp: -1.0,
             mem: Mem::default(),
@@ -237,9 +239,9 @@ fn probe_temp() -> Option<PathBuf> {
 /// A processor sample came in (total load, after the first).
 pub fn tick(app: &mut App, total: Option<f32>) {
     let m = &mut app.st.machine;
-    // The settings dropdown's system ring: 18 dots.
-    let dots = |v: f32| (v.clamp(0.0, 1.0) * 18.0).round() as i32;
-    let ring_moved = total.map_or(false, |t| dots(t) != dots(m.load));
+    // Redraw the settings rail when its whole CPU percentage changes.
+    let dots = |v: f32| (v.clamp(0.0, 1.0) * 100.0).round() as i32;
+    let load_changed = total.map_or(false, |t| dots(t) != dots(m.load));
     if let Some(t) = total {
         m.load = t;
         if m.history.len() >= SPAN {
@@ -252,7 +254,7 @@ pub fn tick(app: &mut App, total: Option<f32>) {
     if machine_page {
         app.st.machine.slow();
     }
-    if machine_page || (page.is_some() && ring_moved) {
+    if machine_page || (page.is_some() && load_changed) {
         for w in app.wins.iter_mut().filter(|w| w.kind == Kind::Panel) {
             w.dirty = true;
         }

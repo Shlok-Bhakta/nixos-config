@@ -65,7 +65,13 @@ pub fn section(ui: &mut Ui, top: f32, title: &str, icon: &'static [&'static str]
     let h = items.iter().map(|i| i.size().1).fold(lh, f32::max);
     let y = ui.next(top);
     let x = ui.x;
-    left.draw(ui, x, y + ((h - lh) / 2.0).round());
+    if icon.is_empty() {
+        let mut section = title.to_ascii_lowercase();
+        if let Some(first) = section.get_mut(..1) { first.make_ascii_uppercase(); }
+        ui.label(x, y + (h - 21.) / 2., &section, Style::new(16., color).phase(true), Some(ui.w));
+    } else {
+        left.draw(ui, x, y + ((h - lh) / 2.0).round());
+    }
     right(ui, y, h, 12.0, items);
     ui.advance(h);
     (y, h)
@@ -89,12 +95,12 @@ pub fn list_row(ui: &mut Ui, id: &str, name: &str, note: &str, on: bool, clickab
     let bg = if on { MAUVE.a(0.14) } else { TEXT.a(0.05 * lit) };
     ui.paint(|pm, _| rrect(pm, x, y, w, h, 8.0, bg));
     let ny = y + (h - 18.0) / 2.0 + 1.0;
-    let (nw, _) = ui.label(x + 11.0, ny, name, Style::new(14.0, TEXT), Some(190.0));
+    let (nw, _) = ui.label(x + 11.0, ny, name, Style::new(14.0, TEXT).phase(on), Some(190.0));
     if !note.is_empty() {
         // name, note (filling), the trailing row: 10 apart, 11 in from each side.
         let room = w - 22.0 - nw - 20.0 - trailing;
         // (Placed by eye against Quickshell's: its text boxes centre differently.)
-        ui.label(x + 11.0 + nw + 9.0, ny, note, Style::new(12.0, OVERLAY1), Some(room.max(1.0)));
+        ui.label(x + 11.0 + nw + 9.0, ny, note, Style::new(13.0, SUBTEXT0).phase(false), Some(room.max(1.0)));
     }
     if clickable {
         ui.hit(x, y, w, h, id);

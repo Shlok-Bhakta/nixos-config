@@ -4,7 +4,7 @@
 // and the bell. Drawn only when what it shows changes.
 use crate::art;
 use crate::ui::draw::Rgba;
-use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H, LED_ROWS};
+use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H};
 use crate::ui::draw::dots;
 use std::collections::HashMap;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
@@ -181,46 +181,28 @@ enum Item {
     Privacy([bool; 3]),
 }
 
-/// The battery: a square of dots whose border is the charge, lit clockwise
-/// from the top centre like a watch ring and going out the way it came. The
-/// last lit dot glows a little more. Charging, a plus lights the middle.
-/// No number: hovering says it, clicking opens the power page.
-const SQUARE: usize = LED_ROWS;
-
-/// The border of the square, clockwise from the top centre.
-fn square_ring() -> Vec<(usize, usize)> {
-    let (n, m) = (SQUARE, SQUARE - 1);
-    let mut v: Vec<(usize, usize)> = (n / 2..n).map(|x| (x, 0)).collect();
-    v.extend((1..n).map(|y| (m, y)));
-    v.extend((0..m).rev().map(|x| (x, m)));
-    v.extend((0..m).rev().map(|y| (0, y)));
-    v.extend((1..n / 2).map(|x| (x, 0)));
-    v
-}
-
-fn battery(pm: &mut Pixmap, x: f32, y: f32, pct: u32, charging: bool, c: Rgba) {
-    let ring = square_ring();
-    let lit = js_round(pct.min(100) as f32 / 100.0 * ring.len() as f32) as usize;
-    let at = |&(cx, cy): &(usize, usize)| (x + cx as f32 * PITCH, y + cy as f32 * PITCH);
-    let off: Vec<_> = ring[lit..].iter().map(at).collect();
-    dots(pm, &off, LED_DOT, TEXT.a(0.13), 0.0, 0);
-    let on: Vec<_> = ring[..lit].iter().map(at).collect();
-    dots(pm, &on, LED_DOT, c, GLOW, 1);
-    if let Some(head) = on.last() {
-        dots(pm, &[*head], LED_DOT, c, 5.0, 1);
+/// A dotted cell with a live charge level. The terminal lights when charging.
+pub(crate) fn battery(pm:&mut Pixmap,x:f32,y:f32,pct:u32,charging:bool,c:Rgba){
+    let mut lit=vec![];
+    let mut dim=vec![];
+    for i in 0..9 {
+        for j in 0..7 {
+            let border=i==0||i==8||j==0||j==6;
+            if !border && (!(2..=6).contains(&i)|| !(2..=4).contains(&j)){continue}
+            let p=(x+i as f32*3.,y+j as f32*3.);
+            if border || ((i-2)*3+4-j)*100+50<=pct*15 {lit.push(p)} else {dim.push(p)}
+        }
     }
-    if charging {
-        let m = SQUARE / 2;
-        let plus: Vec<_> = [(m, m - 1), (m - 1, m), (m, m), (m + 1, m), (m, m + 1)].iter().map(at).collect();
-        dots(pm, &plus, LED_DOT, c, HOT, 1);
-    }
+    dots(pm,&lit,2.35,c,if charging {1.8}else{0.},1);
+    dots(pm,&dim,2.35,SURFACE2,0.,0);
+    dots(pm,&[(x+27.,y+6.),(x+27.,y+9.),(x+27.,y+12.)],2.6,c,if charging{4.}else{0.},1);
 }
 
 impl Item {
     fn size(&self) -> (f32, f32) {
         match self {
             Item::Icon(rows, ..) => icon_size(rows),
-            Item::Battery(..) => (LED_H, LED_H),
+            Item::Battery(..) => (30.,21.),
             Item::Bell(..) => icon_size(art::bar::BELL),
             Item::Privacy(on) => crate::privacy::size(*on),
         }
@@ -234,7 +216,7 @@ impl Item {
                 let c = if *quiet { OFF } else { SUBTEXT1 };
                 let rows: Vec<String> = art::bar::BELL.iter().map(|r| if badge.is_some() { r.to_string() } else { r.replace('b', ".") }).collect();
                 let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
-                icon(pm, x, y, &rows, c, GLOW, &[('b', badge.unwrap_or(c), 6.0)]);
+                icon(pm, x, y, &rows, c, 0.0, &[('b', badge.unwrap_or(c), 6.0)]);
             }
             Item::Privacy(on) => crate::privacy::draw(pm, x, y, *on),
         }
@@ -259,7 +241,7 @@ fn strip(pm: &mut Pixmap, w: f32, s: f32) {
     pb.cubic_to(r - k, s, 0.0, s - r + k, 0.0, s - r);
     pb.close();
     if let Some(p) = pb.finish() {
-        pm.fill_path(&p, &crate::ui::paint(CRUST.a(0.55)), FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(&p, &crate::ui::paint(CRUST.a(0.93)), FillRule::Winding, Transform::identity(), None);
     }
     let mut edge = PathBuilder::new();
     let (b, r2) = (s - 0.5, r - 0.5);
@@ -302,9 +284,9 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
         let lw = led_text_w(&label);
         let cw = lw + 12.0;
         let current = Some(ws.id) == active;
-        let c = if ws.urgent { RED } else if current { MAUVE } else { OVERLAY1 };
+        let c = if ws.urgent { RED } else if current { YELLOW } else { OVERLAY1 };
         let hot = current && focused;
-        let (g, n) = if hot { (HOT, 2) } else { (GLOW, 1) };
+        let (g, n) = if hot { (3.7, 1) } else { (0.0, 1) };
         let act = Act::Space(ws.id, ws.name.clone());
         sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), x + js_round((cw - lw) / 2.0), js_round((s - LED_H) / 2.0), lw, LED_H, fx(&act), |p, ox, oy| led_text(p, ox, oy, &label, c, g, n));
         hits.push(Hit { x0: x, x1: x + cw, act });
@@ -314,7 +296,7 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     // Clock.
     let tw = led_text_w(&d.time);
     let cx = js_round((w - tw.ceil()) / 2.0);
-    sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, GLOW, 1));
+    sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, 1.65, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
     if let Some(c) = d.soon {
         // A calendar event starting soon: one still dot left of the clock.
@@ -339,10 +321,10 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     }
     if d.battery >= 0.0 {
         let low = d.battery <= 0.2 && !d.charging;
-        let c = if low { RED } else if d.battery <= 0.35 && !d.charging { YELLOW } else { GREEN };
+        let c = if low { RED } else if d.battery <= 0.35 && !d.charging { YELLOW } else if d.charging { YELLOW } else { TEXT };
         items.push((Item::Battery(js_round(d.battery * 100.0) as u32, d.charging, c), Act::Panel("Power")));
     }
-    items.push((Item::Icon(art::bar::GEAR, SUBTEXT1, GLOW, vec![]), Act::Panel("Settings")));
+    items.push((Item::Icon(art::bar::GEAR, TEXT, 0.0, vec![]), Act::Panel("Settings")));
     // The beads' last filled place is the newest.
     let newest = d.beads.iter().rev().flatten().next().map(|&(c, critical)| if critical { RED } else { c });
     let critical = d.beads.iter().flatten().any(|b| b.1);

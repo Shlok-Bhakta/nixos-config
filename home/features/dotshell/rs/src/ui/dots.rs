@@ -107,27 +107,6 @@ pub fn led_text(pm: &mut Pixmap, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, 
     dots(pm, &cells, LED_DOT, c, glow, passes);
 }
 
-/// A ring `d` across of `count` dots `p` wide, `level` of them lit, with the
-/// icon inside in 3px dots 1px apart (no bloom, so it stays crisp). The
-/// settings dropdown's tabs.
-#[allow(clippy::too_many_arguments)]
-pub fn ring_with(pm: &mut Pixmap, ox: f32, oy: f32, d: f32, count: usize, p: f32, level: f32, c: Rgba, rows: &[&str], icon_c: Rgba) {
-    let r = d / 2.0 - p / 2.0;
-    let lit = js_round(level.clamp(0.0, 1.0) * count as f32) as usize;
-    let unlit = Rgba(204, 214, 245, 0.24);
-    let (mut on, mut off) = (vec![], vec![]);
-    for k in 0..count {
-        let a = 2.0 * std::f32::consts::PI * k as f32 / count as f32;
-        let at = (ox + js_round(d / 2.0 + r * a.sin() - p / 2.0), oy + js_round(d / 2.0 - r * a.cos() - p / 2.0));
-        if k < lit { on.push(at) } else { off.push(at) }
-    }
-    dots(pm, &off, p, unlit, 0.0, 0);
-    dots(pm, &on, p, c, GLOW, 1);
-    // Lettered cells in the icon take the icon's colour too.
-    let (w, h) = icon_sized_size(rows, 3.0, 1.0);
-    icon_slots(pm, ox + js_round((d - w) / 2.0), oy + js_round((d - h) / 2.0), rows, 3.0, 1.0, icon_c, 0.0, &[]);
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cell {
     Lit(Rgba),

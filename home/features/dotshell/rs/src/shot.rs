@@ -127,7 +127,8 @@ pub fn run(what: &str, out: &str) -> i32 {
                 _ => icon_x(&mut st, &mut text, name).unwrap_or(1700.0),
             };
             st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x, fresh: false });
-            let w = if name == "Clock" { 1361.0 } else { 412.0 };
+            if name == "Notif" && !quiet { st.notifs.demo_toasts(); }
+            let w = match name { "Clock" if day.is_some() => 1361., "Clock" => 628., "Notif" => 412., _ => 680. };
             eprintln!("panel left edge: {}", (x - w / 2.0).clamp(8.0, 1920.0 - w - 8.0).round());
             match crate::panels::make(name, &mut st, false) {
                 Some(v) => v,

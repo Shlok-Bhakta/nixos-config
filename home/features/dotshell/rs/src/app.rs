@@ -398,6 +398,13 @@ impl App {
         let was = self.st.open.clone();
         // Turning the page keeps the card where it hangs.
         let paging = was.as_ref().map_or(false, |o| o.monitor == monitor && crate::panels::settings_page(&o.panel).is_some() && crate::panels::settings_page(&name).is_some());
+        if paging && self.wins.iter().any(|w| w.kind == Kind::Panel) {
+            if let Some(o) = self.st.open.as_mut() { o.panel = name.clone(); }
+            self.st.page = name.clone();
+            if name == "Phone" { crate::phone::ask(crate::phone::Ask::Refresh); }
+            self.dirty_all();
+            return;
+        }
         let x = if paging && x < 0.0 { was.as_ref().map_or(x, |o| o.x) } else { x };
         let x = if x >= 0.0 { x } else { crate::bar::icon_x(&self.wins, monitor, &name).unwrap_or(-1.0) };
         let fresh = was.as_ref().map_or(true, |o| o.monitor != monitor);

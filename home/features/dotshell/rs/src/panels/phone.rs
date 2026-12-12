@@ -28,7 +28,7 @@ pub struct Phone {
 impl Phone {
     pub fn new(_: &mut State) -> Phone {
         // (DOTSHELL_SHOT_LINK: --shot draws the link page.)
-        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some(), draft: String::new(), back: 0, height: 0.0 }
+        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some(), draft: String::new(), back: 0, height: 383.0 }
     }
 
     /// How the phone is reached: the Wi-Fi link's path, the tailnet device to
@@ -530,7 +530,7 @@ impl Panel for Phone {
             self.home(ui, st);
         }
         // A conversation opens at this height.
-        self.height = ui.y - y0;
+        self.height = (ui.y - y0).min(383.0);
     }
 
     fn scroll(&mut self, id: &str, dir: i32, _: &mut Cx) {

@@ -107,6 +107,7 @@ pub struct Cpu {
     last: Vec<(u64, u64)>,
     /// Total load 0-1 from the last sample (none from the first).
     pub total: Option<f32>,
+    pub threads: Vec<f32>,
 }
 
 impl Cpu {
@@ -115,6 +116,7 @@ impl Cpu {
         let text = fs::read_to_string("/proc/stat").ok()?;
         let mut ticks = vec![];
         let mut levels = vec![];
+        self.threads.clear();
         self.total = if self.last.is_empty() { None } else { Some(0.0) };
         for line in text.lines() {
             if !line.starts_with("cpu") {
@@ -132,11 +134,13 @@ impl Cpu {
                         self.total = Some(p as f32);
                         continue;
                     }
+                    self.threads.push(p.clamp(0.,1.) as f32);
                     levels.push(if p < 0.08 { 0 } else if p < 0.3 { 1 } else if p < 0.55 { 2 } else if p < 0.8 { 3 } else if p < 0.95 { 4 } else { 5 });
                     continue;
                 }
             }
             if i > 0 {
+                self.threads.push(0.);
                 levels.push(0);
             }
         }

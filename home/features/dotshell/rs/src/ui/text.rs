@@ -21,6 +21,7 @@ struct LayoutKey {
     text: String,
     size: u32,
     bold: bool,
+    phase: bool,
     lines: usize,
     line: u32,
     snap: bool,
@@ -30,7 +31,7 @@ struct LayoutKey {
 
 impl LayoutKey {
     fn new(s: &str, st: Style, max_w: Option<f32>) -> LayoutKey {
-        LayoutKey { text: s.to_string(), size: st.size.to_bits(), bold: st.bold, lines: st.lines, line: st.line.to_bits(), snap: st.snap, center: st.center, max_w: max_w.map(f32::to_bits) }
+        LayoutKey { text: s.to_string(), size: st.size.to_bits(), bold: st.bold, phase: st.phase, lines: st.lines, line: st.line.to_bits(), snap: st.snap, center: st.center, max_w: max_w.map(f32::to_bits) }
     }
 }
 
@@ -39,6 +40,7 @@ pub struct Style {
     pub size: f32,
     pub color: Rgba,
     pub bold: bool,
+    phase: bool,
     /// Wrap to this many lines at most (1 = single line, elided).
     pub lines: usize,
     /// Line height in px; 0 = 1.3 x size.
@@ -51,7 +53,13 @@ pub struct Style {
 
 impl Style {
     pub fn new(size: f32, color: Rgba) -> Style {
-        Style { size, color, bold: false, lines: 1, line: 0.0, snap: true, center: false }
+        Style { size, color, bold: false, phase: false, lines: 1, line: 0.0, snap: true, center: false }
+    }
+    pub fn phase(mut self, bold: bool) -> Self {
+        self.phase = true;
+        self.snap = false;
+        self.bold = bold;
+        self
     }
     pub fn lines(mut self, n: usize) -> Style {
         self.lines = n;
@@ -75,6 +83,8 @@ impl Style {
 impl Default for Text {
     fn default() -> Self {
         let mut fs = FontSystem::new();
+        fs.db_mut().load_font_data(include_bytes!("../../assets/SpaceGrotesk-Medium.ttf").to_vec());
+        fs.db_mut().load_font_data(include_bytes!("../../assets/SpaceGrotesk-SemiBold.ttf").to_vec());
         // Extra font folders (colon-separated), e.g. for --shot on a machine
         // without the shell's fonts installed.
         if let Ok(dirs) = std::env::var("DOTSHELL_FONT_DIRS") {
@@ -98,6 +108,9 @@ impl Text {
         });
         b.set_size(max_w, if st.lines > 0 { Some(line * st.lines as f32) } else { None });
         let mut attrs = Attrs::new().family(Family::Name(FONT)).weight(if st.bold { Weight::BOLD } else { Weight::NORMAL });
+        if st.phase {
+            attrs = Attrs::new().family(Family::Name("Space Grotesk")).weight(if st.bold { Weight::SEMIBOLD } else { Weight::MEDIUM });
+        }
         if st.snap {
             // The font is monospaced, 1200/2048 em wide: spacing it out to the
             // whole pixel before wrapping keeps lines inside their width.

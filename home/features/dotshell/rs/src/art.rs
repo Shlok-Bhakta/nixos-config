@@ -237,9 +237,9 @@ pub mod bar {
     pub const CUP: &[&str] = &[".a.a.a...", ".........", "######...", "########.", "######..#", "########.", ".####...."];
     /// A bell, and where its badge goes ('b': lit in the newest unread
     /// notification's colour, else not drawn).
-    pub const BELL: &[&str] = &["..###.b", ".#####.", ".#####.", ".#####.", "#######", ".......", "...#..."];
-    /// The settings button: a gear with paired teeth and an open hub.
-    pub const GEAR: &[&str] = &["..#.#..", ".#####.", "##...##", ".#...#.", "##...##", ".#####.", "..#.#.."];
+    pub const BELL: &[&str] = &["...#..b","..###..",".#...#.",".#...#.",".#...#.","#######","...#..."];
+    /// The settings button: two offset slider knobs.
+    pub const GEAR: &[&str] = &[".....##..","#########",".....##..",".........","..##.....","#########","..##....."];
     pub const WIFI: &[&str] = &[".aaaaa.", "a.....a", "..bbb..", ".b...b.", "...c..."];
     /// The rune, for inside a ring: the spine, arrows right, arms left.
     pub const BT: &[&str] = &["..#.", "#.##", ".##.", "#.##", "..#."];

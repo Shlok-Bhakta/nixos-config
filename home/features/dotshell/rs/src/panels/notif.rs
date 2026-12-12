@@ -7,7 +7,8 @@ use crate::notifs::{local_hm, now_ms, tint, FOLD_MS, SLIDE_MS};
 use crate::state::State;
 use crate::theme::*;
 use crate::toasts::{card, card_height, lay, parse_hit};
-use crate::ui::dots::{grid, icon_sized, icon_sized_size, text, Cell, TEXT_H};
+use crate::ui::dots::{grid, Cell};
+use super::phase::{icon, label, FG, GOLD, MUT, LILAC};
 use crate::ui::{Hit, Ui};
 use crate::view::Cx;
 use std::time::{Duration, Instant};
@@ -74,32 +75,26 @@ fn ribbon(st: &State) -> Vec<Cell> {
 
 impl Panel for NotifPanel {
     fn width(&self) -> f32 {
-        460.0
+        412.0
     }
 
     fn ui(&mut self, ui: &mut Ui, st: &State) {
         let nf = &st.notifs;
         let right = ui.x + ui.w;
-        let (y, h) = ui.section("", art::BELL, TEXT, false);
-        let tx = right - 34.0;
-        ui.toggle("quiet", tx, y + (h - 18.0) / 2.0, nf.quiet, MAUVE);
-        let (mw, mh) = icon_sized_size(art::MOON, 2.0, 1.0);
-        let (mx, my) = (tx - 12.0 - mw, y + (h - mh) / 2.0);
-        let (mc, mg) = if nf.quiet { (LAVENDER, GLOW) } else { (OVERLAY0, 0.0) };
-        ui.paint(|pm, _| icon_sized(pm, mx, my, art::MOON, 2.0, 1.0, mc, mg));
-
-        // The ribbon: 24 x 4 dots of 12, 6 apart, centred.
-        let y = ui.next(4.0);
-        let gw = 24.0 * 18.0 - 6.0;
-        let gx = ui.x + ((ui.w - gw) / 2.0).round();
-        let cells = ribbon(st);
-        ui.paint(|pm, _| grid(pm, gx, y, 24, &cells, 12.0, 6.0, GLOW, TEXT.a(0.07)));
-        ui.advance(4.0 * 18.0 - 6.0 + 4.0);
-
+        let x = ui.x;
+        let y = ui.next(0.);
+        label(ui, x+4., y+4., 226., "Notifications", 21., FG, true);
+        label(ui, right-91., y+10., 52., "Quiet", 14., if nf.quiet { GOLD } else { MUT }, false);
+        ui.toggle("quiet", right-38., y+10., nf.quiet, GOLD);
+        ui.advance(40.);
+        ui.divider(0.);
         let list = nf.list();
         if list.is_empty() {
             self.scroll = 0.0;
-            return;
+            let y=ui.next(4.);
+            icon(ui,x+24.,y+19.,art::BELL,3.,LILAC,1.);
+            label(ui,x+54.,y+8.,280.,"All caught up",16.,FG,true);
+            ui.advance(39.);
         }
         // The cards, in a window at most 520 tall that scrolls.
         let now = Instant::now();
@@ -129,6 +124,7 @@ impl Panel for NotifPanel {
             let (shift, fold) = nf.exit(n.id, now);
             until = until.max(nf.anim_end(n.id));
             let pointer = ui.pointer.map(|(px, py)| (px - x0 - shift, py - y0 - cy));
+            if view.is_none() { continue; }
             let age = nf.age(n.id);
             let (img, hits) = card(ui.text, n, &age, w, fold, true, pointer);
             if let (Some(v), Some(img)) = (view.as_mut(), img) {
@@ -151,14 +147,20 @@ impl Panel for NotifPanel {
         }
         ui.advance(vis);
 
-        // Footer: the count, and clear all.
         let y = ui.footer();
-        let count = list.len().to_string();
-        let (iw, ih) = icon_sized_size(art::TRASH, 2.0, 1.0);
-        let x = ui.x + 4.0;
-        ui.paint(|pm, _| text(pm, x, y, &count, OVERLAY1, GLOW, 1));
-        ui.icon_button("clear", right - 4.0 - iw, y + (TEXT_H - ih) / 2.0, art::TRASH, SUBTEXT0);
-        ui.advance(TEXT_H);
+        let cells = ribbon(st);
+        ui.paint(|pm, _| grid(pm, x+4., y+4., 24, &cells, 4., 2., 0.8, TEXT.a(0.07)));
+        if list.is_empty() {
+            label(ui, right-48., y+6., 48., "Today", 14., MUT, false);
+        } else {
+            let hot = ui.hovered(right-132., y-2., 132., 36.);
+            let style = crate::ui::text::Style::new(14., if hot { GOLD } else { MUT }).phase(false);
+            let text = format!("Clear all ({})", list.len());
+            let width = ui.measure(&text,style,None).0;
+            ui.label(right-width-4., y+6., &text, style,None);
+            ui.hit(right-132., y-2., 132., 36., "clear");
+        }
+        ui.advance(30.);
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {
@@ -166,6 +168,12 @@ impl Panel for NotifPanel {
         match id {
             "quiet" => nf.quiet = !nf.quiet,
             "clear" => nf.clear(),
+            id if id.starts_with("dismiss:") => {
+                if let Ok(n) = id[8..].parse() {
+                    nf.dismiss(n, cx.now);
+                    self.until = Some(cx.now + Duration::from_millis(SLIDE_MS + FOLD_MS));
+                }
+            }
             _ => {
                 match parse_hit(id) {
                     Some((n, None)) => nf.click(n, cx.now),
@@ -178,7 +186,7 @@ impl Panel for NotifPanel {
     }
 
     fn scroll(&mut self, id: &str, dir: i32, _: &mut Cx) {
-        if id == "list" || parse_hit(id).is_some() {
+        if id == "list" || id.starts_with("dismiss:") || parse_hit(id).is_some() {
             self.scroll -= dir as f32 * 60.0;
         }
     }

@@ -22,9 +22,11 @@ use std::f64::consts::PI;
 
 pub struct Clock {
     /// Months from this one; each opening starts on this month.
-    offset: i32,
+    pub(super) offset: i32,
     /// The day whose events the agenda lists: (year, month 0-11, day).
-    selected: Option<(i32, i32, i32)>,
+    pub(super) preview: Option<i32>,
+    expanded: bool,
+    pub(super) selected: Option<(i32, i32, i32)>,
 }
 
 impl Clock {
@@ -34,7 +36,7 @@ impl Clock {
         let selected = st.calendar.pick.take();
         let t = when::local(when::now(st));
         let offset = selected.map_or(0, |(y, m, _)| (y * 12 + m) - (t.year * 12 + t.month));
-        Clock { offset, selected }
+        Clock { offset, selected, expanded: selected.is_some(), preview: None }
     }
 }
 
@@ -46,7 +48,7 @@ const MINI: (f32, f32) = (2.0, 1.0);
 const MINI_H: f32 = 14.0;
 
 /// "4:30" and "PM" (or the 24-hour time and nothing).
-fn clock_time(t: i64) -> (String, &'static str) {
+pub(super) fn clock_time(t: i64) -> (String, &'static str) {
     let tm = when::local(t);
     if crate::theme::CLOCK24 {
         return (format!("{}:{:02}", tm.hour, tm.min), "");
@@ -116,7 +118,7 @@ fn agenda(ui: &mut Ui, cal: &Calendars, picked: Option<(i32, i32, i32)>, now: i6
 }
 
 /// When an agenda row's event is, for its time column: words, then a dim suffix.
-fn when_label(e: &Event, now: i64, today: i64, day: Option<i64>) -> (String, &'static str) {
+pub(super) fn when_label(e: &Event, now: i64, today: i64, day: Option<i64>) -> (String, &'static str) {
     let t = when::local(today);
     let tomorrow = when::make(t.year, t.month, t.day + 1, 0);
     match day {
@@ -277,10 +279,12 @@ const GAP: f32 = 33.0;
 
 impl Panel for Clock {
     fn width(&self) -> f32 {
+        if !self.expanded { return 628.0; }
         2.0 * 16.0 + 3.0 * COL + 2.0 * GAP
     }
 
     fn ui(&mut self, ui: &mut Ui, st: &State) {
+        if !self.expanded { return self.compact(ui, st); }
         let now = when::now(st);
         let t = when::local(now);
         let (year, month, date, hour) = (t.year, t.month, t.day, t.hour);
@@ -331,7 +335,7 @@ impl Panel for Clock {
                 let (cx, ty) = (x + (i % 7) as f32 * 60.0, y + (1 + i / 7) as f32 * row);
                 let picked = self.selected == Some((d.year, d.month, d.day));
                 let hot = ui.hovered(cx, ty - 4.0, 60.0, row);
-                let lit = ui.ease(&format!("hover:day{i}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
+                let lit = if hot { 1.0 } else { 0.0 };
                 if picked || lit > 0.0 {
                     ui.paint(|pm, _| {
                         rrect(pm, cx + 8.0, ty - 4.0, 44.0, row - 1.0, 8.0, if picked { MAUVE.a(0.12) } else { TEXT.a(0.05 * lit) });
@@ -546,11 +550,26 @@ impl Panel for Clock {
             }
         });
         ui.column(x0, bottom, 3.0 * COL + 2.0 * GAP);
+        super::phase::label(ui, x0, bottom + 8., 220., "‹  Back to week", 15., super::phase::GOLD, true);
+        ui.hit(x0, bottom, 220., 34., "compact");
+        ui.advance(34.);
+    }
+
+    fn drag(&mut self, id: &str, frac: f32, _: &mut Cx) {
+        if id == "drag:sky" { self.preview = Some((frac * 48.).round() as i32); }
+    }
+
+    fn release(&mut self, _: &str, _: &mut Cx) {
+        self.preview = None;
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {
         use crate::timer::{self, Kind};
         match id {
+            "expand" => self.expanded = true,
+            "compact" => self.expanded = false,
+            "earlier" => self.week(-1, cx.st),
+            "later" => self.week(1, cx.st),
             "today" => {
                 self.offset = 0;
                 self.selected = None;
@@ -581,7 +600,7 @@ impl Panel for Clock {
     }
 
     /// One month per wheel notch, anywhere on the card.
-    fn scroll(&mut self, _: &str, dir: i32, _: &mut Cx) {
-        self.offset -= dir;
+    fn scroll(&mut self, _: &str, dir: i32, cx: &mut Cx) {
+        if self.expanded { self.offset -= dir; } else { self.week(-dir, cx.st); }
     }
 }

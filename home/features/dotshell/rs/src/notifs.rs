@@ -443,6 +443,11 @@ impl Notifs {
         }
     }
 
+    /// Dismiss without invoking an application's default action.
+    pub fn dismiss(&mut self, id: u32, now: Instant) {
+        self.leave(id, Then::Click { act: None, stays: true }, now);
+    }
+
     /// A click on a card: the default action, if there is one, and dismiss.
     pub fn click(&mut self, id: u32, now: Instant) {
         let Some(n) = self.get(id) else { return };
