@@ -13,6 +13,7 @@ pub(crate) mod phone;
 mod notif;
 mod settings;
 mod phase;
+pub(crate) mod glyph;
 mod sound;
 mod sys;
 mod wifi;
@@ -45,9 +46,19 @@ pub trait Panel {
     fn key(&mut self, _k: &Key, _cx: &mut Cx) -> bool {
         false
     }
+    /// Transitions under way: the card is laid out and drawn afresh each
+    /// frame while this holds.
     fn animating(&self, _now: Instant) -> bool {
         false
     }
+    /// Alive while open: frames keep coming, but only live() draws again,
+    /// over the card as last drawn.
+    fn alive(&self) -> bool {
+        false
+    }
+    /// What moves on its own, drawn every frame over the cached card, in the
+    /// same coordinates as ui() (its hits are not kept).
+    fn live(&mut self, _ui: &mut Ui, _st: &State) {}
     /// Clipboard text for a text field, if the panel has one open.
     fn paste(&mut self, _text: &str, _cx: &mut Cx) {}
 }
@@ -109,8 +120,14 @@ pub struct PanelView {
     /// The first frame on screen; the intro runs from there.
     since: Option<Instant>,
     tweens: crate::ui::anim::Tweens,
-    /// The card as drawn, reused while the intro only moves and fades it.
-    intro: Option<Pixmap>,
+    /// The card as last laid out and drawn, without the live layer: frames
+    /// that only breathe lay this down and draw the live layer over it.
+    base: Option<Pixmap>,
+    /// Something changed since the base was drawn.
+    stale: bool,
+    /// The base was redrawn for a transition last frame: once it ends, one
+    /// more, so the card rests on its final look.
+    moving: bool,
     height: f32,
     x: f32,
     point: f32,
@@ -121,7 +138,7 @@ pub struct PanelView {
 
 impl PanelView {
     fn new(panel: Box<dyn Panel>, fresh: bool) -> PanelView {
-        PanelView { panel, fresh, since: None, tweens: Default::default(), intro: None, height: 120.0, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None }
+        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None }
     }
 
     fn place(&mut self, cx: &Cx) {
@@ -177,31 +194,47 @@ impl View for PanelView {
         let opacity = if self.fresh { out_cubic(t(since, cx.now, 90)) } else { 1.0 };
         let settle = if self.fresh { -5.0 * (1.0 - out_cubic(t(since, cx.now, 140))) } else { 0.0 };
 
-        // Draw at full opacity into a layer, then lay it down faded. While the
-        // intro runs and nothing was touched, the card drawn first is reused.
-        let moving = self.fresh && t(since, cx.now, 140) < 1.0 && !self.panel.animating(cx.now);
+        // The card is drawn into a base layer, kept while only time moves
+        // (the intro's fade and drop, a panel's breathing); live() draws
+        // over a copy of it every frame.
         let (pw, ph) = (pm.width(), pm.height());
-        let layer = match self.intro.take().filter(|l| moving && l.width() == pw && l.height() == ph) {
-            Some(l) => l,
+        let moving = self.tweens.busy(cx.now) || self.panel.animating(cx.now);
+        let rebuild = self.stale || moving || self.moving || self.base.as_ref().map_or(true, |b| b.width() != pw || b.height() != ph);
+        self.moving = moving;
+        let card_y = TOP + NECK;
+        if rebuild {
+            let mut layer = Pixmap::new(pw, ph).unwrap();
+            rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, Rgba::hex(0x12111c).a(0.99));
+            rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
+            neck(&mut layer, self.point - self.x, w);
+            let mut ui = Ui::new(Some(&mut layer), cx.text, PAD, card_y + PAD, w - 2.0 * PAD, self.pointer);
+            ui.anim = Some(&mut self.tweens);
+            ui.now = cx.now;
+            self.panel.ui(&mut ui, cx.st);
+            self.hits = ui.hits;
+            self.base = Some(layer);
+            self.stale = false;
+            // Drawing may have started a transition (a panel's first frame).
+            self.moving = self.moving || self.panel.animating(cx.now);
+        }
+        let Some(base) = self.base.as_ref() else { return };
+        let whole = opacity >= 0.999 && settle.round() == 0.0;
+        let mut copy = if whole { None } else { Some(base.clone()) };
+        let target: &mut Pixmap = match copy.as_mut() {
+            Some(c) => c,
             None => {
-                let mut layer = Pixmap::new(pm.width(), pm.height()).unwrap();
-                let card_y = TOP + NECK;
-                rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, Rgba::hex(0x12111c).a(0.99));
-                rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
-                neck(&mut layer, self.point - self.x, w);
-                let mut ui = Ui::new(Some(&mut layer), cx.text, PAD, card_y + PAD, w - 2.0 * PAD, self.pointer);
-                ui.anim = Some(&mut self.tweens);
-                ui.now = cx.now;
-                self.panel.ui(&mut ui, cx.st);
-                self.hits = ui.hits;
-                layer
+                pm.data_mut().copy_from_slice(base.data());
+                pm
             }
         };
-        let pp = PixmapPaint { opacity, ..Default::default() };
-        // The whole card (neck too) drops in.
-        pm.draw_pixmap(0, settle.round() as i32, layer.as_ref(), &pp, Transform::identity(), None);
-        if moving {
-            self.intro = Some(layer);
+        let mut ui = Ui::new(Some(target), cx.text, PAD, card_y + PAD, w - 2.0 * PAD, self.pointer);
+        ui.now = cx.now;
+        self.panel.live(&mut ui, cx.st);
+        drop(ui);
+        if let Some(layer) = copy {
+            let pp = PixmapPaint { opacity, ..Default::default() };
+            // The whole card (neck too) drops in.
+            pm.draw_pixmap(0, settle.round() as i32, layer.as_ref(), &pp, Transform::identity(), None);
         }
     }
 
@@ -215,7 +248,7 @@ impl View for PanelView {
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
         // Touched: draw it afresh (hover, presses), intro or not.
-        self.intro = None;
+        self.stale = true;
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 self.pointer = Some((x, y));
@@ -254,20 +287,24 @@ impl View for PanelView {
     }
 
     fn paste(&mut self, cx: &mut Cx, text: &str) {
-        self.intro = None;
+        self.stale = true;
         self.panel.paste(text, cx);
         cx.out.push(Out::Changed);
     }
 
     fn key(&mut self, cx: &mut Cx, k: &Key) {
-        self.intro = None;
+        self.stale = true;
         if !self.panel.key(k, cx) && k.code == keys::ESC {
             cx.out.push(Out::ClosePanel);
         }
     }
 
     fn animating(&self, now: Instant) -> bool {
-        (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now)
+        (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now) || self.panel.alive() || self.moving
+    }
+
+    fn invalidate(&mut self) {
+        self.stale = true;
     }
 }
 

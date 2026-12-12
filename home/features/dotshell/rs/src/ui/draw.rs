@@ -65,11 +65,31 @@ fn dots_path(cells: &[(f32, f32)], size: f32) -> Option<tiny_skia::Path> {
 
 /// One colour's dots: `passes` blurred copies (when glow > 0), then the dots.
 pub fn dots(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, passes: u32) {
+    dots_k(pm, cells, size, c, glow, passes as f32)
+}
+
+thread_local! {
+    static BLOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Runs `f` with every bloom drawn at `k` times its strength (the bar's
+/// dimmer neon), then puts it back.
+pub fn with_bloom<R>(k: f32, f: impl FnOnce() -> R) -> R {
+    let was = BLOOM.with(|b| b.replace(k));
+    let r = f();
+    BLOOM.with(|b| b.set(was));
+    r
+}
+
+/// As dots(), with the bloom's strength in passes, fractions allowed: 0.7
+/// is one copy at 70%, 1.4 one whole copy and another at 40%.
+pub fn dots_k(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, k: f32) {
     if cells.is_empty() {
         return;
     }
-    if glow > 0.0 && passes > 0 {
-        bloom(pm, cells, size, c, glow, passes);
+    let k = k * BLOOM.with(|b| b.get());
+    if glow > 0.0 && k > 0.01 {
+        bloom(pm, cells, size, c, glow, k);
     }
     if let Some(path) = dots_path(cells, size) {
         pm.fill_path(&path, &paint_of(c), FillRule::Winding, Transform::identity(), None);
@@ -110,7 +130,7 @@ fn glow_sprite(size: f32, c: Rgba, glow: f32, fx: u8, fy: u8) -> Option<Pixmap> 
     })
 }
 
-fn bloom(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, passes: u32) {
+fn bloom(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, k: f32) {
     let sigma = glow / 2.0;
     let pad = (sigma * 3.0).ceil() as i32 + 1;
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -132,9 +152,11 @@ fn bloom(pm: &mut Pixmap, cells: &[(f32, f32)], size: f32, c: Rgba, glow: f32, p
         // The sprite's dot sits `pad` in from its corner.
         tmp.draw_pixmap(x.floor() as i32 - ox - pad, y.floor() as i32 - oy - pad, sp.as_ref(), &add, Transform::identity(), None);
     }
-    let pp = PixmapPaint { opacity: 1.0, blend_mode: BlendMode::SourceOver, quality: tiny_skia::FilterQuality::Nearest };
-    for _ in 0..passes {
+    let mut left = k;
+    while left > 0.01 {
+        let pp = PixmapPaint { opacity: left.min(1.0), blend_mode: BlendMode::SourceOver, quality: tiny_skia::FilterQuality::Nearest };
         pm.draw_pixmap(ox, oy, tmp.as_ref(), &pp, Transform::identity(), None);
+        left -= 1.0;
     }
 }
 
@@ -184,4 +206,62 @@ pub fn blur(pm: &mut Pixmap, sigma: f32) {
             px[(y * w + x) as usize] = PremultipliedColorU8::from_rgba(ch(acc[0]), ch(acc[1]), ch(acc[2]), a).unwrap();
         }
     }
+}
+
+/// Neon halo: a soft Gaussian of `c` around (cx, cy), added to what is
+/// there (light adds up, as LEDs do). `k` scales it; sigma is in pixels.
+/// Analytic and table-driven: no allocation, no blur pass.
+pub fn halo(pm: &mut Pixmap, cx: f32, cy: f32, c: Rgba, k: f32, sigma: f32) {
+    use std::cell::RefCell;
+    thread_local! {
+        static LUT: RefCell<(u32, Vec<f32>)> = const { RefCell::new((0, Vec::new())) };
+    }
+    if k <= 0.003 {
+        return;
+    }
+    let reach = (sigma * 2.6).ceil();
+    let r2max = reach * reach;
+    LUT.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.0 != sigma.to_bits() {
+            let n = (r2max * 4.0) as usize + 2;
+            l.1 = (0..n).map(|i| (-(i as f32 / 4.0) / (2.0 * sigma * sigma)).exp()).collect();
+            l.0 = sigma.to_bits();
+        }
+        let lut = &l.1;
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let data = pm.data_mut();
+        let (r, g, b) = (c.0 as f32 * c.3, c.1 as f32 * c.3, c.2 as f32 * c.3);
+        let y0 = ((cy - reach) as i32).max(0);
+        let y1 = ((cy + reach) as i32).min(h - 1);
+        let x0 = ((cx - reach) as i32).max(0);
+        let x1 = ((cx + reach) as i32).min(w - 1);
+        for iy in y0..=y1 {
+            let dy = iy as f32 + 0.5 - cy;
+            let dy2 = dy * dy;
+            let row = (iy * w) as usize * 4;
+            for ix in x0..=x1 {
+                let dx = ix as f32 + 0.5 - cx;
+                let d2 = dx * dx + dy2;
+                if d2 >= r2max {
+                    continue;
+                }
+                let a = lut[(d2 * 4.0) as usize] * k;
+                if a < 0.004 {
+                    continue;
+                }
+                let i = row + ix as usize * 4;
+                let add = |v: u8, x: f32| (v as f32 + x).min(255.0) as u8;
+                data[i] = add(data[i], r * a);
+                data[i + 1] = add(data[i + 1], g * a);
+                data[i + 2] = add(data[i + 2], b * a);
+                data[i + 3] = add(data[i + 3], 255.0 * a * c.3);
+                // Premultiplied: colour never above alpha.
+                let al = data[i + 3];
+                data[i] = data[i].min(al);
+                data[i + 1] = data[i + 1].min(al);
+                data[i + 2] = data[i + 2].min(al);
+            }
+        }
+    });
 }

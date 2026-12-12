@@ -415,6 +415,20 @@ fn main() {
         TimeoutAction::ToDuration(Duration::from_secs(2))
     })
     .unwrap();
+    // On AC the bar's live things breathe: a few frames a second, bars only
+    // (and frames that come out the same are not sent). On battery this
+    // only looks in now and then, and the bar draws nothing between events.
+    h.insert_source(Timer::from_duration(Duration::from_millis(150)), |_, _, app: &mut App| {
+        let b = &app.st.bar;
+        if !(b.charging || b.battery < 0.0) {
+            return TimeoutAction::ToDuration(Duration::from_secs(5));
+        }
+        for w in app.wins.iter_mut().filter(|w| w.kind == app::Kind::Bar) {
+            w.dirty = true;
+        }
+        TimeoutAction::ToDuration(Duration::from_millis(150))
+    })
+    .unwrap();
     // Every few minutes one thing on the bar gives a little hop.
     h.insert_source(Timer::from_duration(Duration::from_secs(150)), |_, _, app: &mut App| {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);

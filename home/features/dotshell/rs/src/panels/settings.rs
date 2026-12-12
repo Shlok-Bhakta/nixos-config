@@ -6,6 +6,7 @@ use crate::state::State;
 use crate::theme::*;
 use crate::ui::dots::{text_sized, text_sized_w};
 use crate::ui::draw::Rgba;
+use super::glyph::{self, Frame};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
 use crate::ui::{fill, rrect, Hit, Ui};
@@ -38,7 +39,6 @@ fn build(page: &str, st: &mut State) -> Parts {
 pub struct Settings {
     /// Pages built so far (a page is built the first time it shows).
     pages: Vec<(&'static str, Parts)>,
-    motion: Motion,
     details: bool,
     offset: f32,
     limit: f32,
@@ -47,6 +47,22 @@ pub struct Settings {
 
     /// The page drawn last, for animating().
     shown: &'static str,
+
+    /// The first frame drawn: the matrix boots, numbers count up and the
+    /// rows come in from here.
+    boot: Option<Instant>,
+    /// The page the matrix shows, and the turn to it: when, and the matrix
+    /// as it was the moment it began.
+    page_now: &'static str,
+    turn: Option<(&'static str, Instant, Frame)>,
+    /// The matrix as last drawn.
+    last: Frame,
+    /// Values on their way to where the state says (levels, loads).
+    eased: Vec<(&'static str, f32)>,
+    loads: Vec<f32>,
+    tick: Option<Instant>,
+    /// The overview shows: breathe.
+    live_on: bool,
 }
 
 impl Settings {
@@ -54,13 +70,20 @@ impl Settings {
         crate::machine::peek_profile(st);
         let mut s = Settings {
             pages: vec![],
-            motion: Motion::default(),
             details: false,
             offset: 0.,
             limit: 0.,
             opened: Instant::now(),
             grab: None,
             shown: page,
+            boot: None,
+            page_now: "",
+            turn: None,
+            last: Frame::default(),
+            eased: vec![],
+            loads: vec![],
+            tick: None,
+            live_on: false,
         };
         s.ensure(page, st);
         s
@@ -133,7 +156,20 @@ fn part_ui(ui: &mut Ui, st: &State, prefix: &str, panel: &mut dyn Panel) {
 }
 
 const W: f32 = 680.;
-const H: f32 = 412.;
+/// The column's height, the same on every page (the music card is under it).
+const H: f32 = 600.;
+/// The glyph matrix's centre in the left column, and the dial around it.
+const MX: f32 = 190.;
+const MY: f32 = 224.;
+const RIM: f32 = 158.;
+/// The opening: the matrix boots, the rows come in, numbers count up.
+const BOOT_MS: f32 = 460.;
+const REVEAL_MS: f32 = 560.;
+const COUNT_MS: f32 = 700.;
+/// A page turn: the matrix dissolves into the next toy.
+const TURN_MS: f32 = 440.;
+/// Where the rows under the matrix start.
+const LIST_Y: f32 = 382.;
 pub(super) const CHAT_HEIGHT: f32 = H - 16. - 13.;
 const ICON: &[&str] = &["###", "#.#", "#.#", "#.#", "###"];
 fn time_left(s: &State) -> String {
@@ -359,12 +395,15 @@ fn rack(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         ui.hit(x - 7., top, 249., step, format!("tab:{page}"));
     }
 }
-fn number(ui: &mut Ui, x: f32, y: f32, v: f32) {
+fn number(ui: &mut Ui, x: f32, y: f32, v: f32, alpha: f32) {
+    if alpha <= 0.01 {
+        return;
+    }
     let txt = format!("{:.0}", v * 100.);
     let tw = text_sized_w(&txt, 4.5, 1.35);
     let left = x - (tw + 22.) / 2.;
-    ui.paint(|pm, _| text_sized(pm, left, y, &txt, 4.5, 1.35, FG, 1.3, 1));
-    label(ui, left + tw + 5., y + 18., 24., "%", 18., MUT, false);
+    ui.paint(|pm, _| text_sized(pm, left, y, &txt, 4.5, 1.35, FG.a(alpha), 1.3, 1));
+    label(ui, left + tw + 5., y + 18., 24., "%", 18., MUT.a(alpha), false);
 }
 fn control(ui: &mut Ui, x: f32, y: f32, w: f32, text: &str, id: &str, on: bool) {
     let hover = ui.hovered(x, y, w, 34.);
@@ -390,26 +429,9 @@ fn control(ui: &mut Ui, x: f32, y: f32, w: f32, text: &str, id: &str, on: bool) 
     );
     ui.hit(x, y, w, 34., id);
 }
-fn deck(ui: &mut Ui, s: &State, x: f32, y: f32, elapsed: f32) {
+/// The music card's still part: what plays, the buttons.
+fn deck(ui: &mut Ui, s: &State, x: f32, y: f32) {
     let m = &s.media;
-    let mut cloud = Vec::new();
-    for k in 0..6 {
-        let n = 7 + k * 6;
-        for i in 0..n {
-            let a = 2. * std::f32::consts::PI * i as f32 / n as f32;
-            let r = 3.9 + k as f32 * 3.8;
-            cloud.push(pt(
-                12. + r * a.cos(),
-                40. + r * a.sin(),
-                1.53,
-                if k < 2 {
-                    GOLD
-                } else {
-                    LILAC.a(0.35 + 0.61 * (a + 0.8).cos().powi(4))
-                },
-            ))
-        }
-    }
     let title = if !m.has {
         "Nothing playing"
     } else if m.title.is_empty() {
@@ -435,42 +457,8 @@ fn deck(ui: &mut Ui, s: &State, x: f32, y: f32, elapsed: f32) {
         false,
     );
     ui.hit(x - 12., y + 4., 237., 70., "outputs");
-    let p = if m.length > 0. {
-        (m.position / m.length).clamp(0., 1.) as f32
-    } else {
-        0.
-    };
-    let left = x + 235.;
-    let t = if m.playing {
-        elapsed
-    } else {
-        m.position as f32
-    };
-    for i in 0..48 {
-        let v = i as f32 / 47.;
-        let amp = if m.has {
-            (0.9 + 0.63 * (v * 12. + t * 2.6).cos()
-                + 0.38 * (v * 109.).sin()
-                + 0.4 * (v * 23. - t * 3.6).sin())
-            .clamp(0., 2.)
-        } else {
-            0.
-        };
-        for j in -2i32..=2 {
-            cloud.push(pt(
-                235. + v * 260.,
-                40. + j as f32 * 5.7,
-                1.94 * (amp + 1. - j.abs() as f32).clamp(0., 1.),
-                if m.has && v <= p { GOLD } else { DIM },
-            ))
-        }
-    }
-    ui.paint(|pm, _| draw(pm, x, y, &cloud));
     if m.length > 0. {
-        ui.paint(|pm, _| {
-            crate::ui::draw::dots(pm, &[(left + p * 260. - 4.8, y + 35.2)], 9.6, FG, 2.4, 1)
-        });
-        ui.hit(left, y + 11., 260., 56., "drag:seek");
+        ui.hit(x + 235., y + 11., 260., 56., "drag:seek");
     }
     for (i, (ic, id)) in [
         (art::PREV, "prev"),
@@ -523,439 +511,531 @@ fn deck(ui: &mut Ui, s: &State, x: f32, y: f32, elapsed: f32) {
         }
     }
 }
-impl Settings {
-    fn overview(&mut self, ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
-        let b = &s.bar;
 
-        let bt = cur == "Bt";
-        let on = if bt { s.bt.on } else { s.net.wifi_on };
-        let nets: Vec<_> = s.net.networks.iter().enumerate().take(4).collect();
-        let devices: Vec<_> = s.bt.devices.iter().enumerate().take(4).collect();
-        let n = if bt { devices.len() } else { nets.len() };
-        let pick = ui.pointer.and_then(|(px, py)| {
-            let t = (px - x - 24.) / 332.;
-            (t >= 0. && t < 1. && py >= y + 60. && py < y + 290.)
-                .then_some((t * b.cores.len() as f32) as usize)
-        });
-        let value = level(s, cur);
-        let cloud = match cur {
-            "Light" => moon(value),
-            "Sound" => wave(value),
-            "Wifi" | "Bt" => {
-                let active: Vec<_> = if bt {
-                    devices.iter().map(|d| d.1.connected).collect()
+/// The music card's moving part: the disc and the level line, which roll
+/// while something plays, and the playhead.
+fn deck_live(pm: &mut Pixmap, s: &State, x: f32, y: f32, t: f32, breath: f32) {
+    let m = &s.media;
+    let mut cloud = Vec::new();
+    // The disc turns while it plays.
+    let spin = if m.playing { t * 0.9 } else { 0. };
+    for k in 0..6 {
+        let n = 7 + k * 6;
+        for i in 0..n {
+            let a = 2. * std::f32::consts::PI * i as f32 / n as f32 + spin * (1. - k as f32 * 0.08);
+            let r = 3.9 + k as f32 * 3.8;
+            cloud.push(pt(
+                12. + r * a.cos(),
+                40. + r * a.sin(),
+                1.53,
+                if k < 2 {
+                    GOLD
                 } else {
-                    nets.iter().map(|v| v.1.active).collect()
-                };
-                super::phase::radio(if on { n } else { 0 }, &active, bt)
-            }
-            "Body" => heart((s.body.steps() / crate::body::STEP_GOAL) as f32),
-            "Power" => charge(b.battery),
-            "Sys" => cpu(s, pick),
-            "Phone" => {
-                let mut a = vec![];
-                for i in 0..11 {
-                    for j in 0..7 {
-                        if i == 0 || i == 10 || j == 0 || j == 6 || (j == 3 && i == 8) {
-                            a.push(pt(
-                                18. + j as f32 * 4.,
-                                23. + i as f32 * 4.,
-                                1.6,
-                                if s.phone.near || s.phone.wifi {
-                                    GOLD
-                                } else {
-                                    LILAC
-                                },
-                            ))
-                        }
-                    }
-                }
-                a
-            }
-            _ => vec![],
-        };
-        let (shape, alpha) = self.motion.frame(ui.now, cur, cloud);
-        ui.paint(|pm, _| draw(pm, x, y, shape));
-        // The moving dots stay bright. Fade the destination's instruments
-        // in over them as they settle, including the dial and its labels.
-        let plate = if alpha < 1. {
-            ui.pm.as_deref().and_then(|pm| {
-                pm.clone_rect(tiny_skia::IntRect::from_xywh(
-                    x as i32, y as i32, 380, H as u32,
-                )?)
-            })
-        } else {
-            None
-        };
-        if matches!(cur, "Light" | "Sound") {
-            ui.paint(|pm, _| rim(pm, x, y, value));
-        }
-        match cur {
-            "Light" | "Sound" => {
-                if cur == "Light" && b.brightness < 0. {
-                    label(
-                        ui,
-                        x + 93.,
-                        y + 353.,
-                        226.,
-                        "Backlight unavailable",
-                        17.,
-                        MUT,
-                        false,
-                    );
-                } else {
-                    ui.hit(x + 26., y + 14., 328., 318., "drag:level");
-                }
-                if cur == "Sound" {
-                    icon(
-                        ui,
-                        x + 38.,
-                        y + 369.,
-                        if b.muted { MUTE } else { AUDIO },
-                        2.6,
-                        if b.muted { RED } else { MUT },
-                        0.,
-                    );
-                    ui.hit(x + 14., y + 349., 52., 42., "s/mute");
-                }
-                if cur != "Light" || b.brightness >= 0. {
-                    label(ui, x + 83., y + 306., 24., "0", 14., MUT, false);
-                    label(ui, x + 275., y + 306., 42., "100", 14., MUT, false);
-                    number(ui, x + 190., y + 341., value);
-                }
-            }
-            "Wifi" | "Bt" => {
-                label(
-                    ui,
-                    x + 16.,
-                    y + 12.,
-                    214.,
-                    if bt { "Bluetooth" } else { "Wi-Fi" },
-                    21.,
-                    FG,
-                    true,
-                );
-                ui.toggle(
-                    if bt { "b/power" } else { "w/wifi" },
-                    x + 327.,
-                    y + 17.,
-                    on,
-                    GOLD,
-                );
-                if !on || n == 0 {
-                    label(
-                        ui,
-                        x + 172.,
-                        y + 165.,
-                        198.,
-                        if !on {
-                            "Off"
-                        } else if bt {
-                            "No devices"
-                        } else {
-                            "No networks"
-                        },
-                        15.,
-                        MUT,
-                        false,
-                    )
-                }
-                if on {
-                    for i in 0..n {
-                        let cy = y + 90. + 68. * i as f32;
-                        let (title, active, detail, id) = if bt {
-                            let (j, d) = devices[i];
-                            (
-                                &d.name,
-                                d.connected,
-                                if d.battery >= 0. {
-                                    format!("{:.0}%", 100. * d.battery)
-                                } else {
-                                    String::new()
-                                },
-                                format!("b/dev{j}"),
-                            )
-                        } else {
-                            let (j, d) = nets[i];
-                            (
-                                &d.ssid,
-                                d.active,
-                                format!("{}%", d.signal),
-                                format!("w/net{j}"),
-                            )
-                        };
-                        if ui.hovered(x + 152., cy - 29., 215., 58.) {
-                            ui.paint(|pm, _| {
-                                rrect(pm, x + 152., cy - 29., 215., 58., 7., FG.a(0.065))
-                            })
-                        }
-                        label(
-                            ui,
-                            x + 164.,
-                            cy - if active { 19. } else { 10. },
-                            151.,
-                            title,
-                            15.,
-                            if active { GOLD } else { FG },
-                            active,
-                        );
-                        if active {
-                            label(ui, x + 164., cy + 1., 154., "Connected", 14., MUT, false)
-                        }
-                        right(ui, x + 361., cy - 9., &detail, MUT);
-                        ui.hit(x + 150., cy - 32., 218., 64., &id);
-                        let angle = [-1.02f32, -0.38, 0.36, 1.04][i];
-                        let r = if bt {
-                            [78., 103., 65., 90.]
-                        } else {
-                            [53., 65., 90., 103.]
-                        }[i];
-                        ui.hit(
-                            x + 17. + angle.cos() * r,
-                            y + 180. + angle.sin() * r,
-                            24.,
-                            24.,
-                            id,
-                        );
-                    }
-                }
-                control(
-                    ui,
-                    x + 15.,
-                    y + 356.,
-                    350.,
-                    if bt {
-                        "Devices & pairing"
-                    } else {
-                        "All networks & VPN"
-                    },
-                    "details",
-                    false,
-                )
-            }
-            "Body" => {
-                label(ui, x + 15., y + 13., 180., "Activity", 21., FG, true);
-                right(ui, x + 364., y + 18., "Today", MUT);
-                let (kcal, goal) = s.body.of("kcal");
-                for (dx, name, value) in [
-                    (
-                        15.,
-                        "Steps",
-                        format!("{:.0} / {:.0}", s.body.steps(), crate::body::STEP_GOAL),
-                    ),
-                    (
-                        205.,
-                        "Calories",
-                        if goal > 0. {
-                            format!("{kcal:.0} / {goal:.0}")
-                        } else {
-                            format!("{kcal:.0}")
-                        },
-                    ),
-                ] {
-                    label(ui, x + dx, y + 293., 155., name, 14., MUT, false);
-                    label(ui, x + dx, y + 314., 158., &value, 17., FG, true);
-                }
-                control(
-                    ui,
-                    x + 15.,
-                    y + 356.,
-                    350.,
-                    "Nutrition & history",
-                    "details",
-                    false,
-                );
-            }
-            "Power" => {
-                label(ui, x + 15., y + 13., 170., "Battery", 21., FG, true);
-                control(ui, x + 269., y + 9., 96., "Awake", "tile:awake", b.awake);
-                if b.battery >= 0. {
-                    number(ui, x + 97., y + 143., b.battery)
-                }
-                label(ui, x + 27., y + 202., 174., &time_left(s), 16., MUT, false);
-                if s.machine.profiles {
-                    for (i, p) in Profile::ALL.into_iter().enumerate() {
-                        let name = match p {
-                            Profile::Performance => "Turbo",
-                            Profile::TurboLite => "Turbo 2.9",
-                            _ => p.label(),
-                        };
-                        control(
-                            ui,
-                            x + 8. + 92. * i as f32,
-                            y + 309.,
-                            88.,
-                            name,
-                            &format!("mode:{i}"),
-                            s.machine.profile_want.or(s.machine.profile) == Some(p),
-                        )
-                    }
-                }
-                control(
-                    ui,
-                    x + 15.,
-                    y + 356.,
-                    350.,
-                    "Power history & backlight",
-                    "details",
-                    false,
-                );
-            }
-            "Sys" => {
-                label(ui, x + 15., y + 13., 172., "CPU threads", 21., FG, true);
-                let m = &s.machine;
-                let hint = pick
-                    .and_then(|i| {
-                        m.threads
-                            .get(i)
-                            .map(|l| format!("Thread {} · {:.0}%", i + 1, l * 100.))
-                    })
-                    .unwrap_or_else(|| format!("{} threads", b.cores.len()));
-                right(ui, x + 363., y + 19., &hint, MUT);
-                let n = b.cores.len().min(32);
-                for i in 0..n {
-                    if n <= 16 || i % 4 == 0 {
-                        let tx = x + 24. + 332. * (i as f32 + 0.5) / n as f32;
-                        ui.label(
-                            tx - 13.,
-                            y + 276.,
-                            &(i + 1).to_string(),
-                            crate::ui::text::Style::new(14., MUT).phase(false).center(),
-                            Some(26.),
-                        );
-                    }
-                }
-                for (tx, k, v) in [
-                    (14., "CPU", format!("{:.0}%", m.load * 100.)),
-                    (
-                        112.,
-                        "Temp",
-                        if m.temp < 0. {
-                            "—".into()
-                        } else {
-                            format!("{:.0}°C", m.temp)
-                        },
-                    ),
-                    (
-                        209.,
-                        "Memory",
-                        format!(
-                            "{:.1} / {:.0} GB",
-                            m.mem.apps / 1048576.,
-                            m.mem.total / 1048576.
-                        ),
-                    ),
-                ] {
-                    label(ui, x + tx, y + 300., 152., k, 14., MUT, false);
-                    label(ui, x + tx, y + 320., 155., &v, 16., FG, true)
-                }
-                control(
-                    ui,
-                    x + 15.,
-                    y + 356.,
-                    350.,
-                    "History & services",
-                    "details",
-                    false,
-                );
-            }
-            "Phone" => {
-                let p = &s.phone;
-                label(ui, x + 59., y + 15., 158., "Phone", 21., FG, true);
-                label(
-                    ui,
-                    x + 59.,
-                    y + 42.,
-                    210.,
-                    if p.off {
-                        "Phone link off"
-                    } else if p.wifi {
-                        "Wi-Fi"
-                    } else if p.near {
-                        "Bluetooth"
-                    } else {
-                        "Not connected"
-                    },
-                    14.,
-                    MUT,
-                    false,
-                );
-                control(ui, x + 259., y + 22., 105., "Settings", "details", false);
-                label(ui, x + 16., y + 88., 148., "Messages", 17., FG, true);
-                right(
-                    ui,
-                    x + 363.,
-                    y + 90.,
-                    if s.imsg.up {
-                        "BlueBubbles"
-                    } else if crate::imsg::on() {
-                        "Mac offline"
-                    } else {
-                        "Phone"
-                    },
-                    if s.imsg.up { GOLD } else { MUT },
-                );
-                if p.threads.is_empty() {
-                    label(
-                        ui,
-                        x + 16.,
-                        y + 158.,
-                        339.,
-                        "No recent conversations",
-                        15.,
-                        MUT,
-                        false,
-                    )
-                }
-                for (i, t) in p.threads.iter().take(4).enumerate() {
-                    let ty = y + 122. + i as f32 * 55.;
-                    if ui.hovered(x + 12., ty, 356., 52.) {
-                        ui.paint(|pm, _| rrect(pm, x + 12., ty, 356., 52., 7., FG.a(0.07)))
-                    }
-                    icon(
-                        ui,
-                        x + 34.,
-                        ty + 26.,
-                        art::BUBBLE,
-                        3.,
-                        if t.unread { GOLD } else { LILAC },
-                        if t.unread { 2. } else { 0. },
-                    );
-                    label(ui, x + 62., ty + 4., 291., &t.name, 15., FG, true);
-                    label(ui, x + 62., ty + 25., 291., &t.preview, 14., MUT, false);
-                    ui.hit(x + 12., ty, 356., 52., format!("f/thread{i}"));
-                }
-                control(
-                    ui,
-                    x + 15.,
-                    y + 356.,
-                    350.,
-                    "Open Messages",
-                    "f/allchats",
-                    false,
-                )
-            }
-            _ => {}
-        }
-        if matches!(cur, "Light" | "Sound") {
-            icon(ui, x + 339., y + 369., MORE, 3.2, MUT, 0.);
-            ui.hit(
-                x + 311.,
-                y + 349.,
-                54.,
-                43.,
-                if cur == "Light" {
-                    "powerdetails"
-                } else {
-                    "details"
+                    LILAC.a(0.35 + 0.61 * (a - spin + 0.8).cos().powi(4))
                 },
-            );
+            ))
         }
-        if let Some(plate) = plate {
-            ui.paint(|pm, _| crate::toasts::lay(pm, &plate, x, y, 1. - alpha));
+    }
+    let p = if m.length > 0. {
+        (m.position / m.length).clamp(0., 1.) as f32
+    } else {
+        0.
+    };
+    let tt = if m.playing { t } else { m.position as f32 };
+    for i in 0..48 {
+        let v = i as f32 / 47.;
+        let amp = if m.has {
+            (0.9 + 0.63 * (v * 12. + tt * 2.6).cos()
+                + 0.38 * (v * 109.).sin()
+                + 0.4 * (v * 23. - tt * 3.6).sin())
+            .clamp(0., 2.)
+        } else {
+            0.
+        };
+        for j in -2i32..=2 {
+            cloud.push(pt(
+                235. + v * 260.,
+                40. + j as f32 * 5.7,
+                1.94 * (amp + 1. - j.abs() as f32).clamp(0., 1.),
+                if m.has && v <= p { GOLD } else { DIM },
+            ))
+        }
+    }
+    draw(pm, x, y, &cloud);
+    if m.length > 0. {
+        let (kx, ky) = (x + 235. + p * 260., y + 40.);
+        crate::ui::draw::halo(pm, kx, ky, GOLD, 0.55 * breath, 5.);
+        draw(pm, 0., 0., &[pt(kx, ky, 4.8, FG)]);
+    }
+}
+
+/// Eased 0-1.
+fn smooth(v: f32) -> f32 {
+    let v = v.clamp(0., 1.);
+    v * v * (3. - 2. * v)
+}
+fn out(v: f32) -> f32 {
+    1. - (1. - v.clamp(0., 1.)).powi(3)
+}
+fn ms(since: Instant, now: Instant) -> f32 {
+    now.saturating_duration_since(since).as_secs_f32() * 1000.
+}
+
+/// Lays `src` on `dst` at (ox, oy) row by row: each row at its own opacity,
+/// `reveal(row)`, sliding up into place by up to `slide` px as it appears.
+fn lay_rows(dst: &mut Pixmap, src: &Pixmap, ox: i32, oy: i32, reveal: &dyn Fn(f32) -> f32, slide: f32) {
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let s = src.data();
+    let d = dst.data_mut();
+    for r in 0..sh {
+        let a = reveal(r as f32).clamp(0., 1.);
+        if a <= 0.004 {
+            continue;
+        }
+        let sr = r - ((1. - a) * slide).round() as i32;
+        let dr = oy + r;
+        if sr < 0 || sr >= sh || dr < 0 || dr >= dh {
+            continue;
+        }
+        let k = (a * 256.) as u32;
+        for c in 0..sw {
+            let dc = ox + c;
+            if dc < 0 || dc >= dw {
+                continue;
+            }
+            let si = ((sr * sw + c) * 4) as usize;
+            let sa = (s[si + 3] as u32 * k) >> 8;
+            if sa == 0 {
+                continue;
+            }
+            let di = ((dr * dw + dc) * 4) as usize;
+            for ch in 0..4 {
+                let sv = (s[si + ch] as u32 * k) >> 8;
+                d[di + ch] = (sv + (d[di + ch] as u32 * (255 - sa) + 127) / 255).min(255) as u8;
+            }
         }
     }
 }
+
+/// Draws `f` into its own layer at (ox, oy) and lays it down row by row
+/// (lay_rows). Fully shown, it draws straight onto the card instead.
+#[allow(clippy::too_many_arguments)]
+fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, keep: bool, reveal: &dyn Fn(f32) -> f32, f: impl FnOnce(&mut Ui, f32, f32)) {
+    if reveal(0.) >= 1. && reveal(h) >= 1. {
+        let start = ui.hits.len();
+        f(ui, ox, oy);
+        if !keep {
+            ui.hits.truncate(start);
+        }
+        return;
+    }
+    let Some(mut canvas) = Pixmap::new(w.ceil() as u32, h.ceil() as u32) else { return };
+    let hits = {
+        let mut sub = Ui::new(Some(&mut canvas), ui.text, 0., 0., w, ui.pointer.map(|(px, py)| (px - ox, py - oy)));
+        sub.now = ui.now;
+        sub.anim = ui.anim.as_deref_mut();
+        f(&mut sub, 0., 0.);
+        sub.hits
+    };
+    if keep {
+        for mut hit in hits {
+            hit.x += ox;
+            hit.y += oy;
+            ui.hits.push(hit);
+        }
+    }
+    ui.paint(|pm, _| lay_rows(pm, &canvas, ox.round() as i32, oy.round() as i32, reveal, 9.));
+}
+
+/// A network's place on the radar: stable per name, nudged off its
+/// neighbours.
+fn blips(s: &State, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Vec<glyph::Blip> {
+    let mut out: Vec<glyph::Blip> = vec![];
+    for (i, n) in s.net.networks.iter().take(4).enumerate() {
+        let mut angle = glyph::hash_str(&n.ssid) * std::f32::consts::TAU;
+        while out.iter().any(|b| {
+            let d = (b.angle - angle).rem_euclid(std::f32::consts::TAU);
+            d.min(std::f32::consts::TAU - d) < 0.55
+        }) {
+            angle += 0.6;
+        }
+        let ry = y + LIST_Y + 40. * i as f32;
+        let hot = pointer.is_some_and(|(px, py)| px >= x && px < x + 368. && py >= ry && py < ry + 38.);
+        out.push(glyph::Blip { angle, signal: n.signal as f32 / 100., known: n.known, active: n.active, hot });
+    }
+    out
+}
+
+/// Which thread's spoke is under the pointer.
+fn spoke_at(s: &State, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Option<usize> {
+    let (px, py) = pointer?;
+    let (u, w) = (px - x - MX, py - y - MY);
+    let n = s.bar.cores.len().clamp(1, 32);
+    if u.hypot(w) > glyph::RADIUS || u.hypot(w) < 18. {
+        return None;
+    }
+    let a = (u.atan2(-w) + std::f32::consts::TAU) % std::f32::consts::TAU;
+    Some(((a / std::f32::consts::TAU * n as f32).round() as usize) % n)
+}
+
+/// A row under the matrix: a marker dot, a name, and a value on the right.
+#[allow(clippy::too_many_arguments)]
+fn row(ui: &mut Ui, x: f32, ry: f32, mark: Rgba, glow: bool, name: &str, sub: &str, value: &str, active: bool, id: &str) {
+    if ui.hovered(x + 6., ry, 362., 38.) {
+        ui.paint(|pm, _| rrect(pm, x + 6., ry, 362., 38., 7., FG.a(0.065)))
+    }
+    ui.paint(|pm, _| {
+        if glow {
+            crate::ui::draw::halo(pm, x + 24., ry + 19., mark, 0.5, 4.5);
+        }
+        draw(pm, 0., 0., &[pt(x + 24., ry + 19., 3.6, mark)]);
+    });
+    let (nw, _) = ui.measure(name, crate::ui::text::Style::new(15., FG).phase(active), Some(190.));
+    label(ui, x + 40., ry + 9., 190., name, 15., if active { GOLD } else { FG }, active);
+    if !sub.is_empty() {
+        label(ui, x + 48. + nw, ry + 10., 120., sub, 14., MUT, false);
+    }
+    right(ui, x + 361., ry + 10., value, MUT);
+    ui.hit(x + 6., ry, 362., 38., id);
+}
+
+/// A centred label.
+fn centred(ui: &mut Ui, cx: f32, y: f32, w: f32, s: &str, size: f32, c: Rgba, bold: bool) {
+    ui.label(cx - w / 2., y, s, crate::ui::text::Style::new(size, c).phase(bold).center(), Some(w));
+}
+
+/// One page's still layer: titles, rows and controls around the matrix.
+fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
+    let b = &s.bar;
+    let bottom = y + H - 50.;
+    match cur {
+        "Light" | "Sound" => {
+            let light = cur == "Light";
+            label(ui, x + 15., y + 13., 200., if light { "Brightness" } else { "Volume" }, 21., FG, true);
+            if !light {
+                let hot = ui.hovered(x + 326., y + 8., 50., 38.);
+                icon(
+                    ui,
+                    x + 350.,
+                    y + 27.,
+                    if b.muted { MUTE } else { AUDIO },
+                    2.6,
+                    if b.muted { RED } else if hot { GOLD } else { MUT },
+                    if b.muted { 1.4 } else { 0. },
+                );
+                ui.hit(x + 326., y + 8., 50., 38., "s/mute");
+            }
+            if light && b.brightness < 0. {
+                centred(ui, x + MX, y + MY + 150., 260., "Backlight unavailable", 16., MUT, false);
+            } else {
+                ui.hit(x + MX - 164., y + MY - 158., 328., 318., "drag:level");
+                let (ex, ey) = (0.675 * RIM, 0.737 * RIM);
+                centred(ui, x + MX - ex, y + MY + ey + 4., 40., "0", 14., MUT, false);
+                centred(ui, x + MX + ex, y + MY + ey + 4., 40., "100", 14., MUT, false);
+            }
+            let caption = if light {
+                "Built-in display".to_string()
+            } else {
+                let out = s.sound.sinks.iter().find(|d| d.active).map_or("No output", |d| d.label.as_str());
+                if b.muted { format!("{out} · muted") } else { out.to_string() }
+            };
+            centred(ui, x + MX, y + 424., 300., &caption, 14., MUT, false);
+            control(
+                ui,
+                x + 15.,
+                bottom,
+                350.,
+                if light { "Display & backlight" } else { "Outputs & devices" },
+                if light { "powerdetails" } else { "details" },
+                false,
+            );
+        }
+        "Wifi" | "Bt" => {
+            let bt = cur == "Bt";
+            let on = if bt { s.bt.on } else { s.net.wifi_on };
+            label(ui, x + 15., y + 13., 214., if bt { "Bluetooth" } else { "Wi-Fi" }, 21., FG, true);
+            ui.toggle(if bt { "b/power" } else { "w/wifi" }, x + 327., y + 19., on, GOLD);
+            let n = if bt { s.bt.devices.len().min(4) } else { s.net.networks.len().min(4) };
+            if !on || n == 0 {
+                centred(
+                    ui,
+                    x + MX,
+                    y + LIST_Y + 30.,
+                    300.,
+                    if !on { "Off" } else if bt { "No devices" } else { "No networks" },
+                    15.,
+                    MUT,
+                    false,
+                );
+            } else {
+                for i in 0..n {
+                    let ry = y + LIST_Y + 40. * i as f32;
+                    if bt {
+                        let d = &s.bt.devices[i];
+                        row(
+                            ui,
+                            x,
+                            ry,
+                            if d.connected { FG } else { LILAC.a(0.6) },
+                            d.connected,
+                            &d.name,
+                            if d.connected { "Connected" } else { "" },
+                            &if d.battery >= 0. { format!("{:.0}%", 100. * d.battery) } else { String::new() },
+                            d.connected,
+                            &format!("b/dev{i}"),
+                        );
+                    } else {
+                        let d = &s.net.networks[i];
+                        row(
+                            ui,
+                            x,
+                            ry,
+                            if d.active { GOLD } else if d.known { FG } else { LILAC },
+                            d.active,
+                            &d.ssid,
+                            if d.active { "Connected" } else if !d.secure { "Open" } else { "" },
+                            &format!("{}%", d.signal),
+                            d.active,
+                            &format!("w/net{i}"),
+                        );
+                    }
+                }
+                if !bt {
+                    // The blips are buttons too.
+                    for (i, bl) in blips(s, None, x, y).iter().enumerate() {
+                        let (u, w) = glyph::blip_at(bl);
+                        let (bx, by) = (x + MX + u * glyph::PITCH, y + MY + w * glyph::PITCH);
+                        ui.hit(bx - 12., by - 12., 24., 24., format!("w/net{i}"));
+                    }
+                }
+            }
+            control(ui, x + 15., bottom, 350., if bt { "Devices & pairing" } else { "All networks & VPN" }, "details", false);
+        }
+        "Power" => {
+            label(ui, x + 15., y + 13., 170., "Battery", 21., FG, true);
+            control(ui, x + 269., y + 9., 96., "Awake", "tile:awake", b.awake);
+            centred(ui, x + MX, y + LIST_Y - 2., 300., &time_left(s), 17., FG, true);
+            if b.battery >= 0. {
+                let pct = format!("{}% {}", (b.battery * 100.).round(), if b.charging { "· plugged in" } else { "· on battery" });
+                centred(ui, x + MX, y + LIST_Y + 23., 300., &pct, 14., MUT, false);
+            }
+            if s.machine.profiles {
+                for (i, p) in Profile::ALL.into_iter().enumerate() {
+                    let name = match p {
+                        Profile::Performance => "Turbo",
+                        Profile::TurboLite => "Turbo 2.9",
+                        _ => p.label(),
+                    };
+                    control(
+                        ui,
+                        x + 8. + 92. * i as f32,
+                        y + LIST_Y + 74.,
+                        88.,
+                        name,
+                        &format!("mode:{i}"),
+                        s.machine.profile_want.or(s.machine.profile) == Some(p),
+                    )
+                }
+            }
+            control(ui, x + 15., bottom, 350., "Power history & backlight", "details", false);
+        }
+        "Sys" => {
+            label(ui, x + 15., y + 13., 172., "Processor", 21., FG, true);
+            let m = &s.machine;
+            let pick = spoke_at(s, ui.pointer, x, y);
+            let hint = pick
+                .and_then(|i| m.threads.get(i).map(|l| format!("Thread {} · {:.0}%", i + 1, l * 100.)))
+                .unwrap_or_else(|| format!("{} threads", b.cores.len()));
+            right(ui, x + 363., y + 19., &hint, if pick.is_some() { GOLD } else { MUT });
+            for (tx, k, v) in [
+                (24., "CPU", format!("{:.0}%", m.load * 100.)),
+                (128., "Temp", if m.temp < 0. { "—".into() } else { format!("{:.0}°C", m.temp) }),
+                (226., "Memory", format!("{:.1} / {:.0} GB", m.mem.apps / 1048576., m.mem.total / 1048576.)),
+            ] {
+                label(ui, x + tx, y + LIST_Y + 4., 152., k, 14., MUT, false);
+                label(ui, x + tx, y + LIST_Y + 24., 155., &v, 17., FG, true);
+            }
+            // Memory, a dot a gigabyte (two past 24).
+            let total = m.mem.total / 1048576.;
+            if total > 0. {
+                let unit = if total > 24. { 2. } else { 1. };
+                let n = (total / unit).round() as usize;
+                let used = (m.mem.apps / 1048576. / unit).round() as usize;
+                let (lit, dim): (Vec<_>, Vec<_>) = (0..n)
+                    .map(|i| (i, pt(x + 229. + i as f32 * 9., y + LIST_Y + 58., 2.6, LILAC)))
+                    .partition(|(i, _)| *i < used);
+                let lit: Vec<_> = lit.into_iter().map(|p| p.1).collect();
+                let dim: Vec<_> = dim.into_iter().map(|p| pt(p.1.x, p.1.y, 2., DIM)).collect();
+                ui.paint(|pm, _| {
+                    for p in &lit {
+                        crate::ui::draw::halo(pm, p.x, p.y, LILAC, 0.25, 3.5);
+                    }
+                    draw(pm, 0., 0., &dim);
+                    draw(pm, 0., 0., &lit);
+                });
+            }
+            ui.hit(x + MX - glyph::RADIUS, y + MY - glyph::RADIUS, 2. * glyph::RADIUS, 2. * glyph::RADIUS, "spokes");
+            control(ui, x + 15., bottom, 350., "History & services", "details", false);
+        }
+        "Body" => {
+            label(ui, x + 15., y + 13., 180., "Activity", 21., FG, true);
+            right(ui, x + 364., y + 18., "Today", MUT);
+            let (kcal, goal) = s.body.of("kcal");
+            for (dx, name, value) in [
+                (40., "Steps", format!("{:.0} / {:.0}", s.body.steps(), crate::body::STEP_GOAL)),
+                (
+                    214.,
+                    "Calories",
+                    if goal > 0. { format!("{kcal:.0} / {goal:.0}") } else { format!("{kcal:.0}") },
+                ),
+            ] {
+                label(ui, x + dx, y + LIST_Y + 4., 155., name, 14., MUT, false);
+                label(ui, x + dx, y + LIST_Y + 24., 158., &value, 17., FG, true);
+            }
+            control(ui, x + 15., bottom, 350., "Nutrition & history", "details", false);
+        }
+        "Phone" => {
+            let p = &s.phone;
+            label(ui, x + 15., y + 13., 158., "Phone", 21., FG, true);
+            label(
+                ui,
+                x + 15.,
+                y + 40.,
+                210.,
+                if p.off {
+                    "Link off"
+                } else if p.wifi {
+                    "On Wi-Fi"
+                } else if p.near {
+                    "Over Bluetooth"
+                } else {
+                    "Not connected"
+                },
+                14.,
+                MUT,
+                false,
+            );
+            control(ui, x + 259., y + 14., 105., "Settings", "details", false);
+            label(ui, x + 16., y + LIST_Y - 6., 148., "Messages", 14., MUT, false);
+            right(
+                ui,
+                x + 363.,
+                y + LIST_Y - 6.,
+                if s.imsg.up {
+                    "BlueBubbles"
+                } else if crate::imsg::on() {
+                    "Mac offline"
+                } else {
+                    "Phone"
+                },
+                if s.imsg.up { GOLD } else { MUT },
+            );
+            if p.threads.is_empty() {
+                centred(ui, x + MX, y + LIST_Y + 50., 340., "No recent conversations", 15., MUT, false)
+            }
+            for (i, t) in p.threads.iter().take(3).enumerate() {
+                let ty = y + LIST_Y + 18. + i as f32 * 48.;
+                if ui.hovered(x + 6., ty, 362., 46.) {
+                    ui.paint(|pm, _| rrect(pm, x + 6., ty, 362., 46., 7., FG.a(0.07)))
+                }
+                icon(ui, x + 28., ty + 23., art::BUBBLE, 3., if t.unread { GOLD } else { LILAC }, if t.unread { 2. } else { 0. });
+                label(ui, x + 54., ty + 3., 300., &t.name, 15., FG, true);
+                label(ui, x + 54., ty + 23., 300., &t.preview, 14., MUT, false);
+                ui.hit(x + 6., ty, 362., 46., format!("f/thread{i}"));
+            }
+            control(ui, x + 15., bottom, 350., "Open Messages", "f/allchats", false)
+        }
+        _ => {}
+    }
+}
+
+impl Settings {
+    /// A value easing towards `target` (the first ask jumps).
+    fn ease(&mut self, key: &'static str, target: f32, dt: f32, tau: f32) -> f32 {
+        let k = 1. - (-dt / tau).exp();
+        match self.eased.iter_mut().find(|e| e.0 == key) {
+            Some(e) => {
+                e.1 += (target - e.1) * k;
+                if (e.1 - target).abs() < 0.002 {
+                    e.1 = target
+                }
+                e.1
+            }
+            None => {
+                self.eased.push((key, target));
+                target
+            }
+        }
+    }
+
+    /// The page's toy at `t` seconds since opening.
+    #[allow(clippy::too_many_arguments)]
+    fn toy(&mut self, s: &State, cur: &str, t: f32, dt: f32, count: f32, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Frame {
+        let b = &s.bar;
+        match cur {
+            "Light" => {
+                let v = self.ease("light", b.brightness.max(0.), dt, 0.12);
+                glyph::sun(v, t)
+            }
+            "Sound" => {
+                let v = self.ease("sound", level(s, "Sound"), dt, 0.12);
+                let pulse = (s.media.playing && !b.muted).then(|| (t / 1.6).fract());
+                glyph::rings(v, b.muted, pulse, t)
+            }
+            "Wifi" => glyph::radar(&blips(s, pointer, x, y), s.net.wifi_on, t),
+            "Bt" => {
+                let moons: Vec<_> = s
+                    .bt
+                    .devices
+                    .iter()
+                    .take(4)
+                    .enumerate()
+                    .map(|(i, d)| {
+                        let ry = y + LIST_Y + 40. * i as f32;
+                        let hot = pointer.is_some_and(|(px, py)| px >= x && px < x + 368. && py >= ry && py < ry + 38.);
+                        glyph::Moon { connected: d.connected, battery: d.battery, hot }
+                    })
+                    .collect();
+                glyph::orbit(&moons, s.bt.on, t)
+            }
+            "Power" => {
+                let v = self.ease("battery", b.battery.max(0.), dt, 0.25);
+                let n = if b.battery >= 0. { Some(format!("{}", (v * count * 100.).round() as i32)) } else { None };
+                glyph::liquid(v * count, b.charging, b.battery < 0.2 && !b.charging, n.as_deref(), t)
+            }
+            "Sys" => {
+                let n = b.cores.len().clamp(1, 32);
+                self.loads.resize(n, 0.);
+                let k = 1. - (-dt / 0.35).exp();
+                for i in 0..n {
+                    let target = s
+                        .machine
+                        .threads
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| b.cores.get(i).copied().unwrap_or(0) as f32 / 5.);
+                    self.loads[i] += (target - self.loads[i]) * if dt == 0. { 1. } else { k };
+                }
+                let total = self.ease("load", s.machine.load, dt, 0.35);
+                let loads = self.loads.clone();
+                glyph::spokes(&loads, total, spoke_at(s, pointer, x, y), t)
+            }
+            "Body" => {
+                let v = self.ease("steps", (s.body.steps() / crate::body::STEP_GOAL) as f32, dt, 0.25);
+                glyph::heart(v, t)
+            }
+            "Phone" => {
+                let p = &s.phone;
+                let v = if p.present && p.battery >= 0. { self.ease("phone", p.battery, dt, 0.25) } else { -1. };
+                glyph::phone(v, p.unread(), p.ringing(), p.near || p.wifi, t)
+            }
+            _ => Frame::default(),
+        }
+    }
+}
+
+
 impl Panel for Settings {
     fn width(&self) -> f32 {
         W
@@ -977,6 +1057,14 @@ impl Panel for Settings {
             return;
         }
         let cur = current(st);
+        let now = ui.now;
+        let boot = *self.boot.get_or_insert(now);
+        if cur != self.page_now {
+            if !self.page_now.is_empty() {
+                self.turn = Some((self.page_now, now, self.last.clone()));
+            }
+            self.page_now = cur;
+        }
         ui.paint(|pm, _| {
             rrect(pm, 0., y, 412., H, 13., INK);
             fill(pm, 0., y + 15., 412., H - 15., INK);
@@ -985,10 +1073,14 @@ impl Panel for Settings {
             fill(pm, 0., y + H, W, 17., Rgba::hex(0x191724));
             fill(pm, 0., y + H, W, 1., TEXT.a(0.12));
         });
-        rack(ui, st, cur, x + 413., y);
+        // Opening, the rows come in top to bottom: the page list, then the page.
+        let rb = ms(boot, now) / REVEAL_MS;
+        let opening = move |yy: f32| smooth((rb - 0.45 * yy / H) / 0.5);
+        staged(ui, x + 401., y, 268., H, true, &opening, |sub, ox, oy| rack(sub, st, cur, ox + 12., oy));
         let conversation = cur == "Phone" && st.phone.convo.is_some();
+        self.live_on = !(self.details || conversation);
         if self.details || conversation {
-            self.motion = Motion::default();
+            self.turn = None;
             let header = if conversation { 16. } else { 50. };
             if header > 16. {
                 icon(ui, x + 13., y + 25., art::BACK, 2.9, GOLD, 1.);
@@ -1082,15 +1174,67 @@ impl Panel for Settings {
         } else {
             self.limit = 0.;
             self.offset = 0.;
-            self.overview(ui, st, cur, x, y);
+            // A page turn: the old page's words fade first, then the new
+            // ones come in, row by row, as the matrix dissolves between.
+            let tp = self.turn.as_ref().map_or(1., |t| ms(t.1, now) / TURN_MS);
+            if let Some((old, ..)) = self.turn.as_ref().filter(|_| tp < 1.) {
+                let old = *old;
+                let fade = move |_: f32| 1. - smooth(tp / 0.35);
+                staged(ui, x - 16., y, 392., H, false, &fade, |sub, ox, oy| page(sub, st, old, ox + 16., oy));
+            }
+            let reveal = move |yy: f32| opening(yy).min(smooth((tp - 0.3 - 0.35 * yy / H) / 0.35));
+            staged(ui, x - 16., y, 392., H, true, &reveal, |sub, ox, oy| page(sub, st, cur, ox + 16., oy));
         }
-        deck(
-            ui,
-            st,
-            x + 9.,
-            y + H,
-            ui.now.saturating_duration_since(self.opened).as_secs_f32(),
-        )
+        deck(ui, st, x + 9., y + H)
+    }
+    fn alive(&self) -> bool {
+        self.live_on
+    }
+    fn live(&mut self, ui: &mut Ui, st: &State) {
+        let (x, y) = (ui.x, ui.y - 16.);
+        let now = ui.now;
+        let boot = *self.boot.get_or_insert(now);
+        let t = ms(self.opened.min(boot), now) / 1000.;
+        let dt = self.tick.map_or(0., |p| ms(p, now) / 1000.).min(0.1);
+        self.tick = Some(now);
+        // The bloom breathes: slow, shallow.
+        let breath = 1. + 0.16 * (t * std::f32::consts::TAU / 3.6).sin();
+        let media_t = ms(self.opened, now) / 1000.;
+        ui.paint(|pm, _| deck_live(pm, st, x + 9., y + H, media_t, breath));
+        if !self.live_on {
+            return;
+        }
+        let cur = self.page_now;
+        let tp = self.turn.as_ref().map_or(1., |t| ms(t.1, now) / TURN_MS);
+        // Numbers count up on opening, and again on a turn.
+        let since = self.turn.as_ref().map_or(boot, |t| t.1);
+        let count = out(ms(since, now) / COUNT_MS);
+        let mut frame = self.toy(st, cur, t, dt, count, ui.pointer, x, y);
+        if let Some((_, _, from)) = self.turn.as_ref() {
+            if tp < 1. {
+                frame = glyph::dissolve(from, &frame, tp);
+            }
+        }
+        let pb = ms(boot, now) / BOOT_MS;
+        ui.paint(|pm, _| glyph::paint(pm, x + MX, y + MY, &frame, &|i, j| glyph::boot(pb, i, j), breath));
+        self.last = frame;
+        let dial = |p: &str| matches!(p, "Light" | "Sound") && (p == "Sound" || st.bar.brightness >= 0.);
+        let value = |me: &Self, p: &str| {
+            let key = if p == "Light" { "light" } else { "sound" };
+            me.eased.iter().find(|e| e.0 == key).map_or(level(st, p), |e| e.1)
+        };
+        if dial(cur) {
+            let v = value(self, cur);
+            // The dial sweeps in with the count, on opening and on a turn.
+            ui.paint(|pm, _| rim(pm, x + MX, y + MY, RIM, v, count, breath));
+            number(ui, x + MX, y + 348., v * count, 1.);
+        } else if let Some((old, ..)) = self.turn.as_ref().filter(|t| tp < 1. && dial(t.0)) {
+            // Turning away from a dial: it winds back and its number fades.
+            let v = value(self, old);
+            let show = 1. - smooth(tp / 0.5);
+            ui.paint(|pm, _| rim(pm, x + MX, y + MY, RIM, v, show, breath));
+            number(ui, x + MX, y + 348., v, 1. - smooth(tp / 0.3));
+        }
     }
     fn click(&mut self, id: &str, cx: &mut Cx) {
         use crate::media::Ask;
@@ -1233,7 +1377,6 @@ impl Panel for Settings {
             v + ((x - sx) - (y - sy)) / 260.
         };
         let next = next.clamp(0., 1.);
-        self.motion.settle();
         if cur == "Light" && cx.st.bar.brightness >= 0. {
             crate::machine::set_brightness(cx.st, cx.out, next)
         }
@@ -1284,7 +1427,9 @@ impl Panel for Settings {
         }
     }
     fn animating(&self, now: Instant) -> bool {
-        self.motion.active()
+        let busy = |since: Option<Instant>, ms: f32| since.is_some_and(|s| now.saturating_duration_since(s).as_secs_f32() * 1000. < ms);
+        busy(self.boot, REVEAL_MS.max(COUNT_MS) + 30.)
+            || busy(self.turn.as_ref().map(|t| t.1), TURN_MS + 30.)
             || self.details
                 && self
                     .pages
@@ -1309,7 +1454,7 @@ mod tests {
         });
         let mut panel = Settings::new(&mut st, "Light");
         let mut text = crate::ui::text::Text::default();
-        let mut pm = Pixmap::new(680, 507).unwrap();
+        let mut pm = Pixmap::new(680, (H + 95.) as u32).unwrap();
         let mut out = vec![];
         let mut cx = Cx {
             st: &mut st,
@@ -1329,7 +1474,7 @@ mod tests {
                 panel.details = details;
                 let mut ui = Ui::new(Some(&mut pm), cx.text, 16., 30., 648., None);
                 panel.ui(&mut ui, cx.st);
-                assert_eq!(ui.y, 490.);
+                assert_eq!(ui.y, 30. - 16. + H + 64.);
                 let has = |id: &str| ui.hits.iter().any(|hit| hit.id == id);
                 assert!(has("tab:Phone") && has("play"), "{page}");
                 if details {

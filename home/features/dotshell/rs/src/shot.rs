@@ -9,7 +9,8 @@
 // tip:privacy. A "+timer" suffix starts the demo timer first; "+flash"
 // adds the flash a timer's end gives the bar; "+cal" loads demo calendars
 // (calendar.rs), and "+day" or "+day<n>" also opens the clock dropdown on
-// a day of December.
+// a day of December. "+charging" plugs the demo in; "+t<ms>", "+from<Page>"
+// and DOTSHELL_FRAMES are for motion (see run()).
 use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
@@ -32,6 +33,28 @@ pub fn run(what: &str, out: &str) -> i32 {
     }
     let mut st = State::demo();
     let mut text = Text::default();
+    // Motion: "+t<ms>" draws that long after the dropdown opened (a fresh
+    // open, so the boot and reveal run); "+from<Page>" opens on another
+    // settings page first and turns to this one, t counting from the turn.
+    // DOTSHELL_FRAMES=<n>:<ms> writes n frames, ms apart, as out_000.png...
+    let (what, at_ms) = match what.rsplit_once("+t") {
+        Some((w, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (w, n.parse::<u64>().ok()),
+        _ => (what, None),
+    };
+    let (what, from) = match what.rsplit_once("+from") {
+        Some((w, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphabetic()) => (w, Some(p.to_string())),
+        _ => (what, None),
+    };
+    let frames = std::env::var("DOTSHELL_FRAMES").ok().and_then(|v| {
+        let (n, step) = v.split_once(':')?;
+        Some((n.parse::<u32>().ok()?, step.parse::<u64>().ok()?))
+    });
+    let timed = at_ms.is_some() || from.is_some() || frames.is_some();
+    // "+charging": plugged in (the battery's bubbles, the bar's breath).
+    let (what, charging) = what.strip_suffix("+charging").map_or((what, false), |w| (w, true));
+    if charging {
+        st.bar.charging = true;
+    }
     let (what, flash) = what.strip_suffix("+flash").map_or((what, false), |w| (w, true));
     // "+day" opens on Wednesday 9 December (a moved 1:1, a long place, three
     // calendars); "+day19" on another day of the demo's December.
@@ -58,6 +81,7 @@ pub fn run(what: &str, out: &str) -> i32 {
         st.timer.flash = Some(Instant::now() + Duration::from_secs(6) - Duration::from_millis(250));
     }
     let mut typed = None;
+    let mut turn_to: Option<String> = None;
     let mut view: Box<dyn View> = match what.split_once(':') {
         None if what == "cheats" => Box::new(crate::cheats::CheatsView::new(crate::cheats::demo())),
         None if what == "bar" => {
@@ -116,6 +140,8 @@ pub fn run(what: &str, out: &str) -> i32 {
                 st.media.has = false;
                 st.bar.media = false;
             }
+            let target = crate::panels::resolve(name, &st);
+            let name = from.as_deref().unwrap_or(name);
             let Some(name) = crate::panels::resolve(name, &st) else {
                 eprintln!("no panel {name}");
                 return 1;
@@ -130,7 +156,10 @@ pub fn run(what: &str, out: &str) -> i32 {
             if name == "Notif" && !quiet { st.notifs.demo_toasts(); }
             let w = match name { "Clock" if day.is_some() => 1361., "Clock" => 628., "Notif" => 412., _ => 680. };
             eprintln!("panel left edge: {}", (x - w / 2.0).clamp(8.0, 1920.0 - w - 8.0).round());
-            match crate::panels::make(name, &mut st, false) {
+            if from.is_some() {
+                turn_to = target.clone();
+            }
+            match crate::panels::make(name, &mut st, timed) {
                 Some(v) => v,
                 None => {
                     eprintln!("no panel {name}");
@@ -164,16 +193,66 @@ pub fn run(what: &str, out: &str) -> i32 {
     let Some(mut pm) = Pixmap::new(if w == 0 { 1920 } else { w }, h.max(1)) else { return 1 };
     let first = Instant::now();
     view.draw(&mut cx, &mut pm);
-    // Some views (the launcher) start their opening animation at their first
-    // frame; draw again once it has finished.
-    cx.now += Duration::from_secs(1);
-    pm.fill(tiny_skia::Color::TRANSPARENT);
-    view.draw(&mut cx, &mut pm);
+    if timed {
+        let mut base = cx.now;
+        if let Some(page) = turn_to {
+            // Settle on the first page, then turn.
+            cx.now += Duration::from_millis(1500);
+            pm.fill(tiny_skia::Color::TRANSPARENT);
+            view.draw(&mut cx, &mut pm);
+            if let Some(o) = cx.st.open.as_mut() {
+                o.panel = page.clone();
+            }
+            cx.st.page = page;
+            view.invalidate();
+            base = cx.now;
+        }
+        let (n, step) = frames.unwrap_or((1, 0));
+        let start = base + Duration::from_millis(at_ms.unwrap_or(0));
+        // Frames in between, as a compositor would ask for them.
+        let mut t = cx.now;
+        let stem = out.strip_suffix(".png").unwrap_or(out);
+        for k in 0..n {
+            let at = start + Duration::from_millis(step * k as u64);
+            while t + Duration::from_millis(16) < at {
+                t += Duration::from_millis(16);
+                cx.now = t;
+                pm.fill(tiny_skia::Color::TRANSPARENT);
+                view.draw(&mut cx, &mut pm);
+            }
+            t = at;
+            cx.now = at;
+            pm.fill(tiny_skia::Color::TRANSPARENT);
+            view.draw(&mut cx, &mut pm);
+            if frames.is_some() {
+                if let Err(e) = pm.save_png(format!("{stem}_{k:03}.png")) {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            }
+        }
+        if frames.is_some() {
+            return 0;
+        }
+    } else {
+        // Some views (the launcher) start their opening animation at their first
+        // frame; draw again once it has finished.
+        cx.now += Duration::from_secs(1);
+        pm.fill(tiny_skia::Color::TRANSPARENT);
+        view.draw(&mut cx, &mut pm);
+    }
     // DOTSHELL_BENCH=n: draw n more times and report (first frame apart).
     if let Some(n) = std::env::var("DOTSHELL_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
         let ms0 = first.elapsed().as_secs_f64() * 1000.0;
         let t = Instant::now();
+        // DOTSHELL_BENCH_STALE=1: as if the state changed every frame (the
+        // whole card laid out again), not only time (the live layer).
+        let stale = std::env::var("DOTSHELL_BENCH_STALE").is_ok();
         for _ in 0..n {
+            cx.now += Duration::from_millis(16);
+            if stale {
+                view.invalidate();
+            }
             pm.fill(tiny_skia::Color::TRANSPARENT);
             view.draw(&mut cx, &mut pm);
         }

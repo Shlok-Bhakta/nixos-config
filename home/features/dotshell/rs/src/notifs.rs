@@ -21,7 +21,7 @@ pub const DIALOG: u32 = 0x8000_0000;
 pub const SLIDE_MS: u64 = 140;
 pub const FOLD_MS: u64 = 150;
 
-/// One arrival today, for the day ribbon.
+/// One arrival today, for the day ring.
 #[derive(Clone, Debug)]
 pub struct Entry {
     /// Seconds since the epoch.

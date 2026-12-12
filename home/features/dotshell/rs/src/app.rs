@@ -276,6 +276,9 @@ impl App {
             let Some(pm) = w.pixmap.as_mut() else { continue };
             pm.fill(tiny_skia::Color::TRANSPARENT);
             let drew = Instant::now();
+            if w.dirty {
+                w.view.invalidate();
+            }
             w.view.draw(&mut cx, pm);
             w.dirty = false;
             if w.kind == Kind::Launcher {

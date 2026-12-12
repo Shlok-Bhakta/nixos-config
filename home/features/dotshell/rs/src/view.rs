@@ -136,6 +136,9 @@ pub trait View {
     fn icon_of(&self, _panel: &str) -> Option<f32> {
         None
     }
+    /// What it shows changed (state, not just time): views that keep a
+    /// drawn layer between animation frames draw it afresh.
+    fn invalidate(&mut self) {}
 }
 
 /// Eases t (0-1) like QML's Easing.OutCubic.

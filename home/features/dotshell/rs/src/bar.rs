@@ -24,7 +24,7 @@ impl Sprites {
     fn put_fx(&mut self, pm: &mut Pixmap, key: String, x: f32, y: f32, w: f32, h: f32, fx: (f32, f32, f32), f: impl FnOnce(&mut Pixmap, f32, f32)) {
         let e = self.map.entry(key).or_insert_with(|| {
             let mut sp = Pixmap::new((w + 2.0 * PAD).ceil() as u32, (h + 2.0 * PAD).ceil() as u32).unwrap();
-            f(&mut sp, PAD, PAD);
+            crate::ui::draw::with_bloom(NEON, || f(&mut sp, PAD, PAD));
             (sp, true)
         });
         e.1 = true;
@@ -41,10 +41,35 @@ impl Sprites {
             pm.draw_pixmap(0, 0, e.0.as_ref(), &pp, Transform::from_translate(px.round(), py), None);
         }
     }
+    /// A sprite laid at `opacity` only (a glow that comes and goes).
+    fn glow(&mut self, pm: &mut Pixmap, key: &str, x: f32, y: f32, w: f32, h: f32, opacity: f32, f: impl FnOnce(&mut Pixmap, f32, f32)) {
+        let e = self.map.entry(key.to_string()).or_insert_with(|| {
+            let mut sp = Pixmap::new((w + 2.0 * PAD).ceil() as u32, (h + 2.0 * PAD).ceil() as u32).unwrap();
+            f(&mut sp, PAD, PAD);
+            (sp, true)
+        });
+        e.1 = true;
+        let pp = PixmapPaint { opacity: opacity.clamp(0.0, 1.0), ..Default::default() };
+        pm.draw_pixmap((x - PAD).round() as i32, (y - PAD).round() as i32, e.0.as_ref(), &pp, Transform::identity(), None);
+    }
     /// Forget widgets that were not drawn this time.
     fn sweep(&mut self) {
         self.map.retain(|_, v| std::mem::replace(&mut v.1, false));
     }
+}
+
+/// The bar's bloom against the panels': a dimmer neon (the Phase bar had
+/// none; before it, every lit dot bloomed at full strength).
+const NEON: f32 = 0.8;
+
+/// The slow neon breath (0-1) on what is live: the focused workspace and
+/// the clock's colon. Quantised, so most ticks that change nothing are not
+/// sent on. Breathes only on AC (main.rs ticks the bar then).
+pub fn breath(now: Instant) -> f32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let t = now.saturating_duration_since(*START.get_or_init(Instant::now)).as_secs_f32();
+    let b = 0.5 - 0.5 * (t * std::f32::consts::TAU / 3.6).cos();
+    (b * 10.0).round() / 10.0
 }
 
 pub const STRIP: u32 = 36;
@@ -115,6 +140,8 @@ pub struct Data {
     pub privacy: [bool; 3],
     /// An event starts within 15 minutes: its calendar's colour (calendar.rs).
     pub soon: Option<Rgba>,
+    /// The neon breath (0-1) while on AC; None on battery (still).
+    pub breath: Option<f32>,
 }
 
 impl Default for Data {
@@ -149,6 +176,7 @@ impl Default for Data {
             timer: None,
             privacy: [false; 3],
             soon: None,
+            breath: None,
         }
     }
 }
@@ -193,9 +221,9 @@ pub(crate) fn battery(pm:&mut Pixmap,x:f32,y:f32,pct:u32,charging:bool,c:Rgba){
             if border || ((i-2)*3+4-j)*100+50<=pct*15 {lit.push(p)} else {dim.push(p)}
         }
     }
-    dots(pm,&lit,2.35,c,if charging {1.8}else{0.},1);
+    dots(pm,&lit,2.35,c,if charging {4.6}else{3.4},1);
     dots(pm,&dim,2.35,SURFACE2,0.,0);
-    dots(pm,&[(x+27.,y+6.),(x+27.,y+9.),(x+27.,y+12.)],2.6,c,if charging{4.}else{0.},1);
+    dots(pm,&[(x+27.,y+6.),(x+27.,y+9.),(x+27.,y+12.)],2.6,c,if charging{6.0}else{3.4},1);
 }
 
 impl Item {
@@ -216,7 +244,7 @@ impl Item {
                 let c = if *quiet { OFF } else { SUBTEXT1 };
                 let rows: Vec<String> = art::bar::BELL.iter().map(|r| if badge.is_some() { r.to_string() } else { r.replace('b', ".") }).collect();
                 let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
-                icon(pm, x, y, &rows, c, 0.0, &[('b', badge.unwrap_or(c), 6.0)]);
+                icon(pm, x, y, &rows, c, if *quiet { 0.0 } else { 3.6 }, &[('b', badge.unwrap_or(c), 6.0)]);
             }
             Item::Privacy(on) => crate::privacy::draw(pm, x, y, *on),
         }
@@ -286,7 +314,8 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
         let current = Some(ws.id) == active;
         let c = if ws.urgent { RED } else if current { YELLOW } else { OVERLAY1 };
         let hot = current && focused;
-        let (g, n) = if hot { (3.7, 1) } else { (0.0, 1) };
+        // Every workspace a soft neon; the one you're on brighter, wider.
+        let (g, n) = if hot { (7.0, 2) } else if current { (4.6, 1) } else { (3.6, 1) };
         let act = Act::Space(ws.id, ws.name.clone());
         sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), x + js_round((cw - lw) / 2.0), js_round((s - LED_H) / 2.0), lw, LED_H, fx(&act), |p, ox, oy| led_text(p, ox, oy, &label, c, g, n));
         hits.push(Hit { x0: x, x1: x + cw, act });
@@ -296,8 +325,18 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     // Clock.
     let tw = led_text_w(&d.time);
     let cx = js_round((w - tw.ceil()) / 2.0);
-    sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, 1.65, 1));
+    sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, 4.2, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
+    // The colon breathes: its bloom laid over again, a little, slowly.
+    if let (Some(k), Some(i)) = (d.breath, d.time.find(':')) {
+        if k > 0.0 {
+            let pre = led_text_w(&d.time[..i]);
+            let colon = cx + if i == 0 { 0.0 } else { pre + LED_GAP + PITCH };
+            let cw = led_text_w(":");
+            let (dx, dy, _) = fx(&Act::Panel("Clock"));
+            sp.glow(pm, "colon-glow", colon + dx, js_round((s - LED_H) / 2.0) + dy, cw, LED_H, 0.65 * k, |p, ox, oy| led_text(p, ox, oy, ":", YELLOW, 5.0, 1));
+        }
+    }
     if let Some(c) = d.soon {
         // A calendar event starting soon: one still dot left of the clock.
         let x = cx - 14.0 - LED_DOT;
@@ -324,7 +363,7 @@ pub fn render(pm: &mut Pixmap, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
         let c = if low { RED } else if d.battery <= 0.35 && !d.charging { YELLOW } else if d.charging { YELLOW } else { TEXT };
         items.push((Item::Battery(js_round(d.battery * 100.0) as u32, d.charging, c), Act::Panel("Power")));
     }
-    items.push((Item::Icon(art::bar::GEAR, TEXT, 0.0, vec![]), Act::Panel("Settings")));
+    items.push((Item::Icon(art::bar::GEAR, TEXT, 3.6, vec![]), Act::Panel("Settings")));
     // The beads' last filled place is the newest.
     let newest = d.beads.iter().rev().flatten().next().map(|&(c, critical)| if critical { RED } else { c });
     let critical = d.beads.iter().flatten().any(|b| b.1);
@@ -372,6 +411,8 @@ pub struct BarView {
     jolt: Option<(usize, Instant)>,
     /// When a timer last ended: the strip flashes.
     flash: Option<Instant>,
+    /// The focused workspace and the breath on it, on AC.
+    hot: Option<(i64, f32)>,
 }
 
 use std::time::Instant;
@@ -394,6 +435,7 @@ impl BarView {
             tipping: false,
             jolt: None,
             flash: None,
+            hot: None,
         }
     }
 
@@ -426,8 +468,14 @@ impl BarView {
         dy -= 1.0 * h;
         lit += 0.45 * h;
         match a {
-            // A workspace you arrive at hops into place.
+            // A workspace you arrive at hops into place. The one you're on
+            // breathes.
             Act::Space(id, _) => {
+                if let Some((hot, b)) = self.hot {
+                    if hot == *id {
+                        lit += 0.4 * b;
+                    }
+                }
                 if let Some((sid, at)) = self.space_at {
                     if sid == *id {
                         dy += -4.0 * (1.0 - hypr(t(at, now, 260)));
@@ -510,7 +558,13 @@ impl View for BarView {
         let now = cx.now;
         let real = cx.st.bar.clone();
         self.notice(&real, now);
-        let d = real.clone();
+        let mut d = real.clone();
+        // On AC the live things breathe (main.rs ticks the bar a few times a
+        // second for it); on battery the bar is still between events.
+        if d.charging || d.battery < 0.0 {
+            d.breath = Some(breath(now));
+        }
+        self.hot = d.active.iter().find(|a| a.0 == self.monitor && d.focused == self.monitor).map(|a| a.1).zip(d.breath);
         // Hover glow per thing under the pointer, eased in and out.
         let over = self.pointer.and_then(|x| self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1)).map(|h| h.act.clone());
         let mut hovers: Vec<(Act, f32)> = vec![];
