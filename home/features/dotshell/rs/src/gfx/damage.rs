@@ -192,3 +192,28 @@ impl Damage {
         self.size = (0, 0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Damage;
+    use crate::gfx::list::{Cmd, List};
+    use crate::ui::draw::Rgba;
+
+    fn frame(x: i32) -> List {
+        let mut l = List::new(200, 100);
+        l.push(Cmd::Fill(Rgba(10, 10, 10, 1.0)));
+        l.push(Cmd::Rect([x, 40, 10, 10], Rgba(200, 0, 0, 1.0)));
+        l
+    }
+
+    #[test]
+    fn what_changed() {
+        let mut d = Damage::default();
+        assert_eq!(d.update(&frame(5).d), None);
+        assert_eq!(d.update(&frame(5).d), Some(vec![]));
+        // Moved from the first column of tiles to the fifth: both, nothing else.
+        assert_eq!(d.update(&frame(140).d), Some(vec![[0, 32, 32, 32], [128, 32, 32, 32]]));
+        d.reset();
+        assert_eq!(d.update(&frame(140).d), None);
+    }
+}

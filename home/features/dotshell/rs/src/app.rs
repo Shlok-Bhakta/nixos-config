@@ -83,7 +83,8 @@ pub struct Win {
     canvas: Option<Canvas>,
     /// What the committed frame looked like, to skip sending the same one again.
     shown: Option<u64>,
-    /// The last frame's pixels (DOTSHELL_DAMAGE_TILES experiment).
+    /// The last frame sent through shm (empty if the swapchain showed one
+    /// since), for its damage.
     prev: Vec<u8>,
 }
 
@@ -341,6 +342,7 @@ impl App {
                     // frame request with it).
                     match swap.present(l) {
                         Ok(()) => {
+                            w.prev = vec![];
                             stats::shown(w.kind);
                             w.shown = look;
                             w.gpu_fails = 0;
@@ -386,43 +388,19 @@ impl App {
             }
             let surface = w.layer.wl_surface();
             set_input(surface, &self.compositor, input);
-            if std::env::var_os("DOTSHELL_DAMAGE_TILES").is_some() && w.prev.len() == px.data().len() {
-                // Experiment: only the 32px tiles that changed.
-                let (tw, th) = (pw.div_ceil(32), ph.div_ceil(32));
-                let d = px.data();
-                for ty in 0..th {
-                    let mut run: Option<u32> = None;
-                    for tx in 0..=tw {
-                        let changed = tx < tw && {
-                            let mut c = false;
-                            for y in ty * 32..((ty + 1) * 32).min(ph) {
-                                let a = ((y * pw + tx * 32) * 4) as usize;
-                                let b = ((y * pw + ((tx + 1) * 32).min(pw)) * 4) as usize;
-                                if d[a..b] != w.prev[a..b] {
-                                    c = true;
-                                    break;
-                                }
-                            }
-                            c
-                        };
-                        match (changed, run) {
-                            (true, None) => run = Some(tx),
-                            (false, Some(x0)) => {
-                                surface.damage_buffer((x0 * 32) as i32, (ty * 32) as i32, ((tx - x0) * 32) as i32, 32);
-                                run = None;
-                            }
-                            _ => {}
-                        }
+            // Only the tiles that changed since the last frame sent this way
+            // (all of it after a resize, or after frames went by swapchain):
+            // the compositor recomposites, and re-blurs under, only those.
+            match changed_tiles(&w.prev, px.data(), pw, ph) {
+                Some(rects) => {
+                    for r in rects {
+                        surface.damage_buffer(r[0], r[1], r[2], r[3]);
                     }
                 }
-                stats::damaged(d.len() as u64, 0);
-            } else {
-                surface.damage_buffer(0, 0, pw as i32, ph as i32);
+                None => surface.damage_buffer(0, 0, pw as i32, ph as i32),
             }
-            if std::env::var_os("DOTSHELL_DAMAGE_TILES").is_some() {
-                w.prev.clear();
-                w.prev.extend_from_slice(px.data());
-            }
+            w.prev.clear();
+            w.prev.extend_from_slice(px.data());
             if animating {
                 surface.frame(&self.qh, surface.clone());
                 w.frame_pending = true;
@@ -1116,6 +1094,38 @@ fn set_input(surface: &wl_surface::WlSurface, compositor: &CompositorState, inpu
 }
 
 /// A quick fingerprint of a frame: its pixels, size and input region.
+/// The 32 px tiles of `cur` that differ from `prev` (w x h RGBA), as runs
+/// along each row (x, y, w, h); None if there is no `prev` to go by.
+fn changed_tiles(prev: &[u8], cur: &[u8], w: u32, h: u32) -> Option<Vec<[i32; 4]>> {
+    const T: u32 = 32;
+    if prev.len() != cur.len() || cur.len() != (w * h * 4) as usize {
+        return None;
+    }
+    let mut out = vec![];
+    for ty in 0..h.div_ceil(T) {
+        let rows = ty * T..((ty + 1) * T).min(h);
+        let mut run: Option<u32> = None;
+        for tx in 0..=w.div_ceil(T) {
+            let changed = tx < w.div_ceil(T)
+                && rows.clone().any(|y| {
+                    let a = ((y * w + tx * T) * 4) as usize;
+                    let b = ((y * w + ((tx + 1) * T).min(w)) * 4) as usize;
+                    prev[a..b] != cur[a..b]
+                });
+            match (changed, run) {
+                (true, None) => run = Some(tx),
+                (false, Some(x0)) => {
+                    let x1 = (tx * T).min(w);
+                    out.push([(x0 * T) as i32, rows.start as i32, (x1 - x0 * T) as i32, (rows.end - rows.start) as i32]);
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(out)
+}
+
 fn frame_hash(px: &[u8], size: (u32, u32), input: &Option<Vec<(i32, i32, i32, i32)>>) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ ((size.0 as u64) << 32 | size.1 as u64);
     let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
@@ -1205,8 +1215,6 @@ mod stats {
         });
     }
 
-    pub fn damaged(_total: u64, _n: u64) {}
-
     pub fn shown(k: Kind) {
         S.with(|s| {
             let mut s = s.borrow_mut();
@@ -1215,5 +1223,24 @@ mod stats {
                 None => s.shown.push((k, 1)),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_tiles;
+
+    #[test]
+    fn tiles_that_changed() {
+        let (w, h) = (100u32, 70u32);
+        let a = vec![0u8; (w * h * 4) as usize];
+        let mut b = a.clone();
+        assert_eq!(changed_tiles(&a, &b, w, h), Some(vec![]));
+        // A pixel in the last (narrow, short) tile, and two side by side.
+        b[((65 * w + 99) * 4) as usize] = 1;
+        b[((10 * w + 31) * 4) as usize] = 1;
+        b[((10 * w + 32) * 4) as usize] = 1;
+        assert_eq!(changed_tiles(&a, &b, w, h), Some(vec![[0, 0, 64, 32], [96, 64, 4, 6]]));
+        assert_eq!(changed_tiles(&[], &b, w, h), None);
     }
 }
