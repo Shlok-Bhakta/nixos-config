@@ -166,6 +166,8 @@ fn main() {
     // Read the applications now, so the first open has them.
     let _ = launcher.send(launcher::Ask::LoadApps);
     let mut app = App::new(&globals, qh, h.clone(), Services { bus, audio, net, bt, media, notify, launcher });
+    #[cfg(feature = "gpu")]
+    app.start_gpu(&conn);
     app.st.launcher = launcher::Data::load();
     timer::load(&mut app.st);
     let t = tx.clone();

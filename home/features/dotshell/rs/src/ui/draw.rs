@@ -175,7 +175,10 @@ fn bloom_gpu(l: &mut crate::gfx::list::List, cells: &[(f32, f32)], size: f32, c:
     let w = (x1.ceil() as i32 - ox + pad + 2).max(1) as u32;
     let h = (y1.ceil() as i32 - oy + pad + 2).max(1) as u32;
     let mut sub = crate::gfx::list::List::new(w, h);
-    let local: Vec<(f32, f32)> = cells.iter().map(|&(x, y)| (x - ox as f32, y - oy as f32)).collect();
+    // Where the CPU's cached sprites put each glow: whole pixel, then the
+    // fraction in quarters (wrapping a fraction past 7/8 to 0).
+    let q = |v: f32| v.floor() + (((v - v.floor()) * 4.0).round() as u8 % 4) as f32 / 4.0;
+    let local: Vec<(f32, f32)> = cells.iter().map(|&(x, y)| (q(x) - ox as f32, q(y) - oy as f32)).collect();
     sub.push(Cmd::Dots(local.into(), size, c));
     l.push(Cmd::Bloom { src: sub.d, ox, oy, sigma, k });
 }

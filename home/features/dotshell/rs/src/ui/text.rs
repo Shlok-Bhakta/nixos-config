@@ -190,7 +190,9 @@ fn lay_glyphs(fs: &mut FontSystem, cache: &mut SwashCache, b: &mut Buffer, cv: &
                     if w == 0 || h == 0 {
                         continue;
                     }
-                    let data = (!crate::gfx::gpu::has_glyph(pg.cache_key)).then(|| Rc::from(img.data.as_slice()));
+                    // The bitmap goes along (small): the atlas may have been
+                    // started over by the time a cached list is drawn again.
+                    let data = Some(Rc::from(img.data.as_slice()));
                     out.push(crate::gfx::list::Glyph {
                         key: pg.cache_key,
                         x: ox + pg.x + img.placement.left,

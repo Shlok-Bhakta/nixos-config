@@ -132,10 +132,6 @@ impl List {
         d.cmds.push(c);
     }
 
-    pub fn cmds(&self) -> &[Cmd] {
-        &self.d.cmds
-    }
-
     pub fn layer(&mut self, src: &List, x: i32, y: i32, pp: &PixmapPaint, t: Transform) {
         if pp.opacity <= 0.0 || src.d.cmds.is_empty() {
             return;

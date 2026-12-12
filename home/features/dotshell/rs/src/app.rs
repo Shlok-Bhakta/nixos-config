@@ -61,6 +61,10 @@ pub enum Kind {
 pub struct Win {
     pub view: Box<dyn View>,
     pub kind: Kind,
+    /// The swapchain on the GPU renderer: before `layer`, so it is dropped
+    /// before the wl_surface it draws to.
+    #[cfg(feature = "gpu")]
+    swap: Option<crate::gfx::gpu::Surface>,
     pub layer: LayerSurface,
     pub output: wl_output::WlOutput,
     pub monitor: String,
@@ -118,6 +122,9 @@ pub struct App {
     next_dialog: u32,
     pub st: State,
     pub text: Text,
+    /// The Wayland display, for wgpu surfaces (GPU renderer only).
+    #[cfg(feature = "gpu")]
+    display: *mut std::ffi::c_void,
     pub services: crate::Services,
 }
 
@@ -157,6 +164,8 @@ impl App {
             next_dialog: 0,
             st: State::default(),
             text: Text::default(),
+            #[cfg(feature = "gpu")]
+            display: std::ptr::null_mut(),
             services,
             qh,
             lp,
@@ -189,7 +198,14 @@ impl App {
         apply_spec(&layer, &spec);
         layer.set_size(asked.0, asked.1);
         layer.commit();
-        self.wins.push(Win { view, kind, layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None });
+        #[cfg(feature = "gpu")]
+        let swap = self.swapchain(layer.wl_surface());
+        self.wins.push(Win {
+            view,
+            kind,
+            #[cfg(feature = "gpu")]
+            swap,
+            layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None });
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
@@ -224,6 +240,8 @@ impl App {
         }
         // (The glyph cache stays: dropping it made every launcher open
         // rasterise its text and emoji again.)
+        #[cfg(feature = "gpu")]
+        crate::gfx::gpu::with(|g| g.trim(true));
         #[cfg(target_env = "gnu")]
         unsafe {
             libc::malloc_trim(0);
@@ -291,6 +309,32 @@ impl App {
             // re-blur under the bar for nothing.
             let input = w.view.input();
             let animating = w.view.animating(now);
+            #[cfg(feature = "gpu")]
+            if let Canvas::Gpu(l) = pm {
+                // The same check on what was drawn, as a list.
+                let look = Some(l.digest() ^ frame_hash(&[], (pw, ph), &input));
+                if !animating && look == w.shown {
+                    continue;
+                }
+                let Some(swap) = w.swap.as_mut() else { continue };
+                let surface = w.layer.wl_surface();
+                set_input(surface, &self.compositor, input);
+                if animating {
+                    surface.frame(&self.qh, surface.clone());
+                    w.frame_pending = true;
+                }
+                // Presenting commits the surface (and the input region and frame
+                // request with it).
+                match swap.present(l) {
+                    Ok(()) => w.shown = look,
+                    Err(e) => {
+                        eprintln!("dotshell: {:?} frame not shown ({e})", w.kind);
+                        w.frame_pending = false;
+                        w.shown = None;
+                    }
+                }
+                continue;
+            }
             let Some(px) = pm.pixmap() else { continue };
             let look = Some(frame_hash(px.data(), (pw, ph), &input));
             if !animating && look == w.shown {
@@ -304,17 +348,7 @@ impl App {
                 dst[3] = src[3];
             }
             let surface = w.layer.wl_surface();
-            match input {
-                Some(rects) => {
-                    if let Ok(region) = Region::new(&self.compositor) {
-                        for (x, y, rw, rh) in rects {
-                            region.add(x, y, rw, rh);
-                        }
-                        surface.set_input_region(Some(region.wl_region()));
-                    }
-                }
-                None => surface.set_input_region(None),
-            }
+            set_input(surface, &self.compositor, input);
             surface.damage_buffer(0, 0, pw as i32, ph as i32);
             if animating {
                 surface.frame(&self.qh, surface.clone());
@@ -330,7 +364,55 @@ impl App {
                 }
             }
         }
+        #[cfg(feature = "gpu")]
+        if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
+            // A cached drawing named a picture the GPU has let go: draw afresh.
+            self.dirty_all();
+        }
         self.handle(outs, None);
+    }
+
+    /// Brings up the GPU renderer if DOTSHELL_RENDER allows it, trying a
+    /// swapchain on a scratch surface first; on any failure the CPU draws.
+    #[cfg(feature = "gpu")]
+    pub fn start_gpu(&mut self, conn: &smithay_client_toolkit::reexports::client::Connection) {
+        use crate::gfx::{self, gpu, Backend};
+        if gfx::wanted() == Backend::Cpu {
+            eprintln!("dotshell: CPU renderer");
+            return;
+        }
+        let display = conn.backend().display_ptr() as *mut std::ffi::c_void;
+        let res = gpu::init(Some(gpu::Display(display))).and_then(|info| {
+            let probe = self.compositor.create_surface(&self.qh);
+            let ok = unsafe { gpu::Surface::new(display, probe.id().as_ptr() as *mut _) }.map(drop);
+            probe.destroy();
+            ok.map(|_| info)
+        });
+        match res {
+            Ok(info) => {
+                self.display = display;
+                gfx::set_backend(Backend::Gpu);
+                eprintln!("dotshell: GPU renderer on {info}");
+            }
+            Err(e) => {
+                gpu::shutdown();
+                eprintln!("dotshell: GPU renderer unavailable ({e}); drawing on the CPU");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn swapchain(&self, surface: &wl_surface::WlSurface) -> Option<crate::gfx::gpu::Surface> {
+        if crate::gfx::backend() != crate::gfx::Backend::Gpu {
+            return None;
+        }
+        match unsafe { crate::gfx::gpu::Surface::new(self.display, surface.id().as_ptr() as *mut _) } {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("dotshell: no swapchain for a surface ({e})");
+                None
+            }
+        }
     }
 
     /// Carries out what views asked for. `from` is the surface that asked.
@@ -944,6 +1026,20 @@ delegate_pointer!(App);
 delegate_layer!(App);
 delegate_registry!(App);
 delegate_data_device!(App);
+
+fn set_input(surface: &wl_surface::WlSurface, compositor: &CompositorState, input: Option<Vec<(i32, i32, i32, i32)>>) {
+    match input {
+        Some(rects) => {
+            if let Ok(region) = Region::new(compositor) {
+                for (x, y, rw, rh) in rects {
+                    region.add(x, y, rw, rh);
+                }
+                surface.set_input_region(Some(region.wl_region()));
+            }
+        }
+        None => surface.set_input_region(None),
+    }
+}
 
 /// A quick fingerprint of a frame: its pixels, size and input region.
 fn frame_hash(px: &[u8], size: (u32, u32), input: &Option<Vec<(i32, i32, i32, i32)>>) -> u64 {
