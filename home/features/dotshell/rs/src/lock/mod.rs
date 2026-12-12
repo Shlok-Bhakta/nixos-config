@@ -60,6 +60,10 @@ struct Buf {
 
 struct Surf {
     output: wl_output::WlOutput,
+    /// The GPU swapchain, when the lock draws on the GPU. Declared before the
+    /// lock surface so it goes first.
+    #[cfg(feature = "gpu")]
+    swap: Option<crate::gfx::gpu::Surface>,
     ls: SessionLockSurface,
     size: (u32, u32),
     canvas: Option<Screen>,
@@ -93,6 +97,9 @@ struct Locker {
     tx: channel::Sender<Msg>,
     bus: async_channel::Sender<finger::Ask>,
     exit: Option<i32>,
+    /// The Wayland display, for GPU swapchains (null on the CPU renderer).
+    #[cfg(feature = "gpu")]
+    display: *mut std::ffi::c_void,
 }
 
 fn marker() -> std::path::PathBuf {
@@ -151,6 +158,11 @@ pub fn run() -> i32 {
         }
     };
 
+    // Ask for the lock before anything slow (the GPU), so it holds at once.
+    let _ = conn.flush();
+    #[cfg(feature = "gpu")]
+    let display = start_gpu(&conn);
+
     let (tx, rx) = channel::channel::<Msg>();
     let t = tx.clone();
     let bus = finger::start(move |f| {
@@ -185,6 +197,8 @@ pub fn run() -> i32 {
         tx,
         bus,
         exit: None,
+        #[cfg(feature = "gpu")]
+        display,
     };
 
     let t = lk.tx.clone();
@@ -409,12 +423,58 @@ impl Locker {
         let Some(lock) = &self.lock else { return };
         let surface = self.compositor.create_surface(&self.qh);
         let ls = lock.create_lock_surface(surface, &output, &self.qh);
-        self.surfs.push(Surf { output, ls, size: (0, 0), canvas: None, bufs: vec![], dirty: true, frame_pending: false });
+        #[cfg(feature = "gpu")]
+        let swap = self.swapchain(ls.wl_surface());
+        self.surfs.push(Surf {
+            output,
+            #[cfg(feature = "gpu")]
+            swap,
+            ls,
+            size: (0, 0),
+            canvas: None,
+            bufs: vec![],
+            dirty: true,
+            frame_pending: false,
+        });
+    }
+
+    #[cfg(feature = "gpu")]
+    fn swapchain(&mut self, surface: &wl_surface::WlSurface) -> Option<crate::gfx::gpu::Surface> {
+        use crate::gfx::{backend, Backend};
+        if backend() != Backend::Gpu {
+            return None;
+        }
+        match unsafe { crate::gfx::gpu::Surface::new(self.display, smithay_client_toolkit::reexports::client::Proxy::id(surface).as_ptr() as *mut _) } {
+            Ok(s) => Some(s),
+            Err(e) => {
+                self.to_cpu(&format!("no swapchain: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Something on the GPU failed: the lock must still show, so every
+    /// surface goes back to shm buffers drawn on the CPU, for good.
+    #[cfg(feature = "gpu")]
+    fn to_cpu(&mut self, why: &str) {
+        use crate::gfx::{set_backend, Backend};
+        eprintln!("dotshell lock: GPU renderer failed ({why}); drawing on the CPU");
+        set_backend(Backend::Cpu);
+        for s in &mut self.surfs {
+            s.swap = None;
+            s.canvas = None;
+            s.bufs.clear();
+            s.dirty = true;
+            s.frame_pending = false;
+        }
+        crate::gfx::gpu::shutdown();
     }
 
     fn render(&mut self) {
         let now = Instant::now();
         let face_moving = self.face.animating(now);
+        #[cfg(feature = "gpu")]
+        let mut failed: Option<String> = None;
         for i in 0..self.surfs.len() {
             let s = &mut self.surfs[i];
             if s.frame_pending || s.size.0 == 0 {
@@ -432,6 +492,21 @@ impl Locker {
             }
             let dmg = cv.paint(&self.face, now);
             s.dirty = false;
+            // On the GPU every paint is a whole frame, presented (and
+            // committed) by the swapchain.
+            #[cfg(feature = "gpu")]
+            if let (Some(swap), crate::gfx::Canvas::Gpu(l)) = (s.swap.as_mut(), &cv.pm) {
+                let surface = s.ls.wl_surface();
+                if moving || cv.animating(&self.face, now) {
+                    surface.frame(&self.qh, surface.clone());
+                    s.frame_pending = true;
+                }
+                if let Err(e) = swap.present(l) {
+                    failed = Some(e);
+                    break;
+                }
+                continue;
+            }
             for b in &mut s.bufs {
                 b.stale = Some(union(b.stale, dmg));
             }
@@ -466,6 +541,40 @@ impl Locker {
             if b.buf.attach_to(surface).is_ok() {
                 surface.commit();
             }
+        }
+        #[cfg(feature = "gpu")]
+        {
+            if let Some(e) = failed {
+                self.to_cpu(&e);
+                return self.render();
+            }
+            // An image the list counted on was let go before it drew.
+            if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
+                self.dirty_all();
+            }
+        }
+    }
+}
+
+/// Brings up the GPU renderer for the lock (unless DOTSHELL_RENDER=cpu), and
+/// gives back the display pointer swapchains need, or null on the CPU.
+#[cfg(feature = "gpu")]
+fn start_gpu(conn: &Connection) -> *mut std::ffi::c_void {
+    use crate::gfx::{self, gpu, Backend};
+    if gfx::wanted() == Backend::Cpu {
+        return std::ptr::null_mut();
+    }
+    let display = conn.backend().display_ptr() as *mut std::ffi::c_void;
+    match gpu::init(Some(gpu::Display(display))) {
+        Ok(info) => {
+            gfx::set_backend(Backend::Gpu);
+            eprintln!("dotshell lock: GPU renderer on {info}");
+            display
+        }
+        Err(e) => {
+            gpu::shutdown();
+            eprintln!("dotshell lock: GPU renderer unavailable ({e}); drawing on the CPU");
+            std::ptr::null_mut()
         }
     }
 }

@@ -1004,6 +1004,7 @@ fn art_pane() -> Option<&'static Pixmap> {
             fill(&mut pm, 0.0, gy, w, 1.0, CRUST.a(0.5));
             gy += p;
         }
+        #[allow(irrefutable_let_patterns)]
         let Canvas::Cpu(mut pm) = pm else { return None };
         let shade = h * 0.5;
         let c = |a: f32| tiny_skia::Color::from_rgba8(CRUST.0, CRUST.1, CRUST.2, (a * 255.0).round() as u8);

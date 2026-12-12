@@ -14,6 +14,7 @@ use std::cell::Cell;
 use tiny_skia::{FillRule, Path, Pixmap, PixmapPaint, Stroke, Transform};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub enum Backend {
     Cpu,
     Gpu,
@@ -28,12 +29,14 @@ pub fn backend() -> Backend {
     MODE.with(|m| m.get())
 }
 
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub fn set_backend(b: Backend) {
     MODE.with(|m| m.set(b));
 }
 
 /// The renderer DOTSHELL_RENDER asks for (gpu unless it says cpu, or the
 /// build has no GPU renderer).
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub fn wanted() -> Backend {
     let v = std::env::var("DOTSHELL_RENDER").unwrap_or_default();
     if v.eq_ignore_ascii_case("cpu") || !cfg!(feature = "gpu") {

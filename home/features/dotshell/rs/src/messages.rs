@@ -436,6 +436,7 @@ impl Msgs {
         let Some(pm) = Pixmap::new(w, h) else { return };
         let mut cv = Canvas::Cpu(pm);
         self.draw(&mut cv);
+        #[allow(irrefutable_let_patterns)]
         let Canvas::Cpu(pm) = cv else { return };
         self.dirty = false;
         let stride = w as i32 * 4;
