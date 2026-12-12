@@ -134,6 +134,7 @@ fn part_ui(ui: &mut Ui, st: &State, prefix: &str, panel: &mut dyn Panel) {
 
 const W: f32 = 680.;
 const H: f32 = 412.;
+pub(super) const CHAT_HEIGHT: f32 = H - 16. - 13.;
 const ICON: &[&str] = &["###", "#.#", "#.#", "#.#", "###"];
 fn time_left(s: &State) -> String {
     let m = (s.machine.battery_time / 60.).round() as i32;
@@ -1011,7 +1012,12 @@ impl Panel for Settings {
                 );
                 ui.hit(x, y + 5., 247., 38., "return");
             }
-            let h = H - header - 13.;
+            let h = if conversation {
+                self.offset = 0.;
+                CHAT_HEIGHT
+            } else {
+                H - header - 13.
+            };
             let mut canvas = Pixmap::new(380, h as u32).unwrap();
             let (off, hits) = loop {
                 let off = self.offset.min(self.limit).max(0.).round();

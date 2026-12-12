@@ -70,10 +70,6 @@ impl Style {
         self.line = px;
         self
     }
-    pub fn snap(mut self) -> Style {
-        self.snap = true;
-        self
-    }
     pub fn center(mut self) -> Style {
         self.center = true;
         self

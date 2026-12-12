@@ -1,5 +1,6 @@
 // PhonePanel.qml: the iPhone's charge and signal, a call if there is one,
 // then what it has been saying. Everything here comes from phone.rs.
+mod chat;
 use super::kit::{list_row, section, R};
 use super::Panel;
 use crate::art;
@@ -19,16 +20,14 @@ pub struct Phone {
     linking: bool,
     /// The reply being typed in an open conversation.
     draft: String,
-    /// How many of the newest messages the conversation is scrolled back past.
-    back: usize,
-    /// The dropdown's height on its last page, which a conversation keeps.
-    height: f32,
+    /// Distance in pixels from the latest message.
+    back: f32,
 }
 
 impl Phone {
     pub fn new(_: &mut State) -> Phone {
         // (DOTSHELL_SHOT_LINK: --shot draws the link page.)
-        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some(), draft: String::new(), back: 0, height: 383.0 }
+        Phone { ringing: None, linking: std::env::var_os("DOTSHELL_SHOT_LINK").is_some(), draft: String::new(), back: 0. }
     }
 
     /// How the phone is reached: the Wi-Fi link's path, the tailnet device to
@@ -109,137 +108,6 @@ impl Phone {
                 list_row(ui, &format!("btpair{i}"), &d.name, "", false, true, 0.0);
             }
         }
-    }
-}
-
-impl Phone {
-    /// A conversation: who, the messages as bubbles (newest at the bottom,
-    /// the wheel goes back through the rest), and a reply line. It keeps the
-    /// height the dropdown had, so opening one doesn't make the panel jump.
-    fn convo(&mut self, ui: &mut Ui, st: &State) {
-        let p = &st.phone;
-        let Some(c) = &p.convo else { return };
-        let x = ui.x;
-        let w = ui.w;
-        let t = p.threads.iter().find(|t| t.thread == c.thread);
-        let name = t.map_or(c.thread.as_str(), |t| t.name.as_str());
-        let y0 = ui.y;
-
-        let y = ui.next(0.0);
-        let (bw, bh) = icon_sized_size(art::BACK, 2.0, 1.0);
-        let h = 22.0f32.max(bh);
-        button(ui, "back", x + 2.0, y + ((h - bh) / 2.0).round(), art::BACK, 2.0, 1.0, SUBTEXT0);
-        ui.label(x + 2.0 + bw + 14.0, y + (h - 20.0) / 2.0, name, Style::new(16.0, TEXT), Some(w - bw - 30.0 - 24.0));
-        // iMessage conversations open in the Messages app too.
-        if crate::imsg::on() {
-            let (ox, oy) = (x + w - 20.0, y + (h - 20.0) / 2.0);
-            ui.label(ox + 3.0, oy, "↗", Style::new(15.0, SUBTEXT0), None);
-            ui.hit(ox - 4.0, oy - 2.0, 24.0, 24.0, "openapp");
-        }
-        ui.advance(h);
-
-        // Room for bubbles: what's left of the height the dropdown had, after
-        // the header above and the reply line below.
-        const FIELD: f32 = 38.0;
-        let head = ui.y - y0;
-        let room = (self.height - head - 4.0 - 10.0 - FIELD).clamp(260.0, 900.0);
-        const BUBBLE: f32 = 280.0;
-        const GAP: f32 = 6.0;
-        const STAMP: f32 = 22.0;
-        let st_body = Style::new(13.0, TEXT).lines(12);
-        let n = c.messages.len();
-        self.back = self.back.min(n.saturating_sub(1));
-        let last = n - self.back.min(n);
-        // A time over a bubble when it's the first, or an hour after the one before.
-        let stamped = |i: usize| c.messages[i].when > 0 && (i == 0 || c.messages[i].when - c.messages[i - 1].when > 3600);
-        let mut shown = vec![];
-        let mut used = 0.0;
-        for i in (0..last).rev() {
-            let m = &c.messages[i];
-            let (tw, th) = ui.measure(&m.body, st_body, Some(BUBBLE - 24.0));
-            let bh = th + 14.0;
-            let extra = if stamped(i) { STAMP } else { 0.0 };
-            if used + bh + GAP + extra > room && !shown.is_empty() {
-                break;
-            }
-            used += bh + GAP + extra;
-            shown.push((i, tw, bh));
-        }
-        shown.reverse();
-        let older = shown.first().map_or(false, |s| s.0 > 0);
-        let top = ui.next(4.0);
-        ui.hit(x, top, w, room, "msgs");
-        if shown.is_empty() {
-            let cy = top + room / 2.0 - 9.0;
-            let msg = if p.near { "No messages yet" } else { "Messages come over Bluetooth" };
-            let mw = ui.measure(msg, Style::new(13.0, OVERLAY1), None).0;
-            ui.label(x + ((w - mw) / 2.0).round(), cy, msg, Style::new(13.0, OVERLAY1), None);
-        }
-        // Bottom-aligned, like any chat.
-        let mut by = top + room - used;
-        for (i, tw, bh) in shown {
-            let m = &c.messages[i];
-            if stamped(i) {
-                let s = stamp(m.when, crate::when::now(st));
-                let sw = ui.measure(&s, Style::new(11.0, OVERLAY0), None).0;
-                ui.label(x + ((w - sw) / 2.0).round(), by + 3.0, &s, Style::new(11.0, OVERLAY0), None);
-                by += STAMP;
-            }
-            let bw = (tw + 24.0).min(BUBBLE);
-            let bx = if m.outgoing { x + w - bw } else { x };
-            let (bg, edge) = if m.outgoing { (MAUVE.a(0.20), MAUVE.a(0.30)) } else { (TEXT.a(0.06), TEXT.a(0.10)) };
-            ui.paint(|pm, _| {
-                rrect(pm, bx, by, bw, bh, 12.0, bg);
-                rrect_border(pm, bx, by, bw, bh, 12.0, edge);
-            });
-            ui.label(bx + 12.0, by + 7.0, &m.body, st_body, Some(BUBBLE - 24.0));
-            by += bh + GAP;
-        }
-        // More above: a faint rule says so; scrolled back: a way down.
-        if older {
-            ui.paint(|pm, _| crate::ui::fill(pm, x + w / 2.0 - 16.0, top, 32.0, 2.0, OVERLAY0.a(0.5)));
-        }
-        if self.back > 0 {
-            let (dw, dh) = (28.0, 20.0);
-            let (dx, dy) = (x + w - dw, top + room - dh);
-            ui.paint(|pm, _| rrect(pm, dx, dy, dw, dh, 10.0, SURFACE0));
-            ui.label(dx + 9.0, dy + 1.0, "↓", Style::new(13.0, TEXT), None);
-            ui.hit(dx, dy, dw, dh, "newest");
-        }
-        ui.advance(room);
-
-        // The reply line (an error shows in it), or why there can't be one.
-        let y = ui.next(10.0);
-        if t.map_or(true, |t| t.repliable) {
-            ui.paint(|pm, _| {
-                rrect(pm, x, y, w, FIELD, 10.0, TEXT.a(0.05));
-                rrect_border(pm, x, y, w, FIELD, 10.0, if c.error.is_empty() { MAUVE.a(0.35) } else { RED.a(0.5) });
-            });
-            let ty = y + (FIELD - 18.0) / 2.0 + 1.0;
-            let (tw, _) = if c.sending {
-                ui.label(x + 12.0, ty, "Sending…", Style::new(14.0, OVERLAY1), None)
-            } else if self.draft.is_empty() && !c.error.is_empty() {
-                ui.label(x + 12.0, ty, &c.error, Style::new(13.0, RED).lines(1), Some(w - 24.0));
-                (0.0, 0.0)
-            } else if self.draft.is_empty() {
-                ui.label(x + 17.0, ty, "Message", Style::new(14.0, OVERLAY0), None);
-                (0.0, 0.0)
-            } else {
-                // The end of a long draft stays in view.
-                let tail: String = { let n = self.draft.chars().count(); self.draft.chars().skip(n.saturating_sub(48)).collect() };
-                ui.label(x + 12.0, ty, &tail, Style::new(14.0, TEXT), Some(w - 30.0))
-            };
-            if !c.sending && (self.draft.len() > 0 || c.error.is_empty()) {
-                let cx = x + 12.0 + tw + 1.0;
-                ui.paint(|pm, _| crate::ui::fill(pm, cx, y + 10.0, 2.0, FIELD - 20.0, MAUVE));
-            }
-            ui.hit(x, y, w, FIELD, "draft");
-        } else {
-            let why = t.map_or("", |t| t.why.as_str());
-            let why = if why.is_empty() { "Replies to this group go from the phone" } else { why };
-            ui.label(x, y + 2.0, why, Style::new(12.0, OVERLAY1).lines(2), Some(w));
-        }
-        ui.advance(FIELD);
     }
 }
 
@@ -521,7 +389,6 @@ impl Panel for Phone {
         if st.phone.convo.is_some() {
             return self.convo(ui, st);
         }
-        let y0 = ui.y;
         if st.phone.off {
             self.switched_off(ui, st);
         } else if self.linking {
@@ -529,14 +396,12 @@ impl Panel for Phone {
         } else {
             self.home(ui, st);
         }
-        // A conversation opens at this height.
-        self.height = (ui.y - y0).min(383.0);
     }
 
     fn scroll(&mut self, id: &str, dir: i32, _: &mut Cx) {
         if id == "msgs" || id == "newest" {
             // Up goes back in time.
-            self.back = if dir > 0 { self.back + 1 } else { self.back.saturating_sub(1) };
+            self.back = (self.back + dir as f32 * 54.).max(0.);
         }
     }
 
@@ -582,12 +447,13 @@ impl Panel for Phone {
                 cx.out.push(Out::ClosePanel);
                 Some(Out::Spawn(cmd))
             }
+            "send" => self.reply(cx.st).map(Out::Phone),
             "newest" => {
-                self.back = 0;
+                self.back = 0.;
                 None
             }
             _ if pick("thread").is_some() => {
-                self.back = 0;
+                self.back = 0.;
                 p.threads.get(pick("thread").unwrap()).map(|t| Out::Phone(Ask::Open(t.thread.clone())))
             }
             "audio" => Some(Out::Phone(Ask::PhoneAudio(!r.audio_here))),
@@ -649,11 +515,7 @@ impl Panel for Phone {
                 cx.out.push(Out::Phone(Ask::Open(String::new())));
             }
             keys::ENTER | keys::KPENTER => {
-                let body = self.draft.trim().to_string();
-                if !body.is_empty() && !cx.st.phone.convo.as_ref().map_or(true, |c| c.sending) {
-                    self.draft.clear();
-                    cx.out.push(Out::Phone(Ask::Reply(body)));
-                }
+                if let Some(ask) = self.reply(cx.st) { cx.out.push(Out::Phone(ask)); }
             }
             keys::BACKSPACE => {
                 if k.ctrl {
