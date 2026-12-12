@@ -83,6 +83,8 @@ pub struct Win {
     canvas: Option<Canvas>,
     /// What the committed frame looked like, to skip sending the same one again.
     shown: Option<u64>,
+    /// The last frame's pixels (DOTSHELL_DAMAGE_TILES experiment).
+    prev: Vec<u8>,
 }
 
 pub struct App {
@@ -211,7 +213,7 @@ impl App {
             swap,
             #[cfg(feature = "gpu")]
             gpu_fails: 0,
-            layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None });
+            layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None, prev: vec![] });
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
@@ -339,6 +341,7 @@ impl App {
                     // frame request with it).
                     match swap.present(l) {
                         Ok(()) => {
+                            stats::shown(w.kind);
                             w.shown = look;
                             w.gpu_fails = 0;
                             continue;
@@ -383,7 +386,43 @@ impl App {
             }
             let surface = w.layer.wl_surface();
             set_input(surface, &self.compositor, input);
-            surface.damage_buffer(0, 0, pw as i32, ph as i32);
+            if std::env::var_os("DOTSHELL_DAMAGE_TILES").is_some() && w.prev.len() == px.data().len() {
+                // Experiment: only the 32px tiles that changed.
+                let (tw, th) = (pw.div_ceil(32), ph.div_ceil(32));
+                let d = px.data();
+                for ty in 0..th {
+                    let mut run: Option<u32> = None;
+                    for tx in 0..=tw {
+                        let changed = tx < tw && {
+                            let mut c = false;
+                            for y in ty * 32..((ty + 1) * 32).min(ph) {
+                                let a = ((y * pw + tx * 32) * 4) as usize;
+                                let b = ((y * pw + ((tx + 1) * 32).min(pw)) * 4) as usize;
+                                if d[a..b] != w.prev[a..b] {
+                                    c = true;
+                                    break;
+                                }
+                            }
+                            c
+                        };
+                        match (changed, run) {
+                            (true, None) => run = Some(tx),
+                            (false, Some(x0)) => {
+                                surface.damage_buffer((x0 * 32) as i32, (ty * 32) as i32, ((tx - x0) * 32) as i32, 32);
+                                run = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                stats::damaged(d.len() as u64, 0);
+            } else {
+                surface.damage_buffer(0, 0, pw as i32, ph as i32);
+            }
+            if std::env::var_os("DOTSHELL_DAMAGE_TILES").is_some() {
+                w.prev.clear();
+                w.prev.extend_from_slice(px.data());
+            }
             if animating {
                 surface.frame(&self.qh, surface.clone());
                 w.frame_pending = true;
@@ -1165,6 +1204,8 @@ mod stats {
             s.draws += 1;
         });
     }
+
+    pub fn damaged(_total: u64, _n: u64) {}
 
     pub fn shown(k: Kind) {
         S.with(|s| {

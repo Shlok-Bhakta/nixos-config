@@ -11,6 +11,65 @@ use tiny_skia::{Path, Pixmap, PixmapPaint, Transform};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// The hasher for digests and cache keys. Every animated frame's commands
+/// are hashed (the unchanged-frame check), and SipHash showed in profiles:
+/// this is FxHash's multiply-rotate over 64-bit words, which is a bijection
+/// in each word (one changed word always changes the hash), finished with
+/// murmur3's mixer so every bit of the result depends on every input bit.
+#[derive(Default, Clone, Copy)]
+pub struct Quick(u64);
+
+impl Quick {
+    #[inline]
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for Quick {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut c = bytes.chunks_exact(8);
+        for w in &mut c {
+            self.add(u64::from_le_bytes(w.try_into().unwrap()));
+        }
+        let r = c.remainder();
+        if !r.is_empty() {
+            let mut w = [0u8; 8];
+            w[..r.len()].copy_from_slice(r);
+            self.add(u64::from_le_bytes(w) ^ (r.len() as u64) << 59);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.add(v as u64)
+    }
+    #[inline]
+    fn write_u16(&mut self, v: u16) {
+        self.add(v as u64)
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.add(v as u64)
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.add(v)
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64)
+    }
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ (h >> 33)
+    }
+}
+
 fn next() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -174,7 +233,7 @@ impl List {
 
 /// What a list draws, as a number.
 pub fn digest(d: &ListData) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = Quick::default();
     (d.w, d.h).hash(&mut h);
     for c in &d.cmds {
         hash_cmd(c, &mut h);
@@ -259,7 +318,7 @@ fn hash_cmd(c: &Cmd, h: &mut impl Hasher) {
 /// A picture's identity: where it lives, its size and a sample of its
 /// pixels (a new picture in a freed allocation would differ there).
 pub fn image_key(p: &Pixmap) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = Quick::default();
     (p.data().as_ptr() as usize, p.width(), p.height()).hash(&mut h);
     let d = p.data();
     let step = (d.len() / 4 / 97).max(1) * 4;
@@ -276,7 +335,7 @@ thread_local! {
 }
 
 fn path_mask(p: &Path, stroke: Option<f32>) -> Option<Rc<MaskImg>> {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = Quick::default();
     for pt in p.points() {
         hf(&mut h, &[pt.x, pt.y]);
     }

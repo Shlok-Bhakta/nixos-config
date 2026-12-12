@@ -268,6 +268,11 @@ pub struct Gpu {
     dummy: Option<Rc<Tex>>,
     next_uid: u64,
     uniforms: Option<(wgpu::Buffer, u64)>,
+    /// What the uniform buffer holds (it is only written when that changes).
+    uni_last: Option<(wgpu::Buffer, Vec<u8>)>,
+    belt: Option<wgpu::util::StagingBelt>,
+    /// Last frame's plan, emptied, for its vectors' room.
+    spare: Option<Frame>,
     globals_bg: Option<wgpu::BindGroup>,
     instances: Option<(wgpu::Buffer, u64)>,
     layers: HashMap<u64, Cached>,
@@ -458,6 +463,9 @@ impl Gpu {
             dummy: None,
             next_uid: 16,
             uniforms: None,
+            uni_last: None,
+            belt: None,
+            spare: None,
             globals_bg: None,
             instances: None,
             layers: HashMap::new(),
@@ -638,6 +646,9 @@ impl Gpu {
             self.colors = None;
             self.instances = None;
             self.uniforms = None;
+            self.uni_last = None;
+            self.belt = None;
+            self.spare = None;
             self.globals_bg = None;
         }
         let _ = self.device.poll(wgpu::PollType::Poll);
@@ -871,7 +882,7 @@ impl Gpu {
                     let (w, h) = (src.w.min(ATLAS_W), src.h);
                     let key = {
                         use std::hash::{Hash, Hasher};
-                        let mut hs = std::collections::hash_map::DefaultHasher::new();
+                        let mut hs = super::list::Quick::default();
                         (super::list::digest(src), sigma.to_bits(), w, h).hash(&mut hs);
                         hs.finish()
                     };
@@ -979,7 +990,7 @@ impl Gpu {
     fn draw(&mut self, root: &Rc<ListData>, view: wgpu::TextureView, format: wgpu::TextureFormat, extra: Option<(&wgpu::Texture, &wgpu::Buffer, u32)>) -> bool {
         self.frame += 1;
         let t0 = Instant::now();
-        let mut fr = Frame::default();
+        let mut fr = self.spare.take().unwrap_or_default();
         let mut tries = 0;
         loop {
             self.plan(&mut fr, root, Target::View(view.clone(), format));
@@ -1040,11 +1051,17 @@ impl Gpu {
                 uni[k * 256 + j * 4..k * 256 + j * 4 + 4].copy_from_slice(&f.to_le_bytes());
             }
         }
+        // The sizes rarely change: written only when they do.
         let (ubuf, _) = self.uniforms.as_ref().unwrap();
-        self.queue.write_buffer(ubuf, 0, &uni);
+        let uni_new = self.uni_last.as_ref().map_or(true, |(b, last)| b != ubuf || *last != uni);
+        if uni_new {
+            self.queue.write_buffer(ubuf, 0, &uni);
+            self.uni_last = Some((ubuf.clone(), uni));
+        }
+        let ibytes = (fr.inst.len() * std::mem::size_of::<Inst>()) as u64;
         stat(|s| {
-            s.buf_writes += 1 + u64::from(!fr.inst.is_empty());
-            s.buf_bytes += uni.len() as u64 + (fr.inst.len() * std::mem::size_of::<Inst>()) as u64;
+            s.buf_writes += u64::from(uni_new) + u64::from(ibytes > 0);
+            s.buf_bytes += ibytes + if uni_new { ub } else { 0 };
             s.frames += 1;
             s.passes += fr.passes.len() as u64;
             s.draws += fr.passes.iter().map(|p| p.draws.len() as u64).sum::<u64>();
@@ -1052,9 +1069,15 @@ impl Gpu {
             s.plan_ns += t0.elapsed().as_nanos() as u64;
         });
         let t1 = Instant::now();
-        if !fr.inst.is_empty() {
-            let bytes = unsafe { std::slice::from_raw_parts(fr.inst.as_ptr() as *const u8, fr.inst.len() * std::mem::size_of::<Inst>()) };
-            self.queue.write_buffer(&self.instances.as_ref().unwrap().0, 0, bytes);
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        // Instances go through the staging belt, copied inside this frame's
+        // encoder: queue.write_buffer would make a staging buffer and a
+        // command buffer of its own every frame.
+        if let Some(size) = wgpu::BufferSize::new(ibytes) {
+            let bytes = unsafe { std::slice::from_raw_parts(fr.inst.as_ptr() as *const u8, ibytes as usize) };
+            let belt = self.belt.get_or_insert_with(|| wgpu::util::StagingBelt::new(self.device.clone(), 256 * 1024));
+            belt.write_buffer(&mut enc, &self.instances.as_ref().unwrap().0, 0, size).copy_from_slice(bytes);
+            belt.finish();
         }
         // Pipelines for every target format used.
         let mut wanted = vec![];
@@ -1071,7 +1094,6 @@ impl Gpu {
         for (pipe, fmt) in wanted {
             self.pipeline(pipe, fmt);
         }
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let globals = self.globals_bg.as_ref().unwrap();
         let ibuf = &self.instances.as_ref().unwrap().0;
         for (k, p) in fr.passes.iter().enumerate() {
@@ -1130,6 +1152,15 @@ impl Gpu {
             );
         }
         self.queue.submit([enc.finish()]);
+        if let Some(b) = self.belt.as_mut() {
+            b.recall();
+        }
+        // The frame's vectors are kept for the next one.
+        fr.inst.clear();
+        fr.passes.clear();
+        fr.placed.clear();
+        (fr.full, fr.bloom_full) = (false, false);
+        self.spare = Some(fr);
         // Layers not used this frame go back to the pool (soon after, freed).
         self.trim(false);
         stat(|s| s.encode_ns += t1.elapsed().as_nanos() as u64);
