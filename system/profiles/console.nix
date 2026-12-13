@@ -1,6 +1,6 @@
 # The TV console: boots into one full-screen app, plays Steam games, serves
 # Jellyfin, and never sleeps. Builds on base.nix; no desktop, no dev tools.
-{ pkgs, ... }:
+{ pkgs, unstable, ... }:
 
 {
   imports = [
@@ -51,5 +51,8 @@
     home-manager
     git
     rsync
+    # GitHub CLI, for opening molcajete PRs from here. Same build the desktops
+    # get through home-manager.
+    unstable.gh
   ];
 }
