@@ -70,6 +70,11 @@ fn hour_name(h: usize) -> String {
 
 const RING_R: f32 = 38.0;
 
+/// The ring's centre for a header starting at (x, y).
+fn ring_at(x: f32, y: f32) -> (f32, f32) {
+    (x + 4. + RING_R + 6., y + 4. + RING_R + 6.)
+}
+
 /// The ring: 24 dots round the unread count, midnight at the top. An hour
 /// that brought notifications is lit, bigger the more it brought (red if
 /// one was critical); quiet hours gone by are dim, hours to come hollow;
@@ -125,8 +130,9 @@ impl Panel for NotifPanel {
         let right = ui.x + ui.w;
         let x = ui.x;
         let y = ui.next(0.);
-        // The header: today's ring with the unread count, then the words.
-        self.ring = Some((x + 4. + RING_R + 6., y + 4. + RING_R + 6.));
+        // The header: today's ring with the unread count (drawn by live()),
+        // then the words.
+        self.ring = Some(ring_at(x, y));
         let d = day(st);
         let today: u32 = d.count.iter().sum();
         let tx = x + 4. + 2. * (RING_R + 6.) + 18.;
@@ -254,7 +260,12 @@ impl Panel for NotifPanel {
     }
 
     fn live(&mut self, ui: &mut Ui, st: &State) {
-        let Some((cx, cy)) = self.ring else { return };
+        // From this pass's own origin: ui() also runs to measure the panel
+        // from a different origin, so a remembered centre can be stale.
+        if self.ring.is_none() {
+            return;
+        }
+        let (cx, cy) = ring_at(ui.x, ui.y);
         let now = ui.now;
         let boot = *self.boot.get_or_insert(now);
         let t = now.saturating_duration_since(boot).as_secs_f32();
