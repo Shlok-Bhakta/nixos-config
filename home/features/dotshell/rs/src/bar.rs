@@ -357,7 +357,8 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
     }
     // Keep-awake only while it's on: the one setting easy to forget.
     if d.awake {
-        items.push((Item::Icon(art::bar::CUP, FLAMINGO, GLOW, vec![('a', FLAMINGO.a(0.5), 0.0)]), Act::Cup));
+        // The steam lighter than the mug, with a little bloom of its own.
+        items.push((Item::Icon(art::bar::CUP, FLAMINGO, GLOW, vec![('a', FLAMINGO.a(0.8), 0.4)]), Act::Cup));
     }
     if d.battery >= 0.0 {
         let low = d.battery <= 0.2 && !d.charging;

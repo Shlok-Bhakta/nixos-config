@@ -163,6 +163,9 @@ const H: f32 = 600.;
 const MX: f32 = 190.;
 const MY: f32 = 224.;
 const RIM: f32 = 158.;
+/// A dial's big number: its top row clear of the matrix's last row (a
+/// sun's longest ray, the outer volume ring), 13 dots below the centre.
+const NUM_Y: f32 = MY + 140.;
 /// The opening: the matrix boots, the rows come in, numbers count up.
 const BOOT_MS: f32 = 460.;
 const REVEAL_MS: f32 = 560.;
@@ -664,6 +667,16 @@ fn centred(ui: &mut Ui, cx: f32, y: f32, w: f32, s: &str, size: f32, c: Rgba, bo
     ui.label(cx - w / 2., y, s, crate::ui::text::Style::new(size, c).phase(bold).center(), Some(w));
 }
 
+/// The memory row under "Memory": always MEM_DOTS dots (x 229 to 355, 9
+/// apart, inside the column's right edge at 365), and how many are lit.
+const MEM_DOTS: usize = 15;
+fn mem_dots(used_gb: f64, total_gb: f64) -> (usize, usize) {
+    let share = (used_gb / total_gb).clamp(0., 1.);
+    // Any use at all shows at least one dot.
+    let lit = (share * MEM_DOTS as f64).round() as usize;
+    (MEM_DOTS, if used_gb > 0.05 { lit.max(1) } else { lit })
+}
+
 /// One page's still layer: titles, rows and controls around the matrix.
 fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
     let b = &s.bar;
@@ -689,9 +702,10 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                 centred(ui, x + MX, y + MY + 150., 260., "Backlight unavailable", 16., MUT, false);
             } else {
                 ui.hit(x + MX - 164., y + MY - 158., 328., 318., "drag:level");
+                // Under the dial's ends, clear of the knob when it rests there.
                 let (ex, ey) = (0.675 * RIM, 0.737 * RIM);
-                centred(ui, x + MX - ex, y + MY + ey + 4., 40., "0", 14., MUT, false);
-                centred(ui, x + MX + ex, y + MY + ey + 4., 40., "100", 14., MUT, false);
+                centred(ui, x + MX - ex, y + MY + ey + 10., 40., "0", 14., MUT, false);
+                centred(ui, x + MX + ex, y + MY + ey + 10., 40., "100", 14., MUT, false);
             }
             let caption = if light {
                 "Built-in display".to_string()
@@ -699,7 +713,7 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                 let out = s.sound.sinks.iter().find(|d| d.active).map_or("No output", |d| d.label.as_str());
                 if b.muted { format!("{out} · muted") } else { out.to_string() }
             };
-            centred(ui, x + MX, y + 424., 300., &caption, 14., MUT, false);
+            centred(ui, x + MX, y + NUM_Y + 68., 300., &caption, 14., MUT, false);
             control(
                 ui,
                 x + 15.,
@@ -773,7 +787,8 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         }
         "Power" => {
             label(ui, x + 15., y + 13., 170., "Battery", 21., FG, true);
-            control(ui, x + 269., y + 9., 96., "Awake", "tile:awake", b.awake);
+            // Keep-awake, named for macOS's caffeinate (as the bar's cup is).
+            control(ui, x + 257., y + 9., 108., "Caffeinate", "tile:awake", b.awake);
             centred(ui, x + MX, y + LIST_Y - 2., 300., &time_left(s), 17., FG, true);
             if b.battery >= 0. {
                 centred(ui, x + MX, y + LIST_Y + 23., 300., if b.charging { "Plugged in" } else { "On battery" }, 14., MUT, false);
@@ -814,12 +829,12 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                 label(ui, x + tx, y + LIST_Y + 4., 152., k, 14., MUT, false);
                 label(ui, x + tx, y + LIST_Y + 24., 155., &v, 17., FG, true);
             }
-            // Memory, a dot a gigabyte (two past 24).
+            // Memory, as a share of a fixed row that fits under its column
+            // whatever the total (a dot a gigabyte ran into the page list
+            // past about 15 GB).
             let total = m.mem.total / 1048576.;
             if total > 0. {
-                let unit = if total > 24. { 2. } else { 1. };
-                let n = (total / unit).round() as usize;
-                let used = (m.mem.apps / 1048576. / unit).round() as usize;
+                let (n, used) = mem_dots(m.mem.apps / 1048576., total);
                 let (lit, dim): (Vec<_>, Vec<_>) = (0..n)
                     .map(|i| (i, pt(x + 229. + i as f32 * 9., y + LIST_Y + 58., 2.6, LILAC)))
                     .partition(|(i, _)| *i < used);
@@ -938,8 +953,12 @@ impl Settings {
             }
             "Sound" => {
                 let v = self.ease("sound", level(s, "Sound"), dt, 0.12);
-                let pulse = (s.media.playing && !b.muted).then(|| (t / 1.6).fract());
-                glyph::rings(v, b.muted, pulse, t)
+                // Muting folds the rings in and slashes them, unmuting fans
+                // them out: the level and the hush ease alike, the slash a
+                // touch behind.
+                let hush = self.ease("hush", if b.muted { 1. } else { 0. }, dt, 0.15);
+                let pulse = (s.media.playing && hush < 1.).then(|| (t / 1.6).fract());
+                glyph::rings(v, hush, pulse, t)
             }
             "Wifi" => glyph::radar(&blips(s, pointer, x, y), s.net.wifi_on, t),
             "Bt" => {
@@ -1184,13 +1203,13 @@ impl Panel for Settings {
             let v = value(self, cur);
             // The dial sweeps in with the count, on opening and on a turn.
             ui.paint(|pm, _| rim(pm, x + MX, y + MY, RIM, v, count, breath));
-            number(ui, x + MX, y + 348., v * count, 1.);
+            number(ui, x + MX, y + NUM_Y, v * count, 1.);
         } else if let Some((old, ..)) = self.turn.as_ref().filter(|t| tp < 1. && dial(t.0)) {
             // Turning away from a dial: it winds back and its number fades.
             let v = value(self, old);
             let show = 1. - smooth(tp / 0.5);
             ui.paint(|pm, _| rim(pm, x + MX, y + MY, RIM, v, show, breath));
-            number(ui, x + MX, y + 348., v, 1. - smooth(tp / 0.3));
+            number(ui, x + MX, y + NUM_Y, v, 1. - smooth(tp / 0.3));
         }
     }
     fn click(&mut self, id: &str, cx: &mut Cx) {
@@ -1442,6 +1461,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn memory_row_fits_any_total() {
+        for total in [4., 8., 14., 16., 23., 32., 64., 128., 512.] {
+            let (n, lit) = mem_dots(total * 0.4, total);
+            assert_eq!(n, MEM_DOTS);
+            // The last dot (radius 2.6) stays inside the column.
+            assert!(229. + (n - 1) as f32 * 9. + 2.6 < 365.);
+            assert_eq!(lit, 6, "{total}");
+        }
+        assert_eq!(mem_dots(0., 16.).1, 0);
+        assert_eq!(mem_dots(0.2, 64.).1, 1);
+        assert_eq!(mem_dots(64., 64.).1, MEM_DOTS);
     }
 
     #[test]

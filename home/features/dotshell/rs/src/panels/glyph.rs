@@ -253,9 +253,16 @@ pub fn sun(level: f32, t: f32) -> Frame {
 /// a fifth each, lit up to the level (the last by arc, clockwise from the
 /// top, its leading dot gold); muted, they go dark and a red slash crosses
 /// the middle. While something plays, a pulse rides outward.
-pub fn rings(level: f32, muted: bool, pulse: Option<f32>, t: f32) -> Frame {
+///
+/// `hush` is how far into the mute it is (0 sounding, 1 muted), eased by
+/// the caller like the level: muting, the caller's level winds back in (the
+/// unmute's fan-out, reversed) while the lit dots dim and the speaker
+/// reddens; then the slash draws in, top left to bottom right. Unmuting
+/// plays it backwards: the slash withdraws as the rings fan out.
+pub fn rings(level: f32, hush: f32, pulse: Option<f32>, t: f32) -> Frame {
     let mut f = Frame::default();
     let level = level.clamp(0.0, 1.0);
+    let hush = hush.clamp(0.0, 1.0);
     const RINGS: usize = 5;
     let radius = |k: usize| 3.0 + 2.45 * k as f32;
     let lv = level * RINGS as f32;
@@ -272,7 +279,7 @@ pub fn rings(level: f32, muted: bool, pulse: Option<f32>, t: f32) -> Frame {
             let d = u.hypot(w);
             let Some(k) = (0..RINGS).find(|&k| (d - radius(k)).abs() < 0.5) else { continue };
             let a = ring_angle(u, w);
-            let lit = !muted && (k < full || (k == full && a < part * TAU));
+            let lit = hush < 1.0 && (k < full || (k == full && a < part * TAU));
             if !lit {
                 f.set(i, j, LILAC, 0.2, 0.0);
                 continue;
@@ -289,22 +296,27 @@ pub fn rings(level: f32, muted: bool, pulse: Option<f32>, t: f32) -> Frame {
                 v += 0.4 * b;
                 g += 0.8 * b;
             }
-            f.set(i, j, LILAC, v, g);
+            // Going quiet, what is still lit dims towards the unlit glass.
+            f.set(i, j, LILAC, v + (0.2 - v) * hush, g * (1.0 - hush));
         }
     }
     if let Some((i, j, _)) = lead {
-        f.set(i, j, GOLD, 1.25, 1.5);
+        f.set(i, j, GOLD, 1.25 - 0.9 * hush, 1.5 * (1.0 - hush));
     }
     // The speaker.
-    let c = if muted { RED } else { FG };
+    let c = mix(FG, RED, hush);
     for (u, w) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
         f.dot(u as f32, w as f32, c, if (u, w) == (0, 0) { 1.0 } else { 0.7 }, 0.6);
     }
-    if muted {
-        for s in -6i32..=6 {
-            if s.abs() > 1 {
-                f.dot(s as f32, s as f32, RED, 0.9, 0.7);
-            }
+    // The slash: from a third of the way in, its dots land one after
+    // another, each with a little flash.
+    let draw = ((hush - 0.3) / 0.7).clamp(0.0, 1.0);
+    let slash: Vec<i32> = (-6i32..=6).filter(|s| s.abs() > 1).collect();
+    for (n, &s) in slash.iter().enumerate() {
+        let at = n as f32 / slash.len() as f32;
+        let k = ((draw * 1.25 - at) / 0.25).clamp(0.0, 1.0);
+        if k > 0.0 {
+            f.dot(s as f32, s as f32, RED, 0.9 * k + 0.3 * (k * PI).sin(), 0.7 * k);
         }
     }
     let _ = t;
@@ -688,8 +700,20 @@ mod tests {
 
     #[test]
     fn louder_lights_more_and_mute_lights_little() {
-        assert!(lit(&rings(0.8, false, None, 0.0)) > lit(&rings(0.3, false, None, 0.0)));
-        assert!(lit(&rings(0.8, true, None, 0.0)) < 20);
+        assert!(lit(&rings(0.8, 0.0, None, 0.0)) > lit(&rings(0.3, 0.0, None, 0.0)));
+        assert!(lit(&rings(0.8, 1.0, None, 0.0)) < 20);
+        assert!(lit(&rings(0.0, 1.0, None, 0.0)) < 20);
+    }
+
+    /// Muting dims, then slashes; halfway, the slash is part drawn.
+    #[test]
+    fn mute_slash_draws_in() {
+        let red = |f: &Frame| f.px.iter().filter(|p| p.v > 0.3 && p.c == RED).count();
+        assert_eq!(red(&rings(0.6, 0.0, None, 0.0)), 0);
+        let half = red(&rings(0.3, 0.6, None, 0.0));
+        let done = red(&rings(0.0, 1.0, None, 0.0));
+        assert!(half > 0 && half < done, "{half} {done}");
+        assert_eq!(done, 10 + 5);
     }
 
     #[test]

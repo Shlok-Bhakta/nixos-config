@@ -231,10 +231,12 @@ pub fn small_glyph(c: char) -> &'static [&'static str] {
 /// The bar's icons: seven rows, for its 3px dots 1px apart (27px tall), and
 /// the icons inside the settings dropdown's rings, at most 7x5.
 pub mod bar {
-    /// A full mug, its handle a ring, three puffs of steam ('a', drawn dim).
-    /// Picked from a sheet of eight: outlined mugs read as robot faces,
-    /// two wisps as ears.
-    pub const CUP: &[&str] = &[".a.a.a...", ".........", "######...", "########.", "######..#", "########.", ".####...."];
+    /// A full mug with a rounded foot, a D handle round a two-by-two hole,
+    /// and two wisps of steam leaning off it ('a', drawn lighter). Picked
+    /// from a sheet of nineteen (polish-caffeinate): a handle of one dot out on
+    /// its own (the old ring) read as a teapot's spout, outlined mugs as
+    /// robot faces, upright wisps as ears.
+    pub const CUP: &[&str] = &[".a..a....", "..a..a...", "########.", "######..#", "######..#", "########.", ".####...."];
     /// A bell, and where its badge goes ('b': lit in the newest unread
     /// notification's colour, else not drawn).
     pub const BELL: &[&str] = &["...#..b","..###..",".#...#.",".#...#.",".#...#.","#######","...#..."];

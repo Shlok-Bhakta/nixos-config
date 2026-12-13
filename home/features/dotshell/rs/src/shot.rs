@@ -10,7 +10,10 @@
 // adds the flash a timer's end gives the bar; "+cal" loads demo calendars
 // (calendar.rs), and "+day" or "+day<n>" also opens the clock dropdown on
 // a day of December. "+charging" plugs the demo in; "+t<ms>", "+from<Page>"
-// and DOTSHELL_FRAMES are for motion (see run()).
+// and DOTSHELL_FRAMES are for motion (see run()). "+level<n>" sets the
+// demo brightness and volume to n percent, "+ram<n>" its memory to n GB;
+// "+mute" and "+unmute" settle, then flip the mute (frames count from the
+// flip); "+caffeinate" turns keep-awake on.
 use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
@@ -104,6 +107,39 @@ pub fn run(what: &str, out: &str) -> i32 {
     let (what, charging) = what.strip_suffix("+charging").map_or((what, false), |w| (w, true));
     if charging {
         st.bar.charging = true;
+    }
+    // "+mute"/"+unmute": settle one way, then flip, as a click would.
+    let (what, flip) = match what.strip_suffix("+unmute") {
+        Some(w) => (w, Some(false)),
+        None => what.strip_suffix("+mute").map_or((what, None), |w| (w, Some(true))),
+    };
+    if let Some(m) = flip {
+        st.bar.muted = !m;
+        st.sound.muted = !m;
+    }
+    let timed = timed || flip.is_some();
+    let (what, pct) = match what.rsplit_once("+level") {
+        Some((w, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (w, n.parse::<f32>().ok()),
+        _ => (what, None),
+    };
+    if let Some(p) = pct {
+        st.bar.brightness = p / 100.;
+        st.bar.volume = p / 100.;
+        st.sound.volume = p / 100.;
+    }
+    let (what, ram) = match what.rsplit_once("+ram") {
+        Some((w, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (w, n.parse::<f64>().ok()),
+        _ => (what, None),
+    };
+    if let Some(gb) = ram {
+        // meminfo counts kB; apps stays the demo's 4.6 GB, within any total.
+        st.machine.mem.total = gb * 1048576.;
+        st.machine.mem.apps = st.machine.mem.apps.min(st.machine.mem.total * 0.8);
+    }
+    // "+caffeinate": keep-awake on (the bar's cup, the Power page's pill).
+    let (what, awake) = what.strip_suffix("+caffeinate").map_or((what, false), |w| (w, true));
+    if awake {
+        st.bar.awake = true;
     }
     let (what, flash) = what.strip_suffix("+flash").map_or((what, false), |w| (w, true));
     // "+day" opens on Wednesday 9 December (a moved 1:1, a long place, three
@@ -245,6 +281,16 @@ pub fn run(what: &str, out: &str) -> i32 {
     view.draw(&mut cx, &mut pm);
     if timed {
         let mut base = cx.now;
+        if let Some(m) = flip {
+            // Settle as it was, then flip.
+            cx.now += Duration::from_millis(1500);
+            pm.clear();
+            view.draw(&mut cx, &mut pm);
+            cx.st.bar.muted = m;
+            cx.st.sound.muted = m;
+            view.invalidate();
+            base = cx.now;
+        }
         if let Some(page) = turn_to {
             // Settle on the first page, then turn.
             cx.now += Duration::from_millis(1500);

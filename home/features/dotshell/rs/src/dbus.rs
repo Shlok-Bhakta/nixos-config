@@ -119,7 +119,7 @@ fn awake_marker() -> Option<std::path::PathBuf> {
 
 async fn inhibit(c: &Connection) -> Option<OwnedFd> {
     let m = c
-        .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &("idle", "dotshell", "Keep awake", "block"))
+        .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &("idle", "dotshell", "Caffeinate", "block"))
         .await
         .ok()?;
     m.body().deserialize::<OwnedFd>().ok()
