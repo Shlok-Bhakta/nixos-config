@@ -21,7 +21,9 @@
     syntaxHighlighting.enable = true;
     shellAliases = {
       ll = "ls -l";
-      nrs = "nh os switch";
+      # Takes in edits to ~/.config/nixos-local first: the guac-local flake
+      # input pins a copy, and the rebuild would otherwise use the old one.
+      nrs = "nix flake update guac-local --flake ~/nixos-config && nh os switch";
     };
   };
 

@@ -271,6 +271,19 @@
         "type": "github"
       }
     },
+    "guac-local": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797150368,
+        "narHash": "sha256-yhL54Kkc3EElIranT0VS+C6FFzwFMod24oa36xBzojQ=",
+        "path": "/home/shlok/.config/nixos-local",
+        "type": "path"
+      },
+      "original": {
+        "path": "/home/shlok/.config/nixos-local",
+        "type": "path"
+      }
+    },
     "helium": {
       "inputs": {
         "nixpkgs": [
@@ -820,6 +833,7 @@
         "UNSTABLE": "UNSTABLE",
         "ai-unstable": "ai-unstable",
         "dekit": "dekit",
+        "guac-local": "guac-local",
         "helium": "helium",
         "home-manager": "home-manager",
         "hyprland": "hyprland",
