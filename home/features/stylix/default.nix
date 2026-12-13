@@ -11,13 +11,11 @@
       hyprland.enable = false;
       bat.enable = false;
       hyprlock.enable = false;
-      swaync.enable = false;
       tmux.enable = false;
       rofi.enable = false;
       starship.enable = false;
       gitui.enable = false;
       opencode.enable = false;
-      waybar.enable = false;
     };
 
     base16Scheme = {

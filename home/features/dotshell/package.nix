@@ -1,11 +1,23 @@
 # The dotshell package (./rs), on its own so it can be built outside the
-# home-manager module (tools/build.sh builds a branch on the laptop):
-#   nix build --impure --expr '(builtins.getFlake "git+file://$PWD").inputs.nixpkgs.legacyPackages.x86_64-linux.callPackage ./home/features/dotshell/package.nix { }'
+# home-manager module: `nix build .#dotshell` (tools/build.sh builds a branch
+# on the laptop the same way).
 { pkgs, debug ? false }:
 pkgs.rustPlatform.buildRustPackage ({
   pname = "dotshell";
   version = "0.1.0";
-  src = ./rs;
+  # Only what the build reads, so the dev scripts and docs beside it (tools/,
+  # scripts/, *.md) never change the derivation and cost a rebuild.
+  src = pkgs.lib.fileset.toSource {
+    root = ./rs;
+    fileset = pkgs.lib.fileset.unions [
+      ./rs/Cargo.toml
+      ./rs/Cargo.lock
+      ./rs/build.rs
+      ./rs/src
+      ./rs/assets
+      ./rs/protocols
+    ];
+  };
   cargoLock.lockFile = ./rs/Cargo.lock;
   # The unit tests draw offscreen and want the shell's fonts; the build
   # sandbox has none.

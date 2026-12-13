@@ -115,5 +115,16 @@
         guac = mkHost "guac";
         shlokthinkpad = mkHost "thinkpad";
       };
+
+      # dotshell on its own, built with the hosts' nixpkgs pin (the same
+      # derivation the home-manager module installs).
+      packages.${system} =
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          dotshell = pkgs.callPackage ./home/features/dotshell/package.nix { };
+          dotshell-debug = pkgs.callPackage ./home/features/dotshell/package.nix { debug = true; };
+        };
     };
 }

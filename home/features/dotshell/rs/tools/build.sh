@@ -13,6 +13,6 @@ d=${TMPDIR:-/tmp}/dotshell-build
 git -C "$d" fetch -q origin "$rev"
 git -C "$d" checkout -q --detach FETCH_HEAD
 cd "$d"
-nix build --no-link --print-out-paths --impure --expr "
-  let f = builtins.getFlake \"git+file://$d?rev=$(git rev-parse HEAD)\";
-  in f.inputs.nixpkgs.legacyPackages.x86_64-linux.callPackage $d/home/features/dotshell/package.nix { debug = $dbg; }"
+pkg=dotshell
+$dbg && pkg=dotshell-debug
+nix build --no-link --print-out-paths "git+file://$d?rev=$(git rev-parse HEAD)#$pkg"

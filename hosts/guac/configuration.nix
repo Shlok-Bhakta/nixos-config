@@ -10,6 +10,8 @@
   ]
   # Local-only machine config (never committed): optional import so the public
   # repo reveals nothing about what runs here beyond the shared console base.
+  # Reading it needs --impure (guac's `nrs` passes it); every other host
+  # builds pure.
   ++ lib.optional (builtins.pathExists /home/shlok/.config/nixos-local/guac.nix)
     /home/shlok/.config/nixos-local/guac.nix;
 

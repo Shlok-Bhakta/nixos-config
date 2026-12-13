@@ -50,7 +50,6 @@ in
     ../features/tmux
     ../features/udiskie
     ../features/vscode
-    ../features/wlogout
     ../features/zoxide
     ../features/zsh
   ];

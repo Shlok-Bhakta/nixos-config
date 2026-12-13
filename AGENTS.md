@@ -2,6 +2,8 @@
 
 ## Build/Test Commands
 - Build configuration: `nrs` do not worry about hostname all that is handled. This command should never be run. Ask the user to run it.
+- Builds are pure flake builds. Only `guac` needs `--impure` (its `nrs` passes it), to read its local-only `~/.config/nixos-local/guac.nix`. Never add `--impure` for any other host.
+- `nix build .#dotshell` builds the shell on its own (`.#dotshell-debug` keeps symbols for perf).
 
 
 ## Layout
