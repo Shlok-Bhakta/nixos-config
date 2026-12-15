@@ -9,7 +9,7 @@
 # Controllers do not go through the compositor: games and the console UI read
 # them straight from the kernel (evdev/hidraw). The compositor only needs the
 # udev rules below so a normal user can open the devices.
-{ pkgs, inputs, unstable, ... }:
+{ lib, pkgs, inputs, unstable, ... }:
 
 let
   molcajete = inputs.molcajete.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -98,6 +98,31 @@ let
 Name=hidden
 " > $out/share/icons/hidden/index.theme
   '';
+
+  # Runs a program with a real arrow over X11 (Xwayland) windows, put back
+  # to the hidden one when it exits. Minecraft is X11 and never sets a pointer
+  # of its own, so it shows the root window's, which labwc sets from the
+  # hidden theme: with a mouse plugged in for its menus (JEI's search box)
+  # there was nothing to aim with. Wayland windows keep the hidden pointer.
+  withPointer = pkgs.writeShellScriptBin "with-pointer" ''
+    root() {
+      XCURSOR_PATH=$1 XCURSOR_THEME=$2 XCURSOR_SIZE=32 \
+        ${pkgs.xsetroot}/bin/xsetroot -cursor_name left_ptr || true
+    }
+    root ${pkgs.adwaita-icon-theme}/share/icons Adwaita
+    trap 'root ${hiddenCursor}/share/icons hidden' EXIT
+    # Steam stops a game with a signal; leave through the trap above once the
+    # program has gone, so the pointer is hidden again either way.
+    trap 'exit 143' TERM HUP INT
+    "$@"
+  '';
+
+  # Prism, and the Minecraft it starts, with the pointer above.
+  prismWithPointer = lib.hiPrio (
+    pkgs.writeShellScriptBin "prismlauncher" ''
+      exec ${withPointer}/bin/with-pointer ${pkgs.prismlauncher}/bin/prismlauncher "$@"
+    ''
+  );
 
   consoleSession = pkgs.writeShellScriptBin "console-session" ''
     export XDG_CURRENT_DESKTOP=labwc XDG_SESSION_TYPE=wayland
@@ -203,6 +228,8 @@ in
     consoleMock
     consoleSession
     molcajete
+    prismWithPointer
+    withPointer
     pkgs.labwc
     pkgs.foot
     pkgs.wlr-randr
