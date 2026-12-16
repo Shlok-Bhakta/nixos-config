@@ -99,17 +99,45 @@ Name=hidden
 " > $out/share/icons/hidden/index.theme
   '';
 
-  # Runs a program with a real arrow over X11 (Xwayland) windows, put back
-  # to the hidden one when it exits. Minecraft is X11 and never sets a pointer
-  # of its own, so it shows the root window's, which labwc sets from the
-  # hidden theme: with a mouse plugged in for its menus (JEI's search box)
-  # there was nothing to aim with. Wayland windows keep the hidden pointer.
+  # The home screen's own pointer (molcajete's cursor.rs) as a cursor theme,
+  # so a real mouse shows the same thing: a 40-unit ring with a 3-unit light
+  # line, a dark edge, and a dot in the middle. Drawn at 1x and 2x (the TV
+  # runs at scale 2); 48 with the edge, hotspot in the middle.
+  ringCursor = pkgs.runCommand "ring-cursor-theme" { nativeBuildInputs = [ pkgs.xcursorgen pkgs.imagemagick ]; } ''
+    dir=$out/share/icons/ring/cursors
+    mkdir -p $dir
+    ring() {
+      f=$1 c=$((48 * $1)) m=$((24 * $1))
+      top=$(awk "BEGIN { print $m - 18.5 * $f }")
+      magick -size ''${c}x$c xc:none \
+        \( -size ''${c}x$c xc:none -fill none -stroke 'rgba(0,0,0,0.7)' -strokewidth $((6 * f)) \
+           -draw "circle $m,$m $m,$top" -blur 0x$f \) -composite \
+        -fill none -stroke '#cdd6f4' -strokewidth $((3 * f)) -draw "circle $m,$m $m,$top" \
+        -stroke none -fill '#cdd6f4' -draw "circle $m,$m $m,$((m - 3 * f))" ring$c.png
+      echo "$c $m $m ring$c.png" >> ring.cfg
+    }
+    ring 1
+    ring 2
+    xcursorgen ring.cfg $dir/default
+    for name in $(ls ${hiddenCursor}/share/icons/hidden/cursors); do
+      [ $name = default ] || ln -s default $dir/$name
+    done
+    printf "[Icon Theme]\nName=ring\n" > $out/share/icons/ring/index.theme
+  '';
+
+  # Runs a program with the ring over X11 (Xwayland) windows, put back to
+  # the hidden pointer when it exits. Minecraft is X11 and never sets a
+  # pointer of its own, so it shows the root window's, which labwc sets from
+  # the hidden theme: with a mouse plugged in for its menus (JEI's search
+  # box) there was nothing to aim with. The program's own Wayland windows
+  # get the ring too; everything else keeps the hidden pointer.
   withPointer = pkgs.writeShellScriptBin "with-pointer" ''
     root() {
-      XCURSOR_PATH=$1 XCURSOR_THEME=$2 XCURSOR_SIZE=32 \
+      XCURSOR_PATH=$1 XCURSOR_THEME=$2 XCURSOR_SIZE=48 \
         ${pkgs.xsetroot}/bin/xsetroot -cursor_name left_ptr || true
     }
-    root ${pkgs.adwaita-icon-theme}/share/icons Adwaita
+    root ${ringCursor}/share/icons ring
+    export XCURSOR_PATH=${ringCursor}/share/icons XCURSOR_THEME=ring XCURSOR_SIZE=48
     trap 'root ${hiddenCursor}/share/icons hidden' EXIT
     # Steam stops a game with a signal; leave through the trap above once the
     # program has gone, so the pointer is hidden again either way.
@@ -255,7 +283,7 @@ in
   # restart ends whatever game is running, so it is only for a picture that
   # is plainly stuck at the low fallback.
   systemd.services.console-display-watch = {
-    description = "Restart the TV session once a TV that was off offers its real modes";
+    description = "Put the TV back on its real modes once it offers them";
     wantedBy = [ "multi-user.target" ];
     after = [ "greetd.service" ];
     path = [
@@ -266,14 +294,16 @@ in
       pkgs.procps
       pkgs.util-linux
       pkgs.wlr-randr
+      pkgs.kanshi
       pkgs.systemd
     ];
     serviceConfig.Restart = "always";
     script = ''
       # The driver's list when it has no EDID: 1024x768 and smaller only.
       fallback() { head -1 "$1/modes" | grep -qx 1024x768; }
-      # The modes the running session shows, through its own Wayland socket.
-      session_modes() {
+      # Runs a command in the running session, as its user, on its own
+      # Wayland socket.
+      in_session() {
         local pid
         pid=$(pgrep -u shlok -f /etc/labwc/autostart | tail -1)
         [ -n "$pid" ] || return 1
@@ -281,8 +311,10 @@ in
         # journal lines every 15 s. The timeout: a compositor stuck in the
         # kernel never answers.
         env $(tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(WAYLAND_DISPLAY|XDG_RUNTIME_DIR)=') \
-          setpriv --reuid=shlok --regid="$(id -g shlok)" --init-groups timeout 10 wlr-randr 2>/dev/null
+          setpriv --reuid=shlok --regid="$(id -g shlok)" --init-groups timeout 10 "$@" 2>/dev/null
       }
+      # The modes the running session shows.
+      session_modes() { in_session wlr-randr; }
       while sleep 15; do
         for port in /sys/class/drm/card*-HDMI-A-*; do
           [ "$(cat "$port/status")" = connected ] || continue
@@ -297,6 +329,16 @@ in
           modes=$(echo "$shown" | awk -v name="$name" '$1 == name { inside = 1; next } /^[^ ]/ { inside = 0 } inside')
           # The mode it is showing now (none if the output is off).
           current=$(echo "$modes" | awk '/current/ { print $1; exit }')
+          # Back at the TV's 60 Hz default while it offers 4K at 120 Hz (seen
+          # on 2026-12-15, after the TV had been off): kanshi only sets the
+          # mode when the screen appears, so set its layout again.
+          if [ -n "$current" ] && echo "$modes" | grep -q "3840x2160 px, 119\.8" \
+            && ! echo "$modes" | grep -q "3840x2160 px, 119\.8.*current"; then
+            echo "$name is at $(echo "$modes" | grep current | xargs) with 4K 120 Hz offered; setting the TV layout again"
+            in_session kanshictl reload || true
+            sleep 30
+            continue
+          fi
           [ -z "$current" ] || [ "''${current%%x*}" -le 1024 ] || continue
           if [ -n "$modes" ] && ! echo "$modes" | grep -q " $preferred px"; then
             echo "$name now offers $preferred but the session does not; restarting the session"
