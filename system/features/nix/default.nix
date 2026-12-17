@@ -19,11 +19,14 @@
       "https://nix-community.cachix.org"
       "https://hyprland.cachix.org"
       "https://cache.nixos-cuda.org"
+      # dotshell and dotmirror, built by .github/workflows/cache.yml.
+      "https://shlok-bhakta.github.io/nixos-config"
     ];
     extra-trusted-public-keys = [
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
       "hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc="
       "cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M="
+      "nixos-config.cache-1:1Tce0OIGpXwWrVd3m3CljDAS2Lp87XZI0EbgHWizyy0="
     ];
   };
 

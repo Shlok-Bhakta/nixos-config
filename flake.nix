@@ -8,11 +8,14 @@
       "https://nix-community.cachix.org"
       "https://hyprland.cachix.org"
       "https://cache.nixos-cuda.org"
+      # dotshell and dotmirror, built by .github/workflows/cache.yml.
+      "https://shlok-bhakta.github.io/nixos-config"
     ];
     extra-trusted-public-keys = [
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
       "hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc="
       "cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M="
+      "nixos-config.cache-1:1Tce0OIGpXwWrVd3m3CljDAS2Lp87XZI0EbgHWizyy0="
     ];
   };
 
@@ -116,8 +119,9 @@
         shlokthinkpad = mkHost "thinkpad";
       };
 
-      # dotshell on its own, built with the hosts' nixpkgs pin (the same
-      # derivation the home-manager module installs).
+      # dotshell and dotmirror on their own, built with the hosts' nixpkgs pin
+      # (the same derivations the home-manager module installs). CI builds
+      # these into the binary cache (.github/workflows/cache.yml).
       packages.${system} =
         let
           pkgs = nixpkgs.legacyPackages.${system};
@@ -125,6 +129,7 @@
         {
           dotshell = pkgs.callPackage ./home/features/dotshell/package.nix { };
           dotshell-debug = pkgs.callPackage ./home/features/dotshell/package.nix { debug = true; };
+          dotmirror = pkgs.callPackage ./home/features/dotshell/mirror.nix { };
         };
     };
 }

@@ -1,0 +1,74 @@
+# Builds what this repo compiles from source (dotshell and dotmirror) and
+# publishes it as a small, signed Nix binary cache on GitHub Pages:
+#   https://shlok-bhakta.github.io/nixos-config
+# Hosts list that cache (system/features/nix), so a rebuild downloads them
+# instead of compiling for half an hour on the laptop. The build is pure, so
+# the store paths here are the ones the hosts ask for. Only paths
+# cache.nixos.org does not already serve are published.
+name: cache
+
+on:
+  push:
+    branches: [main, dotshell]
+    paths:
+      - home/features/dotshell/**
+      - flake.nix
+      - flake.lock
+      - .github/workflows/cache.yml
+  workflow_dispatch:
+
+# A newer push replaces a run still going on the same branch.
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+
+      - name: Build
+        run: nix build -L .#dotshell .#dotmirror --no-link --print-out-paths > out-paths
+
+      - name: Sign and export to a binary cache folder
+        env:
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+        run: |
+          printf '%s' "$NIX_SIGNING_KEY" > "$RUNNER_TEMP/key"
+          nix store sign --key-file "$RUNNER_TEMP/key" --recursive $(cat out-paths)
+          rm "$RUNNER_TEMP/key"
+          nix copy --to "file://$PWD/_site?compression=zstd" $(cat out-paths)
+          # Drop everything cache.nixos.org already serves.
+          for info in _site/*.narinfo; do
+            path=$(sed -n 's/^StorePath: //p' "$info")
+            if nix path-info --store https://cache.nixos.org "$path" >/dev/null 2>&1; then
+              rm -f "_site/$(sed -n 's/^URL: //p' "$info")" "$info"
+            fi
+          done
+          echo "Published:"; grep -h '^StorePath' _site/*.narinfo
+          du -sh _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # One deployment at a time.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
