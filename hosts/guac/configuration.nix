@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, inputs, ... }:
 
 {
   imports = [
@@ -7,15 +7,30 @@
     ../../system/profiles/console.nix
     ../../system/features/msi-power
     ../../system/features/nvidia
-  ]
-  # Local-only machine config (never committed): optional import so the public
-  # repo reveals nothing about what runs here beyond the shared console base.
-  # Reading it needs --impure (guac's `nrs` passes it); every other host
-  # builds pure.
-  ++ lib.optional (builtins.pathExists /home/shlok/.config/nixos-local/guac.nix)
-    /home/shlok/.config/nixos-local/guac.nix;
+    # Local-only machine config (never committed), so the public repo reveals
+    # nothing about what runs here beyond the shared console base. It comes
+    # from ~/.config/nixos-local through the guac-local flake input, so guac
+    # rebuilds purely, without --impure.
+    #
+    # After editing anything in ~/.config/nixos-local, run
+    #   nix flake update guac-local --flake /home/shlok/nixos-config
+    # before rebuilding: the lock pins a copy, and the rebuild otherwise uses
+    # the old one without saying so.
+    "${inputs.guac-local}/guac.nix"
+  ];
 
   networking.hostName = "guac";
+
+  # Shown to phones as a loudspeaker, not a laptop: iPhones leave computers
+  # out of their Bluetooth list, so a phone could not find this machine to
+  # play through the TV (the home screen's Phone row). Only the major and
+  # minor class bits count; BlueZ adds the service bits itself.
+  hardware.bluetooth.settings.General.Class = "0x000414";
+  # BlueZ's hostname plugin sets the class from the machine's chassis
+  # (laptop) after startup, overriding the line above.
+  hardware.bluetooth.disabledPlugins = [ "hostname" ];
+  # Without that plugin the name would be "BlueZ <version>".
+  hardware.bluetooth.settings.General.Name = "guac";
 
   # Drop file cache before swapping programs out. With the default (60) the
   # kernel swapped out Jellyfin, Steam and the home screen while keeping
@@ -23,6 +38,10 @@
   boot.kernel.sysctl."vm.swappiness" = 10;
 
   boot.loader.systemd-boot.enable = true;
+  # /boot is 511 MB and was 70% full on 2026-12-13 (three kernels tried that
+  # night); each new kernel and initrd takes ~56 MB, and a rebuild that runs
+  # out of room there fails half way. Keep the newest ten boot entries.
+  boot.loader.systemd-boot.configurationLimit = 10;
   boot.loader.efi.canTouchEfiVariables = true;
 
   # The HDMI port is wired to the NVIDIA card, so the TV session renders on it.
@@ -51,10 +70,21 @@
 
   # Stable names for the two cards; console-session points the compositor at
   # them. The NVIDIA card has the HDMI port, the Intel one the built-in screen.
+  #
+  # TAG systemd makes the name a device unit, so greetd can wait for it:
+  # greetd starts ~2 s before the NVIDIA driver has made its card, and the
+  # session only points labwc at it if /dev/dri/console-gpu exists when it
+  # starts. It has won that race by ~4 s on every boot so far, through a
+  # wait elsewhere in the login, not by design. If the card never comes,
+  # greetd starts anyway after systemd's 90 s device timeout.
   services.udev.extraRules = ''
-    SUBSYSTEM=="drm", KERNEL=="card[0-9]", KERNELS=="0000:01:00.0", SYMLINK+="dri/console-gpu"
+    SUBSYSTEM=="drm", KERNEL=="card[0-9]", KERNELS=="0000:01:00.0", SYMLINK+="dri/console-gpu", TAG+="systemd"
     SUBSYSTEM=="drm", KERNEL=="card[0-9]", KERNELS=="0000:00:02.0", SYMLINK+="dri/console-panel-gpu"
   '';
+  systemd.services.greetd = {
+    wants = [ "dev-dri-console\\x2dgpu.device" ];
+    after = [ "dev-dri-console\\x2dgpu.device" ];
+  };
 
   # Sound goes to the TV over HDMI (the NVIDIA card's audio). The laptop's own
   # speaker and the Intel card's HDMI outputs (nothing is plugged into them)
@@ -74,6 +104,30 @@
           "priority.session" = 2000;
           "priority.driver" = 2000;
         };
+      }
+    ];
+  };
+
+  # A phone's call (and its dictation) takes the laptop's mic, not the
+  # Bluetooth headset's: the Intel AX211 carries one call-quality (SCO) link
+  # at a time, so with the phone's up, switching the headset to its mic
+  # fails ("Synchronous Connection Limit to a Device Exceeded" in btmon,
+  # 2026-12-13) and the phone hears nothing. The headset stays on full
+  # quality sound meanwhile. A second Bluetooth adapter for the phone would
+  # let the headset's mic go back to it.
+  services.pipewire.wireplumber.extraConfig."52-phone-calls-laptop-mic" = {
+    "monitor.bluez.rules" = [
+      {
+        matches = [
+          {
+            "node.name" = "~bluez_output.*";
+            # The phone end of a call: what is sent to the phone. Its media.class
+            # is set only after these rules are applied.
+            "api.bluez5.profile" = "headset-audio-gateway";
+          }
+        ];
+        actions.update-props."target.object" =
+          "alsa_input.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Mic1__source";
       }
     ];
   };

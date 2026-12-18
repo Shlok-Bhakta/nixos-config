@@ -64,6 +64,15 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # guac's local-only config (never committed; see hosts/guac). Taken in as
+    # an input so guac builds without --impure. Only guac reads it, so other
+    # machines never fetch it. The lock pins a copy: after editing anything
+    # there, run `nix flake update guac-local` or the rebuild silently uses
+    # the old copy.
+    guac-local = {
+      url = "path:/home/shlok/.config/nixos-local";
+      flake = false;
+    };
   };
 
   outputs =

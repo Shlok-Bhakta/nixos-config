@@ -4,7 +4,7 @@
 
 - Build configuration: `nrs` do not worry about hostname all that is handled. This command should never be run. Ask the user to run it.
 - Before handing off to the user, run the build so the cache is warm for when the user needs to switch.
-- Builds are pure flake builds. Only `guac` needs `--impure` (its `nrs` passes it), to read its local-only `~/.config/nixos-local/guac.nix`. Never add `--impure` for any other host.
+- Builds are pure flake builds; never add `--impure`. `guac` reads its local-only `~/.config/nixos-local/guac.nix` through the `guac-local` path input (its `nrs` runs `nix flake update guac-local` first). Other machines never fetch it.
 - `nix build .#dotshell` builds the shell on its own (`.#dotshell-debug` keeps symbols for perf). CI builds dotshell and dotmirror into the binary cache on push (`.github/workflows/cache.yml`).
 
 ## Layout

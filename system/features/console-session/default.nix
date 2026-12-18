@@ -9,7 +9,7 @@
 # Controllers do not go through the compositor: games and the console UI read
 # them straight from the kernel (evdev/hidraw). The compositor only needs the
 # udev rules below so a normal user can open the devices.
-{ pkgs, inputs, unstable, ... }:
+{ lib, pkgs, inputs, unstable, ... }:
 
 let
   molcajete = inputs.molcajete.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -22,13 +22,21 @@ let
   # Three exits in a row within ten seconds of starting count as broken and
   # move down a step. A broken downloaded version is skipped until a newer
   # one arrives.
+  #
+  # It stops once the compositor it was started in (LABWC_PID, set by
+  # labwc) has gone. Without that, a session that ended (labwc crashed, or
+  # greetd was restarted) left this loop running with no screen: every
+  # start failed at once, so it marked the good downloaded version broken
+  # (the new session's home screen then said "It did not start") and ended
+  # in `steam -gamepadui` with nowhere to draw.
   consoleApp = pkgs.writeShellScriptBin "console-app" ''
     state=$HOME/.local/state/molcajete
     dev=$HOME/.local/bin/molcajete-dev
     skip_dev=0
     skip_version=
     fails=0
-    while true; do
+    compositor_gone() { [ -n "''${LABWC_PID:-}" ] && ! kill -0 "$LABWC_PID" 2>/dev/null; }
+    while ! compositor_gone; do
       if [ "$skip_dev" = 0 ] && [ -x "$dev" ]; then
         tier=dev bin=$dev version=
       elif [ -x "$state/profile/bin/molcajete" ] && [ "$(cat "$state/version" 2>/dev/null)" != "$skip_version" ]; then
@@ -41,6 +49,9 @@ let
       # MOLCAJETE_DEBUG logs every controller move to the session log while this is new.
       MOLCAJETE_VERSION=$version MOLCAJETE_DEBUG=1 "$bin" "$@"
       if [ $(( $(date +%s) - start )) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
+      # labwc may take a moment to exit after its clients lose it.
+      if [ "$fails" -gt 0 ]; then sleep 1; fi
+      if compositor_gone; then break; fi
       if [ "$fails" -ge 3 ]; then
         fails=0
         case $tier in
@@ -55,8 +66,7 @@ let
       # Straight back after a run that lasted (an update or a restart from
       # Settings): until the next copy draws, the TV shows whatever is
       # behind the home screen. Only a copy that exits within ten seconds
-      # waits a moment first, so a crash loop does not spin.
-      if [ "$fails" -gt 0 ]; then sleep 1; fi
+      # waited a moment first (above), so a crash loop does not spin.
     done
   '';
 
@@ -89,6 +99,59 @@ Name=hidden
 " > $out/share/icons/hidden/index.theme
   '';
 
+  # The home screen's own pointer (molcajete's cursor.rs) as a cursor theme,
+  # so a real mouse shows the same thing: a 40-unit ring with a 3-unit light
+  # line, a dark edge, and a dot in the middle. Drawn at 1x and 2x (the TV
+  # runs at scale 2); 48 with the edge, hotspot in the middle.
+  ringCursor = pkgs.runCommand "ring-cursor-theme" { nativeBuildInputs = [ pkgs.xcursorgen pkgs.imagemagick ]; } ''
+    dir=$out/share/icons/ring/cursors
+    mkdir -p $dir
+    ring() {
+      f=$1 c=$((48 * $1)) m=$((24 * $1))
+      top=$(awk "BEGIN { print $m - 18.5 * $f }")
+      magick -size ''${c}x$c xc:none \
+        \( -size ''${c}x$c xc:none -fill none -stroke 'rgba(0,0,0,0.7)' -strokewidth $((6 * f)) \
+           -draw "circle $m,$m $m,$top" -blur 0x$f \) -composite \
+        -fill none -stroke '#cdd6f4' -strokewidth $((3 * f)) -draw "circle $m,$m $m,$top" \
+        -stroke none -fill '#cdd6f4' -draw "circle $m,$m $m,$((m - 3 * f))" ring$c.png
+      echo "$c $m $m ring$c.png" >> ring.cfg
+    }
+    ring 1
+    ring 2
+    xcursorgen ring.cfg $dir/default
+    for name in $(ls ${hiddenCursor}/share/icons/hidden/cursors); do
+      [ $name = default ] || ln -s default $dir/$name
+    done
+    printf "[Icon Theme]\nName=ring\n" > $out/share/icons/ring/index.theme
+  '';
+
+  # Runs a program with the ring over X11 (Xwayland) windows, put back to
+  # the hidden pointer when it exits. Minecraft is X11 and never sets a
+  # pointer of its own, so it shows the root window's, which labwc sets from
+  # the hidden theme: with a mouse plugged in for its menus (JEI's search
+  # box) there was nothing to aim with. The program's own Wayland windows
+  # get the ring too; everything else keeps the hidden pointer.
+  withPointer = pkgs.writeShellScriptBin "with-pointer" ''
+    root() {
+      XCURSOR_PATH=$1 XCURSOR_THEME=$2 XCURSOR_SIZE=48 \
+        ${pkgs.xsetroot}/bin/xsetroot -cursor_name left_ptr || true
+    }
+    root ${ringCursor}/share/icons ring
+    export XCURSOR_PATH=${ringCursor}/share/icons XCURSOR_THEME=ring XCURSOR_SIZE=48
+    trap 'root ${hiddenCursor}/share/icons hidden' EXIT
+    # Steam stops a game with a signal; leave through the trap above once the
+    # program has gone, so the pointer is hidden again either way.
+    trap 'exit 143' TERM HUP INT
+    "$@"
+  '';
+
+  # Prism, and the Minecraft it starts, with the pointer above.
+  prismWithPointer = lib.hiPrio (
+    pkgs.writeShellScriptBin "prismlauncher" ''
+      exec ${withPointer}/bin/with-pointer ${pkgs.prismlauncher}/bin/prismlauncher "$@"
+    ''
+  );
+
   consoleSession = pkgs.writeShellScriptBin "console-session" ''
     export XDG_CURRENT_DESKTOP=labwc XDG_SESSION_TYPE=wayland
     export XCURSOR_PATH=${hiddenCursor}/share/icons XCURSOR_THEME=hidden XCURSOR_SIZE=24
@@ -100,7 +163,19 @@ Name=hidden
       export WLR_DRM_DEVICES=$devices
       export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only
     fi
-    exec ${pkgs.labwc}/bin/labwc -C /etc/labwc > "$HOME/.local/state/console-session.log" 2>&1
+    # Always draw windows through labwc's own buffer, never put an app's
+    # buffer straight on the screen (direct scanout). YouTube's Chrome draws
+    # on the Intel GPU; handing its buffer to the NVIDIA card for scanout
+    # crashed the NVIDIA driver in the kernel (a NULL dereference in
+    # nv_drm_framebuffer_create, driver 595.112.07) and froze the TV until
+    # a reboot, twice on 2026-12-13, as soon as YouTube opened.
+    export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
+    # The last session's log is kept beside this one's: after a crash,
+    # greetd starts a new session at once and the log that says why would
+    # otherwise be overwritten.
+    log=$HOME/.local/state/console-session.log
+    [ -e "$log" ] && mv -f "$log" "$log.previous"
+    exec ${pkgs.labwc}/bin/labwc -C /etc/labwc > "$log" 2>&1
   '';
 in
 {
@@ -181,6 +256,8 @@ in
     consoleMock
     consoleSession
     molcajete
+    prismWithPointer
+    withPointer
     pkgs.labwc
     pkgs.foot
     pkgs.wlr-randr
@@ -201,9 +278,12 @@ in
   # this asks the kernel to read the EDID again every 15 s. Once the TV
   # answers and the session still lacks its preferred mode, it restarts the
   # session, which comes straight back (greetd logs in again) at full
-  # resolution. A session that already has the TV's modes is never touched.
+  # resolution. A session that already has the TV's modes is never touched,
+  # and neither is one showing more than the fallback's 1024 wide: a
+  # restart ends whatever game is running, so it is only for a picture that
+  # is plainly stuck at the low fallback.
   systemd.services.console-display-watch = {
-    description = "Restart the TV session once a TV that was off offers its real modes";
+    description = "Put the TV back on its real modes once it offers them";
     wantedBy = [ "multi-user.target" ];
     after = [ "greetd.service" ];
     path = [
@@ -214,20 +294,27 @@ in
       pkgs.procps
       pkgs.util-linux
       pkgs.wlr-randr
+      pkgs.kanshi
       pkgs.systemd
     ];
     serviceConfig.Restart = "always";
     script = ''
       # The driver's list when it has no EDID: 1024x768 and smaller only.
       fallback() { head -1 "$1/modes" | grep -qx 1024x768; }
-      # The modes the running session shows, through its own Wayland socket.
-      session_modes() {
+      # Runs a command in the running session, as its user, on its own
+      # Wayland socket.
+      in_session() {
         local pid
         pid=$(pgrep -u shlok -f /etc/labwc/autostart | tail -1)
         [ -n "$pid" ] || return 1
+        # setpriv, not runuser: runuser opens a PAM session each time, two
+        # journal lines every 15 s. The timeout: a compositor stuck in the
+        # kernel never answers.
         env $(tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(WAYLAND_DISPLAY|XDG_RUNTIME_DIR)=') \
-          runuser -u shlok -- wlr-randr 2>/dev/null
+          setpriv --reuid=shlok --regid="$(id -g shlok)" --init-groups timeout 10 "$@" 2>/dev/null
       }
+      # The modes the running session shows.
+      session_modes() { in_session wlr-randr; }
       while sleep 15; do
         for port in /sys/class/drm/card*-HDMI-A-*; do
           [ "$(cat "$port/status")" = connected ] || continue
@@ -240,12 +327,91 @@ in
           preferred=$(head -1 "$port/modes")
           shown=$(session_modes) || continue
           modes=$(echo "$shown" | awk -v name="$name" '$1 == name { inside = 1; next } /^[^ ]/ { inside = 0 } inside')
+          # The mode it is showing now (none if the output is off).
+          current=$(echo "$modes" | awk '/current/ { print $1; exit }')
+          # Back at the TV's 60 Hz default while it offers 4K at 120 Hz (seen
+          # on 2026-12-15, after the TV had been off): kanshi only sets the
+          # mode when the screen appears, so set its layout again.
+          if [ -n "$current" ] && echo "$modes" | grep -q "3840x2160 px, 119\.8" \
+            && ! echo "$modes" | grep -q "3840x2160 px, 119\.8.*current"; then
+            echo "$name is at $(echo "$modes" | grep current | xargs) with 4K 120 Hz offered; setting the TV layout again"
+            in_session kanshictl reload || true
+            sleep 30
+            continue
+          fi
+          [ -z "$current" ] || [ "''${current%%x*}" -le 1024 ] || continue
           if [ -n "$modes" ] && ! echo "$modes" | grep -q " $preferred px"; then
             echo "$name now offers $preferred but the session does not; restarting the session"
             systemctl restart greetd
             sleep 60
           fi
         done
+      done
+    '';
+  };
+
+  # A crash in the graphics driver inside the kernel (an "Oops") takes the
+  # TV with it and nothing short of a reboot brings it back. The crashed
+  # compositor is stuck in the kernel holding the driver's locks: it cannot
+  # be killed, and a new session cannot take the screen. The TV shows its
+  # last frame forever. Seen twice on 2026-12-13 (nv_drm_framebuffer_create,
+  # driver 595.112.07). Restarting the machine brings the home screen back
+  # in about a minute, so do that by itself: wait 10 s so the crash reaches
+  # the journal on disk, then reboot. At most three times an hour, so a
+  # crash on every start cannot loop forever; after that it stays up for
+  # SSH. Only an Oops whose report names the compositor, Xwayland or an
+  # NVIDIA module counts.
+  # A reboot it made is listed in /var/lib/console-crash-reboot.
+  systemd.services.console-crash-reboot = {
+    description = "Restart the machine when a graphics driver crash has frozen the TV";
+    wantedBy = [ "multi-user.target" ];
+    path = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.systemd
+    ];
+    serviceConfig = {
+      Restart = "always";
+      StateDirectory = "console-crash-reboot";
+    };
+    script = ''
+      state=/var/lib/console-crash-reboot
+      recover() {
+        find "$state" -name 'reboot-*' -mmin +60 -delete
+        if [ "$(find "$state" -name 'reboot-*' | wc -l)" -ge 3 ]; then
+          echo "graphics driver crash ($1), but this machine restarted three times in the last hour already; staying up"
+          return
+        fi
+        echo "graphics driver crash froze the TV ($1); restarting the machine in 10 s"
+        printf '%s %s\n' "$(date -Is)" "$1" | tee "$state/reboot-$(date +%s)" > "$state/last"
+        sleep 10
+        journalctl --sync
+        systemctl reboot
+      }
+      # A report starts at its "Oops:" line; the "BUG:" line just before it
+      # says what went wrong. A BUG without an Oops (scheduling while atomic)
+      # or a WARNING is not a crash and never arms it. A report is at most a
+      # few hundred lines; one with no end in 400 is dropped.
+      # From the start of this boot (-b), so a crash before this service
+      # started still counts. A restart of this service sees it again, but
+      # the three-an-hour limit stops that from looping.
+      oops=0 hit=0 lines=0 bug= summary=
+      journalctl -k -b -f --no-tail -o cat | while IFS= read -r line; do
+        case $line in
+          "BUG: "*) bug=$line ;;
+          "Oops: "*) oops=1 hit=0 lines=0 summary=''${bug:-$line} ;;
+          "WARNING: "*) oops=0 bug= ;;
+        esac
+        [ "$oops" = 1 ] || continue
+        lines=$((lines + 1))
+        case $line in
+          *" Comm: labwc "*|*" Comm: Xwayland "*|*"[nvidia]"*|*"[nvidia "*|*"[nvidia_"*) hit=1 ;;
+          "---[ end trace"*)
+            [ "$hit" = 1 ] && recover "$summary"
+            oops=0 bug=
+            ;;
+        esac
+        [ "$lines" -lt 400 ] || oops=0 bug=
       done
     '';
   };

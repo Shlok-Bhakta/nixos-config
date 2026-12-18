@@ -21,9 +21,9 @@
     syntaxHighlighting.enable = true;
     shellAliases = {
       ll = "ls -l";
-      # guac imports a local-only file from ~/.config/nixos-local, which pure
-      # evaluation can't read. The only host that builds with --impure.
-      nrs = "nh os switch -- --impure";
+      # Takes in edits to ~/.config/nixos-local first: the guac-local flake
+      # input pins a copy, and the rebuild would otherwise use the old one.
+      nrs = "nix flake update guac-local --flake ~/nixos-config && nh os switch";
     };
   };
 

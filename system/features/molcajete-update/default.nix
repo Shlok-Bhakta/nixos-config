@@ -66,6 +66,12 @@ let
         echo "$head" > "$dir/version"
         status ready "$head" "$message"
         echo "installed $head"
+        # Every build stays in the store while a profile generation points
+        # at it: by 2026-12-13 there were 142 (7 GB), growing ~50 MB with
+        # each merge. Keep the last five; nh's weekly clean frees the rest.
+        # console-app never goes back to an older generation (it falls back
+        # to the copy built into the system), so this loses nothing.
+        nix-env --profile "$dir/profile" --delete-generations +5 || true
       else
         echo "$head" > "$dir/failed"
         status failed "$head" "$(tail -n1 "$dir/last-error")"
