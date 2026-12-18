@@ -1,17 +1,9 @@
-{ ai-unstable, ... }:
+{ ai-unstable, pkgs, ... }:
 
 let
-  # Electron doesn't recognize Hyprland for automatic password-store
-  # selection and falls back to basic_text, so safeStorage reports
-  # encryption unavailable and T3 Code refuses to save remote
-  # environments ("Desktop secure storage is unavailable in this system
-  # context"). Force the libsecret backend explicitly.
-  # Upstream: https://github.com/pingdotgg/t3code/issues/2880
-  t3code = ai-unstable.t3code.overrideAttrs (oldAttrs: {
-    postBuild = (oldAttrs.postBuild or "") + ''
-      wrapProgram $out/bin/t3code-desktop --add-flags "--password-store=gnome-libsecret"
-    '';
-  });
+  # Official GitHub release, not nixpkgs (which lags upstream by many
+  # versions). Bump with pkgs/t3code-bin/update.sh (part of `bump-apps`).
+  t3code = pkgs.callPackage ../../../pkgs/t3code-bin { };
 in
 {
   imports = [ ../opencode ];
