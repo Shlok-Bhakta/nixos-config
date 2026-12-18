@@ -60,4 +60,10 @@
       "dialout"
     ];
   };
+
+  # resolvconf restarts nscd every time resolv.conf changes (NetworkManager,
+  # Tailscale), which can happen more than 5 times in the first seconds of
+  # boot. Past systemd's default limit nscd stays failed, and host/user
+  # lookups through NSS modules stop working.
+  systemd.services.nscd.startLimitBurst = 30;
 }
