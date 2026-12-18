@@ -83,7 +83,6 @@ in
   # Quiet boot: no kernel or systemd chatter over the splash. Messages that
   # matter (fsck, a passphrase) still come through Plymouth.
   boot.consoleLogLevel = 3;
-  boot.initrd.verbose = false;
   boot.kernelParams = [
     "quiet"
     "splash"

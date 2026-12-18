@@ -55,7 +55,9 @@ python3Packages.buildPythonPackage rec {
   ];
 
   dontWrapGApps = true;
-  makeWrapperArgs = [ "\${gappsWrapperArgs[@]}" ];
+  preFixup = ''
+    makeWrapperArgs+=("''${gappsWrapperArgs[@]}")
+  '';
 
   postInstall = ''
     install -D -m 644 debian/python3-validity.service \

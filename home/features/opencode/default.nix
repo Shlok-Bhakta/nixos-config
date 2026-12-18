@@ -5,16 +5,9 @@
 
     package = ai-unstable.opencode;
 
-    tui = {
-      theme = "catppuccin";
-    };
+    # OpenCode 2 reads cli.json (tui.json was OpenCode 1).
+    cli.theme.name = "catppuccin";
+
+    skills = ./skills;
   };
-
-
-  # TODO(26.05): migrate this to `programs.opencode.skills` once available.
-  xdg.configFile."opencode/skills/human-writing/SKILL.md".source = ./skills/human-writing/SKILL.md;
-  xdg.configFile."opencode/skills/frontend-design/SKILL.md".source =
-    ./skills/frontend-design/SKILL.md;
-  xdg.configFile."opencode/skills/competitive-programming/SKILL.md".source =
-    ./skills/competitive-programming/SKILL.md;
 }

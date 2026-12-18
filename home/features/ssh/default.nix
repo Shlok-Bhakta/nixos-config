@@ -12,14 +12,15 @@ let
   agentsDir = "${home}/.agents";
 
   meshHost = hostname: user: {
-    inherit hostname user;
+    HostName = hostname;
+    User = user;
     # The homelab key where there is one (crabcake), else the machine's own.
-    identityFile = [
+    IdentityFile = [
       "~/.ssh/id_ed25519"
       "~/.ssh/homelab_ed25519"
     ];
-    identitiesOnly = true;
-    extraOptions.StrictHostKeyChecking = "accept-new";
+    IdentitiesOnly = true;
+    StrictHostKeyChecking = "accept-new";
   };
 in
 {
@@ -27,11 +28,11 @@ in
     enable = true;
     enableDefaultConfig = false;
 
-    matchBlocks = {
+    settings = {
       "*" = {
-        addKeysToAgent = "yes";
-        serverAliveInterval = 30;
-        serverAliveCountMax = 4;
+        AddKeysToAgent = "yes";
+        ServerAliveInterval = 30;
+        ServerAliveCountMax = 4;
       };
 
       # Tailscale hosts.
@@ -53,7 +54,7 @@ in
       # Proxmox lives on 10.11.0.0/22, which only crabcake routes. Its
       # Tailscale address triggers a separate Tailscale SSH approval flow.
       "proxmox" = meshHost "10.11.1.240" "root" // {
-        proxyJump = "crabcake";
+        ProxyJump = "crabcake";
       };
     };
   };

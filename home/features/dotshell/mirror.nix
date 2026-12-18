@@ -20,10 +20,12 @@ pkgs.rustPlatform.buildRustPackage {
     allowBuiltinFetchGit = true;
   };
   nativeBuildInputs = with pkgs; [
-    cmake # aws-lc-sys, under rustls
-    perl
+    pkg-config
     makeWrapper
   ];
+  # aws-lc-sys (under rustls) links the system AWS-LC; nixpkgs' Rust builds
+  # set AWS_LC_SYS_USE_SYSTEM=1 since 26.11.
+  buildInputs = [ pkgs.aws-lc ];
   doCheck = false;
   postFixup = ''
     wrapProgram $out/bin/dotmirror \

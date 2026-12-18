@@ -35,16 +35,13 @@ let
       echo
     done
 
-    echo "Done. Reboot into the generation that has systemd initrd + tpm2-device=auto."
+    echo "Done. Reboot into the generation that has tpm2-device=auto."
     echo "Firmware or Secure Boot changes will fail TPM unseal; passphrase still works, then re-run this."
   '';
 in
 {
   security.tpm2.enable = true;
   security.tpm2.tctiEnvironment.enable = true;
-
-  # systemd-cryptsetup in initrd is what actually talks to the TPM at boot.
-  boot.initrd.systemd.enable = true;
 
   users.users.shlok.extraGroups = [ "tss" ];
 

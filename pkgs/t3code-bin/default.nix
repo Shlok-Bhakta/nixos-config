@@ -26,7 +26,7 @@ let
     url = "${release}/t3-${version}-linux-x64.tar.gz";
     hash = source.cli;
   };
-  contents = appimageTools.extractType2 { inherit pname version src; };
+  contents = appimageTools.extract { inherit pname version src; };
 in
 appimageTools.wrapType2 {
   inherit pname version src;

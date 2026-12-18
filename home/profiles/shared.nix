@@ -114,7 +114,8 @@ in
     lazygit
     unstable.gh
     mprocs
-    (callPackage ../../pkgs/dekit { src = inputs.dekit; })
+    # mprocs 0.9.6 ships a placeholder `dekit`; this one wins.
+    (lib.hiPrio (callPackage ../../pkgs/dekit { src = inputs.dekit; }))
     inputs.printer-cli.packages.${system}.default
     unstable.docker-compose # talks to rootless podman via DOCKER_HOST
     nix-output-monitor

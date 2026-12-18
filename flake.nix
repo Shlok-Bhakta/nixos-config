@@ -21,7 +21,7 @@
 
   inputs = {
     # Base system. Moves once per release.
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
     # Fast-moving apps (`unstable.<pkg>`). Prebuilt by Hydra, so no local
     # compiles. Bump with `nix flake update UNSTABLE`.
     UNSTABLE.url = "github:nixos/nixpkgs?ref=nixos-unstable";
@@ -30,11 +30,11 @@
     ai-unstable.url = "github:nixos/nixpkgs?ref=nixos-unstable";
 
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     stylix = {
-      url = "github:danth/stylix/release-26.05";
+      url = "github:danth/stylix/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Hyprland keeps its own nixpkgs so hyprland.cachix.org hits.
