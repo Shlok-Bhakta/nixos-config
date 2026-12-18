@@ -140,7 +140,10 @@ in
     systemd.user.services.polkit-gnome-authentication-agent = {
       Unit = {
         Description = "GNOME Polkit authentication agent";
-        After = [ "dbus.service" ];
+        # Needs the compositor's display: start with the graphical session,
+        # not at login, or it can run out of restarts before Hyprland is up.
+        After = [ "graphical-session.target" ];
+        PartOf = [ "graphical-session.target" ];
       };
 
       Service = {
@@ -150,7 +153,7 @@ in
         RestartSec = 1;
       };
 
-      Install.WantedBy = [ "default.target" ];
+      Install.WantedBy = [ "graphical-session.target" ];
     };
   };
 }
