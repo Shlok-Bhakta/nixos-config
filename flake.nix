@@ -116,7 +116,13 @@
               home-manager.users.shlok = import ./hosts/${dir}/home.nix;
               home-manager.backupFileExtension = "old";
               home-manager.extraSpecialArgs = specialArgs;
-              home-manager.sharedModules = [ stylix.homeModules.stylix ];
+              home-manager.sharedModules = [
+                stylix.homeModules.stylix
+                # Home Manager can't set nixpkgs.overlays under useGlobalPkgs.
+                # Stylix's NixOS module turns these off itself; guac doesn't
+                # load it.
+                { stylix.overlays.enable = false; }
+              ];
             }
           ];
         };
