@@ -178,12 +178,21 @@ fn percent(q: &str) -> String {
     q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else if b == b' ' { "+".into() } else { format!("%{b:02X}") }).collect()
 }
 
+/// The browser window used last (Helium's main windows; its web apps have
+/// classes of their own).
+fn browser_window() -> Option<String> {
+    let list: serde_json::Value = serde_json::from_str(&crate::sources::hypr("j/clients")?).ok()?;
+    let c = list.as_array()?.iter().filter(|c| c["class"].as_str() == Some("helium")).min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX))?;
+    c["address"].as_str().map(String::from)
+}
+
 /// A command for Ghostty, run in the login shell so aliases work, which
-/// stays open afterwards.
+/// stays open afterwards. In its own tmux session, as every Ghostty window
+/// is: closing the window detaches, and `tmux attach` brings it back.
 fn in_ghostty(cmd: &str) -> String {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into());
     let inner = format!("{cmd}; exec {}", apps::sh_quote(&shell));
-    format!("ghostty -e {} -ic {}", apps::sh_quote(&shell), apps::sh_quote(&inner))
+    format!("ghostty -e tmux new-session {} -ic {}", apps::sh_quote(&shell), apps::sh_quote(&inner))
 }
 
 /// The input's placeholder, per list.
@@ -552,6 +561,12 @@ impl LauncherView {
                     None if q.contains("://") => q.clone(),
                     None => format!("https://{q}"),
                 };
+                // The page opens in the browser's last window, so go there
+                // first: Hyprland doesn't follow a tab opened from outside.
+                // With no browser open, xdg-open starts one here.
+                if let Some(address) = browser_window() {
+                    cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})")));
+                }
                 cx.out.push(Out::Hypr(apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))));
             }
             Act::Dir(p) => {
@@ -605,7 +620,7 @@ impl LauncherView {
         // A prefixed list names itself in a chip before what is typed.
         let mut ix = mx + 56.0;
         if mode.prefix().is_some() {
-            ix += chip::chip(pm, ix, input_y + 6.0, mode.name(), accent) + 12.0;
+            ix += chip::chip(pm, ix, 32.0 + ph / 2.0, mode.name(), accent) + 12.0;
         }
         self.draw_input(cx, pm, ix, input_y, mx + mw - 230.0 - ix, accent, hint(mode));
 

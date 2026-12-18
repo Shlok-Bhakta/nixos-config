@@ -214,7 +214,7 @@ fn pieces_w(p: &[(String, bool)]) -> f32 {
 
 const PAD: f32 = 28.0;
 const HEAD_H: f32 = 52.0;
-const ROW_H: f32 = 30.0;
+const ROW_H: f32 = 34.0;
 const GROUP_H: f32 = 40.0;
 const COL_GAP: f32 = 36.0;
 
@@ -360,7 +360,7 @@ impl CheatsView {
                             // What does not fit is left at a "+".
                             let pw = if cap { keycap_w(&s) } else { mini_w(&s, 2.0, 1.0) };
                             if kx + pw > x + self.keys_w {
-                                mini(pm, kx, ky + 4.0, "+", 2.0, 1.0, OVERLAY0, 0.0);
+                                mini(pm, kx, ky + 3.0, "+", 2.0, 1.0, OVERLAY0, 0.0);
                                 break;
                             }
                             if cap {
@@ -368,7 +368,7 @@ impl CheatsView {
                                 let modkey = MODS.iter().any(|m| m.1 == s);
                                 kx += keycap(pm, kx, ky, &s, if modkey { SUBTEXT0 } else { group_color(g) }) + SEP;
                             } else {
-                                mini(pm, kx, ky + 4.0, &s, 2.0, 1.0, OVERLAY0, 0.0);
+                                mini(pm, kx, ky + 3.0, &s, 2.0, 1.0, OVERLAY0, 0.0);
                                 kx += mini_w(&s, 2.0, 1.0) + SEP;
                             }
                         }

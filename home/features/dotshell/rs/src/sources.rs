@@ -28,6 +28,18 @@ pub fn dispatch(what: &str) {
     let _ = hypr(&format!("dispatch {what}"));
 }
 
+/// A workspace's id, from its name. Hyprland 0.57 no longer sends workspace or
+/// monitor ids (an "address", the name, instead); windows still carry one. So
+/// every id here comes from the name, the same way: a numbered workspace is
+/// its number, a named one a stable negative made from the name (as Hyprland's
+/// own named ids are negative).
+pub fn space_id(name: &str) -> i64 {
+    match name.parse::<i64>() {
+        Ok(n) if n > 0 => n,
+        _ => -1 - (name.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) >> 33) as i64,
+    }
+}
+
 /// Workspaces in bar order (numbers, then names), active per monitor, focused monitor.
 pub fn workspaces(urgent: &[i64]) -> (Vec<Ws>, Vec<(String, i64)>, String) {
     let mut ws: Vec<Ws> = vec![];
@@ -37,7 +49,7 @@ pub fn workspaces(urgent: &[i64]) -> (Vec<Ws>, Vec<(String, i64)>, String) {
             if name.starts_with("special") {
                 continue;
             }
-            let id = w["id"].as_i64().unwrap_or(0);
+            let id = space_id(&name);
             ws.push(Ws { id, name, monitor: w["monitor"].as_str().unwrap_or("").into(), urgent: urgent.contains(&id) });
         }
     }
@@ -51,7 +63,7 @@ pub fn workspaces(urgent: &[i64]) -> (Vec<Ws>, Vec<(String, i64)>, String) {
     if let Some(Ok(serde_json::Value::Array(list))) = hypr("j/monitors").map(|t| serde_json::from_str(&t)) {
         for m in list {
             let name = m["name"].as_str().unwrap_or("").to_string();
-            active.push((name.clone(), m["activeWorkspace"]["id"].as_i64().unwrap_or(0)));
+            active.push((name.clone(), space_id(m["activeWorkspace"]["name"].as_str().unwrap_or(""))));
             if m["focused"].as_bool() == Some(true) {
                 focused = name;
             }
@@ -84,7 +96,7 @@ pub fn gaps_out() -> Option<[i32; 4]> {
 pub fn window_space(addr: &str) -> Option<i64> {
     let list: serde_json::Value = serde_json::from_str(&hypr("j/clients")?).ok()?;
     let want = format!("0x{addr}");
-    list.as_array()?.iter().find(|c| c["address"].as_str() == Some(&want))?["workspace"]["id"].as_i64()
+    list.as_array()?.iter().find(|c| c["address"].as_str() == Some(&want))?["workspace"]["name"].as_str().map(space_id)
 }
 
 // ---- clock ------------------------------------------------------------------
