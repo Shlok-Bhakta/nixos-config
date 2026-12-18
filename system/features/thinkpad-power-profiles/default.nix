@@ -118,10 +118,9 @@ in
   systemd.services.thinkpad-power-default = {
     description = "Apply the default ThinkPad power profile (turbo lite)";
     after = [ "tlp.service" ];
-    wantedBy = [
-      "tlp.service"
-      "multi-user.target"
-    ];
+    # Only through tlp.service: TLP's unit is After=multi-user.target, so
+    # being wanted by multi-user.target too would be an ordering cycle.
+    wantedBy = [ "tlp.service" ];
     partOf = [ "tlp.service" ];
     serviceConfig = {
       Type = "oneshot";
