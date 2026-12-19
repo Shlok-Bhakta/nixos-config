@@ -42,11 +42,6 @@ pub fn make(year: i32, month: i32, day: i32, hour: i32) -> i64 {
     }
 }
 
-/// The date `day` days after (year, month, 1), normalised.
-pub fn date(year: i32, month: i32, day: i32) -> Tm {
-    local(make(year, month, day, 12))
-}
-
 /// "yyyy-MM-dd" of a moment.
 pub fn key(t: i64) -> String {
     let d = local(t);
@@ -57,9 +52,6 @@ pub fn key(t: i64) -> String {
 pub fn days_between(a: i64, b: i64) -> i64 {
     ((b - a) as f64 / 86400.0).round() as i64
 }
-
-pub const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-pub const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 
 /// JavaScript's Math.round: halves go up.
 pub fn js_round(v: f64) -> f64 {

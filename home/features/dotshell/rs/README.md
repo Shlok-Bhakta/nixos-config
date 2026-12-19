@@ -1,7 +1,9 @@
 # dotshell (Rust)
 
-The whole desktop shell as one native process: the bar, three dropdowns
-(the clock, notifications, and settings, whose pages are Wifi (with
+The whole desktop shell as one native process: the bar, the clock's blind
+(a click on the clock turns the bar into today and hangs a blind under it
+that pulls down notch by notch: the day, the week, the month), two
+dropdowns (notifications, and settings, whose pages are Wifi (with
 Bluetooth), Sound, Power, Sys, Phone and Body, under quick toggles and
 what's playing), notifications and
 toasts, the launcher (apps, calculator, clipboard, emoji, power) and, as
@@ -22,9 +24,11 @@ and libvulkan at run time (the Nix package sets the RUNPATH); without it
     dotshell                      run the shell (Hyprland starts it)
     dotshell msg panel toggle Sound | panel toggle Settings | launcher mode emoji | phone answer ...
     dotshell msg idle warn 5 | idle cancel   the pre-lock countdown (hypridle)
+    dotshell msg panel toggle Clock | calendar 2026-12-24   the clock's blind, or its calendar on a day
     dotshell lock                 the lock screen (dotshell-lock wraps it)
     dotshell --capture            print who captures the mic, a camera, the screen
-    dotshell --shot panel:Clock out.png   draw a surface offscreen from demo data
+    dotshell --shot panel:Notif out.png   draw a surface offscreen from demo data
+                                  (blind:<ruler|day|week|cal|pull>+cal: the clock's blind on a screen)
                                   (DOTSHELL_RENDER=gpu draws it with the GPU renderer;
                                   DOTSHELL_BENCH=200 times 200 animated frames)
     dotshell --gpu-probe          can the GPU renderer present on this display?

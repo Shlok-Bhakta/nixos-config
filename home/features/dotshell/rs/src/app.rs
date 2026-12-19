@@ -56,6 +56,8 @@ pub enum Kind {
     Osd,
     /// The pre-lock countdown (idle.rs).
     Idle,
+    /// The clock's blind under the bar (blind/).
+    Blind,
 }
 
 pub struct Win {
@@ -232,15 +234,65 @@ impl App {
             self.st.open = None;
             self.dirty_all();
         }
-        if self.wins.len() != before && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet) {
+        if kind == Kind::Blind && self.st.blind.monitor.is_some() {
+            self.st.blind.reset();
+            self.dirty_all();
+        }
+        if self.wins.len() != before && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind) {
             self.shrink();
         }
+    }
+
+    /// Rolls the blind up (its surface goes once it is up), as a click
+    /// outside it or `panel close` does.
+    pub fn roll_up(&mut self) {
+        if self.st.blind.monitor.is_some() && self.st.blind.stage > 0 {
+            self.st.blind.set_stage(0, Instant::now());
+            self.dirty_all();
+        }
+    }
+
+    /// The clock's click: the bar becomes today's ruler and the blind hangs
+    /// under it, or rolls back up. `pick` opens it down to the calendar on
+    /// that day (calendar.pick, `dotshell msg calendar <date>`).
+    pub fn toggle_blind(&mut self, monitor: &str, pick: Option<i32>) {
+        use crate::blind::sky;
+        let now = Instant::now();
+        let pick = pick.or_else(|| self.st.calendar.pick.take().map(|(y, m, d)| sky::civil(y, m, d)));
+        if self.st.blind.on(monitor) && self.wins.iter().any(|w| w.kind == Kind::Blind) {
+            let b = &mut self.st.blind;
+            match pick {
+                Some(n) => b.pick(n, now),
+                None if b.stage > 0 => b.set_stage(0, now),
+                None => b.set_stage(crate::blind::RULER, now),
+            }
+            if self.st.blind.stage > 0 && self.grab.as_ref().map_or(true, |g| g.1 != Kind::Blind) {
+                self.grab_for(Kind::Blind);
+            }
+            self.dirty_all();
+            return;
+        }
+        self.close_kind(Kind::Blind);
+        self.close_kind(Kind::Panel);
+        self.close_kind(Kind::Launcher);
+        self.close_kind(Kind::Sheet);
+        let Some(output) = self.output_named(monitor) else { return };
+        let h = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1080.0, |s| s.1 as f32);
+        self.st.blind.floor = crate::blind::view::floor_for(h);
+        let today = sky::day_of(crate::when::now(&self.st));
+        self.st.blind.begin(monitor, today, pick, now);
+        // Fresh plans and weather for the days it shows.
+        crate::weather::refresh(&mut self.st);
+        crate::calendar::opened(&mut self.st);
+        self.open(Kind::Blind, output, Box::new(crate::blind::view::BlindView::new(monitor)));
+        self.grab_for(Kind::Blind);
+        self.dirty_all();
     }
 
     /// After a big surface goes: give back its buffers, its glyphs and the
     /// heap it used. The bar's next frame comes from a fresh, small pool.
     fn shrink(&mut self) {
-        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher | Kind::Sheet)) {
+        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind)) {
             return;
         }
         if let Ok(p) = SlotPool::new(1920 * 64 * 4, &self.shm) {
@@ -269,7 +321,7 @@ impl App {
         stats::tick(now);
         let mut outs = vec![];
         for i in 0..self.wins.len() {
-            let animating = self.wins[i].view.animating(now);
+            let animating = self.wins[i].view.animating(now) || blind_frames(&self.st, &self.wins[i], now);
             if !(self.wins[i].dirty || animating) || self.wins[i].frame_pending {
                 continue;
             }
@@ -301,6 +353,7 @@ impl App {
             if w.canvas.as_ref().map(|p| (p.width(), p.height())) != Some((pw, ph)) {
                 w.canvas = Canvas::new(pw, ph);
             }
+            let blind_busy = blind_frames(cx.st, w, now);
             let Some(pm) = w.canvas.as_mut() else { continue };
             pm.clear();
             let drew = Instant::now();
@@ -319,7 +372,7 @@ impl App {
             // its glyph, say) is not sent: the compositor would recompose and
             // re-blur under the bar for nothing.
             let input = w.view.input();
-            let animating = w.view.animating(now);
+            let animating = w.view.animating(now) || blind_busy;
             // A GPU frame the swapchain could not show, drawn offscreen and
             // read back, goes out through shm like a CPU frame.
             #[cfg(feature = "gpu")]
@@ -416,6 +469,10 @@ impl App {
                 }
             }
         }
+        // The blind rolled all the way up: its surface goes.
+        if self.st.blind.gone() {
+            self.close_kind(Kind::Blind);
+        }
         #[cfg(feature = "gpu")]
         if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
             // A cached drawing named a picture the GPU has let go: draw afresh.
@@ -476,7 +533,10 @@ impl App {
                         self.close_kind(k);
                     }
                 }
-                Out::ClosePanel => self.close_kind(Kind::Panel),
+                Out::ClosePanel => {
+                    self.close_kind(Kind::Panel);
+                    self.roll_up();
+                }
                 Out::Panel(name, x) => {
                     let monitor = self.pointer_monitor().unwrap_or_else(|| self.st.bar.focused.clone());
                     self.toggle_panel(&name, &monitor, x);
@@ -516,6 +576,9 @@ impl App {
 
     /// Whether `name` (as `dotshell msg panel` takes it) is showing on `monitor`.
     fn showing(&self, name: &str, monitor: &str) -> bool {
+        if crate::panels::resolve(name, &self.st).as_deref() == Some("Clock") {
+            return self.st.blind.on(monitor) && self.st.blind.stage > 0;
+        }
         let Some(o) = self.st.open.as_ref().filter(|o| o.monitor == monitor) else { return false };
         match crate::panels::settings_page(name) {
             // The settings button: any page of it.
@@ -528,11 +591,15 @@ impl App {
     /// it is the open one. A settings page asked for while another shows
     /// turns the page.
     pub fn toggle_panel(&mut self, name: &str, monitor: &str, x: f32) {
+        if crate::panels::resolve(name, &self.st).as_deref() == Some("Clock") {
+            return self.toggle_blind(monitor, None);
+        }
         if self.showing(name, monitor) {
             self.close_kind(Kind::Panel);
             return;
         }
         let Some(name) = crate::panels::resolve(name, &self.st) else { return };
+        self.close_kind(Kind::Blind);
         let was = self.st.open.clone();
         // Turning the page keeps the card where it hangs.
         let paging = was.as_ref().map_or(false, |o| o.monitor == monitor && crate::panels::settings_page(&o.panel).is_some() && crate::panels::settings_page(&name).is_some());
@@ -668,7 +735,22 @@ impl App {
         let focused = self.st.bar.focused.clone();
         match w.as_slice() {
             ["panel", "toggle", name] => self.toggle_panel(name, &focused, -1.0),
-            ["panel", "close"] => self.close_kind(Kind::Panel),
+            ["panel", "close"] => {
+                self.close_kind(Kind::Panel);
+                self.roll_up();
+            }
+            // Down to the calendar on a day: `calendar 2026-12-24` (or today).
+            ["calendar", rest @ ..] => {
+                let day = match rest {
+                    [] => crate::blind::sky::day_of(crate::when::now(&self.st)),
+                    [d] => match parse_date(d) {
+                        Some(n) => n,
+                        None => return "calendar [YYYY-MM-DD]".into(),
+                    },
+                    _ => return "calendar [YYYY-MM-DD]".into(),
+                };
+                self.toggle_blind(&focused, Some(day));
+            }
             ["panel", "open", name] => {
                 if !self.showing(name, &focused) {
                     self.toggle_panel(name, &focused, -1.0);
@@ -712,6 +794,7 @@ impl App {
         }
         self.close_kind(Kind::Panel);
         self.close_kind(Kind::Launcher);
+        self.close_kind(Kind::Blind);
         let rows = crate::cheats::rows(&crate::sources::hypr("j/binds").unwrap_or_default());
         let focused = self.st.bar.focused.clone();
         let Some(output) = self.output_named(&focused).or_else(|| self.outputs.outputs().next()) else { return };
@@ -731,6 +814,7 @@ impl App {
         }
         self.close_kind(Kind::Panel);
         self.close_kind(Kind::Sheet);
+        self.close_kind(Kind::Blind);
         if std::env::var_os("DOTSHELL_TRACE").is_some() {
             self.trace = Some(Instant::now());
         }
@@ -748,6 +832,19 @@ impl App {
     }
 }
 
+/// While the blind moves (or its spark, rain or ripple runs) the bar it
+/// hangs from and the blind itself want frames; at rest, none.
+fn blind_frames(st: &State, w: &Win, now: Instant) -> bool {
+    matches!(w.kind, Kind::Bar | Kind::Blind) && st.blind.on(&w.monitor) && st.blind.busy(now)
+}
+
+/// "2026-12-24" as a day number.
+fn parse_date(s: &str) -> Option<i32> {
+    let mut it = s.split('-').map(|p| p.parse::<i32>().ok());
+    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
+    ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| crate::blind::sky::civil(y, m - 1, d))
+}
+
 fn apply_spec(layer: &LayerSurface, s: &Spec) {
     layer.set_layer(s.layer);
     layer.set_anchor(s.anchor);
@@ -760,6 +857,9 @@ fn apply_spec(layer: &LayerSurface, s: &Spec) {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.wins.iter().any(|w| &w.layer == layer && w.kind == Kind::Blind) {
+            self.close_kind(Kind::Blind);
+        }
         self.wins.retain(|w| &w.layer != layer);
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
@@ -813,6 +913,9 @@ impl OutputHandler for App {
         }
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        if self.wins.iter().any(|w| w.output == output && w.kind == Kind::Blind) {
+            self.close_kind(Kind::Blind);
+        }
         self.wins.retain(|w| w.output != output);
     }
 }
@@ -1052,7 +1155,15 @@ impl Dispatch<grab::Grab, ()> for App {
     fn event(app: &mut Self, _: &grab::Grab, event: grab::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let grab::Event::Cleared = event;
         if let Some((_, kind)) = app.grab.as_ref().map(|g| (0, g.1)) {
-            app.close_kind(kind);
+            if kind == Kind::Blind {
+                // A click elsewhere rolls the blind up rather than snatching it away.
+                if let Some((g, _)) = app.grab.take() {
+                    g.destroy();
+                }
+                app.roll_up();
+            } else {
+                app.close_kind(kind);
+            }
         }
     }
 }

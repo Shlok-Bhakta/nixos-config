@@ -740,9 +740,17 @@ impl Gpu {
                         None => fr.blooms.push(BloomJob { key, src: src.clone(), w, h, sigma: *sigma, insts }),
                     }
                 }
-                Cmd::Layer { src, x, y, t, opacity, smooth } => {
+                Cmd::Layer { src, x, y, t, opacity, smooth, clip: lclip } => {
                     let r = placed(t, *x as f32, *y as f32, src.w as f32, src.h as f32);
                     let rect = [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+                    // Its own clip, in this list's pixels, within the one it is drawn under.
+                    let clip = match lclip {
+                        Some(c) => isect(clip, [c[0] + dx as i32, c[1] + dy as i32, c[2] + dx as i32, c[3] + dy as i32]),
+                        None => clip,
+                    };
+                    if clip[0] >= clip[2] || clip[1] >= clip[3] {
+                        continue;
+                    }
                     // Straight through when it can be (once): no texture, no pass.
                     let straight = plain(t) && *opacity >= 0.999 && !src.additive && depth < 12;
                     let again = self.seen.get(&src.id).is_some_and(|s| s.0 == src.gen) || self.layers.get(&src.id).is_some_and(|c| c.gen == src.gen);

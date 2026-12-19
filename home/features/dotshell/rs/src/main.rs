@@ -13,6 +13,7 @@ mod app;
 mod art;
 mod audio;
 mod bar;
+mod blind;
 mod bt;
 mod bus;
 mod calendar;
@@ -212,7 +213,7 @@ fn main() {
     app.st.bar.brightness = sys.brightness();
     hypr_spaces(&mut app);
     app.st.gaps_out = sources::gaps_out().unwrap_or_default();
-    // Fetch the forecast now so the clock dropdown has it the first time it opens.
+    // Fetch the forecast now so the clock's blind has it the first time it opens.
     weather::refresh(&mut app.st);
     weather::arm(&mut app);
     body::arm(&mut app);
@@ -354,9 +355,10 @@ fn main() {
                     hypr_spaces(app);
                     app.dirty_all();
                 }
-                // Leaving the workspace closes the dropdown.
+                // Leaving the workspace closes the dropdown and rolls the blind up.
                 if moved {
                     app.close_kind(app::Kind::Panel);
+                    app.roll_up();
                 }
                 Ok(PostAction::Continue)
             })

@@ -188,6 +188,8 @@ pub enum Act {
     Panel(&'static str),
     Cup,
     Privacy,
+    /// Today's hours, while the clock's blind is down: drag to pull it.
+    Ruler,
     Empty,
 }
 
@@ -256,10 +258,11 @@ impl Item {
 pub type Fx<'a> = &'a dyn Fn(&Act) -> (f32, f32, f32);
 
 /// The strip: flat along the top edge, its bottom corners rounded to match
-/// the dropdowns, with a hairline following the bottom.
-fn strip(pm: &mut Canvas, w: f32, s: f32) {
+/// the dropdowns (squared off as the blind comes down under it), with a
+/// hairline following the bottom.
+fn strip(pm: &mut Canvas, w: f32, s: f32, r: f32) {
     use tiny_skia::PathBuilder;
-    let r = 12.0;
+    let r = r.max(0.5);
     let k = 0.552_284_8 * r;
     let mut pb = PathBuilder::new();
     pb.move_to(0.0, 0.0);
@@ -297,18 +300,28 @@ fn timer_row(pm: &mut Canvas, sp: &mut Sprites, x: f32, s: f32, t: &crate::timer
     tx + lw
 }
 
-pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx) -> Vec<Hit> {
+/// The bar turned into today (the clock's blind, blind/): its picture, how
+/// far it has opened, and the spark's brightness and clock.
+pub struct RulerLook<'a> {
+    pub ruler: &'a crate::blind::view::Ruler,
+    pub open: f32,
+    pub live: f32,
+    pub t: f32,
+}
+
+pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx, ruler: Option<RulerLook>) -> Vec<Hit> {
     pm.clear();
     let w = pm.width() as f32;
     let s = STRIP as f32;
-    strip(pm, w, s);
+    let open = ruler.as_ref().map_or(0.0, |r| r.open);
+    strip(pm, w, s, 12.0 * (1.0 - open));
     let mut hits = vec![Hit { x0: 0.0, x1: w, act: Act::Empty }];
 
-    // Workspaces.
+    // Workspaces (gone under the ruler once it has opened over them).
     let focused = d.focused == monitor;
     let active = d.active.iter().find(|a| a.0 == monitor).map(|a| a.1);
     let mut x = 8.0;
-    for ws in d.ws.iter().filter(|w| w.monitor == monitor) {
+    for ws in d.ws.iter().filter(|w| w.monitor == monitor && open < 0.45) {
         let label: String = if ws.id == 10 { "0".into() } else { ws.name.chars().take(4).collect() };
         let lw = led_text_w(&label);
         let cw = lw + 12.0;
@@ -323,9 +336,23 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
         x += cw + 1.0;
     }
 
-    // Clock.
+    // Today's ruler, opening from the middle.
+    if let Some(r) = &ruler {
+        r.ruler.draw(pm, r.open, r.live, r.t);
+        hits.push(Hit { x0: 0.0, x1: w, act: Act::Ruler });
+    }
+
+    // Clock: in the middle, or riding at now on the ruler (on a backing of
+    // its own, so the plans pass under it).
     let tw = led_text_w(&d.time);
-    let cx = js_round((w - tw.ceil()) / 2.0);
+    let rest = js_round((w - tw.ceil()) / 2.0);
+    let cx = match &ruler {
+        Some(r) => (rest + (r.ruler.now_x() - 12.0 - tw.ceil() - rest) * crate::view::out_cubic(r.open)).round(),
+        None => rest,
+    };
+    if open > 0.01 {
+        crate::ui::rrect(pm, cx - 8.0, 2.0, tw.ceil() + 14.0, s - 4.0, 6.0, BASE.a(0.95 * open.min(1.0)));
+    }
     sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, 4.2, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
     // The colon breathes: its bloom laid over again, a little, slowly.
@@ -338,13 +365,13 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
             sp.glow(pm, "colon-glow", colon + dx, js_round((s - LED_H) / 2.0) + dy, cw, LED_H, 0.65 * k, |p, ox, oy| led_text(p, ox, oy, ":", YELLOW, 5.0, 1));
         }
     }
-    if let Some(c) = d.soon {
+    if let (Some(c), true) = (d.soon, open <= 0.0) {
         // A calendar event starting soon: one still dot left of the clock.
         let x = cx - 14.0 - LED_DOT;
         sp.put_fx(pm, format!("soon{c:?}"), x, js_round((s - LED_DOT) / 2.0), LED_DOT, LED_DOT, fx(&Act::Panel("Clock")), |p, ox, oy| grid(p, ox, oy, 1, &[Cell::Lit(c)], LED_DOT, LED_GAP, GLOW, TEXT.a(0.2)));
         hits.push(Hit { x0: x - 6.0, x1: cx, act: Act::Panel("Clock") });
     }
-    if let Some(t) = &d.timer {
+    if let (Some(t), true) = (&d.timer, open <= 0.0) {
         let x1 = timer_row(pm, sp, cx + tw.ceil() + 20.0, s, t, fx(&Act::Panel("Clock")));
         hits.push(Hit { x0: cx + tw.ceil(), x1, act: Act::Panel("Clock") });
     }
@@ -415,6 +442,10 @@ pub struct BarView {
     flash: Option<Instant>,
     /// The focused workspace and the breath on it, on AC.
     hot: Option<(i64, f32)>,
+    /// Today's ruler, while the clock's blind hangs from this bar.
+    ruler: crate::blind::view::Ruler,
+    /// The ruler is being dragged: the blind follows.
+    pulling: bool,
 }
 
 use std::time::Instant;
@@ -438,6 +469,8 @@ impl BarView {
             jolt: None,
             flash: None,
             hot: None,
+            ruler: Default::default(),
+            pulling: false,
         }
     }
 
@@ -578,11 +611,24 @@ impl View for BarView {
         let index: Vec<(Act, usize)> = self.hits.iter().skip(1).enumerate().map(|(i, h)| (h.act.clone(), i)).collect();
         let jolt = cx.st.jolt.map(|(n, at)| (n % index.len().max(1), at));
         let hover = |a: &Act| hovers.iter().find(|(b, _)| b == a).map_or(0.0, |h| h.1);
+        // The clock's blind on this monitor: the bar becomes today.
+        let blind = &mut cx.st.blind;
+        let ruler_on = blind.on(&self.monitor) && {
+            blind.step(now);
+            blind.open > 0.0
+        };
+        if ruler_on {
+            self.ruler.prepare(cx.st, pm.width() as f32);
+        } else if !cx.st.blind.on(&self.monitor) {
+            self.ruler = Default::default();
+        }
+        let b = &cx.st.blind;
         let mut sprites = std::mem::take(&mut self.sprites);
         let hits = {
             let me = &*self;
             let fx = |a: &Act| me.motion(a, now, jolt, &index, &hover);
-            render(pm, &mut sprites, &d, &me.monitor, &fx)
+            let look = ruler_on.then(|| RulerLook { ruler: &me.ruler, open: b.open, live: b.live(now), t: crate::blind::view::clock(now) });
+            render(pm, &mut sprites, &d, &me.monitor, &fx, look)
         };
         self.sprites = sprites;
         self.hits = hits;
@@ -609,8 +655,11 @@ impl View for BarView {
     }
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
         match *ev {
-            Pointer::Enter(x, _) | Pointer::Motion(x, _) => {
+            Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 self.pointer = Some(x);
+                if self.pulling {
+                    cx.st.blind.pull(y - STRIP as f32, cx.now);
+                }
                 // Over the cup: one of caffeinate's quips, under it. Over the
                 // privacy dots: who is capturing what. Over the battery: its
                 // percentage, which the bar no longer spells out.
@@ -640,7 +689,11 @@ impl View for BarView {
                     cx.out.push(Out::Tip(None));
                 }
             }
-            Pointer::Press { x, button, .. } => {
+            Pointer::Release { .. } if self.pulling => {
+                self.pulling = false;
+                cx.st.blind.release(false, cx.now);
+            }
+            Pointer::Press { x, y, button } => {
                 let Some(a) = self.at(x).cloned() else { return };
                 let centre = self.screen_x(self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x));
                 match a {
@@ -663,11 +716,19 @@ impl View for BarView {
                         self.tipping = false;
                         cx.out.push(Out::Tip(if on { None } else { Some((crate::tip::quip(), centre, Some(1800))) }));
                     }
+                    // A press on the ruler takes hold of the blind: a drag
+                    // pulls it, a click lets it down a notch.
+                    Act::Ruler => {
+                        self.pulling = true;
+                        cx.st.blind.grab(y - STRIP as f32, cx.now);
+                    }
                     // A click on empty bar closes whatever is open.
                     Act::Empty | Act::Privacy => cx.out.push(Out::ClosePanel),
                 }
             }
             Pointer::Scroll { x, dir, .. } => match self.at(x).cloned() {
+                // Over the ruler or the clock: the blind a notch up or down.
+                Some(Act::Ruler | Act::Panel("Clock")) if cx.st.blind.on(&self.monitor) => cx.st.blind.scroll(dir, true, cx.now),
                 Some(Act::Space(..)) => {
                     let d = &cx.st.bar;
                     let Some(active) = d.active.iter().find(|a| a.0 == self.monitor).map(|a| a.1) else { return };
@@ -708,11 +769,11 @@ pub fn bench() {
     let mut pm = Canvas::new(1920, HEIGHT).unwrap();
     let mut sp = Sprites::default();
     let still = |_: &Act| (0.0, 0.0, 0.0);
-    render(&mut pm, &mut sp, &d, "M", &still);
+    render(&mut pm, &mut sp, &d, "M", &still, None);
     let t = std::time::Instant::now();
     for i in 0..200 {
         d.cores[0] = (i % 2) as u8;
-        render(&mut pm, &mut sp, &d, "M", &still);
+        render(&mut pm, &mut sp, &d, "M", &still, None);
     }
     println!("render: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
 }

@@ -1,4 +1,4 @@
-// Calendars for the clock dropdown: iCal (ICS) addresses, such as Google
+// Calendars for the clock's blind (blind/): iCal (ICS) addresses, such as Google
 // Calendar's "secret address in iCal format", read-only and needing no
 // sign-in. They are listed in ~/.config/dotshell/calendars (keep it mode 600:
 // the addresses are passwords):
@@ -13,7 +13,7 @@
 // shows.
 //
 // Each address is fetched at most every 15 minutes, riding on the clock's
-// regular check (no timer of its own), and again when the dropdown opens on
+// regular check (no timer of its own), and again when the blind opens on
 // data over 5 minutes old; failures retry after 2. The occurrences from a
 // week back to 60 days ahead are kept in $XDG_CACHE_HOME/dotshell/calendar.json
 // so they show offline and right after boot. Addresses are never logged or
@@ -49,7 +49,7 @@ const DEFAULTS: [usize; 8] = [12, 6, 8, 3, 2, 9, 7, 10];
 
 /// Refetch this often.
 const EVERY: i64 = 15 * 60;
-/// Opening the dropdown refetches data older than this.
+/// Opening the blind refetches data older than this.
 const STALE: i64 = 5 * 60;
 /// After every fetch failed.
 const RETRY: i64 = 2 * 60;
@@ -103,7 +103,7 @@ pub struct Calendars {
     due: i64,
     fetching: bool,
     demo: bool,
-    /// For --shot: the day (year, month 0-11, day) the dropdown opens on.
+    /// The day (year, month 0-11, day) the blind's calendar opens on next (--shot).
     pub pick: Option<(i32, i32, i32)>,
 }
 
@@ -120,21 +120,6 @@ impl Calendars {
     pub fn day(&self, from: i64, to: i64) -> Vec<&Event> {
         let mut v: Vec<&Event> = self.events.iter().filter(|e| e.during(from, to)).collect();
         v.sort_by_key(|e| (!e.all_day, e.start));
-        v
-    }
-
-    /// Today's all-day events, then whatever has not finished yet, soonest
-    /// first (a day's all-day events ahead of its timed ones).
-    pub fn upcoming(&self, now: i64, n: usize) -> Vec<&Event> {
-        let t = when::local(now);
-        let (today, tomorrow) = (when::make(t.year, t.month, t.day, 0), when::make(t.year, t.month, t.day + 1, 0));
-        let mut v: Vec<&Event> = self
-            .events
-            .iter()
-            .filter(|e| if e.all_day { e.end > today } else { e.end.max(e.start + 60) > now })
-            .collect();
-        v.sort_by_key(|e| (!(e.all_day && e.start < tomorrow), e.start, !e.all_day));
-        v.truncate(n);
         v
     }
 
@@ -246,7 +231,7 @@ pub fn tick(app: &mut App) {
     }
 }
 
-/// The clock dropdown opened: fetch if what it shows is getting old.
+/// The clock's blind opened: fetch if what it shows is getting old.
 pub fn opened(st: &mut State) {
     let now = when::now(st);
     let c = &st.calendar;

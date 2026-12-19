@@ -115,9 +115,12 @@ impl Damage {
                         g.add(x - r - 1.0, y - r - 1.0, x + r + 1.0, y + r + 1.0, tag ^ hf(&[x, y, r]) ^ hc(c));
                     }
                 }
-                Cmd::Layer { src, x, y, t, opacity, smooth } => {
-                    let r = placed(t, *x as f32, *y as f32, src.w as f32, src.h as f32);
-                    g.add(r[0] - 1.0, r[1] - 1.0, r[2] + 1.0, r[3] + 1.0, tag ^ h((src.id, src.gen, x, y, smooth)) ^ hf(t) ^ hf(&[*opacity]));
+                Cmd::Layer { src, x, y, t, opacity, smooth, clip } => {
+                    let mut r = placed(t, *x as f32, *y as f32, src.w as f32, src.h as f32);
+                    if let Some(c) = clip {
+                        r = [r[0].max(c[0] as f32), r[1].max(c[1] as f32), r[2].min(c[2] as f32), r[3].min(c[3] as f32)];
+                    }
+                    g.add(r[0] - 1.0, r[1] - 1.0, r[2] + 1.0, r[3] + 1.0, tag ^ h((src.id, src.gen, x, y, smooth, clip)) ^ hf(t) ^ hf(&[*opacity]));
                 }
                 Cmd::Image { img, x, y, t, opacity, smooth, clip } => {
                     let r = placed(t, *x as f32, *y as f32, img.w as f32, img.h as f32);

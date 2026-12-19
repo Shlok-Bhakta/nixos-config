@@ -1,14 +1,13 @@
 // Dropdowns: one at a time, hanging under the bar icon that opened them. The
 // frame (glass card, the neck rising to the icon, the opening fade and
 // settle) is here; each panel only lays out its column and handles its ids.
-// Three dropdowns hang from the bar: the clock, the bell, and settings,
-// whose pages (settings.rs) are the network, sound, power, system, phone
-// and body dropdowns that used to have bar icons of their own.
+// Two dropdowns hang from the bar: the bell, and settings, whose pages
+// (settings.rs) are the network, sound, power, system, phone and body
+// dropdowns that used to have bar icons of their own. (The clock's is not a
+// dropdown: it is the blind, blind/.)
 mod body;
 mod bt;
-mod clock;
 mod kit;
-mod skyline;
 pub(crate) mod phone;
 mod notif;
 mod settings;
@@ -83,8 +82,9 @@ pub fn settings_page(name: &str) -> Option<&'static str> {
     })
 }
 
-/// What `dotshell msg panel ... <name>` opens: "Clock", "Notif", or a
-/// settings page ("Settings" picks the last one shown).
+/// What `dotshell msg panel ... <name>` opens: "Clock" (the blind, which
+/// app.rs hangs itself), "Notif", or a settings page ("Settings" picks the
+/// last one shown).
 pub fn resolve(name: &str, st: &State) -> Option<String> {
     for p in ["Clock", "Notif"] {
         if p.eq_ignore_ascii_case(name) {
@@ -100,7 +100,6 @@ pub fn resolve(name: &str, st: &State) -> Option<String> {
 /// Builds the dropdown called `name` (as resolve() gives it).
 pub fn make(name: &str, st: &mut State, fresh: bool) -> Option<Box<dyn View>> {
     let panel: Box<dyn Panel> = match name {
-        "Clock" => Box::new(clock::Clock::new(st)),
         "Notif" => Box::new(notif::NotifPanel::new(st)),
         _ => {
             let page = settings::PAGES.iter().copied().find(|p| *p == name)?;

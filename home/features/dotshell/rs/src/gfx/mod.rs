@@ -163,6 +163,39 @@ impl Canvas {
         }
     }
 
+    /// As draw_canvas at (0, 0), showing only what lands inside `clip`
+    /// (x0, y0, x1, y1): a cached layer shown through a window that moves
+    /// (the blind's hem, the bar's ruler opening), with no copy made.
+    pub fn draw_canvas_clipped(&mut self, src: &Canvas, pp: &PixmapPaint, t: Transform, clip: [i32; 4]) {
+        if clip[0] >= clip[2] || clip[1] >= clip[3] || pp.opacity <= 0.0 {
+            return;
+        }
+        match (self, src) {
+            (Canvas::Cpu(pm), Canvas::Cpu(s)) => {
+                // A layer laid at whole pixels as it is: blended row by row
+                // (several times quicker than tiny-skia's pattern pipeline,
+                // and these are screen-sized).
+                let whole = t.sx == 1.0 && t.sy == 1.0 && t.kx == 0.0 && t.ky == 0.0 && t.tx.fract() == 0.0 && t.ty.fract() == 0.0;
+                if whole && pp.opacity >= 1.0 && pp.blend_mode == tiny_skia::BlendMode::SourceOver {
+                    return over_rows(pm, s, t.tx as i32, t.ty as i32, clip);
+                }
+                // What draw_pixmap does, over the clip rectangle instead of the whole source.
+                let Some(rect) = tiny_skia::Rect::from_ltrb(clip[0] as f32, clip[1] as f32, clip[2] as f32, clip[3] as f32) else { return };
+                let paint = tiny_skia::Paint {
+                    shader: tiny_skia::Pattern::new(s.as_ref(), tiny_skia::SpreadMode::Pad, pp.quality, pp.opacity, t),
+                    blend_mode: pp.blend_mode,
+                    anti_alias: false,
+                    ..Default::default()
+                };
+                pm.fill_rect(rect, &paint, Transform::identity(), None);
+            }
+            #[cfg(feature = "gpu")]
+            (Canvas::Gpu(l), Canvas::Gpu(s)) => l.layer_clipped(s, 0, 0, pp, t, Some(clip)),
+            #[cfg(feature = "gpu")]
+            _ => {}
+        }
+    }
+
     /// A picture (decoded pixels: art, icons, the wallpaper) laid on.
     pub fn draw_image(&mut self, x: i32, y: i32, img: &Pixmap, pp: &PixmapPaint, t: Transform) {
         match self {
@@ -272,6 +305,49 @@ fn lay_rows_cpu(dst: &mut Pixmap, src: &Pixmap, ox: i32, oy: i32, reveal: &dyn F
                 let sv = (s[si + ch] as u32 * k) >> 8;
                 d[di + ch] = (sv + (d[di + ch] as u32 * (255 - sa) + 127) / 255).min(255) as u8;
             }
+        }
+    }
+}
+
+/// `src` laid over `dst` at (dx, dy), source-over, inside `clip`: opaque
+/// pixels copied, clear ones skipped, the rest blended (premultiplied).
+fn over_rows(dst: &mut Pixmap, src: &Pixmap, dx: i32, dy: i32, clip: [i32; 4]) {
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let x0 = clip[0].max(0).max(dx);
+    let y0 = clip[1].max(0).max(dy);
+    let x1 = clip[2].min(dw).min(dx + sw);
+    let y1 = clip[3].min(dh).min(dy + sh);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let n = (x1 - x0) as usize * 4;
+    let sdata = src.data();
+    let ddata = dst.data_mut();
+    for y in y0..y1 {
+        let si = (((y - dy) * sw + (x0 - dx)) * 4) as usize;
+        let di = ((y * dw + x0) * 4) as usize;
+        let (srow, drow) = (&sdata[si..si + n], &mut ddata[di..di + n]);
+        // Runs of opaque pixels go over in one copy.
+        let mut i = 0;
+        while i < n {
+            let a = srow[i + 3];
+            if a == 255 {
+                let mut j = i + 4;
+                while j < n && srow[j + 3] == 255 {
+                    j += 4;
+                }
+                drow[i..j].copy_from_slice(&srow[i..j]);
+                i = j;
+                continue;
+            }
+            if a != 0 {
+                let k = 255 - a as u32;
+                for c in i..i + 4 {
+                    drow[c] = (srow[c] as u32 + (drow[c] as u32 * k + 127) / 255) as u8;
+                }
+            }
+            i += 4;
         }
     }
 }

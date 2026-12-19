@@ -144,7 +144,8 @@ pub enum Cmd {
     Halo { x: f32, y: f32, c: Rgba, k: f32, sigma: f32 },
     /// Disks (centre, radius, colour) with a linear 1px edge (phase.rs).
     Disks(Rc<[(f32, f32, f32, Rgba)]>),
-    Layer { src: Rc<ListData>, x: i32, y: i32, t: [f32; 6], opacity: f32, smooth: bool },
+    /// `clip`: only what lands inside (x0, y0, x1, y1), in this list's pixels.
+    Layer { src: Rc<ListData>, x: i32, y: i32, t: [f32; 6], opacity: f32, smooth: bool, clip: Option<[i32; 4]> },
     Image { img: Img, x: i32, y: i32, t: [f32; 6], opacity: f32, smooth: bool, clip: Option<[f32; 5]> },
     /// Rows of `src` (source row, destination row, opacity) laid at x.
     Rows { src: Rc<ListData>, x: i32, rows: Rc<[(i32, i32, f32)]> },
@@ -192,11 +193,16 @@ impl List {
     }
 
     pub fn layer(&mut self, src: &List, x: i32, y: i32, pp: &PixmapPaint, t: Transform) {
-        if pp.opacity <= 0.0 || src.d.cmds.is_empty() {
+        self.layer_clipped(src, x, y, pp, t, None);
+    }
+
+    /// As layer(), showing only what lands inside `clip` (x0, y0, x1, y1).
+    pub fn layer_clipped(&mut self, src: &List, x: i32, y: i32, pp: &PixmapPaint, t: Transform, clip: Option<[i32; 4]>) {
+        if pp.opacity <= 0.0 || src.d.cmds.is_empty() || clip.is_some_and(|c| c[0] >= c[2] || c[1] >= c[3]) {
             return;
         }
         let smooth = pp.quality != tiny_skia::FilterQuality::Nearest;
-        self.push(Cmd::Layer { src: src.d.clone(), x, y, t: tf(t), opacity: pp.opacity, smooth });
+        self.push(Cmd::Layer { src: src.d.clone(), x, y, t: tf(t), opacity: pp.opacity, smooth, clip });
     }
 
     pub fn image(&mut self, img: &Pixmap, x: i32, y: i32, pp: &PixmapPaint, t: Transform, clip: Option<(f32, f32, f32, f32, f32)>) {
@@ -288,8 +294,8 @@ fn hash_cmd(c: &Cmd, h: &mut impl Hasher) {
                 hc(h, p.3);
             }
         }
-        Cmd::Layer { src, x, y, t, opacity, smooth } => {
-            (src.id, src.gen, x, y, smooth).hash(h);
+        Cmd::Layer { src, x, y, t, opacity, smooth, clip } => {
+            (src.id, src.gen, x, y, smooth, clip).hash(h);
             hf(h, t);
             hf(h, &[*opacity])
         }

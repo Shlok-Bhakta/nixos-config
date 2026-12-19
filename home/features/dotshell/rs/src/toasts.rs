@@ -295,9 +295,9 @@ pub fn tick(app: &mut App) -> Option<Duration> {
     let focused = app.st.bar.focused.clone();
     let open = app.st.open.clone();
     let watching = open.as_ref().map_or(false, |o| o.panel == "Notif");
-    // A dropdown on this screen's right side would sit under the toasts;
-    // the centred clock hides nothing.
-    let covered = open.as_ref().map_or(false, |o| o.panel != "Clock" && o.monitor == focused);
+    // A dropdown on this screen's right side would sit under the toasts,
+    // as would the clock's blind pulled down to the calendar (its pocket).
+    let covered = open.as_ref().map_or(false, |o| o.monitor == focused) || app.st.blind.covers(&focused);
     let nf = &mut app.st.notifs;
     let mut changed = nf.sync(watching, covered, now);
     changed |= nf.reap(now);

@@ -1,14 +1,22 @@
 // `dotshell --shot <what> <out.png>` draws one surface offscreen from demo
 // data (State::demo), with no Wayland: for comparing against Quickshell's
 // screenshots in artifacts/refs. <what>: bar, bar:privacy, bar:busy (keep-
-// awake on, charging, capturing), panel:<Name> (Clock, Notif, Settings or a
+// awake on, charging, capturing), panel:<Name> (Notif, Settings or a
 // settings page: Wifi, Sound, Power, Sys, Phone, Body; "panel:Sound-" leaves
-// the music card out),
+// the music card out), blind:<ruler|day|week|cal|pull> (the clock's blind
+// on a 1920x1080 screen under its bar; "cal:unfold" and "cal:week" open the
+// chosen day or its week, "cal:next" turns to next month; "pull" is the
+// hem held between notches, for DOTSHELL_BENCH),
 // launcher:<mode>, launcher:<mode>:<typed text>, cheats, toasts, lock,
-// lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>, idle,
-// tip:privacy. A "+timer" suffix starts the demo timer first; "+flash"
+// lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>[:<steps>],
+// idle, tip:privacy. An OSD shot is the cone summoned by one change,
+// settled; <steps> are more changes after it, comma-separated up, down
+// (five points each) and mute (a toggle), the first a second after the
+// summon, then 0.22 s apart ("osd:volume:up,up,up"). With "+t<ms>" or
+// DOTSHELL_FRAMES its time counts from the summon and the hold runs out
+// 1.5 s after the last change (the dust drifting off after that). A "+timer" suffix starts the demo timer first; "+flash"
 // adds the flash a timer's end gives the bar; "+cal" loads demo calendars
-// (calendar.rs), and "+day" or "+day<n>" also opens the clock dropdown on
+// (calendar.rs), and "+day" or "+day<n>" also opens the blind's calendar on
 // a day of December. "+charging" plugs the demo in; "+t<ms>", "+from<Page>"
 // and DOTSHELL_FRAMES are for motion (see run()). "+level<n>" sets the
 // demo brightness and volume to n percent, "+ram<n>" its memory to n GB;
@@ -195,6 +203,7 @@ pub fn run(what: &str, out: &str) -> i32 {
         }
         Some(("osd", kind)) => {
             use crate::osd::{shot_view, What};
+            let (kind, steps) = kind.split_once(':').unwrap_or((kind, ""));
             let (w, level, muted) = match kind {
                 "volume" => (What::Volume, 0.64, false),
                 "muted" => (What::Volume, 0.64, true),
@@ -207,7 +216,13 @@ pub fn run(what: &str, out: &str) -> i32 {
                     return 1;
                 }
             };
-            shot_view(&mut st, w, level, muted)
+            match shot_view(&mut st, w, level, muted, steps, timed) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            }
         }
         // The note under the privacy dots on hover.
         Some(("tip", "privacy")) => {
@@ -240,7 +255,7 @@ pub fn run(what: &str, out: &str) -> i32 {
             };
             st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x, fresh: false });
             if name == "Notif" && !quiet { st.notifs.demo_toasts(); }
-            let w = match name { "Clock" if day.is_some() => 1361., "Clock" => 628., "Notif" => 412., _ => 680. };
+            let w = match name { "Notif" => 412., _ => 680. };
             eprintln!("panel left edge: {}", (x - w / 2.0).clamp(8.0, 1920.0 - w - 8.0).round());
             if from.is_some() {
                 turn_to = target.clone();
@@ -253,6 +268,7 @@ pub fn run(what: &str, out: &str) -> i32 {
                 }
             }
         }
+        Some(("blind", how)) => return blind(&mut st, &mut text, how, out, frames, at_ms),
         Some(("launcher", mode)) => {
             let (mode, t) = mode.split_once(':').map_or((mode, None), |(m, t)| (m, Some(t)));
             typed = t;
@@ -378,4 +394,161 @@ fn cpu_time() -> f64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
     ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+}
+
+/// The clock's blind as the screen shows it: a stand-in desktop, the blind
+/// under the bar, the bar over it; settled, at "+t<ms>" after the click, or
+/// as frames. With DOTSHELL_BENCH, the frames the shell would draw at rest
+/// (a redraw that changes nothing: a pointer move, the minute) or, for
+/// "pull", with the hem held and moving between notches.
+fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(u32, u64)>, at_ms: Option<u64>) -> i32 {
+    use crate::blind::{sky, view::BlindView, CAL, DAY, RULER, WEEK};
+    let (stage, extra) = how.split_once(':').unwrap_or((how, ""));
+    let want = match stage {
+        "ruler" => RULER,
+        "day" => DAY,
+        "week" => WEEK,
+        "cal" | "pull" => CAL,
+        _ => {
+            eprintln!("no blind:{how} (ruler, day, week, cal, pull)");
+            return 1;
+        }
+    };
+    let (sw, sh) = (1920u32, 1080u32);
+    let mut bar = crate::bar::BarView::new("DEMO".into());
+    let mut view = BlindView::new("DEMO");
+    let t0 = Instant::now();
+    st.blind.floor = crate::blind::view::floor_for(sh as f32);
+    let today = sky::day_of(crate::when::now(st));
+    let pick = st.calendar.pick.take().map(|(y, m, d)| sky::civil(y, m, d));
+    st.blind.begin("DEMO", today, pick, t0);
+    if pick.is_none() {
+        st.blind.set_stage(want, t0);
+    }
+    // What "cal:<extra>" does, 2.5 s in (once it has settled, so frames
+    // show the flip).
+    let mut todo = Some(extra);
+    let mut act = |st: &mut State, now: Instant| {
+        if now < t0 + Duration::from_millis(2500) {
+            return;
+        }
+        match todo.take() {
+            Some("unfold") => st.blind.enter(now),
+            Some("week") => st.blind.toggle_week(now),
+            Some("next") => st.blind.turn(1, today, now),
+            _ => {}
+        }
+    };
+    let mut outs = vec![];
+    let mut bar_pm = Canvas::new(sw, crate::bar::HEIGHT).unwrap();
+    let mut blind_pm: Option<Canvas> = None;
+    // One frame of both surfaces at `now`.
+    let mut frame = |st: &mut State, text: &mut Text, now: Instant, bar_pm: &mut Canvas, blind_pm: &mut Option<Canvas>| {
+        let mut cx = Cx { st, text, out: &mut outs, now, screen_w: sw as f32, screen_h: sh as f32 };
+        bar_pm.clear();
+        bar.draw(&mut cx, bar_pm);
+        let (_, h) = view.size(&mut cx);
+        if blind_pm.as_ref().map(|c| c.height()) != Some(h) {
+            *blind_pm = Canvas::new(sw, h);
+        }
+        if let Some(pm) = blind_pm.as_mut() {
+            pm.clear();
+            view.draw(&mut cx, pm);
+        }
+    };
+    let compose = |bar_pm: &Canvas, blind_pm: &Option<Canvas>| -> Option<Canvas> {
+        let mut screen = Canvas::new(sw, sh)?;
+        desktop(&mut screen);
+        if let Some(b) = blind_pm {
+            screen.draw_canvas(0, crate::bar::STRIP as i32, b, &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity());
+        }
+        screen.draw_canvas(0, 0, bar_pm, &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity());
+        Some(screen)
+    };
+    let stem = out.strip_suffix(".png").unwrap_or(out);
+    let (n, step) = frames.unwrap_or((1, 0));
+    let first = at_ms.unwrap_or(if frames.is_some() { 0 } else { 7000 });
+    let mut t = t0;
+    let ms = |m: u64| Duration::from_millis(m);
+    for k in 0..n {
+        let at = t0 + ms(first + step * k as u64);
+        // Frames in between, as the compositor would ask for them.
+        while t + ms(16) < at {
+            t += ms(16);
+            act(st, t);
+            frame(st, text, t, &mut bar_pm, &mut blind_pm);
+        }
+        t = at;
+        act(st, t);
+        frame(st, text, t, &mut bar_pm, &mut blind_pm);
+        if frames.is_some() {
+            let Some(mut screen) = compose(&bar_pm, &blind_pm) else { return 1 };
+            if save(&mut screen, &format!("{stem}_{k:03}.png")) != 0 {
+                return 1;
+            }
+        }
+    }
+    if frames.is_some() {
+        return 0;
+    }
+    if stage == "pull" {
+        // Held at the hem, part way between the week and the floor.
+        st.blind.grab(st.blind.hem, t);
+        t += ms(16);
+        st.blind.pull(st.blind.hem - 140.0, t);
+        frame(st, text, t, &mut bar_pm, &mut blind_pm);
+    }
+    if let Some(n) = std::env::var("DOTSHELL_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
+        let stale = std::env::var("DOTSHELL_BENCH_STALE").is_ok();
+        let mut buf = vec![];
+        #[cfg(feature = "gpu")]
+        crate::gfx::gpu::take_stats();
+        let wall0 = Instant::now();
+        let cpu0 = cpu_time();
+        let y0 = st.blind.hem;
+        for k in 0..n {
+            t += ms(16);
+            if stale {
+                // As if a fetch came in every frame: every picture drawn afresh.
+                st.calendar.fetched += 1;
+            }
+            if stage == "pull" {
+                // To and fro over 120 px, the speed of a hand.
+                let y = y0 + 60.0 * ((k as f32) * 0.15).sin();
+                st.blind.pull(y + 140.0, t);
+            }
+            frame(st, text, t, &mut bar_pm, &mut blind_pm);
+            present(&mut bar_pm, &mut buf);
+            if let Some(pm) = blind_pm.as_mut() {
+                present(pm, &mut buf);
+            }
+        }
+        let n = n.max(1) as f64;
+        let wall = wall0.elapsed().as_secs_f64() * 1000.0 / n;
+        let cpu = (cpu_time() - cpu0) * 1000.0 / n;
+        let h = blind_pm.as_ref().map_or(0, |c| c.height());
+        eprintln!("blind:{how}: {wall:.2} ms a frame ({cpu:.2} ms CPU), bar 1920x{} + blind 1920x{h}", crate::bar::HEIGHT);
+        #[cfg(feature = "gpu")]
+        if matches!(bar_pm, Canvas::Gpu(_)) {
+            eprintln!("  {}", crate::gfx::gpu::take_stats().line());
+        }
+    }
+    let Some(mut screen) = compose(&bar_pm, &blind_pm) else { return 1 };
+    save(&mut screen, out)
+}
+
+/// A stand-in desktop for the blind's stills: wallpaper dark and two windows.
+fn desktop(cv: &mut Canvas) {
+    use crate::theme::*;
+    let (w, h) = (cv.width() as f32, cv.height() as f32);
+    cv.fill(crate::ui::draw::Rgba(24, 24, 37, 1.0));
+    crate::ui::rrect(cv, 60.0, 80.0, w * 0.42, h * 0.55, 12.0, MANTLE);
+    crate::ui::rrect_border(cv, 60.0, 80.0, w * 0.42, h * 0.55, 12.0, SURFACE0);
+    crate::ui::rrect(cv, w * 0.46, 150.0, w * 0.5, h * 0.75, 12.0, MANTLE);
+    crate::ui::rrect_border(cv, w * 0.46, 150.0, w * 0.5, h * 0.75, 12.0, SURFACE0);
+    for k in 0..14 {
+        let y = 120.0 + k as f32 * 26.0;
+        crate::ui::rrect(cv, 90.0, y, 120.0 + ((k * 73) % 400) as f32, 8.0, 4.0, SURFACE2.a(0.45));
+        crate::ui::rrect(cv, w * 0.46 + 30.0, y + 60.0, 160.0 + ((k * 131) % 520) as f32, 8.0, 4.0, SURFACE2.a(0.4));
+    }
 }

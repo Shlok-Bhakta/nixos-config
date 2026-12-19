@@ -1,10 +1,10 @@
-// Pieces the Clock, Sys, Body and Phone dropdowns share: a Section with
+// Pieces the Sys, Body and Phone dropdowns share: a Section with
 // things on its right, ListRow with something trailing, the hairline rule.
 use crate::theme::*;
 use crate::ui::dots::{self, icon_sized_size, text_sized, text_sized_w, TEXT_H};
 use crate::ui::draw::Rgba;
 use crate::ui::text::Style;
-use crate::ui::{fill, rrect, Ui};
+use crate::ui::{rrect, Ui};
 
 /// Something laid in a row: dot text or a dot icon.
 pub enum R {
@@ -75,14 +75,6 @@ pub fn section(ui: &mut Ui, top: f32, title: &str, icon: &'static [&'static str]
     right(ui, y, h, 12.0, items);
     ui.advance(h);
     (y, h)
-}
-
-/// A hairline with 4px either side.
-pub fn rule(ui: &mut Ui) {
-    let y = ui.next(4.0);
-    let (x, w) = (ui.x, ui.w);
-    ui.paint(|pm, _| fill(pm, x, y, w, 1.0, TEXT.a(0.08)));
-    ui.advance(1.0 + 4.0);
 }
 
 /// ListRow.qml with `trailing` px of controls on the right (laid out by the

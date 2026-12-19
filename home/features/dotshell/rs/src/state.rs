@@ -24,6 +24,8 @@ pub struct State {
     pub gaps_out: [i32; 4],
     /// Which dropdown is open, on which monitor, under which x.
     pub open: Option<Open>,
+    /// The clock's blind: the bar as today's ruler and the calendar under it.
+    pub blind: crate::blind::Blind,
     /// The settings page shown last; the settings button opens on it.
     pub page: String,
     pub weather: crate::weather::Weather,

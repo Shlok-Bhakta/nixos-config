@@ -1,13 +1,12 @@
-// Weather.qml: hourly forecast for the next five days. wttr.in places the
-// machine from its IP address, then Open-Meteo gives the forecast for that
-// spot. Days and their highs and lows are cut from the hours by this
+// Weather.qml: hourly forecast for the next five days, and each day's sky
+// (its weather code, sunrise and sunset). wttr.in places the machine from
+// its IP address, then Open-Meteo gives the forecast for that spot. Days and their highs and lows are cut from the hours by this
 // machine's clock, so "today" moves on at midnight without a new fetch.
 // Fetched in-process over HTTPS (rustls), on a thread of its own.
 use crate::app::App;
 use crate::art;
 use crate::state::State;
-use crate::theme::*;
-use crate::ui::draw::Rgba;
+use crate::theme::FAHRENHEIT;
 use crate::when;
 use smithay_client_toolkit::reexports::calloop::{
     timer::{TimeoutAction, Timer},
@@ -34,12 +33,18 @@ pub struct Slot {
     pub temp: f64,
     /// Chance of rain, %.
     pub rain: f64,
+    /// WMO weather code for the hour.
+    pub code: i32,
 }
 
-pub struct Day {
-    pub day: &'static str,
-    pub hi: Option<f64>,
-    pub lo: Option<f64>,
+/// One day's sky, as the forecast gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sky {
+    /// Seconds since the epoch.
+    pub sunrise: i64,
+    pub sunset: i64,
+    /// The day's WMO weather code (its worst weather).
+    pub code: i32,
 }
 
 #[derive(Default)]
@@ -47,6 +52,8 @@ pub struct Weather {
     pub status: Status,
     /// An hour apart.
     pub hourly: Vec<Slot>,
+    /// A day apart, from yesterday.
+    pub daily: Vec<Sky>,
     pub fetched_temp: i32,
     pub now_code: i32,
     /// Seconds since the epoch.
@@ -60,6 +67,7 @@ pub struct Weather {
 /// What one fetch brings back.
 pub struct Forecast {
     hourly: Vec<Slot>,
+    daily: Vec<Sky>,
     temp: i32,
     code: i32,
     latitude: f64,
@@ -85,21 +93,6 @@ impl Weather {
         self.week(now)[0]
     }
 
-    pub fn days(&self, now: i64) -> Vec<Day> {
-        let t = when::local(now);
-        self.week(now)
-            .iter()
-            .enumerate()
-            .map(|(i, slots)| {
-                let temps: Vec<f64> = slots.iter().flatten().map(|s| s.temp).collect();
-                let d = when::date(t.year, t.month, t.day + i as i32);
-                let hi = temps.iter().cloned().fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
-                let lo = temps.iter().cloned().fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b))));
-                Day { day: when::DAYS[d.wday as usize], hi: hi.map(when::js_round), lo: lo.map(when::js_round) }
-            })
-            .collect()
-    }
-
     /// A forecast that still covers this hour. Once fetches keep failing, an
     /// old one stops counting after three hours.
     pub fn ready(&self, now: i64) -> bool {
@@ -120,10 +113,6 @@ impl Weather {
     }
 }
 
-pub fn unit() -> &'static str {
-    if FAHRENHEIT { "F" } else { "C" }
-}
-
 pub fn icon(code: i32) -> &'static [&'static str] {
     if code <= 1 {
         art::WXSUN
@@ -135,16 +124,6 @@ pub fn icon(code: i32) -> &'static [&'static str] {
         art::WXSTORM
     } else {
         art::WXRAIN
-    }
-}
-
-pub fn tint(code: i32) -> Rgba {
-    if code <= 1 {
-        YELLOW
-    } else if code <= 48 {
-        SKY
-    } else {
-        BLUE
     }
 }
 
@@ -166,24 +145,6 @@ pub fn word(code: i32) -> &'static str {
         "SHOWERS"
     } else {
         "RAIN"
-    }
-}
-
-/// A temperature as a colour, cold to hot.
-pub fn heat(t: f64) -> Rgba {
-    let c = if FAHRENHEIT { (t - 32.0) / 1.8 } else { t };
-    if c < 0.0 {
-        BLUE
-    } else if c < 8.0 {
-        SKY
-    } else if c < 16.0 {
-        GREEN
-    } else if c < 24.0 {
-        YELLOW
-    } else if c < 30.0 {
-        PEACH
-    } else {
-        RED
     }
 }
 
@@ -243,6 +204,7 @@ fn fetch() -> Option<Forecast> {
     // not this machine's.
     let url = format!(
         "{API}?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code&hourly=temperature_2m,precipitation_probability\
+         ,weather_code&daily=weather_code,sunrise,sunset\
          &past_days=1&forecast_days=6&timezone=auto&timeformat=unixtime&temperature_unit={}",
         if FAHRENHEIT { "fahrenheit" } else { "celsius" }
     );
@@ -251,17 +213,26 @@ fn fetch() -> Option<Forecast> {
     let times = h["time"].as_array()?;
     let temps = h["temperature_2m"].as_array()?;
     let rain = h["precipitation_probability"].as_array();
+    let codes = h["weather_code"].as_array();
     let hourly = times
         .iter()
         .enumerate()
         .filter_map(|(i, t)| {
             let temp = temps.get(i)?.as_f64()?;
             let r = rain.and_then(|r| r.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            Some(Slot { t: t.as_i64()?, temp, rain: r })
+            let code = codes.and_then(|c| c.get(i)).and_then(|v| v.as_i64()).unwrap_or(3) as i32;
+            Some(Slot { t: t.as_i64()?, temp, rain: r, code })
         })
+        .collect();
+    // The days are extras: a forecast without them still counts.
+    let d = &j["daily"];
+    let col = |k: &str, i: usize| d[k].get(i).and_then(|v| v.as_i64());
+    let daily = (0..d["sunrise"].as_array().map_or(0, |a| a.len()))
+        .filter_map(|i| Some(Sky { sunrise: col("sunrise", i)?, sunset: col("sunset", i)?, code: col("weather_code", i).unwrap_or(3) as i32 }))
         .collect();
     Some(Forecast {
         hourly,
+        daily,
         temp: when::js_round(j["current"]["temperature_2m"].as_f64()?) as i32,
         code: j["current"]["weather_code"].as_i64()? as i32,
         latitude: j["latitude"].as_f64()?,
@@ -276,6 +247,7 @@ pub fn apply(app: &mut App, f: Option<Forecast>) {
     match f {
         Some(f) => {
             w.hourly = f.hourly;
+            w.daily = f.daily;
             w.fetched_temp = f.temp;
             w.now_code = f.code;
             w.latitude = Some(f.latitude);
@@ -318,6 +290,8 @@ pub fn demo(st: &mut State) {
     let mid = [56.0, 51.0, 50.0, 56.0, 60.0, 58.0];
     let swing = [8.0, 6.0, 5.0, 10.0, 10.0, 9.0];
     let mut sample = vec![];
+    // Cloudy, two wet days, cloud again, then sun.
+    let codes = [3, 61, 63, 3, 0, 1];
     for i in 0..144 {
         let (d, h) = (i / 24, i % 24);
         let rain = if d == 0 && (15..=19).contains(&h) {
@@ -328,10 +302,16 @@ pub fn demo(st: &mut State) {
             5.0
         };
         let temp = mid[d] + swing[d] * ((h as f64 - 15.0) / 12.0 * std::f64::consts::PI).cos();
-        sample.push(Slot { t: start + i as i64 * 3600, temp, rain });
+        sample.push(Slot { t: start + i as i64 * 3600, temp, rain, code: codes[d] });
     }
+    // Early December at 35°N: up at 7:05, down at 4:52.
+    let daily = (0..6).map(|d| {
+        let day = when::make(t.year, t.month, t.day + d, 0);
+        Sky { sunrise: day + 7 * 3600 + 5 * 60, sunset: day + 16 * 3600 + 52 * 60, code: codes[d as usize] }
+    });
     let w = &mut st.weather;
     w.fetched_temp = when::js_round(sample[t.hour as usize].temp) as i32;
+    w.daily = daily.collect();
     w.hourly = sample;
     w.now_code = 3;
     w.fetched_at = now;
