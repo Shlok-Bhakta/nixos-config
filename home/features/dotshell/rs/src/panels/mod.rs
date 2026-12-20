@@ -277,6 +277,7 @@ impl View for PanelView {
                     }
                 }
             }
+            Pointer::Swipe { .. } => {}
             Pointer::Scroll { x, y, dir } => {
                 // Off any control the card itself gets it ("" id).
                 let id = self.hit_at(x, y).map(|h| h.id.clone()).unwrap_or_default();

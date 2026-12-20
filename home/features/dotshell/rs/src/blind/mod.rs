@@ -36,6 +36,8 @@ pub const RULER: usize = 1;
 pub const DAY: usize = 2;
 pub const WEEK: usize = 3;
 pub const CAL: usize = 4;
+/// The quiet that ends a scroll gesture.
+const SCROLL_GAP_MS: u64 = 180;
 /// How long the spark and the rain run after the last thing done, then
 /// how long they take to fade.
 const LIVE: Duration = Duration::from_secs(4);
@@ -92,7 +94,9 @@ pub struct Blind {
     pub drag: Option<Drag>,
     /// The last thing done (the spark and the rain run a while after).
     touched: Option<Instant>,
-    scrolled: Option<Instant>,
+    /// The last scroll event and its direction: a gesture's events, however
+    /// many, move one notch.
+    scrolled: Option<(Instant, i32)>,
     /// The calendar: the chosen day, the month shown (year * 12 + month),
     /// its week opened big, a day unfolded.
     pub sel: i32,
@@ -209,7 +213,7 @@ impl Blind {
         let pv = self.v;
         if self.drag.is_none() {
             let tgt = self.stop(self.stage);
-            spring(&mut self.hem, &mut self.v, tgt, dt, 160.0, 17.0);
+            spring(&mut self.hem, &mut self.v, tgt, dt, 260.0, 30.0);
             if (self.hem - tgt).abs() < 0.25 && self.v.abs() < 4.0 {
                 self.hem = tgt;
                 self.v = 0.0;
@@ -385,19 +389,20 @@ impl Blind {
         if self.stage == CAL { self.by(-7, now) } else { self.set_stage(self.stage.saturating_sub(1), now) }
     }
 
-    /// A wheel notch (+1 is up): over the calendar's days a week, else
-    /// (`notches`: over the bar, the hem) a notch of the blind. Touchpads
-    /// send many; one per 260 ms counts.
-    pub fn scroll(&mut self, dir: i32, notches: bool, now: Instant) {
-        if self.scrolled.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(260)) {
+    /// A scroll (+1 is up), over the bar or anywhere on the blind: a notch
+    /// up or down. One gesture moves one notch: a touchpad sends a stream of
+    /// events, so the next notch needs a pause (or a turn the other way).
+    pub fn scroll(&mut self, dir: i32, now: Instant) {
+        let dir = dir.signum();
+        let same = self.scrolled.is_some_and(|(t, d)| d == dir && now.saturating_duration_since(t) < Duration::from_millis(SCROLL_GAP_MS));
+        self.scrolled = Some((now, dir));
+        if same {
             return;
         }
-        self.scrolled = Some(now);
-        match (notches, dir > 0) {
-            (true, true) => self.set_stage(self.stage.saturating_sub(1).max(RULER), now),
-            (true, false) => self.set_stage(self.stage + 1, now),
-            (false, true) => self.up(now),
-            (false, false) => self.down(now),
+        if dir > 0 {
+            self.set_stage(self.stage.saturating_sub(1).max(RULER), now);
+        } else {
+            self.set_stage(self.stage + 1, now);
         }
     }
 
@@ -420,8 +425,8 @@ impl Blind {
         d.moved = d.moved.max((raw - d.h0).abs());
         let n = self.nearest(raw);
         let off = raw - self.stop(n);
-        const ZONE: f32 = 30.0;
-        self.hem = if off.abs() < ZONE { self.stop(n) + off.signum() * ZONE * (off.abs() / ZONE).powf(2.4) } else { raw };
+        const ZONE: f32 = 12.0;
+        self.hem = if off.abs() < ZONE { self.stop(n) + off.signum() * ZONE * (off.abs() / ZONE).powf(1.8) } else { raw };
         self.v = 0.0;
         let d = self.drag.as_mut().unwrap();
         if off.abs() < 6.0 && d.notch != Some(n) {
@@ -510,6 +515,32 @@ mod tests {
         assert!(!b.gone());
         run(&mut b, &mut t, 3000);
         assert!(b.gone());
+    }
+
+    #[test]
+    fn a_scroll_gesture_moves_one_notch() {
+        let mut t = Instant::now();
+        let mut b = Blind { floor: 1032.0, ..Default::default() };
+        b.begin("M", 100, None, t);
+        // A touchpad swipe: a stream of events 16 ms apart for half a second.
+        for _ in 0..30 {
+            b.scroll(-1, t);
+            t += Duration::from_millis(16);
+        }
+        assert_eq!(b.stage, DAY);
+        // After a pause, the next swipe moves the next notch.
+        t += Duration::from_millis(300);
+        b.scroll(-1, t);
+        assert_eq!(b.stage, WEEK);
+        // Turning back counts at once; up stops at the ruler.
+        t += Duration::from_millis(16);
+        b.scroll(1, t);
+        assert_eq!(b.stage, DAY);
+        for _ in 0..3 {
+            t += Duration::from_millis(300);
+            b.scroll(1, t);
+        }
+        assert_eq!(b.stage, RULER);
     }
 
     #[test]

@@ -955,6 +955,12 @@ impl PointerHandler for App {
                     // One step per wheel notch, however the device chops it up.
                     // Qt's angleDelta: a notch is 120, a continuous step of 10 is a notch too.
                     let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 12.0 };
+                    // The blind counts gestures, so it hears every event.
+                    let kind = self.wins[i].kind;
+                    if v != 0.0 && (kind == Kind::Blind || (kind == Kind::Bar && self.st.blind.monitor.is_some())) {
+                        let dir = if v < 0.0 { 1 } else { -1 };
+                        self.to_view(i, |v, cx| v.pointer(cx, &Pointer::Swipe { x, y, dir }));
+                    }
                     self.turned -= v;
                     let mut dir = 0;
                     while self.turned.abs() >= 120.0 {

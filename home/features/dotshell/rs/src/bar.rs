@@ -838,9 +838,15 @@ impl View for BarView {
                     Act::Empty | Act::Privacy => cx.out.push(Out::ClosePanel),
                 }
             }
+            // Over the ruler or the clock while the blind is down: the blind a
+            // notch up or down (it counts gestures, from every event).
+            Pointer::Swipe { x, dir, .. } => {
+                if matches!(self.at(x), Some(Act::Ruler | Act::RollUp | Act::Panel("Clock"))) && cx.st.blind.on(&self.monitor) {
+                    cx.st.blind.scroll(dir, cx.now);
+                }
+            }
             Pointer::Scroll { x, dir, .. } => match self.at(x).cloned() {
-                // Over the ruler or the clock: the blind a notch up or down.
-                Some(Act::Ruler | Act::RollUp | Act::Panel("Clock")) if cx.st.blind.on(&self.monitor) => cx.st.blind.scroll(dir, true, cx.now),
+                Some(Act::Ruler | Act::RollUp | Act::Panel("Clock")) if cx.st.blind.on(&self.monitor) => {}
                 Some(Act::Space(..)) => {
                     let d = &cx.st.bar;
                     let Some(active) = d.active.iter().find(|a| a.0 == self.monitor).map(|a| a.1) else { return };

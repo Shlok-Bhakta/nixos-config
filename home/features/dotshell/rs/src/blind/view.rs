@@ -736,10 +736,9 @@ impl View for BlindView {
                     cx.st.blind.release(super::Tug::Next, now);
                 }
             }
-            Pointer::Scroll { x, y, dir } => {
-                let on_days = y < self.shown_hem && !self.on_handle(x, y) && matches!(Face::at(&cx.st.blind, self.shown_hem), Face::Month(..));
-                cx.st.blind.scroll(dir, !on_days, now)
-            }
+            // Anywhere on it, the notches (the days are the arrows' and keys').
+            Pointer::Swipe { dir, .. } => cx.st.blind.scroll(dir, now),
+            Pointer::Scroll { .. } => {}
         }
     }
 
