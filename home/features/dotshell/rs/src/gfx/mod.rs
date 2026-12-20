@@ -176,8 +176,8 @@ impl Canvas {
                 // (several times quicker than tiny-skia's pattern pipeline,
                 // and these are screen-sized).
                 let whole = t.sx == 1.0 && t.sy == 1.0 && t.kx == 0.0 && t.ky == 0.0 && t.tx.fract() == 0.0 && t.ty.fract() == 0.0;
-                if whole && pp.opacity >= 1.0 && pp.blend_mode == tiny_skia::BlendMode::SourceOver {
-                    return over_rows(pm, s, t.tx as i32, t.ty as i32, clip);
+                if whole && pp.blend_mode == tiny_skia::BlendMode::SourceOver {
+                    return over_rows(pm, s, t.tx as i32, t.ty as i32, clip, pp.opacity);
                 }
                 // What draw_pixmap does, over the clip rectangle instead of the whole source.
                 let Some(rect) = tiny_skia::Rect::from_ltrb(clip[0] as f32, clip[1] as f32, clip[2] as f32, clip[3] as f32) else { return };
@@ -309,9 +309,10 @@ fn lay_rows_cpu(dst: &mut Pixmap, src: &Pixmap, ox: i32, oy: i32, reveal: &dyn F
     }
 }
 
-/// `src` laid over `dst` at (dx, dy), source-over, inside `clip`: opaque
-/// pixels copied, clear ones skipped, the rest blended (premultiplied).
-fn over_rows(dst: &mut Pixmap, src: &Pixmap, dx: i32, dy: i32, clip: [i32; 4]) {
+/// `src` laid over `dst` at (dx, dy), source-over, inside `clip`, at
+/// `opacity`: opaque pixels copied, clear ones skipped, the rest blended
+/// (premultiplied).
+fn over_rows(dst: &mut Pixmap, src: &Pixmap, dx: i32, dy: i32, clip: [i32; 4], opacity: f32) {
     let (dw, dh) = (dst.width() as i32, dst.height() as i32);
     let (sw, sh) = (src.width() as i32, src.height() as i32);
     let x0 = clip[0].max(0).max(dx);
@@ -324,6 +325,28 @@ fn over_rows(dst: &mut Pixmap, src: &Pixmap, dx: i32, dy: i32, clip: [i32; 4]) {
     let n = (x1 - x0) as usize * 4;
     let sdata = src.data();
     let ddata = dst.data_mut();
+    if opacity < 1.0 {
+        // Faded (a crossfade, the ruler coming in): every pixel scaled, then over.
+        let k = (opacity.max(0.0) * 256.0) as u32;
+        if k == 0 {
+            return;
+        }
+        for y in y0..y1 {
+            let si = (((y - dy) * sw + (x0 - dx)) * 4) as usize;
+            let di = ((y * dw + x0) * 4) as usize;
+            for (s, d) in sdata[si..si + n].chunks_exact(4).zip(ddata[di..di + n].chunks_exact_mut(4)) {
+                let sa = (s[3] as u32 * k) >> 8;
+                if sa == 0 {
+                    continue;
+                }
+                let keep = 255 - sa;
+                for c in 0..4 {
+                    d[c] = (((s[c] as u32 * k) >> 8) + (d[c] as u32 * keep + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+        return;
+    }
     for y in y0..y1 {
         let si = (((y - dy) * sw + (x0 - dx)) * 4) as usize;
         let di = ((y * dw + x0) * 4) as usize;

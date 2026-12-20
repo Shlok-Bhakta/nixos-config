@@ -91,15 +91,12 @@ fn deg(t: i32) -> String {
 
 // ---- the ruler: the bar as today ---------------------------------------------------
 
-/// The bar turned into today: the bar's weave, the date, the day's sky with
-/// its plans lit, a peach thread from now to the next plan, the hours
-/// ticked along the foot, and now as a bright column. 36 px of strip on a
-/// canvas as tall as the bar's (its bloom hangs below).
+/// The bar turned into today: the day's sky with its plans lit, a peach
+/// thread from now to the next plan, the hours ticked along the foot, and
+/// now as a bright column. Clear behind (the bar's own cloth, with its
+/// weave, is under it); the date and the roll-up mark are the bar's (bar.rs).
 pub fn ruler(cv: &mut Canvas, today: &Day, ax: &Axis, now: &Now) {
-    let w = cv.width() as f32;
     let s = crate::bar::STRIP as f32;
-    fab(cv, 0.0, 0.0, w, s, TEXT.a(0.045));
-    d3(cv, 17.0, 5.0, &format!("{} {}", DOWS[sky::wday(today.n)], sky::ymd(today.n).2), TEXT, 2.0);
     sky_runs(cv, today, ax, 0.0, s, 1.2, now);
     if let Some(p) = today.next(now.min) {
         let (xa, xb) = (g4(ax.x(now.min as f32)) + PIT, g4(ax.x(p.from as f32)) - PIT);
@@ -552,14 +549,30 @@ const FOLD: f32 = 28.0;
 const OPEN: f32 = 88.0;
 const PLEAT: f32 = 12.0;
 
+/// The tallest month: 31 days, five seams between weeks.
+const MAX_DAYS: f32 = 31.0;
+const MAX_SEAMS: f32 = 5.0;
+
+/// A folded slat's height on a floor this low: as tall as the screen
+/// allows for the tallest month, so every month's slats are the same and
+/// paging from one to the next moves nothing but the days.
+fn fold_h(floor: f32) -> f32 {
+    let room = floor - MONTH_TOP - 40.0 - MAX_SEAMS * PIT;
+    ((room / MAX_DAYS / PIT).floor() * PIT).clamp(16.0, FOLD)
+}
+
+/// Where the keys go under the month: below the tallest month, whatever
+/// month is shown.
+fn keys_y(floor: f32) -> f32 {
+    MONTH_TOP + MAX_DAYS * fold_h(floor) + MAX_SEAMS * PIT + 18.0
+}
+
 /// The month's rows: folded slats (as tall as the screen allows), the
 /// unfolded day or the week opened big (the rest of the month pleated thin).
 pub fn month_rows(b: &Blind) -> Vec<Row> {
     let first = sky::month_first(b.month);
     let n = sky::month_days(b.month);
-    let seams = (1..n).filter(|k| sky::wday(first + k) == 0).count() as f32;
-    let room = b.stop(super::CAL) - MONTH_TOP - 40.0 - seams * PIT;
-    let fold = ((room / n as f32 / PIT).floor() * PIT).clamp(16.0, FOLD);
+    let fold = fold_h(b.stop(super::CAL));
     let wk = sky::monday(b.sel);
     let mut y = MONTH_TOP;
     let mut out = vec![];
@@ -584,6 +597,14 @@ pub fn month_rows(b: &Blind) -> Vec<Row> {
 const LEFT: &[&str] = &["...#", "..##", ".###", "####", ".###", "..##", "...#"];
 const RIGHT: &[&str] = &["#...", "##..", "###.", "####", "###.", "##..", "#..."];
 
+/// How wide the month's title can get ("SEPTEMBER 8888"): the arrows,
+/// pills and calendars after it sit at the same place in every month.
+fn title_w() -> f32 {
+    let month = MONTHS.iter().map(|m| big_w(m)).fold(0.0, f32::max);
+    let year = (0..=9).map(|d| big_w(&d.to_string().repeat(4))).fold(0.0, f32::max);
+    month + 18.0 + year
+}
+
 /// The month: its name, ◀ ▶, TODAY and WEEK, the calendars' colours, the
 /// hours along the top, and a slat per day; the keys underneath if there
 /// is room. The chosen day is marked by its own layer (mark()).
@@ -597,8 +618,10 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
     fab(cv, 0.0, 0.0, right, floor, TEXT.a(0.025));
 
     let mo = b.month;
-    let mut x = 20.0 + big(cv, 20.0, 10.0, MONTHS[mo.rem_euclid(12) as usize], TEXT, 3.0) + 18.0;
-    x += big(cv, x, 10.0, &mo.div_euclid(12).to_string(), OVERLAY1, 0.0) + 30.0;
+    let x = 20.0 + big(cv, 20.0, 10.0, MONTHS[mo.rem_euclid(12) as usize], TEXT, 3.0) + 18.0;
+    big(cv, x, 10.0, &mo.div_euclid(12).to_string(), OVERLAY1, 0.0);
+    // Everything after the title in fixed places, on the grid.
+    let mut x = g4(20.0 + title_w() + 30.0);
     for (rows, d) in [(LEFT, -1), (RIGHT, 1)] {
         crate::ui::dots::icon_slots(cv, x + 8.0, 13.0, rows, 3.0, 1.0, SUBTEXT1, 2.0, &[]);
         hits.push(Hit { x: x - 4.0, y: 4.0, w: 40.0, h: 44.0, act: Act::Month(d) });
@@ -643,10 +666,11 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
         hits.push(Hit { x: 0.0, y: r.y, w: right, h: r.h, act: Act::Day(r.n) });
         prev = r.y + r.h;
     }
-    if prev + 40.0 < floor {
+    let ky = keys_y(floor).max(prev + 18.0);
+    if ky + 22.0 < floor {
         let keys = "←  →  day      ↑  ↓  week      Enter  open the day      W  week big      T  today      [  ]  month      Esc  roll up a notch";
         let style = Style::new(15.0, OVERLAY1.a(0.9)).phase(false);
-        text.draw(cv, 24.0, prev + 18.0, keys, style, Some(right - 40.0));
+        text.draw(cv, 24.0, ky, keys, style, Some(right - 40.0));
     }
     hits
 }
@@ -679,6 +703,12 @@ pub fn mark(cv: &mut Canvas, row: &Row) {
     lit(cv, px, y + PIT, PIT, (h - 2.0 * PIT).max(8.0), LAVENDER, 1.0);
 }
 
+/// How wide the pocket's date can get ("WED 28"), so what follows it does
+/// not move from day to day.
+fn date_w() -> f32 {
+    DOWS.iter().flat_map(|d| (10..=31).map(move |n| big_w(&format!("{d} {n}")))).fold(0.0, f32::max)
+}
+
 /// The pocket: the chosen day readable in full. Its date, weather, sun and
 /// all-day plans; its hours as a vertical ruler with every plan named; the
 /// next six days' forecast at the foot. A canvas POCKET_W wide, laid at
@@ -692,7 +722,9 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
     fab(cv, 4.0, 12.0, POCKET_W - 8.0, floor - 24.0, TEXT.a(0.03));
     let x = 22.0;
     let (yy, mm, dd) = sky::ymd(d.n);
-    let w = big(cv, x, 26.0, &format!("{} {dd}", DOWS[sky::wday(d.n)]), if sky::weekend(d.n) { MAUVE } else { TEXT }, 3.0);
+    big(cv, x, 26.0, &format!("{} {dd}", DOWS[sky::wday(d.n)]), if sky::weekend(d.n) { MAUVE } else { TEXT }, 3.0);
+    // The month and how far off it is in a fixed place, past the widest date.
+    let w = date_w();
     d2(cv, x + w + 18.0, 26.0, &format!("{} {yy}", MONTHS[mm as usize]), SUBTEXT0, 0.0);
     let today = d.n == now.day;
     d2(cv, x + w + 18.0, 50.0, &sky::rel(d.n, now.day), if today { PEACH } else { SUBTEXT1 }, if today { 2.0 } else { 0.0 });
@@ -712,17 +744,21 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
     }
     d2(cv, x, 136.0, &format!("SUNRISE {}   SUNSET {}", sky::tclock(d.sun.0), sky::tclock(d.sun.1)), SUBTEXT0, 0.0);
     let max_c = ((POCKET_W - 18.0 - x - 22.0) / 18.0).floor() as usize;
+    // Two lines kept for the all-day plans, used or not, so the hours below
+    // stay put from day to day (a third and more are counted on the second).
     let mut ay = 168.0;
-    for p in d.all.iter().take(3) {
+    let n_all = d.all.len();
+    for (k, p) in d.all.iter().take(2).enumerate() {
         lit(cv, x, ay + PIT, 12.0, 12.0, p.color.a(0.95), 0.0);
-        let s: String = format!("{}  ALL DAY", p.label()).chars().take(max_c).collect();
-        d2(cv, x + 22.0, ay, &s, p.color, 2.0);
+        let s = if k == 1 && n_all > 2 { format!("{} MORE ALL DAY", n_all - 1) } else { format!("{}  ALL DAY", p.label()) };
+        let s: String = s.chars().take(max_c).collect();
+        d2(cv, x + 22.0, ay, &s, if k == 1 && n_all > 2 { SUBTEXT1 } else { p.color }, 2.0);
         ay += 26.0;
     }
 
     // The hours, top to bottom.
     let fy = floor - 208.0;
-    let py0 = g4(196.0 + (ay - 168.0));
+    let py0 = g4(196.0 + 2.0 * 26.0);
     let phh = ((fy - 24.0 - py0) / 18.0).clamp(12.0, 30.0);
     let py = |m: f32| py0 + (m - 360.0) / 60.0 * phh;
     let cx = x + 66.0;

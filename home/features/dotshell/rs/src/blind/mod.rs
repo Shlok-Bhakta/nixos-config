@@ -10,13 +10,18 @@
 // and step the one state here, so they move together.
 //
 // Battery: nothing runs at rest. Frames come only while the hem moves, a
-// notch lands (a ripple), the pictures flip (louvres) or, for a few seconds
-// after something was done, the spark runs to the next plan and rain falls
-// on wet days. Otherwise the bar's minute tick moves "now".
+// notch lands (a ripple), the pictures change (a short crossfade) or, for a
+// few seconds after something was done, the spark runs to the next plan and
+// rain falls on wet days. Otherwise the bar's minute tick moves "now". The
+// bar is drawn only while it changes (the ruler coming or going, the spark),
+// not for every frame the hem moves.
 pub mod sky;
 mod paint;
 mod layouts;
 pub mod view;
+
+/// The blind's weave (3 px dots on the 4 px grid), for the bar's cloth.
+pub use paint::fab as weave;
 
 use std::time::{Duration, Instant};
 
@@ -37,6 +42,19 @@ const LIVE: Duration = Duration::from_secs(4);
 const FADE: f32 = 1.0;
 /// The ripple along the hem when it clicks into a notch.
 pub const RIPPLE_MS: u64 = 700;
+/// How long the bar takes to turn into the ruler, and back (a fixed time,
+/// so the morph is a known, short run of frames).
+const MORPH_IN: f32 = 0.22;
+const MORPH_OUT: f32 = 0.18;
+
+/// What a click (a press with no real move) on the hem does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tug {
+    /// The next notch down; from the floor, all the way up (the cord).
+    Next,
+    /// All the way up (the bar's ruler: the roller it hangs from).
+    Up,
+}
 
 #[derive(Clone, Debug)]
 pub struct Drag {
@@ -59,7 +77,7 @@ pub struct Blind {
     /// The hem's top, from the bar's foot, and its speed.
     pub hem: f32,
     v: f32,
-    /// The bar turned into the ruler, 0-1.
+    /// The bar turned into the ruler, 0-1, linear in time (ease it to draw).
     pub open: f32,
     /// The cord's swing (radians).
     pub sway: f32,
@@ -81,11 +99,11 @@ pub struct Blind {
     pub month: i32,
     pub week: bool,
     pub unfolded: Option<i32>,
-}
-
-/// Eases `c` towards `t`, exponentially at rate `k`.
-fn appr(c: f32, t: f32, dt: f32, k: f32) -> f32 {
-    c + (t - c) * (1.0 - (-k * dt).exp())
+    /// Whether anything live is on show, as the views last drew it: rain
+    /// or the spark on the blind's face, the spark on the bar's ruler.
+    /// Without, the few live seconds after a move need no frames.
+    pub face_live: bool,
+    pub ruler_live: bool,
 }
 
 /// A damped spring, stepped finely so a long frame stays stable.
@@ -186,11 +204,8 @@ impl Blind {
         if dt <= 0.0 {
             return;
         }
-        let want = if self.stage > 0 { 1.0 } else { 0.0 };
-        self.open = appr(self.open, want, dt, if self.stage > 0 { 9.0 } else { 12.0 });
-        if (self.open - want).abs() < 0.003 {
-            self.open = want;
-        }
+        let want = self.open_target();
+        self.open = if want > self.open { (self.open + dt / MORPH_IN).min(want) } else { (self.open - dt / MORPH_OUT).max(want) };
         let pv = self.v;
         if self.drag.is_none() {
             let tgt = self.stop(self.stage);
@@ -219,10 +234,22 @@ impl Blind {
         }
     }
 
+    /// Where the bar's morph is going: the ruler while the blind is down or
+    /// still rolling up past its strip; the bar again once only the strip
+    /// is left (so the bar and the blind under it never show different days).
+    fn open_target(&self) -> f32 {
+        if self.stage > 0 || self.drag.is_some() || self.hem > STRIP + 0.5 { 1.0 } else { 0.0 }
+    }
+
+    /// The hem (or the cord) still moving, or held.
+    fn hem_moving(&self) -> bool {
+        self.drag.is_some() || self.hem != self.stop(self.stage) || self.v != 0.0 || self.sway != 0.0 || self.sway_v != 0.0
+    }
+
     /// Still moving: the hem, the ruler opening, the cord, a drag.
     pub fn moving(&self) -> bool {
         let rest = if self.stage > 0 { 1.0 } else { 0.0 };
-        self.drag.is_some() || self.hem != self.stop(self.stage) || self.v != 0.0 || self.open != rest || self.sway != 0.0 || self.sway_v != 0.0
+        self.hem_moving() || self.open != rest
     }
 
     /// The spark and the rain, 0-1: on for a while after the last thing
@@ -233,22 +260,37 @@ impl Blind {
         (1.0 - over / FADE).clamp(0.0, 1.0)
     }
 
-    /// When the spark, the rain and the ripple are over, if they are not.
-    pub fn quiet_at(&self) -> Option<Instant> {
-        let live = self.touched.map(|t| t + LIVE + Duration::from_secs_f32(FADE));
-        let ripple = self.landed.map(|t| t + Duration::from_millis(RIPPLE_MS));
-        live.max(ripple)
+    /// The spark and the rain still running (and one frame after, so what
+    /// they leave is wiped).
+    fn live_on(&self, now: Instant) -> bool {
+        self.touched.is_some_and(|t| now < t + LIVE + Duration::from_secs_f32(FADE) + Duration::from_millis(60))
     }
 
-    /// Frames wanted: it moves, or the spark, the rain or a ripple runs
-    /// (and one frame after, so what they leave is wiped).
+    /// Frames wanted by the blind's surface: the hem moves, a ripple runs,
+    /// or the spark or the rain while there is any on its face (and one
+    /// frame after each). The bar's morph steps the state too, so it counts
+    /// until the morph is over.
     pub fn busy(&self, now: Instant) -> bool {
-        self.monitor.is_some() && (self.moving() || self.quiet_at().is_some_and(|t| now < t + Duration::from_millis(60)))
+        let ripple = self.landed.is_some_and(|t| now < t + Duration::from_millis(RIPPLE_MS + 60));
+        self.monitor.is_some() && (self.moving() || ripple || (self.face_live && self.live_on(now)))
+    }
+
+    /// Frames wanted by the bar it hangs from: only while the ruler comes or
+    /// goes, and while the spark runs along it. The hem moving alone changes
+    /// nothing on the bar, so the bar is not drawn for it.
+    pub fn bar_busy(&self, now: Instant) -> bool {
+        self.monitor.is_some() && (self.open != self.open_target() || (self.open > 0.0 && self.ruler_live && self.live_on(now)))
+    }
+
+    /// The morph, eased: 0 the bar, 1 the ruler.
+    pub fn morph(&self) -> f32 {
+        let t = self.open.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// Rolled all the way up: time for its surface to go.
     pub fn gone(&self) -> bool {
-        self.monitor.is_some() && self.stage == 0 && self.drag.is_none() && self.hem < 0.5 && self.open < 0.005
+        self.monitor.is_some() && self.stage == 0 && self.drag.is_none() && self.hem < 0.5 && self.open <= 0.0
     }
 
     // ---- the calendar's moves -------------------------------------------------------
@@ -393,14 +435,17 @@ impl Blind {
         }
     }
 
-    /// Let go: a tug (no real move) is the next notch (on the cord, from
-    /// the floor: all the way up; `wrap` false stays down); a throw lands
-    /// on the notch nearest where its speed would carry it.
-    pub fn release(&mut self, wrap: bool, now: Instant) {
+    /// Let go: a tug (no real move) does what `tug` says; a throw lands on
+    /// the notch nearest where its speed would carry it.
+    pub fn release(&mut self, tug: Tug, now: Instant) {
         let Some(d) = self.drag.take() else { return };
         self.stepped = None;
         if d.moved < 4.0 {
-            return self.set_stage(if self.stage < CAL { self.stage + 1 } else if wrap { 0 } else { CAL }, now);
+            let to = match tug {
+                Tug::Next if self.stage < CAL => self.stage + 1,
+                _ => 0,
+            };
+            return self.set_stage(to, now);
         }
         let proj = self.hem + d.v.clamp(-3000.0, 3000.0) * 0.12;
         let n = self.nearest(proj);
@@ -437,7 +482,9 @@ mod tests {
         run(&mut b, &mut t, 2000);
         assert_eq!((b.hem, b.open), (STRIP, 1.0));
         assert!(!b.moving());
-        // The spark runs a few seconds after opening, then nothing at all.
+        // The spark runs a few seconds after opening (if there is one on
+        // show), then nothing at all.
+        b.face_live = true;
         assert!(b.busy(t));
         run(&mut b, &mut t, 4000);
         assert!(!b.busy(t));
@@ -473,7 +520,7 @@ mod tests {
         run(&mut b, &mut t, 2000);
         // A tug: the next notch.
         b.grab(50.0, t);
-        b.release(true, t);
+        b.release(Tug::Next, t);
         assert_eq!(b.stage, DAY);
         run(&mut b, &mut t, 2000);
         // A throw lands where its speed carries it: from the day to the
@@ -484,17 +531,56 @@ mod tests {
                 t += Duration::from_millis(16);
                 b.pull(from + k as f32 * 40.0, t);
             }
-            b.release(true, t);
+            b.release(Tug::Next, t);
             assert_eq!(b.stage, to);
             run(&mut b, &mut t, 2000);
         }
-        // From the floor a tug on the cord rolls it all the way up; on the ruler it stays.
+        // From the floor a tug on the cord rolls it all the way up.
         run(&mut b, &mut t, 2000);
         b.grab(1032.0, t);
-        b.release(false, t);
-        assert_eq!(b.stage, CAL);
-        b.grab(1032.0, t);
-        b.release(true, t);
+        b.release(Tug::Next, t);
         assert_eq!(b.stage, 0);
+        // A click on the bar's ruler rolls it all the way up from any notch.
+        b.set_stage(WEEK, t);
+        run(&mut b, &mut t, 2000);
+        b.grab(10.0, t);
+        b.release(Tug::Up, t);
+        assert_eq!(b.stage, 0);
+    }
+
+    #[test]
+    fn the_bar_morphs_only_when_the_blind_is_up() {
+        let mut t = Instant::now();
+        let mut b = Blind { floor: 1032.0, ..Default::default() };
+        b.begin("M", 100, None, t);
+        // Opening: the morph is a short, fixed run of frames.
+        assert!(b.bar_busy(t));
+        run(&mut b, &mut t, 240);
+        assert_eq!(b.open, 1.0);
+        b.set_stage(CAL, t);
+        run(&mut b, &mut t, 8000);
+        assert!(!b.bar_busy(t) && !b.busy(t));
+        // Rolling up from the floor: the bar keeps the ruler (and needs no
+        // frames) until only the strip is left, then turns back.
+        b.set_stage(0, t);
+        let mut bar_frames = 0;
+        let mut first_morph = None;
+        for k in 0..200 {
+            t += Duration::from_millis(16);
+            b.step(t);
+            if b.open < 1.0 && first_morph.is_none() {
+                first_morph = Some(b.hem);
+            }
+            if b.bar_busy(t) {
+                bar_frames += 1;
+            }
+            if b.gone() {
+                assert!(k < 80, "took {k} frames to go");
+                break;
+            }
+        }
+        assert!(b.gone());
+        assert!(first_morph.is_some_and(|h| h <= STRIP + 0.5));
+        assert!(bar_frames <= 16, "{bar_frames} bar frames");
     }
 }

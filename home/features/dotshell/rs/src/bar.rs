@@ -1,7 +1,8 @@
 // The bar: workspaces on the left, the clock in the middle, and on the right
 // only what is worth a glance: who is capturing, keep-awake while it's on,
 // the battery, one settings button (everything else lives in its dropdown)
-// and the bell. Drawn only when what it shows changes.
+// and the bell, all on a cloth woven with faint dots. Drawn only when what
+// it shows changes.
 use crate::art;
 use crate::ui::draw::Rgba;
 use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H};
@@ -12,9 +13,17 @@ use tiny_skia::{PixmapPaint, Transform};
 
 /// Each widget drawn once per look into its own small image, bloom and all;
 /// the bar is these images laid on the strip. A change re-renders one widget.
-#[derive(Default)]
 pub struct Sprites {
     map: HashMap<String, (Canvas, bool)>,
+    /// What the sprites laid now are faded to (the bar turning into the
+    /// ruler and back): 1 for most.
+    alpha: f32,
+}
+
+impl Default for Sprites {
+    fn default() -> Self {
+        Sprites { map: HashMap::new(), alpha: 1.0 }
+    }
 }
 
 const PAD: f32 = 16.0;
@@ -29,16 +38,20 @@ impl Sprites {
             (sp, true)
         });
         e.1 = true;
+        let a = self.alpha;
+        if a <= 0.0 {
+            return;
+        }
         let (dx, dy, lit) = fx;
         let (px, py) = (x - PAD + dx, y - PAD + dy);
         if dx == 0.0 && dy == 0.0 {
-            pm.draw_canvas(px as i32, py as i32, &e.0, &PixmapPaint::default(), Transform::identity());
+            pm.draw_canvas(px as i32, py as i32, &e.0, &PixmapPaint { opacity: a, ..Default::default() }, Transform::identity());
         } else {
-            let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+            let pp = PixmapPaint { opacity: a, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
             pm.draw_canvas(0, 0, &e.0, &pp, Transform::from_translate(px, py));
         }
-        if lit > 0.01 {
-            let pp = PixmapPaint { opacity: lit.min(1.0), quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+        if lit * a > 0.01 {
+            let pp = PixmapPaint { opacity: (lit * a).min(1.0), quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
             pm.draw_canvas(0, 0, &e.0, &pp, Transform::from_translate(px.round(), py));
         }
     }
@@ -188,8 +201,11 @@ pub enum Act {
     Panel(&'static str),
     Cup,
     Privacy,
-    /// Today's hours, while the clock's blind is down: drag to pull it.
+    /// Today's hours, while the clock's blind is down: drag to pull it,
+    /// click to roll it up.
     Ruler,
+    /// The date and its roll-up mark at the ruler's left (the same, marked).
+    RollUp,
     Empty,
 }
 
@@ -257,6 +273,57 @@ impl Item {
 /// Motion for a thing on the bar: (dx, dy, extra brightness 0-1).
 pub type Fx<'a> = &'a dyn Fn(&Act) -> (f32, f32, f32);
 
+/// The weave on the bar's cloth: as faint as the blind's.
+const WEAVE: f32 = 0.045;
+
+/// The bar's cloth: the strip with its weave, drawn once into a layer and
+/// laid each frame; drawn again only for a new width or (while the bar
+/// turns into the ruler) a new corner, in 3 px steps.
+#[derive(Default)]
+pub struct Cloth {
+    cv: Option<Canvas>,
+    key: (u32, u32),
+}
+
+impl Cloth {
+    fn lay(&mut self, pm: &mut Canvas, r: f32) {
+        let w = pm.width();
+        let r = ((r / 3.0).round() * 3.0).clamp(0.0, 12.0);
+        let key = (w, r as u32);
+        if self.key != key || self.cv.is_none() {
+            let mut cv = match self.cv.take() {
+                Some(c) if c.width() == w => c,
+                _ => match Canvas::new(w, STRIP) {
+                    Some(c) => c,
+                    None => return,
+                },
+            };
+            cv.clear();
+            let (wf, s) = (w as f32, STRIP as f32);
+            strip(&mut cv, wf, s, r);
+            // The weave, clear of the rounded corners.
+            let c = TEXT.a(WEAVE);
+            crate::blind::weave(&mut cv, 0.0, 0.0, wf, s - r, c);
+            crate::blind::weave(&mut cv, r, s - r, wf - 2.0 * r, r, c);
+            self.cv = Some(cv);
+            self.key = key;
+        }
+        if let Some(cv) = &self.cv {
+            pm.draw_canvas_clipped(cv, &PixmapPaint::default(), Transform::identity(), [0, 0, w as i32, STRIP as i32]);
+        }
+    }
+}
+
+/// To the weave's grid: dots at 4k + 1, so text laid there sits on the
+/// cloth's own dots (and moves in whole dots).
+fn on_grid(x: f32) -> f32 {
+    ((x - 1.0) / PITCH).round() * PITCH + 1.0
+}
+
+/// The roll-up mark beside the ruler's date: a triangle pointing up over
+/// a bar (the blind rolling up onto its roller).
+const ROLL_UP: &[&str] = &["...#...", "..###..", ".#####.", ".......", "#######"];
+
 /// The strip: flat along the top edge, its bottom corners rounded to match
 /// the dropdowns (squared off as the blind comes down under it), with a
 /// hairline following the bottom.
@@ -301,27 +368,33 @@ fn timer_row(pm: &mut Canvas, sp: &mut Sprites, x: f32, s: f32, t: &crate::timer
 }
 
 /// The bar turned into today (the clock's blind, blind/): its picture, how
-/// far it has opened, and the spark's brightness and clock.
+/// far the bar has turned (eased, 0-1), and the spark's brightness and clock.
 pub struct RulerLook<'a> {
     pub ruler: &'a crate::blind::view::Ruler,
-    pub open: f32,
+    pub morph: f32,
     pub live: f32,
     pub t: f32,
 }
 
-pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx, ruler: Option<RulerLook>) -> Vec<Hit> {
+pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, monitor: &str, fx: Fx, ruler: Option<RulerLook>) -> Vec<Hit> {
     pm.clear();
     let w = pm.width() as f32;
     let s = STRIP as f32;
-    let open = ruler.as_ref().map_or(0.0, |r| r.open);
-    strip(pm, w, s, 12.0 * (1.0 - open));
+    let m = ruler.as_ref().map_or(0.0, |r| r.morph);
+    // Turning into the ruler: the bar's own things fade out in the first
+    // half, the ruler's fade in over the second, so the two never show
+    // at once; only the clock travels, the cloth stays.
+    let a_bar = (1.0 - 2.0 * m).clamp(0.0, 1.0);
+    let a_rul = (2.0 * m - 1.0).clamp(0.0, 1.0);
+    cloth.lay(pm, 12.0 * (1.0 - m));
     let mut hits = vec![Hit { x0: 0.0, x1: w, act: Act::Empty }];
 
-    // Workspaces (gone under the ruler once it has opened over them).
+    // Workspaces (gone while the ruler is up).
     let focused = d.focused == monitor;
     let active = d.active.iter().find(|a| a.0 == monitor).map(|a| a.1);
     let mut x = 8.0;
-    for ws in d.ws.iter().filter(|w| w.monitor == monitor && open < 0.45) {
+    sp.alpha = a_bar;
+    for ws in d.ws.iter().filter(|w| w.monitor == monitor && a_bar > 0.0) {
         let label: String = if ws.id == 10 { "0".into() } else { ws.name.chars().take(4).collect() };
         let lw = led_text_w(&label);
         let cw = lw + 12.0;
@@ -332,26 +405,47 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
         let (g, n) = if hot { (7.0, 2) } else if current { (4.6, 1) } else { (3.6, 1) };
         let act = Act::Space(ws.id, ws.name.clone());
         sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), x + js_round((cw - lw) / 2.0), js_round((s - LED_H) / 2.0), lw, LED_H, fx(&act), |p, ox, oy| led_text(p, ox, oy, &label, c, g, n));
-        hits.push(Hit { x0: x, x1: x + cw, act });
+        if a_bar >= 0.5 {
+            hits.push(Hit { x0: x, x1: x + cw, act });
+        }
         x += cw + 1.0;
     }
 
-    // Today's ruler, opening from the middle.
+    // Today's ruler, and at its left the date with the mark that rolls the
+    // blind up (a click anywhere on the ruler does).
     if let Some(r) = &ruler {
-        r.ruler.draw(pm, r.open, r.live, r.t);
-        hits.push(Hit { x0: 0.0, x1: w, act: Act::Ruler });
+        sp.alpha = a_rul;
+        r.ruler.draw(pm, a_rul, r.live, r.t);
+        let date = r.ruler.date();
+        let dw = led_text_w(date);
+        let (iw, ih) = icon_size(ROLL_UP);
+        let mw = dw + 12.0 + iw;
+        let my = js_round((s - LED_H) / 2.0);
+        sp.put_fx(pm, format!("rollup{date}"), 17.0, my, mw, LED_H, fx(&Act::RollUp), |p, ox, oy| {
+            led_text(p, ox, oy, date, TEXT, 2.0, 1);
+            // On the text's dot grid, centred on its middle rows.
+            let ix = ox + ((dw + 12.0) / PITCH).round() * PITCH;
+            let iy = oy + ((LED_H - ih) / 2.0 / PITCH).round() * PITCH;
+            icon(p, ix, iy, ROLL_UP, SUBTEXT1, 2.6, &[]);
+        });
+        if m >= 0.5 {
+            hits.push(Hit { x0: 0.0, x1: w, act: Act::Ruler });
+            hits.push(Hit { x0: 0.0, x1: 17.0 + mw + 10.0, act: Act::RollUp });
+        }
     }
 
     // Clock: in the middle, or riding at now on the ruler (on a backing of
-    // its own, so the plans pass under it).
+    // its own, so the plans pass under it). On the weave's grid, so it
+    // moves in whole dots and never sits a pixel off from one frame to the next.
+    sp.alpha = 1.0;
     let tw = led_text_w(&d.time);
-    let rest = js_round((w - tw.ceil()) / 2.0);
+    let rest = on_grid((w - tw.ceil()) / 2.0);
     let cx = match &ruler {
-        Some(r) => (rest + (r.ruler.now_x() - 12.0 - tw.ceil() - rest) * crate::view::out_cubic(r.open)).round(),
+        Some(r) => on_grid(rest + (r.ruler.now_x() - 12.0 - tw.ceil() - rest) * m),
         None => rest,
     };
-    if open > 0.01 {
-        crate::ui::rrect(pm, cx - 8.0, 2.0, tw.ceil() + 14.0, s - 4.0, 6.0, BASE.a(0.95 * open.min(1.0)));
+    if a_rul > 0.0 {
+        crate::ui::rrect(pm, cx - 9.0, 2.0, tw.ceil() + 16.0, s - 4.0, 6.0, BASE.a(0.95 * a_rul));
     }
     sp.put_fx(pm, format!("t{}", d.time), cx, js_round((s - LED_H) / 2.0), tw, LED_H, fx(&Act::Panel("Clock")), |p, ox, oy| led_text(p, ox, oy, &d.time, TEXT, 4.2, 1));
     hits.push(Hit { x0: cx, x1: cx + tw.ceil(), act: Act::Panel("Clock") });
@@ -365,16 +459,22 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, d: &Data, monitor: &str, fx: Fx
             sp.glow(pm, "colon-glow", colon + dx, js_round((s - LED_H) / 2.0) + dy, cw, LED_H, 0.65 * k, |p, ox, oy| led_text(p, ox, oy, ":", YELLOW, 5.0, 1));
         }
     }
-    if let (Some(c), true) = (d.soon, open <= 0.0) {
+    sp.alpha = a_bar;
+    if let (Some(c), true) = (d.soon, a_bar > 0.0) {
         // A calendar event starting soon: one still dot left of the clock.
         let x = cx - 14.0 - LED_DOT;
         sp.put_fx(pm, format!("soon{c:?}"), x, js_round((s - LED_DOT) / 2.0), LED_DOT, LED_DOT, fx(&Act::Panel("Clock")), |p, ox, oy| grid(p, ox, oy, 1, &[Cell::Lit(c)], LED_DOT, LED_GAP, GLOW, TEXT.a(0.2)));
-        hits.push(Hit { x0: x - 6.0, x1: cx, act: Act::Panel("Clock") });
+        if a_bar >= 0.5 {
+            hits.push(Hit { x0: x - 6.0, x1: cx, act: Act::Panel("Clock") });
+        }
     }
-    if let (Some(t), true) = (&d.timer, open <= 0.0) {
+    if let (Some(t), true) = (&d.timer, a_bar > 0.0) {
         let x1 = timer_row(pm, sp, cx + tw.ceil() + 20.0, s, t, fx(&Act::Panel("Clock")));
-        hits.push(Hit { x0: cx + tw.ceil(), x1, act: Act::Panel("Clock") });
+        if a_bar >= 0.5 {
+            hits.push(Hit { x0: cx + tw.ceil(), x1, act: Act::Panel("Clock") });
+        }
     }
+    sp.alpha = 1.0;
 
     // Status, in reading order. Everything else (network, Bluetooth, sound,
     // brightness, processor, phone, body, music) is in the settings dropdown.
@@ -446,6 +546,8 @@ pub struct BarView {
     ruler: crate::blind::view::Ruler,
     /// The ruler is being dragged: the blind follows.
     pulling: bool,
+    /// The strip and its weave, kept as a layer.
+    cloth: Cloth,
 }
 
 use std::time::Instant;
@@ -471,6 +573,7 @@ impl BarView {
             hot: None,
             ruler: Default::default(),
             pulling: false,
+            cloth: Cloth::default(),
         }
     }
 
@@ -619,18 +722,21 @@ impl View for BarView {
         };
         if ruler_on {
             self.ruler.prepare(cx.st, pm.width() as f32);
+            cx.st.blind.ruler_live = self.ruler.sparks();
         } else if !cx.st.blind.on(&self.monitor) {
             self.ruler = Default::default();
         }
         let b = &cx.st.blind;
         let mut sprites = std::mem::take(&mut self.sprites);
+        let mut cloth = std::mem::take(&mut self.cloth);
         let hits = {
             let me = &*self;
             let fx = |a: &Act| me.motion(a, now, jolt, &index, &hover);
-            let look = ruler_on.then(|| RulerLook { ruler: &me.ruler, open: b.open, live: b.live(now), t: crate::blind::view::clock(now) });
-            render(pm, &mut sprites, &d, &me.monitor, &fx, look)
+            let look = ruler_on.then(|| RulerLook { ruler: &me.ruler, morph: b.morph(), live: b.live(now), t: crate::blind::view::clock(now) });
+            render(pm, &mut sprites, &mut cloth, &d, &me.monitor, &fx, look)
         };
         self.sprites = sprites;
+        self.cloth = cloth;
         self.hits = hits;
         self.jolt = jolt;
         // A timer just ended: the strip pulses peach three times.
@@ -663,13 +769,14 @@ impl View for BarView {
                 // Over the cup: one of caffeinate's quips, under it. Over the
                 // privacy dots: who is capturing what. Over the battery: its
                 // percentage, which the bar no longer spells out.
-                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Panel("Power"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
+                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Panel("Power") | Act::RollUp)).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
                 match (over, self.tipping) {
                     (Some((a, c)), false) => {
                         self.tipping = true;
                         let b = &cx.st.bar;
                         let text = match a {
                             Act::Privacy => cx.st.privacy.tip(),
+                            Act::RollUp => "click to roll up · Esc".to_string(),
                             Act::Panel(_) => format!("{}%{}", js_round(b.battery * 100.0), if b.charging { " · charging" } else { "" }),
                             _ => crate::tip::quip(),
                         };
@@ -691,7 +798,8 @@ impl View for BarView {
             }
             Pointer::Release { .. } if self.pulling => {
                 self.pulling = false;
-                cx.st.blind.release(false, cx.now);
+                // A click (no real drag) rolls it all the way up.
+                cx.st.blind.release(crate::blind::Tug::Up, cx.now);
             }
             Pointer::Press { x, y, button } => {
                 let Some(a) = self.at(x).cloned() else { return };
@@ -717,8 +825,12 @@ impl View for BarView {
                         cx.out.push(Out::Tip(if on { None } else { Some((crate::tip::quip(), centre, Some(1800))) }));
                     }
                     // A press on the ruler takes hold of the blind: a drag
-                    // pulls it, a click lets it down a notch.
-                    Act::Ruler => {
+                    // pulls it, a click rolls it up.
+                    Act::Ruler | Act::RollUp => {
+                        if self.tipping {
+                            self.tipping = false;
+                            cx.out.push(Out::Tip(None));
+                        }
                         self.pulling = true;
                         cx.st.blind.grab(y - STRIP as f32, cx.now);
                     }
@@ -728,7 +840,7 @@ impl View for BarView {
             }
             Pointer::Scroll { x, dir, .. } => match self.at(x).cloned() {
                 // Over the ruler or the clock: the blind a notch up or down.
-                Some(Act::Ruler | Act::Panel("Clock")) if cx.st.blind.on(&self.monitor) => cx.st.blind.scroll(dir, true, cx.now),
+                Some(Act::Ruler | Act::RollUp | Act::Panel("Clock")) if cx.st.blind.on(&self.monitor) => cx.st.blind.scroll(dir, true, cx.now),
                 Some(Act::Space(..)) => {
                     let d = &cx.st.bar;
                     let Some(active) = d.active.iter().find(|a| a.0 == self.monitor).map(|a| a.1) else { return };
@@ -768,12 +880,13 @@ pub fn bench() {
     d.volume = 0.4;
     let mut pm = Canvas::new(1920, HEIGHT).unwrap();
     let mut sp = Sprites::default();
+    let mut cloth = Cloth::default();
     let still = |_: &Act| (0.0, 0.0, 0.0);
-    render(&mut pm, &mut sp, &d, "M", &still, None);
+    render(&mut pm, &mut sp, &mut cloth, &d, "M", &still, None);
     let t = std::time::Instant::now();
     for i in 0..200 {
         d.cores[0] = (i % 2) as u8;
-        render(&mut pm, &mut sp, &d, "M", &still, None);
+        render(&mut pm, &mut sp, &mut cloth, &d, "M", &still, None);
     }
     println!("render: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
 }

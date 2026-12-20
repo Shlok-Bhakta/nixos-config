@@ -5,8 +5,11 @@
 // settings page: Wifi, Sound, Power, Sys, Phone, Body; "panel:Sound-" leaves
 // the music card out), blind:<ruler|day|week|cal|pull> (the clock's blind
 // on a 1920x1080 screen under its bar; "cal:unfold" and "cal:week" open the
-// chosen day or its week, "cal:next" turns to next month; "pull" is the
-// hem held between notches, for DOTSHELL_BENCH),
+// chosen day or its week, "cal:next" turns to next month ("cal:next2" two
+// on, "cal:prev" back one); "<stage>:up" rolls it up as a click on the
+// bar's ruler or clock does, so frames show the bar turning back; all of
+// these happen 2.5 s in; "pull" is the hem held between notches, for
+// DOTSHELL_BENCH),
 // launcher:<mode>, launcher:<mode>:<typed text>, cheats, toasts, lock,
 // lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>[:<steps>],
 // idle, tip:privacy. An OSD shot is the cone summoned by one change,
@@ -14,7 +17,7 @@
 // (five points each) and mute (a toggle), the first a second after the
 // summon, then 0.22 s apart ("osd:volume:up,up,up"). With "+t<ms>" or
 // DOTSHELL_FRAMES its time counts from the summon and the hold runs out
-// 1.5 s after the last change (the dust drifting off after that). A "+timer" suffix starts the demo timer first; "+flash"
+// 1.2 s after the last change (the dust gone 0.3 s after that). A "+timer" suffix starts the demo timer first; "+flash"
 // adds the flash a timer's end gives the bar; "+cal" loads demo calendars
 // (calendar.rs), and "+day" or "+day<n>" also opens the blind's calendar on
 // a day of December. "+charging" plugs the demo in; "+t<ms>", "+from<Page>"
@@ -425,35 +428,51 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
     if pick.is_none() {
         st.blind.set_stage(want, t0);
     }
-    // What "cal:<extra>" does, 2.5 s in (once it has settled, so frames
-    // show the flip).
+    // What "<stage>:<extra>" does, 2.5 s in (once it has settled, so
+    // frames show the change). True when it did something.
     let mut todo = Some(extra);
-    let mut act = |st: &mut State, now: Instant| {
+    let mut act = |st: &mut State, now: Instant| -> bool {
         if now < t0 + Duration::from_millis(2500) {
-            return;
+            return false;
         }
-        match todo.take() {
-            Some("unfold") => st.blind.enter(now),
-            Some("week") => st.blind.toggle_week(now),
-            Some("next") => st.blind.turn(1, today, now),
-            _ => {}
+        let Some(x) = todo.take() else { return false };
+        let turn = |x: &str, pre: &str| x.strip_prefix(pre).and_then(|n| if n.is_empty() { Some(1) } else { n.parse::<i32>().ok() });
+        match x {
+            "unfold" => st.blind.enter(now),
+            "week" => st.blind.toggle_week(now),
+            "up" => st.blind.set_stage(0, now),
+            _ => match (turn(x, "next"), turn(x, "prev")) {
+                (Some(n), _) => (0..n).for_each(|_| st.blind.turn(1, today, now)),
+                (_, Some(n)) => (0..n).for_each(|_| st.blind.turn(-1, today, now)),
+                _ => return false,
+            },
         }
+        true
     };
     let mut outs = vec![];
     let mut bar_pm = Canvas::new(sw, crate::bar::HEIGHT).unwrap();
     let mut blind_pm: Option<Canvas> = None;
-    // One frame of both surfaces at `now`.
-    let mut frame = |st: &mut State, text: &mut Text, now: Instant, bar_pm: &mut Canvas, blind_pm: &mut Option<Canvas>| {
+    // One frame at `now`: each surface drawn if `all`, else only if the
+    // shell would draw it then (as app.rs decides; the other keeps what it
+    // showed), so frames show what the screen would.
+    let mut frame = |st: &mut State, text: &mut Text, now: Instant, bar_pm: &mut Canvas, blind_pm: &mut Option<Canvas>, all: bool| {
+        let bar_due = all || st.blind.bar_busy(now) || bar.animating(now);
+        let blind_due = all || st.blind.busy(now) || view.animating(now);
         let mut cx = Cx { st, text, out: &mut outs, now, screen_w: sw as f32, screen_h: sh as f32 };
-        bar_pm.clear();
-        bar.draw(&mut cx, bar_pm);
+        if bar_due {
+            bar_pm.clear();
+            bar.draw(&mut cx, bar_pm);
+        }
         let (_, h) = view.size(&mut cx);
-        if blind_pm.as_ref().map(|c| c.height()) != Some(h) {
+        let resized = blind_pm.as_ref().map(|c| c.height()) != Some(h);
+        if resized {
             *blind_pm = Canvas::new(sw, h);
         }
         if let Some(pm) = blind_pm.as_mut() {
-            pm.clear();
-            view.draw(&mut cx, pm);
+            if blind_due || resized {
+                pm.clear();
+                view.draw(&mut cx, pm);
+            }
         }
     };
     let compose = |bar_pm: &Canvas, blind_pm: &Option<Canvas>| -> Option<Canvas> {
@@ -475,12 +494,12 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
         // Frames in between, as the compositor would ask for them.
         while t + ms(16) < at {
             t += ms(16);
-            act(st, t);
-            frame(st, text, t, &mut bar_pm, &mut blind_pm);
+            let all = act(st, t) || k == 0;
+            frame(st, text, t, &mut bar_pm, &mut blind_pm, all);
         }
         t = at;
-        act(st, t);
-        frame(st, text, t, &mut bar_pm, &mut blind_pm);
+        let all = act(st, t) || k == 0;
+        frame(st, text, t, &mut bar_pm, &mut blind_pm, all);
         if frames.is_some() {
             let Some(mut screen) = compose(&bar_pm, &blind_pm) else { return 1 };
             if save(&mut screen, &format!("{stem}_{k:03}.png")) != 0 {
@@ -496,10 +515,14 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
         st.blind.grab(st.blind.hem, t);
         t += ms(16);
         st.blind.pull(st.blind.hem - 140.0, t);
-        frame(st, text, t, &mut bar_pm, &mut blind_pm);
+        frame(st, text, t, &mut bar_pm, &mut blind_pm, true);
     }
     if let Some(n) = std::env::var("DOTSHELL_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
         let stale = std::env::var("DOTSHELL_BENCH_STALE").is_ok();
+        // DOTSHELL_BENCH_APP=1: only the surfaces the shell would draw (for
+        // "pull": the blind alone, the bar has nothing new); else both, as
+        // for a redraw that changes nothing.
+        let app = std::env::var("DOTSHELL_BENCH_APP").is_ok_and(|v| v == "1");
         let mut buf = vec![];
         #[cfg(feature = "gpu")]
         crate::gfx::gpu::take_stats();
@@ -517,8 +540,11 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
                 let y = y0 + 60.0 * ((k as f32) * 0.15).sin();
                 st.blind.pull(y + 140.0, t);
             }
-            frame(st, text, t, &mut bar_pm, &mut blind_pm);
-            present(&mut bar_pm, &mut buf);
+            let bar_due = !app || st.blind.bar_busy(t);
+            frame(st, text, t, &mut bar_pm, &mut blind_pm, !app);
+            if bar_due {
+                present(&mut bar_pm, &mut buf);
+            }
             if let Some(pm) = blind_pm.as_mut() {
                 present(pm, &mut buf);
             }

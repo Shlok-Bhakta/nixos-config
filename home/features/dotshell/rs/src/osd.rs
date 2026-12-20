@@ -1,21 +1,25 @@
 // The OSD, "Dust Cone": when the volume, the microphone's mute, the
 // backlight or the keyboard light changes (from a key, a slider or another
-// program alike), loose dust drifts in and builds a speaker cone in the
-// bottom edge of the focused screen: a half disc of dot rings with the icon
-// at its heart and the value in LED digits above. The first change throws
-// the cone's rings out to the level; every later one pumps it and throws
-// (or sucks back) one more ring, and how far the rings reach is the level
-// (past the dashed 100 ring the dust runs peach to red: boost). A mute
-// slumps it into a pile of red sand; the backlight throws rays of sun
-// dust, the live microphone draws green dust in (a red seal when muted),
-// the keyboard light two blue bands. 1.5 s after the last change it
-// crumbles back into dust that drifts off, and its surface closes.
+// program alike), a speaker cone lands in the bottom edge of the focused
+// screen, on the dropdowns' own dot screen (fewer, bigger LEDs than the
+// bar's, as the glyph matrix has them): a half disc of LED bands round the
+// icon, the value in LED digits above. It reads within about 120 ms of the
+// change: its LEDs land as a short burst of dust from just outside them.
+// Every later change throws LEDs out of the mouth (or sucks them back),
+// and how far the bands reach is the level (100% is the whole screen). A
+// mute slumps it into a pile of red sand; the backlight throws rays of sun,
+// the live microphone draws green dust in (a red seal when muted), the
+// keyboard light two blue bands. 1.2 s after the last change it crumbles
+// into dust that is gone within 300 ms, and its surface closes.
+//
+// Not while a dropdown or the clock's blind is open on that screen: they
+// either show the same thing already or are what is being looked at.
 //
 // It runs on a laptop's battery, so it only draws while something moves:
-// once the cone has settled it asks for no frames until the next change or
-// the let-go, and a redraw then is the last picture again. The surface is
-// only what the cone and its dust need (cone::W x cone::H), and only while
-// it shows. The dust is drawn cheaply (paint.rs).
+// once the cone has landed it asks for no frames until the next change or
+// the let-go, and a redraw then is the last picture again. A press costs
+// about half a second of frames all told. The surface is only what the
+// cone and its dust need (cone::W x cone::H), and only while it shows.
 //
 // Bottom centre rather than under the bar: it sits on the overlay layer, so
 // it shows over a fullscreen video (where the bar is hidden), and it never
@@ -25,10 +29,8 @@ mod paint;
 
 use crate::app::{App, Kind};
 use crate::gfx::Canvas;
-use crate::theme::*;
-use crate::ui::text::Style;
 use crate::view::{Cx, Spec, View};
-use cone::{Ch, Cone, Ev, Reading, STEP};
+use cone::{Ch, Cone, Reading, STEP};
 use paint::Painter;
 use smithay_client_toolkit::reexports::calloop::{
     channel,
@@ -49,7 +51,7 @@ pub enum What {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Show {
     pub what: What,
-    /// 0-1 (volume can go past 1).
+    /// 0-1 (the volume can go past 1: the cone shows it as full).
     pub level: f32,
     pub muted: bool,
     /// When the cone lets go (it stays while changes keep coming).
@@ -65,40 +67,57 @@ pub struct Osd {
     changes: u32,
 }
 
-/// How long the cone stays after the last change, and how long its dust
-/// takes to drift off after that.
-const HOLD: u64 = 1500;
-const GONE: u64 = 2000;
+/// How long the cone stays after the last change, and how long after that
+/// its surface closes (its dust is gone within 300 ms).
+const HOLD: u64 = 1200;
+const GONE: u64 = 320;
 
 /// Something changed: show it (or keep showing, with the new value).
 pub fn show(app: &mut App, what: What, level: f32, muted: bool) {
-    // An open dropdown that shows this already says it.
-    let shown_by = match what {
-        What::Volume | What::Mic => "Sound",
-        What::Brightness => "Light",
-        What::Keyboard => "Power",
-    };
-    // Nor under the lock screen, where it can't be seen.
-    if app.st.open.as_ref().map_or(false, |o| o.panel == shown_by) || crate::idle::locked() {
+    // Not under the lock screen, where it can't be seen.
+    if crate::idle::locked() {
+        return;
+    }
+    // Where it shows: where it already is, else the focused screen.
+    let focused = app.st.bar.focused.clone();
+    let out = app.wins.iter().find(|w| w.kind == Kind::Osd).map(|w| w.output.clone()).or_else(|| app.output_named(&focused)).or_else(|| app.outputs.outputs().next());
+    let Some(out) = out else { return };
+    if covered(app, &app.monitor_of(&out)) {
+        // A dropdown or the blind is open there: it says it already, or is
+        // what is being looked at. A cone still showing lets go.
+        if let Some(s) = app.st.osd.shown.as_mut().filter(|s| s.until > Instant::now()) {
+            s.until = Instant::now();
+            arm(app, 0);
+        }
         return;
     }
     let osd = &mut app.st.osd;
     osd.changes = osd.changes.wrapping_add(1);
     osd.shown = Some(Show { what, level, muted, until: Instant::now() + Duration::from_millis(HOLD), n: osd.changes });
     if !app.wins.iter().any(|w| w.kind == Kind::Osd) {
-        let focused = app.st.bar.focused.clone();
-        let Some(out) = app.output_named(&focused).or_else(|| app.outputs.outputs().next()) else { return };
         app.open(Kind::Osd, out, Box::new(OsdView::default()));
     }
+    arm(app, HOLD);
+}
+
+/// Whether a dropdown (any of them) or the clock's blind is open on `monitor`.
+fn covered(app: &App, monitor: &str) -> bool {
+    app.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Blind) && w.monitor == monitor)
+        || app.st.open.as_ref().map_or(false, |o| o.monitor == monitor)
+        || (app.st.blind.stage > 0 && app.st.blind.monitor.as_deref() == Some(monitor))
+}
+
+/// Wakes the cone in `hold` ms to let go (frames run the dust off from
+/// there), then GONE ms later to close its surface.
+fn arm(app: &mut App, hold: u64) {
     for w in app.wins.iter_mut().filter(|w| w.kind == Kind::Osd) {
         w.dirty = true;
     }
-    // Wake once to let go (frames run the dust off from there), once to close.
     if let Some(t) = app.st.osd.timer.take() {
         app.lp.remove(t);
     }
     let mut letting_go = false;
-    let t = app.lp.insert_source(Timer::from_duration(Duration::from_millis(HOLD)), move |_, _, app: &mut App| {
+    let t = app.lp.insert_source(Timer::from_duration(Duration::from_millis(hold)), move |_, _, app: &mut App| {
         if !letting_go {
             letting_go = true;
             for w in app.wins.iter_mut().filter(|w| w.kind == Kind::Osd) {
@@ -178,37 +197,13 @@ pub fn start(h: &LoopHandle<'static, App>) {
 // ---- the cone's surface -------------------------------------------------------------
 
 fn reading(s: &Show) -> Reading {
-    let p = pct(s.level).max(0);
+    // 100% is the whole cone; past it (a boost) shows as full.
+    let p = pct(s.level).clamp(0, 100);
     match s.what {
-        What::Volume => Reading { ch: Ch::Vol, pct: p.min(150), muted: s.muted },
+        What::Volume => Reading { ch: Ch::Vol, pct: p, muted: s.muted },
         What::Mic => Reading { ch: Ch::Mic, pct: p, muted: s.muted },
-        What::Brightness => Reading { ch: Ch::Bri, pct: p.min(100), muted: false },
-        What::Keyboard => Reading { ch: Ch::Kbd, pct: p.min(100), muted: false },
-    }
-}
-
-/// How `new` came from the last reading of its kind.
-fn event(old: Option<Reading>, new: Reading) -> Ev {
-    let Some(o) = old else {
-        // Nothing to compare with (another kind was showing): a step up.
-        return Ev { dir: 1, out: new.ch != Ch::Mic, ..Ev::default() };
-    };
-    let dir = (new.pct - o.pct).signum();
-    match new.ch {
-        Ch::Vol => Ev { dir, toggled: o.muted != new.muted, unmute: o.muted && !new.muted, out: dir > 0, back: dir < 0 },
-        Ch::Bri => Ev { dir, out: dir > 0, back: dir < 0, ..Ev::default() },
-        Ch::Mic => Ev { dir: if new.muted { -1 } else { 1 }, toggled: o.muted != new.muted, ..Ev::default() },
-        // Every step of the keyboard light throws its bands.
-        Ch::Kbd => Ev { dir, out: true, ..Ev::default() },
-    }
-}
-
-fn slot(ch: Ch) -> usize {
-    match ch {
-        Ch::Vol => 0,
-        Ch::Bri => 1,
-        Ch::Mic => 2,
-        Ch::Kbd => 3,
+        What::Brightness => Reading { ch: Ch::Bri, pct: p, muted: false },
+        What::Keyboard => Reading { ch: Ch::Kbd, pct: p, muted: false },
     }
 }
 
@@ -230,8 +225,6 @@ pub struct OsdView {
     /// The first change's frame: the simulation's zero.
     t0: Option<Instant>,
     seen: u32,
-    /// The last reading of each kind, to tell which way a change went.
-    last: [Option<Reading>; 4],
     busy: bool,
     /// The settled picture, laid again for redraws that change nothing.
     rest: Option<Canvas>,
@@ -240,10 +233,7 @@ pub struct OsdView {
 
 impl OsdView {
     fn hear(&mut self, s: &Show) {
-        let r = reading(s);
-        let cone = self.cone.get_or_insert_with(Cone::new);
-        cone.kick(event(self.last[slot(r.ch)], r), r);
-        self.last[slot(r.ch)] = Some(r);
+        self.cone.get_or_insert_with(Cone::new).kick(reading(s));
     }
 
     /// Runs the dust up to `to` seconds, taking in changes as they come.
@@ -295,11 +285,13 @@ impl View for OsdView {
         let head = self.script.as_ref().map_or(0.0, |sc| sc.head);
         let t0 = *self.t0.get_or_insert(cx.now - Duration::from_secs_f32(head));
         let to = cx.now.saturating_duration_since(t0).as_secs_f32();
-        // A wait at rest is not replayed step by step (nothing moved), nor
-        // more than a quarter second of a stall.
+        // A wait at rest is not replayed (nothing moved, and a change heard
+        // now starts now), nor more than a quarter second of a stall.
         if let Some(c) = self.cone.as_mut().filter(|_| self.script.is_none()) {
-            if to - c.t > 0.25 {
-                c.t = to - if self.busy { 0.25 } else { 0.0 };
+            if !self.busy {
+                c.t = c.t.max(to);
+            } else if to - c.t > 0.25 {
+                c.t = to - 0.25;
             }
         }
         self.run(&mut s, t0, to);
@@ -313,14 +305,8 @@ impl View for OsdView {
             pm.copy_from(r);
             return;
         }
-        let note = cone.paint(&mut self.ink);
+        cone.paint(&mut self.ink);
         self.ink.flush(pm);
-        if let Some((x, y, a)) = note {
-            // A word, as the dropdowns label things.
-            let st = Style::new(11.0, RED.a(a)).phase(true);
-            let h = cx.text.measure("BOOST", st, None).1;
-            cx.text.draw(pm, x, (y - h / 2.0).round(), "BOOST", st, None);
-        }
         if !self.busy {
             self.rest = Some(pm.snapshot());
         }
@@ -339,7 +325,7 @@ impl View for OsdView {
 /// For --shot: the cone summoned by a change to `what`, then `steps` (a
 /// comma-separated list of up, down and mute: five points each, the first
 /// a second after, then 0.22 s apart). Settled, unless `timed` (frames
-/// from the first change, the hold running out 1.5 s after the last).
+/// from the first change, the hold running out 1.2 s after the last).
 pub fn shot_view(st: &mut crate::state::State, what: What, level: f32, muted: bool, steps: &str, timed: bool) -> Result<Box<dyn View>, String> {
     let now = Instant::now();
     let first = Show { what, level, muted, until: now, n: 0 };
@@ -358,4 +344,95 @@ pub fn shot_view(st: &mut crate::state::State, what: What, level: f32, muted: bo
     st.osd.shown = Some(first);
     let head = if timed { 0.0 } else { last + 3.0 };
     Ok(Box::new(OsdView { script: Some(Script { steps: script, next: 0, head, lets_go: timed }), ..OsdView::default() }))
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    fn cpu() -> f64 {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+        ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+    }
+
+    /// What a press costs as the shell would draw it: a frame at 60 Hz
+    /// while the cone asks for them, and at the timer's wakes (the change
+    /// itself, the let-go). DOTSHELL_RENDER=gpu for the GPU renderer.
+    /// cargo test --profile fast press_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn press_cost() {
+        #[cfg(feature = "gpu")]
+        if std::env::var("DOTSHELL_RENDER").is_ok_and(|v| v == "gpu") {
+            crate::gfx::gpu::init_headless().unwrap();
+            crate::gfx::set_backend(crate::gfx::Backend::Gpu);
+        }
+        for (name, what, level, muted, steps) in [
+            ("volume", What::Volume, 0.64, false, ""),
+            ("volume:up,up,up", What::Volume, 0.64, false, "up,up,up"),
+            ("volume:mute", What::Volume, 0.64, false, "mute"),
+            ("brightness", What::Brightness, 0.7, false, ""),
+        ] {
+            let mut best = (f64::MAX, 0, 0.0);
+            for _ in 0..5 {
+                let mut st = crate::state::State::demo();
+                let mut text = crate::ui::text::Text::default();
+                let mut outs = vec![];
+                let mut view = shot_view(&mut st, what, level, muted, steps, true).unwrap();
+                let t0 = Instant::now();
+                let mut cx = Cx { st: &mut st, text: &mut text, out: &mut outs, now: t0, screen_w: 1920.0, screen_h: 1080.0 };
+                let (w, h) = view.size(&mut cx);
+                let mut pm = Canvas::new(w, h).unwrap();
+                let n_steps = steps.split(',').filter(|s| !s.is_empty()).count();
+                let mut wakes: Vec<f64> = (0..n_steps).map(|i| 1.0 + 0.22 * i as f64).collect();
+                let last = wakes.last().copied().unwrap_or(0.0);
+                wakes.push(last + HOLD as f64 / 1000.0);
+                let end = last + (HOLD + GONE) as f64 / 1000.0;
+                let mut buf = vec![];
+                let (mut frames, mut spent, mut last_t) = (0, 0.0, 0.0);
+                let mut prev = -1.0;
+                let mut live = true;
+                let mut k = 0u32;
+                loop {
+                    let t = k as f64 / 60.0;
+                    if t > end {
+                        break;
+                    }
+                    let woken = wakes.iter().any(|&w| w > prev && w <= t);
+                    if k == 0 || live || woken {
+                        cx.now = t0 + Duration::from_secs_f64(t);
+                        let c0 = cpu();
+                        pm.clear();
+                        view.draw(&mut cx, &mut pm);
+                        match &mut pm {
+                            Canvas::Cpu(p) => {
+                                buf.resize(p.data().len(), 0);
+                                for (d, s) in buf.chunks_exact_mut(4).zip(p.data().chunks_exact(4)) {
+                                    d[0] = s[2];
+                                    d[1] = s[1];
+                                    d[2] = s[0];
+                                    d[3] = s[3];
+                                }
+                            }
+                            #[cfg(feature = "gpu")]
+                            Canvas::Gpu(l) => crate::gfx::gpu::bench_frame(l),
+                        }
+                        spent += cpu() - c0;
+                        frames += 1;
+                        live = view.animating(cx.now);
+                        if live {
+                            last_t = t;
+                        }
+                    }
+                    prev = t;
+                    k += 1;
+                }
+                if spent < best.0 {
+                    best = (spent, frames, last_t);
+                }
+            }
+            eprintln!("{name}: {} frames, {:.1} ms CPU, last moving frame {:.2} s after the press ({}x{})", best.1, best.0 * 1000.0, best.2, cone::W, cone::H);
+        }
+    }
 }

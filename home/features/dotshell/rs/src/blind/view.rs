@@ -13,11 +13,11 @@ use crate::state::State;
 use crate::theme::*;
 use crate::ui::draw::{dots, halo, with_bloom, Rgba};
 use crate::ui::text::Text;
-use crate::view::{keys, out_cubic, Cx, Key, Out, Pointer, Spec, View};
+use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
-use tiny_skia::{FilterQuality, PixmapPaint, Transform};
+use tiny_skia::{PixmapPaint, Transform};
 
 /// The blind's cloth, under everything on it.
 const CLOTH: Rgba = Rgba(17, 17, 28, 1.0);
@@ -25,9 +25,9 @@ const CLOTH: Rgba = Rgba(17, 17, 28, 1.0);
 const NEON: f32 = 0.8;
 /// Room under the hem for its shadow, the cord and the ring.
 const BELOW: f32 = 72.0;
-/// The louvres: how long a flip takes, and each band's height.
-const FLIP_S: f32 = 0.75;
-const LOUVRE: f32 = 32.0;
+/// A new face (another notch, month, the week big, a day unfolded) comes in
+/// over the old one in a short crossfade: nothing goes dark.
+const FADE_S: f32 = 0.11;
 
 /// Where the hem rests at the foot of a screen `screen_h` tall (the bar's
 /// strip above it), on the grid.
@@ -100,14 +100,16 @@ impl Cached {
 
 // ---- the ruler, on the bar -----------------------------------------------------------
 
-/// The bar as today, kept as a picture the bar lays through a widening
-/// window as the clock is clicked (bar.rs draws the rest of the bar on top).
+/// The bar as today, kept as a picture (clear behind: the bar's cloth shows
+/// through) that the bar fades in over its cloth as the clock is clicked.
 #[derive(Default)]
 pub struct Ruler {
     pic: Cached,
     /// Now's column, and the columns the spark runs along (to the next plan).
     now_x: f32,
     spark: Option<(i32, i32)>,
+    /// Today, as the bar writes it at the ruler's left ("SAT 19").
+    date: String,
 }
 
 impl Ruler {
@@ -120,13 +122,13 @@ impl Ruler {
         let mut spark = self.spark;
         let built = self.pic.ensure(key, w as u32, crate::bar::STRIP, |cv| {
             let today = Day::get(st, now.day, None);
-            cv.fill(Rgba(24, 24, 37, 0.97));
             layouts::ruler(cv, &today, &ax, &now);
             spark = spark_cols(&today, &ax, &now);
             vec![]
         });
-        if built {
+        if built || self.date.is_empty() {
             self.spark = spark;
+            self.date = layouts::day_label(now.day);
         }
     }
 
@@ -135,15 +137,25 @@ impl Ruler {
         self.now_x
     }
 
-    /// Laid on the bar through a window opening from its middle (`open`
-    /// 0-1), and the spark running along it while `live`.
-    pub fn draw(&self, pm: &mut Canvas, open: f32, live: f32, t: f32) {
-        let w = pm.width() as f32;
-        let hw = out_cubic(open) * (w / 2.0 + 50.0) + 10.0;
-        let clip = [(w / 2.0 - hw).floor() as i32, 0, (w / 2.0 + hw).ceil() as i32, crate::bar::STRIP as i32];
-        self.pic.lay(pm, 0.0, 0.0, clip, 1.0);
-        if let (Some((n0, n1)), true) = (self.spark, live > 0.02) {
-            spark(pm, n0, n1, &[17.0], live, t * 0.5);
+    pub fn date(&self) -> &str {
+        &self.date
+    }
+
+    /// A spark to run (now and the next plan far enough apart).
+    pub fn sparks(&self) -> bool {
+        self.spark.is_some_and(|(a, b)| b - a >= 2)
+    }
+
+    /// Laid on the bar at `alpha` (the morph's second half), and the spark
+    /// running along it while `live`.
+    pub fn draw(&self, pm: &mut Canvas, alpha: f32, live: f32, t: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let w = pm.width() as i32;
+        self.pic.lay(pm, 0.0, 0.0, [0, 0, w, crate::bar::STRIP as i32], alpha.min(1.0));
+        if let (Some((n0, n1)), true) = (self.spark, live * alpha > 0.02) {
+            spark(pm, n0, n1, &[17.0], live * alpha, t * 0.5);
         }
     }
 }
@@ -223,14 +235,6 @@ impl Face {
             Face::Month(b.month, b.week.then(|| sky::monday(b.sel)), b.unfolded)
         }
     }
-    /// Which way a flip turns: on down the notches or months, or back.
-    fn rank(self) -> i32 {
-        match self {
-            Face::Day => -1_000_000,
-            Face::Week => -999_999,
-            Face::Month(m, w, u) => m * 1000 + w.map_or(0, |_| 1) + u.map_or(0, |_| 2),
-        }
-    }
 }
 
 /// A day band on the face where something runs while live.
@@ -260,8 +264,10 @@ pub struct BlindView {
     /// The bands where the spark and the rain run, per face.
     bands: [Vec<Band>; 3],
     face: Option<Face>,
-    /// A flip under way: the two faces as pictures, when it began, which way.
-    flip: Option<(Canvas, Canvas, Instant, f32)>,
+    /// A crossfade under way: the old face as one picture, and when it began.
+    fade: Option<(Canvas, Instant)>,
+    /// The chosen day the face was last drawn with (the old face's mark).
+    shown_sel: i32,
     /// What was drawn last, for input() and spec().
     shown_hem: f32,
     shown_stage: usize,
@@ -288,7 +294,8 @@ impl BlindView {
             rows: vec![],
             bands: Default::default(),
             face: None,
-            flip: None,
+            fade: None,
+            shown_sel: 0,
             shown_hem: 0.0,
             shown_stage: RULER,
             width: 0.0,
@@ -381,45 +388,39 @@ impl BlindView {
         }
     }
 
-    /// A face as one picture (for the louvres), as tall as the window.
-    fn snapshot(&self, face: Face, w: u32, h: u32, sel: i32) -> Option<Canvas> {
-        let mut cv = Canvas::new(w, h.max(1))?;
+    /// The old face as one picture, as tall as the window (`h`), to fade
+    /// out over the new one. Drawn into the last one's canvas when it can be.
+    fn snapshot(&mut self, face: Face, w: u32, h: u32, sel: i32) -> Option<Canvas> {
+        let mut cv = match self.fade.take() {
+            Some((c, _)) if (c.width(), c.height()) == (w, h.max(1)) => c,
+            _ => Canvas::new(w, h.max(1))?,
+        };
+        cv.clear();
         self.lay_face(&mut cv, face, [0, 0, w as i32, h as i32], sel);
         Some(cv)
     }
 
-    /// The faces turning over band by band, one after another (the
-    /// louvres of a Venetian blind), each darkening as it turns edge-on.
-    fn louvres(&self, pm: &mut Canvas, hem: f32, now: Instant) -> bool {
-        let Some((prev, cur, t0, dir)) = &self.flip else { return false };
-        let t = now.saturating_duration_since(*t0).as_secs_f32();
-        if t >= FLIP_S {
-            return false;
+    /// The old face fading out over the new one, if it still is.
+    fn fade_out(&self, pm: &mut Canvas, hem: f32, now: Instant) {
+        let Some((old, t0)) = &self.fade else { return };
+        let t = now.saturating_duration_since(*t0).as_secs_f32() / FADE_S;
+        if t >= 1.0 {
+            return;
         }
-        let w = pm.width() as f32;
-        crate::ui::draw::fill_rect(pm, 0.0, 0.0, w, hem, Rgba(10, 10, 17, 0.97));
-        let n = (hem / LOUVRE).ceil().max(1.0) as i32;
-        let pp = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
-        for j in 0..n {
-            let ord = if *dir >= 0.0 { j } else { n - 1 - j };
-            let u = ((t - ord as f32 * (0.4 / n as f32)) / 0.28).clamp(0.0, 1.0);
-            let k = (u * std::f32::consts::PI).cos();
-            let (im, s) = (if k >= 0.0 { prev } else { cur }, k.abs());
-            if s < 0.03 {
-                continue;
-            }
-            let yc = j as f32 * LOUVRE + LOUVRE / 2.0;
-            let (y0, y1) = (yc - LOUVRE * s / 2.0, (yc + LOUVRE * s / 2.0).min(hem));
-            if y1 <= y0 {
-                continue;
-            }
-            let tr = Transform::from_row(1.0, 0.0, 0.0, s, 0.0, yc - yc * s);
-            pm.draw_canvas_clipped(im, &pp, tr, [0, y0.floor() as i32, w as i32, y1.ceil() as i32]);
-            if s < 0.97 {
-                crate::ui::draw::fill_rect(pm, 0.0, y0, w, y1 - y0, Rgba(8, 8, 14, (1.0 - s) * 0.6));
-            }
-        }
-        true
+        let a = 1.0 - t * t * (3.0 - 2.0 * t);
+        let w = pm.width() as i32;
+        let pp = PixmapPaint { opacity: a, ..Default::default() };
+        pm.draw_canvas_clipped(old, &pp, Transform::identity(), [0, 0, w, hem as i32]);
+    }
+
+    /// Whether the face shown through `hem` has rain or a spark on it.
+    fn has_live(&self, face: Face, hem: f32) -> bool {
+        let i = match face {
+            Face::Day => 0,
+            Face::Week => 1,
+            Face::Month(..) => 2,
+        };
+        self.bands[i].iter().any(|b| b.by + b.bh <= hem && (b.wet || b.spark.is_some_and(|(a, z)| z - a >= 2)))
     }
 
     /// The spark and the rain over the face, while live.
@@ -595,30 +596,30 @@ impl View for BlindView {
         let hem = b.hem.round().clamp(0.0, pm.height() as f32);
         let (stage, sway, sel) = (b.stage, b.sway, b.sel);
         let face = Face::at(b, hem);
-        // A new face: the old one kept as a picture to flip from.
-        let turned = self.face.filter(|f| *f != face);
-        let prev = turned.and_then(|f| self.snapshot(f, w as u32, b.stop(CAL) as u32, sel));
-        let st = &*cx.st;
-        self.prepare(st, cx.text, face, w);
-        if let (Some(old), Some(prev)) = (turned, prev) {
-            let dir = if face.rank() >= old.rank() { 1.0 } else { -1.0 };
-            if let Some(cur) = self.snapshot(face, w as u32, st.blind.stop(CAL) as u32, sel) {
-                self.flip = Some((prev, cur, now, dir));
-            }
+        // A new face: the old one, as it was last shown, fades out over it
+        // (only what the window shows of it: a fade at the floor is a
+        // screenful, one picture mid-pull is a few rows).
+        if let Some(old) = self.face.filter(|f| *f != face) {
+            let (h, old_sel) = (hem.max(1.0) as u32, self.shown_sel);
+            self.fade = self.snapshot(old, w as u32, h, old_sel).map(|c| (c, now));
+        } else if self.fade.as_ref().is_some_and(|f| now.saturating_duration_since(f.1).as_secs_f32() >= FADE_S) {
+            self.fade = None;
         }
+        self.prepare(cx.st, cx.text, face, w);
+        cx.st.blind.face_live = self.has_live(face, hem);
+        let st = &*cx.st;
         self.face = Some(face);
         self.width = w;
         self.shown_hem = hem;
         self.shown_stage = stage;
+        self.shown_sel = sel;
 
         // The face, through the window the hem opens.
         if hem >= 1.0 {
-            if !self.louvres(pm, hem, now) {
-                self.flip = None;
-                self.lay_face(pm, face, [0, 0, w as i32, hem as i32], sel);
-                let live = st.blind.live(now);
-                self.live(pm, face, hem, live, clock(now), w);
-            }
+            self.lay_face(pm, face, [0, 0, w as i32, hem as i32], sel);
+            let live = st.blind.live(now);
+            self.live(pm, face, hem, live, clock(now), w);
+            self.fade_out(pm, hem, now);
             // Under the ruler: the weather now and what is next, until the
             // blind is pulled past them.
             let a = (1.0 - (hem - STRIP) / 70.0).clamp(0.0, 1.0);
@@ -686,7 +687,7 @@ impl View for BlindView {
 
     fn animating(&self, now: Instant) -> bool {
         // (A frame past the end, to lay the face plainly.)
-        self.flip.as_ref().is_some_and(|f| now.saturating_duration_since(f.2).as_secs_f32() < FLIP_S + 0.06)
+        self.fade.as_ref().is_some_and(|f| now.saturating_duration_since(f.1).as_secs_f32() < FADE_S + 0.04)
     }
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
@@ -710,7 +711,7 @@ impl View for BlindView {
             Pointer::Release { .. } => {
                 if self.dragging {
                     self.dragging = false;
-                    cx.st.blind.release(true, now);
+                    cx.st.blind.release(super::Tug::Next, now);
                 }
             }
             Pointer::Scroll { x, y, dir } => {

@@ -1,16 +1,13 @@
-// Putting the dust on the canvas, cheaply. A frame's dots are collected
-// first (into a kept list); then the light under them goes down, a halo per
-// glowing dot, then the dots. On the CPU the halo is a table of integer
-// adds and each dot is stamped from a coverage mask rasterised once (the
-// shell's own round dot, at quarter-pixel offsets, as the bloom sprites
-// are) rather than filling a path per dot: no blur pass, nothing allocated.
-// On the GPU halos are its own Halo commands and the dots go out as one
-// batch per colour and alpha.
+// Putting the cone's LEDs and dust on the canvas, cheaply. A frame's dots
+// are collected first (into a kept list); then the light under them goes
+// down, a halo per glowing dot, then the dots, as the dropdowns' dot
+// screen draws (glyph::paint: halos, then disks with a 1 px edge).
 //
-// A halo is not the shell's bloom (a Gaussian blur of the dots), but for a
-// lone dot it is the same light: the same Gaussian, scaled so it carries
-// what the blurred dot would. Blurring a thousand moving dots a frame is
-// what this saves.
+// On the CPU a halo is a table of integer adds and each dot is stamped from
+// a coverage mask made once per radius (in quarter pixels) and quarter-pixel
+// offset: no paths, no blur, nothing allocated once the masks are made. On
+// the GPU halos are Halo commands and every dot goes out in one Disks
+// command, whatever its colour.
 use super::cone::{H, W};
 use crate::gfx::Canvas;
 #[cfg(feature = "gpu")]
@@ -19,26 +16,22 @@ use crate::ui::draw::Rgba;
 
 /// Dust fades out this close to the surface's top and sides, so its edge
 /// never shows (the bottom is the screen's edge).
-const EDGE: f32 = 36.0;
-/// A glow of g px is a halo of sigma g * SIGMA.
-const SIGMA: f32 = 0.6;
-/// A little more light than the blurred dot would carry: the concept's
-/// glow is softer and wider than the shell's.
-const GAIN: f32 = 1.3;
+const EDGE: f32 = 20.0;
 
 #[derive(Clone, Copy)]
 struct Ink {
-    /// Top-left corner.
+    /// Centre and radius.
     x: f32,
     y: f32,
-    size: f32,
+    r: f32,
     c: Rgba,
-    glow: f32,
+    /// Its halo: sigma and strength (as ui::draw::halo's), none at 0.
+    sigma: f32,
+    k: f32,
 }
 
 /// A halo's falloff on the pixel grid, x256 (ui::draw::halo's light, as a
-/// table: a dot's glow is centred on the nearest pixel, which a blur this
-/// soft cannot show, and costs a multiply-add per channel and pixel).
+/// table: centred on the nearest pixel, a multiply-add per channel and pixel).
 struct Kernel {
     sigma: f32,
     reach: i32,
@@ -87,6 +80,9 @@ impl Kernel {
             let from = (dy + self.reach) as usize * side + (x0 - cx + self.reach) as usize;
             let at = (py * w + x0) as usize * 4;
             for (d, &f) in data[at..at + n * 4].chunks_exact_mut(4).zip(&self.w[from..from + n]) {
+                if f == 0 {
+                    continue;
+                }
                 let f = f as u32;
                 let al = (d[3] as u32 + ((a * f) >> 8)).min(255);
                 d[3] = al as u8;
@@ -98,22 +94,46 @@ impl Kernel {
     }
 }
 
-/// One dot's coverage at one quarter-pixel offset.
-struct Mask {
+/// One radius's dot at the 16 quarter-pixel offsets: coverage round a
+/// centre at (c0 + fx / 4, c0 + fy / 4) in a side x side square.
+struct Masks {
+    q: u16,
+    c0: i32,
     side: usize,
     cov: Vec<u8>,
+}
+
+impl Masks {
+    fn new(q: u16) -> Masks {
+        let r = q as f32 / 4.0;
+        let c0 = (r + 2.0).ceil() as i32;
+        let side = (2 * c0 + 1) as usize;
+        let mut cov = vec![0u8; 16 * side * side];
+        for o in 0..16 {
+            let (cx, cy) = (c0 as f32 + (o % 4) as f32 / 4.0, c0 as f32 + (o / 4) as f32 / 4.0);
+            for v in 0..side {
+                for u in 0..side {
+                    // As phase::draw: a linear 1 px edge round r.
+                    let d = (u as f32 + 0.5 - cx).hypot(v as f32 + 0.5 - cy);
+                    let a = (r + 0.5 - d).clamp(0.0, 1.0);
+                    cov[o * side * side + v * side + u] = (a * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+        Masks { q, c0, side, cov }
+    }
 }
 
 #[derive(Default)]
 pub struct Painter {
     inks: Vec<Ink>,
-    /// Per dot size (2, 3, 4 px): 16 offsets each, made on first use.
-    masks: Vec<Vec<Mask>>,
+    /// Per radius (in quarter pixels), made on first use.
+    masks: Vec<Masks>,
     /// The CPU's halos, per sigma.
     kernels: Vec<Kernel>,
-    /// Per colour, alpha and size: the dots of one GPU batch.
+    /// The GPU's dots, kept between frames.
     #[cfg(feature = "gpu")]
-    batches: Vec<(u64, Vec<(f32, f32)>)>,
+    disks: Vec<(f32, f32, f32, Rgba)>,
 }
 
 fn fade(x: f32, y: f32) -> f32 {
@@ -126,111 +146,68 @@ fn fade(x: f32, y: f32) -> f32 {
 }
 
 impl Painter {
-    /// A dot centred on (x, y); `a` is its alpha, `glow` its bloom in px.
-    pub fn dot(&mut self, x: f32, y: f32, size: f32, c: Rgba, a: f32, glow: f32) {
-        let a = a.min(1.0) * fade(x, y);
-        if a <= 0.004 || y > H + size {
+    /// A dot of radius `r` centred on (x, y), `c` with its alpha; a halo of
+    /// `sigma` and strength `k` under it when k > 0.
+    pub fn dot(&mut self, x: f32, y: f32, r: f32, c: Rgba, sigma: f32, k: f32) {
+        let a = c.3.min(1.0) * fade(x, y);
+        if a <= 0.004 || r < 0.25 || y > H + r || x < -r || x > W + r {
             return;
         }
-        self.inks.push(Ink { x: x - size / 2.0, y: y - size / 2.0, size, c: c.a(a), glow });
+        self.inks.push(Ink { x, y, r, c: c.a(a), sigma, k });
     }
 
     /// Puts the frame's dots down and starts the next.
     pub fn flush(&mut self, cv: &mut Canvas) {
         // Light first, so the dots sit crisp on their own glow.
-        for k in &self.inks {
-            if k.glow <= 0.0 {
+        for i in 0..self.inks.len() {
+            let n = self.inks[i];
+            if n.k <= 0.0 || n.sigma <= 0.0 {
                 continue;
             }
-            // Quantised, so the falloff tables are few and reused.
-            let sigma = ((k.glow * SIGMA).max(1.0) * 2.0).round() / 2.0;
-            let area = k.size * k.size * std::f32::consts::FRAC_PI_4;
-            let strength = GAIN * k.c.3 * area / (std::f32::consts::TAU * sigma * sigma);
-            let r = k.size / 2.0;
             match cv {
                 Canvas::Cpu(pm) => {
-                    let at = match self.kernels.iter().position(|q| q.sigma == sigma) {
+                    let at = match self.kernels.iter().position(|q| q.sigma == n.sigma) {
                         Some(i) => i,
                         None => {
-                            self.kernels.push(Kernel::new(sigma));
+                            self.kernels.push(Kernel::new(n.sigma));
                             self.kernels.len() - 1
                         }
                     };
-                    self.kernels[at].add(pm, k.x + r, k.y + r, k.c, strength);
+                    self.kernels[at].add(pm, n.x, n.y, n.c, n.k * n.c.3);
                 }
                 #[cfg(feature = "gpu")]
-                Canvas::Gpu(_) => halo(cv, k.x + r, k.y + r, k.c.a(1.0), strength, sigma),
+                Canvas::Gpu(_) => halo(cv, n.x, n.y, n.c.a(1.0), n.k * n.c.3, n.sigma),
             }
         }
         match cv {
             Canvas::Cpu(pm) => {
-                if self.masks.is_empty() {
-                    self.masks = (2..=4).map(|s| masks(s as f32)).collect();
-                }
-                for k in &self.inks {
-                    let set = &self.masks[(k.size.round() as usize).clamp(2, 4) - 2];
-                    stamp(pm, set, k.x, k.y, k.c);
+                for n in &self.inks {
+                    let q = (n.r * 4.0).round() as u16;
+                    let at = match self.masks.iter().position(|m| m.q == q) {
+                        Some(i) => i,
+                        None => {
+                            self.masks.push(Masks::new(q));
+                            self.masks.len() - 1
+                        }
+                    };
+                    stamp(pm, &self.masks[at], n.x, n.y, n.c);
                 }
             }
             #[cfg(feature = "gpu")]
-            Canvas::Gpu(_) => self.batch(cv),
+            Canvas::Gpu(l) => {
+                self.disks.clear();
+                self.disks.extend(self.inks.iter().map(|n| (n.x, n.y, n.r, n.c)));
+                if !self.disks.is_empty() {
+                    l.push(crate::gfx::list::Cmd::Disks(self.disks.as_slice().into()));
+                }
+            }
         }
         self.inks.clear();
     }
-
-    /// The GPU's dots, one batch per look (alpha in 1/64ths).
-    #[cfg(feature = "gpu")]
-    fn batch(&mut self, cv: &mut Canvas) {
-        for b in &mut self.batches {
-            b.1.clear();
-        }
-        for k in &self.inks {
-            let a = (k.c.3 * 64.0).round().min(64.0) as u64;
-            let key = (k.c.0 as u64) << 32 | (k.c.1 as u64) << 24 | (k.c.2 as u64) << 16 | a << 8 | k.size.round() as u64;
-            let at = match self.batches.iter().position(|b| b.0 == key) {
-                Some(i) => i,
-                None => {
-                    self.batches.push((key, Vec::new()));
-                    self.batches.len() - 1
-                }
-            };
-            self.batches[at].1.push((k.x, k.y));
-        }
-        for (key, cells) in &self.batches {
-            if cells.is_empty() {
-                continue;
-            }
-            let c = Rgba((key >> 32) as u8, (key >> 24) as u8, (key >> 16) as u8, ((key >> 8) & 0xff) as f32 / 64.0);
-            crate::ui::draw::dots(cv, cells, (key & 0xff) as f32, c, 0.0, 0);
-        }
-        // Looks that went unused a while (a dissolve's fading alphas) are dropped.
-        if self.batches.len() > 256 {
-            self.batches.retain(|b| !b.1.is_empty());
-        }
-    }
-}
-
-/// A size's 16 masks: the shell's round dot (as ui::draw paints it) at
-/// each quarter-pixel offset.
-fn masks(size: f32) -> Vec<Mask> {
-    let side = size as usize + 2;
-    let mut out = Vec::with_capacity(16);
-    for q in 0..16 {
-        let (fx, fy) = ((q % 4) as f32 / 4.0, (q / 4) as f32 / 4.0);
-        let mut cov = vec![0u8; side * side];
-        if let (Some(mut pm), Some(path)) = (tiny_skia::Pixmap::new(side as u32, side as u32), crate::ui::rrect_path(fx, fy, size, size, size / 2.0)) {
-            pm.fill_path(&path, &crate::ui::paint(Rgba(255, 255, 255, 1.0)), tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
-            for (c, p) in cov.iter_mut().zip(pm.pixels()) {
-                *c = p.alpha();
-            }
-        }
-        out.push(Mask { side, cov });
-    }
-    out
 }
 
 /// One dot, source-over, straight into the pixels (premultiplied).
-fn stamp(pm: &mut tiny_skia::Pixmap, set: &[Mask], x: f32, y: f32, c: Rgba) {
+fn stamp(pm: &mut tiny_skia::Pixmap, m: &Masks, x: f32, y: f32, c: Rgba) {
     let (mut ix, mut iy) = (x.floor() as i32, y.floor() as i32);
     let mut fx = ((x - ix as f32) * 4.0).round() as usize;
     let mut fy = ((y - iy as f32) * 4.0).round() as usize;
@@ -240,21 +217,22 @@ fn stamp(pm: &mut tiny_skia::Pixmap, set: &[Mask], x: f32, y: f32, c: Rgba) {
     if fy == 4 {
         (iy, fy) = (iy + 1, 0);
     }
-    let m = &set[fy * 4 + fx];
+    let cov = &m.cov[(fy * 4 + fx) * m.side * m.side..][..m.side * m.side];
+    let (ox, oy) = (ix - m.c0, iy - m.c0);
     let (w, h) = (pm.width() as i32, pm.height() as i32);
     let a = (c.3.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
     let data = pm.data_mut();
     for v in 0..m.side as i32 {
-        let py = iy + v;
+        let py = oy + v;
         if py < 0 || py >= h {
             continue;
         }
         for u in 0..m.side as i32 {
-            let px = ix + u;
+            let px = ox + u;
             if px < 0 || px >= w {
                 continue;
             }
-            let sa = (m.cov[v as usize * m.side + u as usize] as u32 * a + 127) / 255;
+            let sa = (cov[v as usize * m.side + u as usize] as u32 * a + 127) / 255;
             if sa == 0 {
                 continue;
             }

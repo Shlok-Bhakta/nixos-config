@@ -832,10 +832,16 @@ impl App {
     }
 }
 
-/// While the blind moves (or its spark, rain or ripple runs) the bar it
-/// hangs from and the blind itself want frames; at rest, none.
+/// While the blind moves (or its spark, rain or ripple runs) it wants
+/// frames; the bar it hangs from only while the bar itself changes (turning
+/// into the ruler and back, the spark along it). At rest, none.
 fn blind_frames(st: &State, w: &Win, now: Instant) -> bool {
-    matches!(w.kind, Kind::Bar | Kind::Blind) && st.blind.on(&w.monitor) && st.blind.busy(now)
+    st.blind.on(&w.monitor)
+        && match w.kind {
+            Kind::Bar => st.blind.bar_busy(now),
+            Kind::Blind => st.blind.busy(now),
+            _ => false,
+        }
 }
 
 /// "2026-12-24" as a day number.

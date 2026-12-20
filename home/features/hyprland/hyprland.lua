@@ -417,6 +417,9 @@ hl.layer_rule({
   blur = true,
   blur_popups = true,
   ignore_alpha = 0.3,
+  -- dotshell animates its own surfaces; Hyprland's fade and pop-in on top
+  -- stretched and smeared them as they opened and closed.
+  no_anim = true,
 })
 
 -- The launcher and the cheatsheet are only their sheets; Hyprland dims the
