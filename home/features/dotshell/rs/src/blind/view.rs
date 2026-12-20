@@ -23,8 +23,6 @@ use tiny_skia::{PixmapPaint, Transform};
 const CLOTH: Rgba = Rgba(17, 17, 28, 1.0);
 /// The bloom on the blind's pictures (the bar's dimmer neon).
 const NEON: f32 = 0.8;
-/// Room under the hem for its shadow, the cord and the ring.
-const BELOW: f32 = 72.0;
 /// A new face (another notch, month, the week big, a day unfolded) comes in
 /// over the old one in a short crossfade: nothing goes dark.
 const FADE_S: f32 = 0.11;
@@ -276,6 +274,11 @@ pub struct BlindView {
     hot: bool,
     /// Reused each frame for the live dots (no allocation while it moves).
     scratch: [Vec<(f32, f32)>; 3],
+    /// What the faces not on show were last drawn for, and whether a frame
+    /// is wanted to draw them while the blind rests (not mid-pull, where a
+    /// fresh week or month cost a few frames).
+    warmed: u64,
+    want_warm: bool,
 }
 
 impl BlindView {
@@ -302,6 +305,8 @@ impl BlindView {
             dragging: false,
             hot: false,
             scratch: Default::default(),
+            warmed: 0,
+            want_warm: false,
         }
     }
 
@@ -555,13 +560,12 @@ fn spark_cols(d: &Day, ax: &Axis, now: &Now) -> Option<(i32, i32)> {
     Some(((g4(ax.x(now.min as f32)) / PIT) as i32 + 1, (g4(ax.x(p.from as f32)) / PIT) as i32 - 1))
 }
 
-/// How tall the surface must be: down to the notch at or below the hem
-/// (or where it is going), and room for the cord. It changes size only as
-/// the hem passes a notch, never frame by frame.
-fn cover(b: &Blind, screen_h: f32) -> u32 {
-    let reach = b.hem.max(b.stop(b.stage));
-    let stop = [RULER, DAY, WEEK, CAL].into_iter().map(|k| b.stop(k)).find(|s| *s >= reach - 0.5).unwrap_or(b.stop(CAL));
-    (stop + HEM + BELOW).min(screen_h - crate::bar::STRIP as f32).max(1.0) as u32
+/// How tall the surface is: always the whole screen under the bar's strip.
+/// A layer surface that changes size while shown is drawn for a frame with
+/// its old picture stretched (or missing) in the new box, so the blind never
+/// resizes; below the hem it is clear and lets clicks through (`input`).
+fn cover(screen_h: f32) -> u32 {
+    (screen_h - crate::bar::STRIP as f32).max(1.0) as u32
 }
 
 impl View for BlindView {
@@ -582,7 +586,7 @@ impl View for BlindView {
         let g = cx.st.gaps_out;
         self.inset = (g[3].max(0), g[1].max(0));
         cx.st.blind.floor = floor_for(cx.screen_h);
-        (0, cover(&cx.st.blind, cx.screen_h))
+        (0, cover(cx.screen_h))
     }
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
@@ -669,6 +673,24 @@ impl View for BlindView {
         let hot = self.hot || self.dragging;
         self.ring_pic(hot);
         self.rings[hot as usize].lay(pm, rx - 20.0, ry - 20.0, [0, 0, w as i32, pm.height() as i32], 1.0);
+
+        // At rest, every face it can be pulled to drawn ahead: one frame
+        // after it stops (so the landing is not held up), and again only
+        // when what they show changes.
+        let b = &cx.st.blind;
+        let want = key_of(data_key(cx.st, &Now::of(cx.st), w), (b.sel, b.stage));
+        if b.moving() || b.stage == 0 || self.fade.is_some() || want == self.warmed {
+            self.want_warm = false;
+        } else if !self.want_warm {
+            self.want_warm = true;
+        } else {
+            self.want_warm = false;
+            self.warmed = want;
+            let faces = [Face::at(b, b.stop(DAY)), Face::at(b, b.stop(WEEK)), Face::at(b, b.stop(CAL))];
+            for f in faces {
+                self.prepare(cx.st, cx.text, f, w);
+            }
+        }
     }
 
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
@@ -687,7 +709,7 @@ impl View for BlindView {
 
     fn animating(&self, now: Instant) -> bool {
         // (A frame past the end, to lay the face plainly.)
-        self.fade.as_ref().is_some_and(|f| now.saturating_duration_since(f.1).as_secs_f32() < FADE_S + 0.04)
+        self.want_warm || self.fade.as_ref().is_some_and(|f| now.saturating_duration_since(f.1).as_secs_f32() < FADE_S + 0.04)
     }
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {

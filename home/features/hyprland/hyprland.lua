@@ -413,12 +413,19 @@ end
 -- them, but not behind their fully transparent margins.
 hl.layer_rule({
   name = "dotshell-blur",
-  match = { namespace = "^dotshell" },
+  -- Not the calendar blind: its cloth is opaque, and its surface is the
+  -- whole screen (it never resizes while shown), mostly clear below the hem.
+  match = { namespace = "^dotshell-(bar|panel|toasts|osd|launcher|cheats|idle|tip)$" },
   blur = true,
   blur_popups = true,
   ignore_alpha = 0.3,
-  -- dotshell animates its own surfaces; Hyprland's fade and pop-in on top
-  -- stretched and smeared them as they opened and closed.
+})
+
+-- dotshell animates its own surfaces; Hyprland's fade and pop-in on top
+-- stretched and smeared them as they opened and closed.
+hl.layer_rule({
+  name = "dotshell-no-anim",
+  match = { namespace = "^dotshell" },
   no_anim = true,
 })
 
