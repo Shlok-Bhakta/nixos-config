@@ -128,17 +128,20 @@ impl Panel for NotifPanel {
         let today: u32 = d.count.iter().sum();
         let tx = x + 4. + 2. * (RING_R + 6.) + 18.;
         label(ui, tx, y + 14., 200., "Notifications", 21., FG, true);
-        // The day's count (the ring shows its hours, the cards its apps).
-        let sub = match today {
-            0 => "Nothing yet today".to_string(),
-            n => format!("{n} today"),
-        };
-        label(ui, tx, y + 44., 230., &sub, 14., MUT, false);
+        // The day's count (the ring shows its hours, the cards its apps);
+        // nothing over an empty list, where "All caught up" says it.
+        let list = nf.list();
+        if !list.is_empty() {
+            let sub = match today {
+                0 => "Nothing yet today".to_string(),
+                n => format!("{n} today"),
+            };
+            label(ui, tx, y + 44., 230., &sub, 14., MUT, false);
+        }
         label(ui, right-91., y+16., 52., "Quiet", 14., if nf.quiet { GOLD } else { MUT }, false);
         ui.toggle("quiet", right-38., y+16., nf.quiet, GOLD);
         ui.advance(2. * (RING_R + 6.) + 10.);
         ui.divider(0.);
-        let list = nf.list();
         if list.is_empty() {
             self.scroll = 0.0;
             let y=ui.next(4.);

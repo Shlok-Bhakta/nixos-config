@@ -776,7 +776,8 @@ impl View for BarView {
                         let b = &cx.st.bar;
                         let text = match a {
                             Act::Privacy => cx.st.privacy.tip(),
-                            Act::Panel(_) => format!("{}%{}", js_round(b.battery * 100.0), if b.charging { " · charging" } else { "" }),
+                            // The level; charging shows in the icon.
+                            Act::Panel(_) => format!("{}%", js_round(b.battery * 100.0)),
                             _ => crate::tip::quip(),
                         };
                         cx.out.push(Out::Tip(Some((text, c, None))));

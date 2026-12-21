@@ -57,13 +57,22 @@ pub const FRAME_MS: u64 = 33;
 /// the seconds (19/20 in next()).
 const STILL_AT: f32 = 0.95;
 /// The hand-off ripple at zero, all of it: the ring's front reaches the
-/// farthest dot (or the padlock) by FRONT_MS, and each dot glows GLOW_MS
-/// either side of its moment, peaking at RIPPLE_K blooms (the lock's is 1).
-/// The plate fades out and the last colon dot cools from peach over it.
+/// farthest dot (or the padlock) by FRONT_MS. A dot warms to the colon's
+/// peach (and RIPPLE_K blooms) LEAD_MS before the front gets to it and
+/// cools back to the lock's TEXT over TRAIL_MS after: a band that travels,
+/// not the whole clock lit at once. The plate fades out under it.
 pub const RIPPLE_MS: u64 = 200;
 const FRONT_MS: f32 = 150.0;
-const GLOW_MS: f32 = 50.0;
+const LEAD_MS: f32 = 12.0;
+const TRAIL_MS: f32 = 36.0;
 const RIPPLE_K: f32 = 1.6;
+
+/// How hot the ring is at a dot it reaches at `pass`, `after` ms past zero:
+/// 1 on the front, 0 before LEAD_MS ahead of it and from TRAIL_MS behind.
+fn heat(after: f32, pass: f32) -> f32 {
+    let d = after - pass;
+    if d < 0.0 { (1.0 + d / LEAD_MS).max(0.0) } else { (1.0 - d / TRAIL_MS).max(0.0) }
+}
 /// A dot that has just landed glows up this long.
 const EMBER_MS: f32 = 300.0;
 /// Input: the dust goes back up, the warning and plate fading with it.
@@ -270,8 +279,6 @@ struct Plan {
     /// The clock's dots in text_sized's order (so the whole clock draws as
     /// the lock's does, pixel for pixel).
     cells: Vec<(f32, f32)>,
-    /// The colon's last dot (it lands on zero), in `cells`.
-    last: usize,
     /// The date's dot size and gap: the warning is in them.
     ddot: f32,
     dgap: f32,
@@ -400,7 +407,6 @@ impl Plan {
             dot: s.dot,
             motes,
             cells,
-            last,
             ddot: s.ddot,
             dgap: s.dgap,
             line1: (l1.0 - x0, l1.1 - y0),
@@ -624,37 +630,35 @@ impl View for IdleView {
             g.1.clear();
         }
         if gone.is_none() && t >= 1.0 {
-            // Zero: the clock whole, the ring running out from the last
-            // colon dot (landed in the countdown's peach, cooling as it
-            // goes), each dot brighter as it passes; then the clock as the
+            // Zero: the clock whole, a ring of the countdown's peach running
+            // out from the last colon dot (where it landed), each dot warm
+            // and brighter as it passes, then cool; then the clock as the
             // lock draws it. The lock's date in the warning's place, and its
-            // padlock once the ring gets there.
+            // padlock warming in as the ring gets there.
             let after = now.saturating_duration_since(end).as_secs_f32() * 1000.0;
             if after >= RIPPLE_MS as f32 {
                 dots(pm, &p.cells, dot, TEXT, HOT * u, 1);
             } else {
-                // Each dot's bloom in tenths, so a frame is a few draws.
+                // Each dot's heat in tenths, so a frame is a few draws.
                 let mut by: Vec<(u32, Vec<(f32, f32)>)> = vec![];
                 for (i, &c) in p.cells.iter().enumerate() {
-                    if i == p.last {
-                        continue;
-                    }
-                    let near = (1.0 - (after - p.pass[i]).abs() / GLOW_MS).max(0.0);
-                    let q = (10.0 * (1.0 + (RIPPLE_K - 1.0) * near)).round() as u32;
+                    let q = (10.0 * heat(after, p.pass[i])).round() as u32;
                     match by.iter_mut().find(|b| b.0 == q) {
                         Some(b) => b.1.push(c),
                         None => by.push((q, vec![c])),
                     }
                 }
                 for (q, cells) in &by {
-                    dots_k(pm, cells, dot, TEXT, HOT * u, *q as f32 / 10.0);
+                    let h = *q as f32 / 10.0;
+                    dots_k(pm, cells, dot, mix(TEXT, PEACH, h), HOT * u, 1.0 + (RIPPLE_K - 1.0) * h);
                 }
-                let near = (1.0 - after / GLOW_MS).max(0.0);
-                dots_k(pm, &p.cells[p.last..=p.last], dot, mix(PEACH, TEXT, ring), HOT * u, 1.0 + (RIPPLE_K - 1.0) * near);
             }
             text_sized(pm, p.date.0, p.date.1, &cx.st.idle.date, p.ddot, p.dgap, SUBTEXT0, 2.0, 1);
-            if after >= p.lock_pass {
-                icon_sized(pm, p.lock.0, p.lock.1, crate::art::LOCK, p.lock.2, 1.0, OVERLAY1, GLOW);
+            if after >= p.lock_pass - LEAD_MS {
+                // Comes in on the front's lead, peach, and cools to the lock's.
+                let h = if after >= RIPPLE_MS as f32 { 0.0 } else { heat(after, p.lock_pass) };
+                let c = if after < p.lock_pass { PEACH.a(h) } else { mix(OVERLAY1, PEACH, h) };
+                icon_sized(pm, p.lock.0, p.lock.1, crate::art::LOCK, p.lock.2, 1.0, c, GLOW);
             }
             self.plan = Some(p);
             return;
@@ -765,7 +769,7 @@ mod tests {
         assert_eq!(i.next(t0 + ms(4750)), Next::Frame(ms(250)));
         // Zero: the ring's frames, a last one as it ends (well within 250
         // ms), then nothing until it gives up.
-        assert!(RIPPLE_MS <= 250 && FRONT_MS + GLOW_MS <= RIPPLE_MS as f32);
+        assert!(RIPPLE_MS <= 250 && FRONT_MS + TRAIL_MS <= RIPPLE_MS as f32);
         let end = t0 + ms(5000);
         assert_eq!(i.next(end), Next::Frame(ms(FRAME_MS)));
         assert_eq!(i.next(end + ms(FRAME_MS)), Next::Frame(ms(FRAME_MS)));
@@ -806,15 +810,23 @@ mod tests {
                 assert!(lit(0.6, Of::Digit) as f32 >= 0.75 * digits as f32, "{} of {digits}", lit(0.6, Of::Digit));
                 assert!(lit(0.6, Of::Digit) < digits);
                 assert_eq!(lit(0.8, Of::Digit), digits);
-                // The colon's last dot is the one that lands on zero.
-                assert_eq!(p.motes[p.last].lit, 1.0);
+                // The colon's last dot is the one that lands on zero, and
+                // the one the ring starts from.
+                let last = p.pass.iter().position(|&m| m == 0.0).unwrap();
+                assert!(p.motes[last].of == Of::Colon && p.motes[last].lit == 1.0);
                 assert!(clock.iter().all(|m| ((m.lit * 5.0) - (m.lit * 5.0).round()).abs() < 1e-4));
                 // The colon a dot a second over the last four, the last on zero.
                 assert_eq!((lit(0.39, Of::Colon), lit(0.4, Of::Colon), lit(0.6, Of::Colon), lit(0.8, Of::Colon), lit(0.99, Of::Colon), lit(1.0, Of::Colon)), (0, 1, 2, 3, 3, 4));
                 // The ring starts at the last colon dot, reaches everything
                 // by FRONT_MS, and the padlock on the way.
-                assert_eq!(p.pass[p.last], 0.0);
                 assert!(p.pass.iter().all(|&m| (0.0..=FRONT_MS).contains(&m)));
+                // A band, not the whole clock: under half the dots warm at
+                // any moment, and all of them cold (the lock's) at the end.
+                for t in [20.0, 60.0, 100.0, 140.0] {
+                    let warm = p.pass.iter().filter(|&&m| heat(t, m) > 0.0).count();
+                    assert!(warm > 0 && 2 * warm < p.pass.len(), "{warm} of {} warm at {t}", p.pass.len());
+                }
+                assert!(p.pass.iter().all(|&m| heat(RIPPLE_MS as f32, m) == 0.0) && heat(RIPPLE_MS as f32, p.lock_pass) == 0.0);
                 assert!(p.lock_pass > 0.0 && p.lock_pass <= FRONT_MS);
                 // The lock's date where the lock draws it.
                 assert!((p.date.0 + p.x as f32 - s.date_x).abs() < 1e-3 && (p.date.1 + p.y as f32 - s.date_y).abs() < 1e-3);

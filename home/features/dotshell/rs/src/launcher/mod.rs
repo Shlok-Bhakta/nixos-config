@@ -190,11 +190,9 @@ impl Data {
     /// reference screenshots show.
     pub fn demo() -> Data {
         let mut icons = apps::Icons::new();
-        let app = |id: &str, name: &str, generic: &str, comment: &str, icon: &str, icons: &mut apps::Icons| apps::Entry {
+        let app = |id: &str, name: &str, icon: &str, icons: &mut apps::Icons| apps::Entry {
             id: id.into(),
             name: name.into(),
-            generic: generic.into(),
-            comment: comment.into(),
             icon: icon.into(),
             exec: vec![],
             terminal: false,
@@ -202,11 +200,11 @@ impl Data {
             cells: icons.cells(icon),
         };
         let list = vec![
-            app("rofi", "Rofi", "", "", "rofi", &mut icons),
-            app("org.gnome.Nautilus", "Files", "", "Access and organize files", "org.gnome.Nautilus", &mut icons),
-            app("com.mitchellh.ghostty", "Ghostty", "", "A terminal emulator", "com.mitchellh.ghostty", &mut icons),
-            app("btop", "btop++", "System Monitor", "", "btop", &mut icons),
-            app("rofi-theme-selector", "Rofi Theme Selector", "", "", "rofi", &mut icons),
+            app("rofi", "Rofi", "rofi", &mut icons),
+            app("org.gnome.Nautilus", "Files", "org.gnome.Nautilus", &mut icons),
+            app("com.mitchellh.ghostty", "Ghostty", "com.mitchellh.ghostty", &mut icons),
+            app("btop", "btop++", "btop", &mut icons),
+            app("rofi-theme-selector", "Rofi Theme Selector", "rofi", &mut icons),
         ];
         let pic = |size: &str, w, h| Some(service::Picture { size: size.into(), kind: "PNG".into(), w, h });
         let mut clips = vec![

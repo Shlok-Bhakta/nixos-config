@@ -455,6 +455,15 @@ pub fn slat(cv: &mut Canvas, d: &Day, y: f32, h: f32, ax: &Axis, now: &Now, mont
 /// A folded month slat: only what is out of the routine gets a name, beside
 /// its plan where there is room.
 fn fold_labels(cv: &mut Canvas, d: &Day, ax: &Axis, y: f32, dim: f32, now: &Now, right: f32) {
+    for (x, s, c, glow) in fold_spots(d, ax, dim, now, right) {
+        d2(cv, x, y + 4.0, &s, c, glow);
+    }
+}
+
+/// Where fold_labels puts each name (left, text, colour, glow), on the
+/// slat's one line.
+fn fold_spots(d: &Day, ax: &Axis, dim: f32, now: &Now, right: f32) -> Vec<(f32, String, Rgba, f32)> {
+    let mut out = vec![];
     let lim = (right - 4.0).min(ax.end() + 8.0);
     let mut taken: Vec<(f32, f32)> = d.timed.iter().filter_map(|p| span(p, ax)).map(|(x, w)| (x, x + w + PIT)).collect();
     let free = |taken: &[(f32, f32)], a: f32, b: f32| a >= ax.x0 && b <= lim && taken.iter().all(|&(u, v)| b <= u - 6.0 || a >= v + 4.0);
@@ -470,7 +479,7 @@ fn fold_labels(cv: &mut Canvas, d: &Day, ax: &Axis, y: f32, dim: f32, now: &Now,
         at.sort_by(f32::total_cmp);
         if let Some(x) = at.into_iter().find(|&x| free(&taken, x, x + w)) {
             taken.push((x, x + w));
-            d2(cv, x, y + 4.0, &s, p.color.a(dim), 2.0 * dim);
+            out.push((x, s, p.color.a(dim), 2.0 * dim));
         }
     }
     for p in d.timed.iter().filter(|p| !p.routine) {
@@ -486,8 +495,31 @@ fn fold_labels(cv: &mut Canvas, d: &Day, ax: &Axis, y: f32, dim: f32, now: &Now,
         let x = if on_right { rx } else { lx - w };
         taken.push((x, x + w));
         let past = now.past(d.n, p.to);
-        d2(cv, x, y + 4.0, &s, p.color.a(if past { 0.5 } else { 0.95 } * dim), if past { 0.0 } else { 2.0 });
+        out.push((x, s, p.color.a(if past { 0.5 } else { 0.95 } * dim), if past { 0.0 } else { 2.0 }));
     }
+    out
+}
+
+/// The chosen folded slat's lettering, as boxes (left, top, right, foot):
+/// the month picture is laid again through them over the chosen day's
+/// lavender, so its weather and names sit on plain cloth and stay legible.
+pub fn fold_backs(st: &State, row: &Row, w: f32, now: &Now) -> Vec<[f32; 4]> {
+    let b = band(row.y, row.h);
+    if b.mode != Mode::Fold {
+        return vec![];
+    }
+    let ax = Axis::month(w);
+    let d = Day::get(st, row.n, Some(&sky::routine(st)));
+    let (top, foot) = (row.y + 2.0, (row.y + 4.0 + D2H + 2.0).min(row.y + row.h));
+    let mut out = vec![];
+    if let Some(wx) = &d.wx {
+        let iw = icon_size(wx_rows(wx.code), 2.0).0;
+        out.push([102.0, top, 104.0 + iw + 6.0 + d2w(&deg(wx.hi)) + 2.0, foot]);
+    }
+    for (x, s, _, _) in fold_spots(&d, &ax, 1.0, now, pocket_x(w) - 16.0) {
+        out.push([x - 2.0, top, x + d2w(&s) + 2.0, foot]);
+    }
+    out
 }
 
 /// A label cut to `room` px (at least three letters, else nothing).
@@ -606,13 +638,16 @@ fn keys_y(floor: f32) -> f32 {
 }
 
 /// The calendar's keys the month doesn't show by itself (on one line under
-/// the month, or at the pocket's foot): with a timer running, 0 stops it
-/// (1-4 and P start one otherwise). Esc is left to the hem, which says
-/// ESC BACK wherever it folds something.
+/// the month, or at the pocket's foot): 1-4 and P start a timer. With one
+/// running the hem says 0 STOP, and Esc is left to the hem too (ESC BACK
+/// wherever it folds something).
 fn key_groups(b: &Blind, timing: bool) -> Vec<&'static str> {
     let enter = if b.unfolded.is_some() { "Enter  fold" } else { "Enter  open" };
-    let timer = if timing { "0  stop timer" } else { "1–4 · P  timer" };
-    vec![enter, "W  week big", "T  today", "[  ]  month", timer]
+    let mut keys = vec![enter, "W  week big", "T  today", "[  ]  month"];
+    if !timing {
+        keys.push("1–4 · P  timer");
+    }
+    keys
 }
 
 /// A timer running (its keys change).
@@ -731,7 +766,7 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
     // The keys under the month (at the pocket's foot while the rows leave
     // no room for them: keys_at).
     if let Some(ky) = keys_at(floor, rows) {
-        let style = Style::new(15.0, SUBTEXT0).phase(false);
+        let style = Style::new(15.0, SUBTEXT1).phase(false);
         text.draw(cv, 24.0, ky, &key_groups(b, timing(st, now)).join("      "), style, Some(right - 40.0));
     }
     hits
@@ -795,11 +830,15 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
     let x = 22.0;
     let (yy, mm, dd) = sky::ymd(d.n);
     big(cv, x, 26.0, &format!("{} {dd}", DOWS[sky::wday(d.n)]), if sky::weekend(d.n) { MAUVE } else { TEXT }, 3.0);
-    // The month and how far off it is in a fixed place, past the widest date.
+    // How far off it is in a fixed place, past the widest date; above it
+    // the month, only when the face shows another (its header says it).
     let w = date_w();
-    d2(cv, x + w + 18.0, 26.0, &format!("{} {yy}", MONTHS[mm as usize]), SUBTEXT0, 0.0);
+    let other = yy * 12 + mm != b.month;
+    if other {
+        d2(cv, x + w + 18.0, 26.0, &format!("{} {yy}", MONTHS[mm as usize]), SUBTEXT0, 0.0);
+    }
     let today = d.n == now.day;
-    d2(cv, x + w + 18.0, 50.0, &sky::rel(d.n, now.day), if today { PEACH } else { SUBTEXT1 }, if today { 2.0 } else { 0.0 });
+    d2(cv, x + w + 18.0, if other { 50.0 } else { 30.0 }, &sky::rel(d.n, now.day), if today { PEACH } else { SUBTEXT1 }, if today { 2.0 } else { 0.0 });
     match &d.wx {
         Some(wx) => {
             let rows = wx_rows(wx.code);
@@ -889,7 +928,10 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
                 subs.extend(sky::wrap(&place, max_c).into_iter().take(1));
             }
         }
-        let mut ty = (y0 - 2.0).max(bottom + 6.0);
+        // Each row as tall as its wrapped name and its time and place,
+        // with air between lines (LINE) and between rows.
+        const LINE: f32 = D2H + 5.0;
+        let mut ty = (y0 - 2.0).max(bottom + 12.0);
         if ty + 22.0 > fy - 24.0 {
             break;
         }
@@ -901,18 +943,16 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
         }
         for s in &lines {
             d2(cv, lx, ty, s, p.color.a(al), if done { 0.0 } else { 2.0 });
-            ty += 22.0;
+            ty += LINE;
         }
-        // A little air between the name and its time and place.
-        ty += 3.0;
         for s in &subs {
             if ty + 20.0 > fy - 24.0 {
                 break;
             }
             d2(cv, lx, ty, s, SUBTEXT1.a(0.85 * al), 0.0);
-            ty += 22.0;
+            ty += LINE;
         }
-        bottom = ty - 4.0;
+        bottom = ty - (LINE - D2H);
     }
     cb.draw(cv);
     if d.timed.is_empty() {
@@ -958,6 +998,12 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
                 let rows = wx_rows(wx.code);
                 let ih = icon_size(rows, 2.0).1;
                 wx_icon(cv, fx, fy + 62.0 + ((D2H - ih) / 2.0).round(), rows, 2.0, wx_color(wx.code).a(c_wx), 0.0);
+                if on {
+                    // The pocket's own colour under the numbers, off the weave.
+                    for (yy, t) in [(fy + 90.0, deg(wx.hi)), (fy + 114.0, deg(wx.lo))] {
+                        rrect(cv, fx - 3.0, yy - 2.0, d2w(&t) + 6.0, D2H + 2.0, 3.0, Rgba::hex(0x0c0c15));
+                    }
+                }
                 d2(cv, fx, fy + 90.0, &deg(wx.hi), c_hi, 0.0);
                 d2(cv, fx, fy + 114.0, &deg(wx.lo), c_lo, 0.0);
             }
@@ -969,7 +1015,7 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
     }
     if keys {
         // Wrapped by hand at the groups (never inside one), if it ever must.
-        let style = Style::new(15.0, SUBTEXT0).phase(false);
+        let style = Style::new(15.0, SUBTEXT1).phase(false);
         let room = POCKET_W - 2.0 * x;
         let mut lines: Vec<String> = vec![String::new()];
         for g in key_groups(b, timing(st, now)) {

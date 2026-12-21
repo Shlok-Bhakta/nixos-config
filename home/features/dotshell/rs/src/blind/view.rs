@@ -305,6 +305,8 @@ pub struct BlindView {
     month: Cached,
     pocket: Cached,
     mark: Cached,
+    /// The chosen day's lettering, laid again from the month over its mark.
+    backs: Vec<[i32; 4]>,
     tags: Cached,
     hem: Cached,
     rings: [Cached; 2],
@@ -348,6 +350,7 @@ impl BlindView {
             month: Cached::default(),
             pocket: Cached::default(),
             mark: Cached::default(),
+            backs: vec![],
             tags: Cached::default(),
             hem: Cached::default(),
             rings: Default::default(),
@@ -411,10 +414,11 @@ impl BlindView {
                     self.rows = layouts::month_rows(b);
                 }
                 let rows = &self.rows;
-                if self.month.ensure(mk, wi, h, |cv| {
+                let fresh = self.month.ensure(mk, wi, h, |cv| {
                     cv.fill(CLOTH);
                     layouts::month(cv, text, st, b, rows, &now)
-                }) {
+                });
+                if fresh {
                     let shown = sky::month_of(now.day) == b.month;
                     self.bands[2] = rows.iter().filter(|_| shown).map(|r| band_of(st, r, &ax, &now)).filter(|x| x.wet).collect();
                 }
@@ -424,12 +428,18 @@ impl BlindView {
                 self.pocket.ensure(key_of(base, ("pocket", b.sel, floor.to_bits(), keys, back, b.unfolded.is_some(), timing)), POCKET_W as u32, h, |cv| layouts::pocket(cv, text, st, b, &now, px, keys));
                 match rows.iter().find(|r| r.n == b.sel).copied() {
                     Some(r) => {
-                        self.mark.ensure(key_of(w.to_bits() as u64, (r.n, r.y.to_bits(), r.h.to_bits())), wi, (r.h + 16.0) as u32, |cv| {
+                        let moved = self.mark.ensure(key_of(w.to_bits() as u64, (r.n, r.y.to_bits(), r.h.to_bits())), wi, (r.h + 16.0) as u32, |cv| {
                             layouts::mark(cv, &r);
                             vec![]
                         });
+                        if moved || fresh {
+                            self.backs = layouts::fold_backs(st, &r, w, &now).iter().map(|b| [b[0].floor() as i32, b[1].floor() as i32, b[2].ceil() as i32, b[3].ceil() as i32]).collect();
+                        }
                     }
-                    None => self.mark = Cached::default(),
+                    None => {
+                        self.mark = Cached::default();
+                        self.backs.clear();
+                    }
                 }
             }
         }
@@ -451,6 +461,12 @@ impl BlindView {
         if let Face::Month(..) = face {
             if let Some(r) = self.rows.iter().find(|r| r.n == sel) {
                 self.mark.lay(pm, 0.0, r.y - 8.0, clip, 1.0);
+                for b in &self.backs {
+                    let c = [clip[0].max(b[0]), clip[1].max(b[1]), clip[2].min(b[2]), clip[3].min(b[3])];
+                    if c[0] < c[2] && c[1] < c[3] {
+                        self.month.lay(pm, 0.0, 0.0, c, 1.0);
+                    }
+                }
             }
             self.pocket.lay(pm, pocket_x(w), 0.0, clip, 1.0);
         }

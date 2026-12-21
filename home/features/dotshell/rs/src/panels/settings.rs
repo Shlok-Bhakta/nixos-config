@@ -208,8 +208,10 @@ fn phone_label(s: &State) -> String {
         "BlueBubbles"
     } else if p.off {
         "Link off"
-    } else if p.near || p.wifi {
-        "Connected"
+    } else if p.wifi {
+        "On Wi-Fi"
+    } else if p.near {
+        "Over Bluetooth"
     } else {
         "Phone link"
     }
@@ -689,7 +691,6 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
     match cur {
         "Light" | "Sound" => {
             let light = cur == "Light";
-            label(ui, x + 15., y + 13., 200., if light { "Brightness" } else { "Volume" }, 21., FG, true);
             if !light {
                 let hot = ui.hovered(x + 326., y + 8., 50., 38.);
                 icon(
@@ -727,7 +728,6 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         "Wifi" | "Bt" => {
             let bt = cur == "Bt";
             let on = if bt { s.bt.on } else { s.net.wifi_on };
-            label(ui, x + 15., y + 13., 214., if bt { "Bluetooth" } else { "Wi-Fi" }, 21., FG, true);
             ui.toggle(if bt { "b/power" } else { "w/wifi" }, x + 327., y + 19., on, GOLD);
             let n = if bt { s.bt.devices.len().min(4) } else { s.net.networks.len().min(4) };
             if !on || n == 0 {
@@ -786,32 +786,30 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             control(ui, x + 15., bottom, 350., if bt { "Devices & pairing" } else { "All networks & VPN" }, "details", false);
         }
         "Power" => {
-            label(ui, x + 15., y + 13., 170., "Battery", 21., FG, true);
             // Keep-awake, named for macOS's caffeinate (as the bar's cup is).
             control(ui, x + 257., y + 9., 108., "Caffeinate", "tile:awake", b.awake);
-            centred(ui, x + MX, y + LIST_Y - 2., 300., &time_left(s), 17., FG, true);
-            // On battery or plugged in, only where no estimate ("left",
-            // "to full") says it already.
-            if b.battery >= 0. && (s.machine.battery_time / 60.).round() as i32 <= 0 {
+            let status = time_left(s);
+            centred(ui, x + MX, y + LIST_Y - 2., 300., &status, 17., FG, true);
+            // On battery or plugged in, only under "Full": an estimate
+            // ("left", "to full"), "Charging" and "On battery" say it already.
+            if status == "Full" {
                 centred(ui, x + MX, y + LIST_Y + 23., 300., if b.charging { "Plugged in" } else { "On battery" }, 14., MUT, false);
             }
             if s.machine.profiles {
+                // Each pill its name's width, the same padding in all four
+                // (at least 10) and 8 between, across the page's 350.
+                let tw: Vec<f32> = Profile::ALL.iter().map(|p| ui.measure(p.label(), crate::ui::text::Style::new(14., FG), None).0).collect();
+                let pad = ((350. - 3. * 8. - tw.iter().sum::<f32>()) / 8.).max(10.).floor();
+                let mut px = x + 15.;
                 for (i, p) in Profile::ALL.into_iter().enumerate() {
-                    control(
-                        ui,
-                        x + 8. + 92. * i as f32,
-                        y + LIST_Y + 74.,
-                        88.,
-                        p.label(),
-                        &format!("mode:{i}"),
-                        s.machine.profile_want.or(s.machine.profile) == Some(p),
-                    )
+                    let w = tw[i] + 2. * pad;
+                    control(ui, px, y + LIST_Y + 74., w, p.label(), &format!("mode:{i}"), s.machine.profile_want.or(s.machine.profile) == Some(p));
+                    px += w + 8.;
                 }
             }
             control(ui, x + 15., bottom, 350., "Power history & backlight", "details", false);
         }
         "Sys" => {
-            label(ui, x + 15., y + 13., 172., "System", 21., FG, true);
             let m = &s.machine;
             // The thread under the pointer (the star shows how many).
             let pick = spoke_at(s, ui.pointer, x, y);
@@ -848,8 +846,6 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             control(ui, x + 15., bottom, 350., "History & services", "details", false);
         }
         "Body" => {
-            label(ui, x + 15., y + 13., 180., "Body", 21., FG, true);
-            right(ui, x + 364., y + 18., "Today", MUT);
             let (kcal, goal) = s.body.of("kcal");
             for (dx, name, value) in [
                 (40., "Steps", format!("{:.0} / {:.0}", s.body.steps(), crate::body::STEP_GOAL)),
@@ -866,40 +862,12 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         }
         "Phone" => {
             let p = &s.phone;
-            label(ui, x + 15., y + 13., 158., "Phone", 21., FG, true);
-            label(
-                ui,
-                x + 15.,
-                y + 40.,
-                210.,
-                if p.off {
-                    "Link off"
-                } else if p.wifi {
-                    "On Wi-Fi"
-                } else if p.near {
-                    "Over Bluetooth"
-                } else {
-                    "Not connected"
-                },
-                14.,
-                MUT,
-                false,
-            );
             control(ui, x + 259., y + 14., 105., "Settings", "details", false);
             label(ui, x + 16., y + LIST_Y - 6., 148., "Messages", 14., MUT, false);
-            right(
-                ui,
-                x + 363.,
-                y + LIST_Y - 6.,
-                if s.imsg.up {
-                    "BlueBubbles"
-                } else if crate::imsg::on() {
-                    "Mac offline"
-                } else {
-                    "Phone"
-                },
-                if s.imsg.up { GOLD } else { MUT },
-            );
+            // Where messages come from, only when not the phone itself.
+            if s.imsg.up || crate::imsg::on() {
+                right(ui, x + 363., y + LIST_Y - 6., if s.imsg.up { "BlueBubbles" } else { "Mac offline" }, if s.imsg.up { GOLD } else { MUT });
+            }
             if p.threads.is_empty() {
                 centred(ui, x + MX, y + LIST_Y + 50., 340., "No recent conversations", 15., MUT, false)
             }

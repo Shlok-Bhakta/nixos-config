@@ -18,8 +18,6 @@ pub const EMBLEM_N: usize = 12;
 pub struct Entry {
     pub id: String,
     pub name: String,
-    pub generic: String,
-    pub comment: String,
     pub icon: String,
     pub exec: Vec<String>,
     pub terminal: bool,
@@ -352,7 +350,7 @@ fn parse(file: &Path, id: String) -> Option<Option<Entry>> {
     }
     let icon = get("Icon");
     let exec = exec_args(&get("Exec"), &name, &icon, file);
-    Some(Some(Entry { id, generic: get("GenericName"), comment: get("Comment"), terminal: get("Terminal") == "true", path: get("Path"), exec, icon, name, cells: None }))
+    Some(Some(Entry { id, terminal: get("Terminal") == "true", path: get("Path"), exec, icon, name, cells: None }))
 }
 
 fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {

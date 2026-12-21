@@ -266,8 +266,9 @@ impl LauncherView {
                 }
                 out.extend(apps::search(&d.apps, &d.history, d.demo, q, 60).into_iter().map(|(i, lit)| {
                     let e = &d.apps[i];
-                    let note = if e.generic.is_empty() { e.comment.clone() } else { e.generic.clone() };
-                    let mut r = Row::new(e.name.clone(), note, Act::App(i));
+                    // The name alone: the search matches only names, so a
+                    // .desktop note ("A terminal emulator") never explains a hit.
+                    let mut r = Row::new(e.name.clone(), String::new(), Act::App(i));
                     r.lit = lit;
                     r.app = Some(i);
                     r
@@ -316,9 +317,9 @@ impl LauncherView {
                 let q = q.trim();
                 let mut out = vec![];
                 if is_url(q) {
-                    out.push(icon(Row::new(format!("Open {q}"), "Helium".into(), Act::Web(q.to_string())), GLOBE));
+                    out.push(icon(Row::new(format!("Open {q}"), String::new(), Act::Web(q.to_string())), GLOBE));
                 }
-                out.push(icon(Row::new(format!("Search “{q}”"), "Helium".into(), Act::Web(format!("?{q}"))), GLOBE));
+                out.push(icon(Row::new(format!("Search “{q}”"), String::new(), Act::Web(format!("?{q}"))), GLOBE));
                 out
             }
             Mode::Dirs => {
@@ -348,7 +349,7 @@ impl LauncherView {
                 out.extend(hits.into_iter().map(|h| h.2));
                 out
             }
-            Mode::Calc => d.sums.iter().map(|s| Row::new(s.ask.clone(), format!("{}{}", if s.approx { "≈ " } else { "= " }, s.got), Act::Copy(s.got.clone()))).collect(),
+            Mode::Calc => d.sums.iter().map(|s| Row::new(s.ask.clone(), if s.approx { format!("≈ {}", calc::shown(&s.got)) } else { format!("= {}", s.got) }, Act::Copy(s.got.clone()))).collect(),
             Mode::Emoji => emoji::search(&d.emoji, q)
                 .into_iter()
                 .map(|e| {
@@ -664,12 +665,14 @@ impl LauncherView {
                 cx.text.draw(pm, rx + rw - hw, cy - hh / 2.0, "⏎ copy", st, None);
                 hint_w = hw;
             }
-            // Nothing until there is an answer; input that makes none, a red
-            // "=" (the lock's red for a miss).
+            // Nothing until there is an answer; input that makes none (yet:
+            // "2+" is half typed) a dim "=" where the answer will be.
+            // Approximate answers to 6 figures (the copy keeps them all).
             let said = match shown {
                 None if self.input.trim().is_empty() => None,
-                None => Some(("=".to_string(), RED)),
-                Some(a) => Some((format!("{}{}", if a.approx { "≈ " } else { "= " }, a.text), GREEN)),
+                None => Some(("=".to_string(), OVERLAY0)),
+                Some(a) if a.approx => Some((format!("≈ {}", calc::shown(&a.text)), GREEN)),
+                Some(a) => Some((format!("= {}", a.text), GREEN)),
             };
             if let Some((s, c)) = said {
                 let st = Style::new(40.0, c);
@@ -684,16 +687,16 @@ impl LauncherView {
             self.draw_list(cx, pm, &rows, at, mx + 16.0, 88.0 + result_h, mw - 32.0, accent, mode);
         }
         // Typed, and nothing matches: a slashed lens where the first entry
-        // would be, dim and still. (The calculator answers in its own row.)
+        // would be, quiet and still. (The calculator answers in its own row.)
         if rows.is_empty() && !self.input.trim().is_empty() && mode != Mode::Calc {
-            let (gw, gh) = dots::icon_sized_size(NO_MATCH, 2.0, 1.0);
+            let (gw, gh) = dots::icon_sized_size(NO_MATCH, 3.0, 1.5);
             let (gx, gy) = if mode == Mode::Emoji {
                 let cell = ((mw - 40.0) / GRID_COLS as f32).floor();
                 (mx + ((mw - GRID_COLS as f32 * cell) / 2.0).round() + ((cell - gw) / 2.0).round(), 92.0 + ((TILE_H - gh) / 2.0).round())
             } else {
                 (mx + 16.0 + 22.0, 88.0 + result_h + ((ROW_H - gh) / 2.0).round())
             };
-            dots::icon_sized(pm, gx, gy, NO_MATCH, 2.0, 1.0, OVERLAY0, 0.0);
+            dots::icon_sized(pm, gx, gy, NO_MATCH, 3.0, 1.5, OVERLAY1, 0.0);
         }
 
         // How far down the list the entries on show are.
