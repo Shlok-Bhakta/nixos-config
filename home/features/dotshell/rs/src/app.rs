@@ -984,12 +984,21 @@ impl PointerHandler for App {
                     Pointer::Press { x, y, button }
                 }
                 PointerEventKind::Release { button, .. } => Pointer::Release { x, y, button },
-                PointerEventKind::Axis { vertical, .. } => {
+                PointerEventKind::Axis { vertical, horizontal, source, .. } => {
+                    // Two fingers sideways: cards and toasts go with them.
+                    // (Scrolling is the other way about: what is under the
+                    // pointer moves by minus the axis.)
+                    let kind = self.wins[i].kind;
+                    let finger = source == Some(wl_pointer::AxisSource::Finger);
+                    let lift = horizontal.stop || vertical.stop;
+                    if matches!(kind, Kind::Panel | Kind::Toasts) && (finger || lift) {
+                        let (dx, dy) = (-horizontal.absolute as f32, -vertical.absolute as f32);
+                        self.to_view(i, |v, cx| v.pointer(cx, &Pointer::Pan { x, y, dx, dy, lift }));
+                    }
                     // One step per wheel notch, however the device chops it up.
                     // Qt's angleDelta: a notch is 120, a continuous step of 10 is a notch too.
                     let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 12.0 };
                     // The blind counts gestures, so it hears every event.
-                    let kind = self.wins[i].kind;
                     if v != 0.0 && (kind == Kind::Blind || (kind == Kind::Bar && self.st.blind.monitor.is_some())) {
                         let dir = if v < 0.0 { 1 } else { -1 };
                         self.to_view(i, |v, cx| v.pointer(cx, &Pointer::Swipe { x, y, dir }));

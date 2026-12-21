@@ -3,21 +3,22 @@
 // notifs.rs owns the clocks and cards.rs the cards; this keeps the surface
 // open only while there is something to show.
 use crate::app::{App, Kind};
-use crate::cards::{click, parse_hit, Deck, Face};
+use crate::cards::{carry_out, Card, Deck};
 use crate::gfx::Canvas;
 use crate::ui::Hit;
-use crate::view::{Cx, Pointer, Spec, View, BTN_LEFT};
+use crate::view::{Cx, Pointer, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 400.0;
 const SPACING: f32 = 8.0;
+/// Clear room on the left, for one that is dragged off that way.
+const SLACK: f32 = 320.0;
 /// Under the bar, and in from the screen's edge.
 const MARGIN: (i32, i32) = (6, 8);
 
 pub struct Toasts {
     pointer: Option<(f32, f32)>,
-    pressed: Option<String>,
     hits: Vec<Hit>,
     deck: Deck,
     /// Each toast's frame as drawn: (id, x, y, w, h).
@@ -28,7 +29,7 @@ pub struct Toasts {
 
 impl Toasts {
     pub fn new() -> Toasts {
-        Toasts { pointer: None, pressed: None, hits: vec![], deck: Deck::new(WIDTH, SPACING, true), frames: vec![], moving: false }
+        Toasts { pointer: None, hits: vec![], deck: Deck::new(WIDTH, SPACING, true), frames: vec![], moving: false }
     }
 
     fn hover(&self, cx: &mut Cx) {
@@ -53,18 +54,18 @@ impl View for Toasts {
     /// the toasts move about in it. What they leave clear is clear, and
     /// takes no clicks (input()).
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
-        (WIDTH as u32, (cx.screen_h as i32 - crate::bar::STRIP as i32 - 2 * MARGIN.0).max(200) as u32)
+        ((SLACK + WIDTH) as u32, (cx.screen_h as i32 - crate::bar::STRIP as i32 - 2 * MARGIN.0).max(200) as u32)
     }
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let nf = &cx.st.notifs;
         // No age on a toast: it has only just come (the panel's cards keep theirs).
-        let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| Face { n: n.clone(), age: String::new() }).collect();
-        self.deck.sync(cx.text, faces, None, cx.now, None);
-        self.moving = self.deck.flow.busy(cx.now);
+        let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| vec![Card { n: n.clone(), age: String::new(), fresh: false }]).collect();
+        self.deck.sync(cx.text, faces, None, None, cx.now);
         let view = pm.height() as f32;
-        self.hits = self.deck.draw(cx.text, pm, 0.0, 0.0, view, self.pointer, cx.now);
-        self.frames = self.deck.frames(cx.now);
+        self.hits = self.deck.draw(cx.text, pm, SLACK, 0.0, view, self.pointer, cx.now);
+        self.moving = self.deck.busy(cx.now);
+        self.frames = self.deck.frames(cx.now).into_iter().map(|f| (f.0, f.1 + SLACK, f.2, f.3, f.4)).collect();
         // Toasts move under a still pointer as others come and go.
         self.hover(cx);
     }
@@ -74,40 +75,28 @@ impl View for Toasts {
     }
 
     fn clickable(&self, x: f32, y: f32) -> bool {
-        self.hits.iter().any(|h| h.contains(x, y))
+        self.hits.iter().rev().find(|h| h.contains(x, y)).is_some_and(|h| !self.deck.inert(&h.id))
     }
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
-        let at = |s: &Self, x: f32, y: f32| s.hits.iter().rev().find(|h| h.contains(x, y)).map(|h| h.id.clone());
         match *ev {
-            Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
-                self.pointer = Some((x, y));
-                self.hover(cx);
-            }
-            Pointer::Leave => {
-                self.pointer = None;
-                self.pressed = None;
-                self.hover(cx);
-            }
-            Pointer::Press { x, y, button } if button == BTN_LEFT => self.pressed = at(self, x, y).filter(|id| parse_hit(id).is_some_and(|(n, _)| !self.deck.unsettled(n, cx.now))),
-            Pointer::Release { x, y, button } if button == BTN_LEFT => {
-                let (Some(id), Some(p)) = (at(self, x, y), self.pressed.take()) else { return };
-                if id != p {
-                    return;
-                }
-                match parse_hit(&id) {
-                    Some((n, None)) => click(&mut cx.st.notifs, n),
-                    Some((n, Some(b))) => cx.st.notifs.press(n, b),
-                    None => return,
-                }
-                cx.out.push(crate::view::Out::Changed);
-            }
+            Pointer::Enter(x, y) | Pointer::Motion(x, y) => self.pointer = Some((x, y)),
+            Pointer::Leave => self.pointer = None,
             _ => {}
+        }
+        self.hover(cx);
+        let hit = match *ev {
+            Pointer::Press { x, y, .. } | Pointer::Release { x, y, .. } | Pointer::Pan { x, y, .. } => self.hits.iter().rev().find(|h| h.contains(x, y)).map(|h| h.id.clone()),
+            _ => None,
+        };
+        let acts = self.deck.pointer(ev, hit.as_deref(), cx.now).unwrap_or_default();
+        if carry_out(&mut cx.st.notifs, &acts) {
+            cx.out.push(crate::view::Out::Changed);
         }
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.deck.flow.busy(now) || self.moving
+        self.deck.busy(now) || self.moving
     }
 
     fn hit_rect(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
@@ -204,4 +193,96 @@ pub fn tick(app: &mut App) -> Option<Duration> {
     // (Its last frame wakes nobody: look again until the surface can go.)
     let last = last.then(|| Duration::from_millis(30));
     [toast, next_dialog, last].into_iter().flatten().min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notify::{Ask, Notif};
+    use crate::state::State;
+    use crate::ui::text::Text;
+    use crate::view::{BTN_LEFT, BTN_MIDDLE};
+
+    struct Corner {
+        st: State,
+        text: Text,
+        view: Toasts,
+        now: Instant,
+        told: Vec<Ask>,
+    }
+
+    impl Corner {
+        fn new(n: u32) -> Corner {
+            let mut c = Corner { st: State::default(), text: Text::default(), view: Toasts::new(), now: Instant::now(), told: vec![] };
+            for id in 1..=n {
+                let n = Notif { id, app: "Mail".into(), summary: format!("note {id}"), timeout: 1000 * (id as i32).pow(3), ..Default::default() };
+                c.st.notifs.incoming(n, c.now);
+            }
+            c.run(20);
+            c
+        }
+        fn cx(&mut self, f: impl FnOnce(&mut Toasts, &mut Cx)) {
+            let mut out = vec![];
+            f(&mut self.view, &mut Cx { st: &mut self.st, text: &mut self.text, out: &mut out, now: self.now, screen_w: 1920.0, screen_h: 1080.0 })
+        }
+        fn run(&mut self, frames: u32) {
+            for _ in 0..frames {
+                self.now += Duration::from_millis(16);
+                self.told.extend(pump(&mut self.st, self.now).1);
+                self.cx(|v, cx| {
+                    let (w, h) = v.size(cx);
+                    v.draw(cx, &mut Canvas::new(w, h).unwrap())
+                });
+            }
+        }
+        fn at(&self, id: &str) -> (f32, f32) {
+            let (x, y, w, h) = self.view.hit_rect(id).unwrap();
+            (x + w / 2.0, y + h / 2.0)
+        }
+    }
+
+    #[test]
+    fn expiry_leaves_visibly_and_the_rest_glide_up() {
+        let mut c = Corner::new(3);
+        // Newest on top; the first to go is the last.
+        let y = c.at("card:2").1;
+        c.run(45);
+        assert!(c.st.notifs.toasts.len() == 2 && c.view.animating(c.now));
+        // Expired as a toast, but still held: nobody is told it closed.
+        assert!(c.told.is_empty() && c.st.notifs.get(1).is_some());
+        // Its room is still there to fold; what is above it does not move.
+        assert_eq!(c.at("card:2").1, y);
+        c.run(20);
+        assert!(!c.view.animating(c.now));
+    }
+
+    #[test]
+    fn hovering_holds_it_and_the_x_or_a_drag_dismisses() {
+        let mut c = Corner::new(2);
+        let (x, y) = c.at("card:1");
+        c.cx(|v, cx| v.pointer(cx, &Pointer::Motion(x, y)));
+        c.run(100);
+        assert_eq!(c.st.notifs.toasts, [2, 1]);
+        // A plain click on one with nothing to do does nothing.
+        c.cx(|v, cx| {
+            v.pointer(cx, &Pointer::Press { x, y, button: BTN_LEFT });
+            v.pointer(cx, &Pointer::Release { x, y, button: BTN_LEFT });
+        });
+        c.run(5);
+        assert!(c.told.is_empty());
+        c.cx(|v, cx| v.pointer(cx, &Pointer::Press { x, y, button: BTN_LEFT }));
+        for k in 1..=10 {
+            c.cx(|v, cx| v.pointer(cx, &Pointer::Motion(x + 20.0 * k as f32, y)));
+            c.run(1);
+        }
+        c.cx(|v, cx| v.pointer(cx, &Pointer::Release { x: x + 200.0, y, button: BTN_LEFT }));
+        c.run(20);
+        assert_eq!(c.told, [Ask::Closed(1, 2)]);
+        let (x, y) = c.at("card:2");
+        c.cx(|v, cx| {
+            v.pointer(cx, &Pointer::Press { x, y, button: BTN_MIDDLE });
+        });
+        c.run(20);
+        assert_eq!(c.told[1..], [Ask::Closed(2, 2)]);
+    }
 }

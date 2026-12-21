@@ -29,6 +29,9 @@ pub enum Pointer {
     Release { x: f32, y: f32, button: u32 },
     /// One notch per call; +1 is away from the user (up).
     Scroll { x: f32, y: f32, dir: i32 },
+    /// Two fingers moving sideways on the touchpad: what is under the
+    /// pointer goes this far with them. `lift`: they are off it.
+    Pan { x: f32, y: f32, dx: f32, dy: f32, lift: bool },
     /// Every scroll event's direction, before it adds up to a notch (for the
     /// blind, which counts gestures); only while the blind is down.
     Swipe { x: f32, y: f32, dir: i32 },

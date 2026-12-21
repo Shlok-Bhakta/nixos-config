@@ -840,6 +840,7 @@ impl View for BarView {
             }
             // Over the ruler or the clock while the blind is down: the blind a
             // notch up or down (it counts gestures, from every event).
+            Pointer::Pan { .. } => {}
             Pointer::Swipe { x, dir, .. } => {
                 if matches!(self.at(x), Some(Act::Ruler | Act::RollUp | Act::Panel("Clock"))) && cx.st.blind.on(&self.monitor) {
                     cx.st.blind.scroll(dir, cx.now);

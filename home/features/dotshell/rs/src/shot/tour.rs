@@ -29,12 +29,15 @@
 //                                  `id` (or the first id starting so); on the
 //                                  bar, a dropdown's icon
 //   <ms> scroll up|down [events] [gap ms]       the wheel, where the pointer is
+//   <ms> pan left|right <px> [dur ms]          two fingers sideways, then off
 //   <ms> middle | right            that button, pressed and let go
 //   <ms> type <text>               letters, one every 60 ms
 //   <ms> close <id>                the sender takes its notification back
 //   <ms> set <what> <n>            the machine's own news: networks, outputs,
 //                                  devices (how many), failed (services),
 //                                  misprofile (the next switch fails), level
+//   <ms> still <name>              the dropdown (or the toasts) as it is then,
+//                                  to DOTSHELL_TOUR_STILLS/<name>.png
 //   <ms> end
 //
 // The dropdown and the toasts are layer surfaces as app.rs keeps them: a
@@ -81,10 +84,12 @@ enum Do {
     Notify(Box<crate::notify::Notif>),
     Point(String, String, u64),
     Scroll(i32, u32, u64),
+    Pan(f32, u64),
     Tap(u32, &'static str),
     Type(String),
     Close(u32),
     Set(String, f32),
+    Still(String),
     End,
 }
 
@@ -191,11 +196,20 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                 };
                 v.push((at, Do::Scroll(dir, num(it.next()).unwrap_or(1.0) as u32, num(it.next()).unwrap_or(60.0) as u64)));
             }
+            "pan" => {
+                let dir = match it.next() {
+                    Some("left") => -1.0,
+                    Some("right") => 1.0,
+                    _ => return Err(bad()),
+                };
+                v.push((at, Do::Pan(dir * num(it.next()).ok_or_else(bad)?, num(it.next()).unwrap_or(200.0) as u64)));
+            }
             "middle" => v.push((at, Do::Tap(BTN_MIDDLE, "middle click"))),
             "right" => v.push((at, Do::Tap(0x111, "right click"))),
             "type" => v.push((at, Do::Type(it.collect::<Vec<_>>().join(" ")))),
             "close" => v.push((at, Do::Close(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
             "set" => v.push((at, Do::Set(it.next().ok_or_else(bad)?.to_string(), num(it.next()).unwrap_or(1.0)))),
+            "still" => v.push((at, Do::Still(it.next().ok_or_else(bad)?.to_string()))),
             "end" => v.push((at, Do::End)),
             _ => return Err(bad()),
         }
@@ -271,6 +285,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut held: Option<Surf> = None;
     let mut swipes: Vec<(u64, i32)> = vec![];
     let mut wheel: Vec<(u64, i32)> = vec![];
+    let mut pans: Vec<(u64, f32, bool)> = vec![];
     let mut caption: Option<(String, u64)> = None;
     let mut next = 0usize;
     let mut dirty = true;
@@ -287,6 +302,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     desktop(&mut desk);
     // The countdown and the lock show the bar's (demo) time.
     let time = st.bar.time.trim_start_matches('0').to_string();
+    let shelf = std::env::var("DOTSHELL_TOUR_STILLS").unwrap_or_else(|_| ".".into());
+    let mut stills: Vec<String> = vec![];
     let frames = end * 60 / 1000;
     for f in 0..=frames {
         let ms = f * 1000 / 60;
@@ -371,6 +388,14 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                         wheel.push((at + i * gap, *dir));
                     }
                 }
+                Do::Pan(px, dur) => {
+                    let side = if *px > 0.0 { "right →" } else { "left ←" };
+                    caption = Some((format!("two fingers {side}"), ms));
+                    tell(ms, &format!("two fingers {side}, {} px in {dur} ms", px.abs()));
+                    let n = (dur / 16).max(1);
+                    pans.extend((0..n).map(|i| (at + i * 16, px / n as f32, false)));
+                    pans.push((at + n * 16, 0.0, true));
+                }
                 Do::Tap(button, name) => {
                     caption = Some((name.to_string(), ms));
                     tell(ms, name);
@@ -428,6 +453,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     face.held = idle.is_some() && st.idle.gone.is_none() && st.idle.run.is_some_and(|r| r.1 <= now + Duration::from_millis(1500));
                     lock = crate::lock::face::Screen::new(W, H, wall.as_ref(), now).map(|s| (face, s));
                 }
+                Do::Still(name) => stills.push(name.clone()),
                 Do::End => {}
             }
         }
@@ -443,6 +469,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 return true;
             }
             evs.push((under(px, py), Pointer::Scroll { x: px, y: py, dir }));
+            false
+        });
+        pans.retain(|&(at, dx, lift)| {
+            if at > ms {
+                return true;
+            }
+            evs.push((under(px, py), Pointer::Pan { x: px, y: py, dx, dy: 0.0, lift }));
             false
         });
         if moved {
@@ -595,6 +628,11 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
             h.render(&mut cx, f, ms, cost.as_mut());
         }
+        for name in stills.drain(..) {
+            if let Some(pm) = panel.as_ref().or(toasts.as_ref()).and_then(|h| h.pm.as_ref()).and_then(|c| c.pixmap()) {
+                let _ = pm.save_png(format!("{shelf}/{name}.png"));
+            }
+        }
         // Each surface drawn when the shell would draw it.
         {
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
@@ -744,6 +782,7 @@ impl Hung {
             Pointer::Press { x, y, button } => Pointer::Press { x: x - ox, y: y - oy, button },
             Pointer::Release { x, y, button } => Pointer::Release { x: x - ox, y: y - oy, button },
             Pointer::Scroll { x, y, dir } => Pointer::Scroll { x: x - ox, y: y - oy, dir },
+            Pointer::Pan { x, y, dx, dy, lift } => Pointer::Pan { x: x - ox, y: y - oy, dx, dy, lift },
             e => e,
         };
         self.view.pointer(cx, &e);

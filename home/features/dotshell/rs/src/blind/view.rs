@@ -911,7 +911,7 @@ impl View for BlindView {
             }
             // Anywhere on it, the notches (the days are the arrows' and keys').
             Pointer::Swipe { dir, .. } => cx.st.blind.scroll(dir, now),
-            Pointer::Scroll { .. } => {}
+            Pointer::Scroll { .. } | Pointer::Pan { .. } => {}
         }
     }
 

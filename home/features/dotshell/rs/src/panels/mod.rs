@@ -7,11 +7,11 @@
 // dropdown: it is the blind, blind/.)
 mod body;
 mod bt;
-mod kit;
+pub(crate) mod kit;
 pub(crate) mod phone;
 mod notif;
 mod settings;
-mod phase;
+pub(crate) mod phase;
 pub(crate) mod glyph;
 mod sound;
 mod sys;
@@ -21,7 +21,7 @@ use crate::state::State;
 use crate::ui::draw::Rgba;
 use crate::theme::*;
 use crate::ui::{rrect, rrect_border, Hit, Ui};
-use crate::view::{out_cubic, Cx, Key, Out, Pointer, Spec, View, keys};
+use crate::view::{out_cubic, Cx, Key, Out, Pointer, Spec, View, keys, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
 use crate::gfx::Canvas;
@@ -47,6 +47,15 @@ pub trait Panel {
     /// starting with "drag:" report drags instead.
     fn ui(&mut self, ui: &mut Ui, st: &State);
     fn click(&mut self, _id: &str, _cx: &mut Cx) {}
+    /// Pointer events as they come (in the surface's coordinates), with
+    /// what is under them; true if the panel dealt with it itself.
+    fn pointer(&mut self, _ev: &Pointer, _id: Option<&str>, _cx: &mut Cx) -> bool {
+        false
+    }
+    /// Whether a click on `id` would do nothing: no hand over it.
+    fn inert(&self, _id: &str) -> bool {
+        false
+    }
     fn scroll(&mut self, _id: &str, _dir: i32, _cx: &mut Cx) {}
     /// A press or drag on a "drag:" id; `frac` is 0-1 across the hit.
     fn release(&mut self, _id: &str, _cx: &mut Cx) {}
@@ -254,29 +263,38 @@ impl View for PanelView {
     }
 
     fn clickable(&self, x: f32, y: f32) -> bool {
-        self.hit_at(x, y).is_some()
+        self.hit_at(x, y).is_some_and(|h| !self.panel.inert(&h.id))
     }
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
         // Touched: draw it afresh (hover, presses), intro or not.
         self.stale = true;
         match *ev {
+            Pointer::Enter(x, y) | Pointer::Motion(x, y) => self.pointer = Some((x, y)),
+            Pointer::Leave => self.pointer = None,
+            _ => {}
+        }
+        let id = match *ev {
+            Pointer::Press { x, y, .. } | Pointer::Release { x, y, .. } | Pointer::Scroll { x, y, .. } | Pointer::Pan { x, y, .. } => self.hit_at(x, y).map(|h| h.id.clone()),
+            _ => None,
+        };
+        if self.panel.pointer(ev, id.as_deref(), cx) {
+            self.pressed = None;
+            return;
+        }
+        match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
-                self.pointer = Some((x, y));
                 if let Some(id) = self.pressed.clone().filter(|i| i.starts_with("drag:")) {
                     self.drag_to(&id,x,y,false,cx);
                 }
             }
-            Pointer::Leave => self.pointer = None,
-            Pointer::Press { x, y, .. } => {
-                let id = self.hit_at(x, y).map(|h| h.id.clone());
+            Pointer::Press { x, y, button: BTN_LEFT } => {
                 self.pressed = id.clone();
                 if let Some(id) = id.filter(|i| i.starts_with("drag:")) {
                     self.drag_to(&id,x,y,true,cx);
                 }
             }
-            Pointer::Release { x, y, .. } => {
-                let id = self.hit_at(x, y).map(|h| h.id.clone());
+            Pointer::Release { button: BTN_LEFT, .. } => {
                 if let Some(p) = self.pressed.as_deref().filter(|s| s.starts_with("drag:")) {
                     self.panel.release(p, cx);
                     cx.out.push(Out::Changed);
@@ -288,13 +306,12 @@ impl View for PanelView {
                     }
                 }
             }
-            Pointer::Swipe { .. } => {}
-            Pointer::Scroll { x, y, dir } => {
+            Pointer::Scroll { dir, .. } => {
                 // Off any control the card itself gets it ("" id).
-                let id = self.hit_at(x, y).map(|h| h.id.clone()).unwrap_or_default();
-                self.panel.scroll(&id, dir, cx);
+                self.panel.scroll(id.as_deref().unwrap_or_default(), dir, cx);
                 cx.out.push(Out::Changed);
             }
+            _ => {}
         }
     }
 

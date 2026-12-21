@@ -15,6 +15,8 @@ pub enum Curve {
     Out,
     /// Gathering speed: things that leave.
     In,
+    /// As fast as it was let go.
+    Even,
 }
 
 /// A value on its way to another.
@@ -53,6 +55,7 @@ impl Glide {
         let e = match curve {
             Curve::Out => out_cubic(t),
             Curve::In => t * t * t,
+            Curve::Even => t,
         };
         self.from + (self.to - self.from) * e
     }
@@ -75,13 +78,15 @@ pub enum Enter {
     /// Fades in where it stands, its room opening after so many ms, over so
     /// many: on the clock of what it takes over from.
     Appear(u64, u64),
+    /// Out from behind the one above, the nth to do so.
+    Fan(u32),
 }
 
 /// How an item goes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Leave {
-    /// Off to one side (-1 or 1), from wherever it was dragged to.
-    Slide(f32),
+    /// Off to the right, or on the way it was being dragged.
+    Slide,
     /// Back behind the one above, over so many ms.
     Tuck(u64),
     /// Everything goes: the nth to fade, each where it stands (at this
@@ -193,6 +198,12 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
                                 i.x = Glide::still(24.0);
                                 i.x.go(0.0, now, 0, GAP_MS, Curve::Out);
                             }
+                            Enter::Fan(n) => {
+                                let wait = 20 * n.min(5) as u64;
+                                i.under = true;
+                                i.h.go(h, now, wait, RESIZE_MS - wait, Curve::Out);
+                                i.a.go(1.0, now, wait, 90, Curve::Out);
+                            }
                             Enter::Appear(wait, ms) => {
                                 i.h.go(h, now, wait, ms, Curve::Out);
                                 i.a.go(1.0, now, wait + 40, ms - 40, Curve::Out);
@@ -203,7 +214,8 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
                 }
             }
         }
-        // Those on their way out stay under what they were under.
+        // Those on their way out stay under what they were under (and under
+        // what has just come in there: it may be what they tuck behind).
         for n in 0..old.len() {
             let Some(mut i) = old[n].take() else { continue };
             if i.leaving.is_none() {
@@ -213,7 +225,10 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
             if !i.busy(now) {
                 continue;
             }
-            let at = order[..n].iter().rev().find_map(|k| next.iter().position(|o| o.key == *k)).map_or(0, |p| p + 1);
+            let mut at = order[..n].iter().rev().find_map(|k| next.iter().position(|o| o.key == *k)).map_or(0, |p| p + 1);
+            while next.get(at).is_some_and(|o| !order.contains(&o.key)) {
+                at += 1;
+            }
             next.insert(at, i);
         }
         self.items = next;
@@ -311,15 +326,50 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
     pub fn busy(&self, now: Instant) -> bool {
         self.items.iter().any(|i| i.busy(now))
     }
+
+    fn stays(&mut self, key: &K) -> Option<&mut Item<K, T>> {
+        self.items.iter_mut().find(|i| i.leaving.is_none() && i.key == *key)
+    }
+
+    /// A finger (or the pointer) holds it `x` from its place, that faded.
+    pub fn drag(&mut self, key: &K, x: f32, alpha: f32) {
+        if let Some(i) = self.stays(key) {
+            i.x = Glide::still(x);
+            i.a = Glide::still(alpha);
+        }
+    }
+
+    /// Let go of, and staying: back to its place.
+    pub fn settle(&mut self, key: &K, now: Instant) {
+        if let Some(i) = self.stays(key) {
+            i.x.go(0.0, now, 0, 160, Curve::Out);
+            i.a.go(1.0, now, 0, 160, Curve::Out);
+        }
+    }
+
+    /// Where an item comes to rest, and how tall its slot is there.
+    pub fn rest(&self, key: &K) -> Option<(f32, f32)> {
+        let y = self.ends().into_iter().find(|e| e.0 == *key)?.1;
+        Some((y, self.items.iter().find(|i| i.leaving.is_none() && i.key == *key)?.h.end()))
+    }
+
+    /// The column's height at rest.
+    pub fn end(&self) -> f32 {
+        self.items.iter().filter(|i| i.leaving.is_none()).map(|i| i.h.end()).sum()
+    }
 }
 
 impl<K, T> Item<K, T> {
     fn go(&mut self, how: Leave, now: Instant) {
         self.leaving = Some(how);
         match how {
-            Leave::Slide(dir) => {
+            Leave::Slide => {
                 let x = self.x.get(now);
-                self.x.go(x + dir * if x.abs() > 48.0 { 160.0 } else { 48.0 }, now, 0, 120, Curve::In);
+                if x.abs() > 8.0 && !self.x.busy(now) {
+                    self.x.go(x + 160.0 * x.signum(), now, 0, 120, Curve::Even);
+                } else {
+                    self.x.go(x + 48.0, now, 0, 120, Curve::In);
+                }
                 self.a.go(0.0, now, 0, 120, Curve::In);
                 self.h.go(0.0, now, FOLD.0, FOLD.1, Curve::Out);
             }
@@ -380,7 +430,7 @@ mod tests {
 
     type F = Flow<u32, ()>;
     fn sync(f: &mut F, want: &[(u32, f32)], now: Instant) {
-        f.sync(want.iter().map(|w| (w.0, (), w.1)).collect(), now, false, None, |_| Enter::Arrive, |_, _| Leave::Slide(1.0));
+        f.sync(want.iter().map(|w| (w.0, (), w.1)).collect(), now, false, None, |_| Enter::Arrive, |_, _| Leave::Slide);
     }
 
     #[test]

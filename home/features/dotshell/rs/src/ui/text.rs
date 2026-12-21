@@ -146,6 +146,14 @@ impl Text {
         (w.ceil(), h.ceil())
     }
 
+    /// Where in `s` its nth line (from 0) starts once wrapped, if it has one.
+    pub fn line_start(&mut self, s: &str, st: Style, max_w: Option<f32>, n: usize) -> Option<usize> {
+        let key = self.layout(s, st, max_w);
+        let run = self.layouts[&key].layout_runs().nth(n)?;
+        let before: usize = s.split('\n').take(run.line_i).map(|l| l.len() + 1).sum();
+        Some(before + run.glyphs.iter().map(|g| g.start).min().unwrap_or(0))
+    }
+
     /// Draws with its top-left at (x, y); returns the size drawn.
     pub fn draw(&mut self, pm: &mut Canvas, x: f32, y: f32, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
         if s.is_empty() {

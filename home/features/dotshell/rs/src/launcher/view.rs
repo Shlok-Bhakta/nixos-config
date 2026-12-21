@@ -1147,7 +1147,7 @@ impl View for LauncherView {
                     Some(HitId::Sheet) => {}
                 }
             }
-            Pointer::Swipe { .. } => {}
+            Pointer::Swipe { .. } | Pointer::Pan { .. } => {}
             Pointer::Scroll { x, y, dir } => {
                 // The wheel walks the list (a row of the grid at a time).
                 let (x, _) = self.local(x, y);

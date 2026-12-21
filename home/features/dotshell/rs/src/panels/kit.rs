@@ -6,6 +6,50 @@ use crate::ui::draw::Rgba;
 use crate::ui::text::Style;
 use crate::ui::{rrect, Ui};
 
+pub use super::phase::{mix, FG, GOLD, LILAC, MUT};
+use crate::gfx::Canvas;
+use crate::ui::text::Text;
+
+/// How round things are: a row or a card in a panel, a panel or a toast.
+pub const ROW_R: f32 = 8.0;
+pub const PANEL_R: f32 = 12.0;
+/// The panel's and a toast's own colour.
+pub const GLASS: Rgba = Rgba::hex(0x12111c);
+/// A hover comes on over so long.
+pub const HOVER_MS: u64 = 120;
+
+/// The fill under something the pointer is on, as far as it has come (0-1).
+pub fn lit(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, k: f32) {
+    if k > 0.01 {
+        rrect(pm, x, y, w, h, r, FG.a(0.06 * k));
+    }
+}
+
+/// What the keyboard is on: a gold line round it.
+pub fn focus(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    crate::ui::rrect_border(pm, x, y, w, h, r, GOLD.a(0.9));
+}
+
+/// A button: its word on a faint fill; gold while on.
+#[allow(clippy::too_many_arguments)]
+pub fn pill(pm: &mut Canvas, text: &mut Text, x: f32, y: f32, w: f32, h: f32, s: &str, k: f32, on: bool) {
+    let c = if on { GOLD } else { mix(MUT, FG, k) };
+    rrect(pm, x, y, w, h, ROW_R, c.a(0.07 + 0.08 * k));
+    if on {
+        crate::ui::rrect_border(pm, x, y, w, h, ROW_R, c.a(0.45));
+    }
+    let st = Style::new(14.0, c).phase(on).center();
+    let lh = text.measure(s, st, Some(w)).1;
+    text.draw(pm, x, y + ((h - lh) / 2.0).round(), s, st, Some(w));
+}
+
+/// How far a list is scrolled: `off` of `total`, `view` of it in sight.
+pub fn thumb(pm: &mut Canvas, x: f32, y: f32, view: f32, total: f32, off: f32) {
+    if total > view + 0.5 {
+        rrect(pm, x, y + off * view / total, 3.0, view * view / total, 1.5, LILAC.a(0.55));
+    }
+}
+
 /// Something laid in a row: dot text or a dot icon.
 pub enum R {
     /// Text, colour, glow.

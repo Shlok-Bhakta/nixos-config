@@ -266,6 +266,7 @@ pub fn run(what: &str, out: &str) -> i32 {
             };
             st.open = Some(Open { panel: name.into(), monitor: "DEMO".into(), x, fresh: false });
             if name == "Notif" && !quiet { st.notifs.demo_toasts(); }
+            if name == "Notif" { st.notifs.sync(true, true, Instant::now()); }
             let w = match name { "Notif" => 412., _ => 680. };
             eprintln!("panel left edge: {}", (x - w / 2.0).clamp(8.0, 1920.0 - w - 8.0).round());
             if from.is_some() {

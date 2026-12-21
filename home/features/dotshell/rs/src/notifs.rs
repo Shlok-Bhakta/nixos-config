@@ -33,6 +33,9 @@ pub struct Notifs {
     /// Arrival times by id (ms since the epoch), for ages and the order.
     arrived: HashMap<u32, u64>,
     unread: HashSet<u32>,
+    /// What the open panel marks as new: unread when it opened, and
+    /// whatever came since. Gone once it closes.
+    pub fresh: HashSet<u32>,
     /// Shown as toasts, newest first.
     pub toasts: Vec<u32>,
     /// When each toast leaves; no entry = stays.
@@ -144,6 +147,11 @@ impl Notifs {
         out
     }
 
+    /// When it came (ms since the epoch), the later of two at once last.
+    pub fn when(&self, id: u32) -> (u64, u32) {
+        (self.arrived.get(&id).copied().unwrap_or(0), id)
+    }
+
     /// "NOW", "4M", "2H", "3D".
     pub fn age(&self, id: u32) -> String {
         let Some(t) = self.arrived.get(&id) else { return String::new() };
@@ -188,8 +196,8 @@ impl Notifs {
             self.tracked[i] = n;
             if changed {
                 self.arrived.insert(id, now_ms());
-                if !self.watching && !self.tracked[i].transient {
-                    self.unread.insert(id);
+                if !self.tracked[i].transient {
+                    self.news(id);
                 }
                 let at = self.toasts.iter().position(|t| *t == id).map_or(-1, |p| p as i32);
                 self.show(id, at, now);
@@ -209,8 +217,8 @@ impl Notifs {
         }
         let id = n.id;
         self.arrived.insert(id, now_ms());
-        if !n.transient && !self.watching {
-            self.unread.insert(id);
+        if !n.transient {
+            self.news(id);
         }
         self.tracked.push(n);
         // In before the old one is out, so the toasts never blink away.
@@ -219,6 +227,11 @@ impl Notifs {
         if let Some(o) = old {
             self.close(o, EXPIRED);
         }
+    }
+
+    /// Not seen yet: the bar's beads have it, or the panel if it is open.
+    fn news(&mut self, id: u32) {
+        if self.watching { &mut self.fresh } else { &mut self.unread }.insert(id);
     }
 
     /// Show `id` as a toast, in slot `at` when it replaces one already showing.
@@ -304,8 +317,9 @@ impl Notifs {
         if watching != self.watching {
             self.watching = watching;
             changed = true;
+            self.fresh.clear();
             if watching {
-                self.unread.clear();
+                self.fresh = std::mem::take(&mut self.unread);
                 // The panel shows them all; only critical toasts come back after it.
                 let drop: Vec<u32> = self.toasts.iter().copied().filter(|t| !self.get(*t).map_or(false, |n| n.critical)).collect();
                 for id in drop {
@@ -368,6 +382,7 @@ impl Notifs {
         self.toasts.retain(|t| *t != id);
         self.arrived.remove(&id);
         self.unread.remove(&id);
+        self.fresh.remove(&id);
         self.schedule();
     }
 

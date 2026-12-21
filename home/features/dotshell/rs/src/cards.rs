@@ -1,146 +1,63 @@
 // Notification cards, as the panel and the toasts both show them: how one is
-// laid out and drawn, and a Deck of them that arrives, leaves and makes room
-// (ui/flow.rs). What a card asks for happens the moment it is asked; the
-// card that then slides away is only a picture of it, so closing the panel
+// laid out and drawn, and a Deck of them that arrives, leaves, stacks, opens
+// and makes room (ui/flow.rs) and turns the pointer and the keys into what is
+// asked (Act). What a card asks for happens the moment it is asked; the card
+// that then slides away is only a picture of it, so closing the panel
 // half-way loses nothing and says nothing twice.
 use crate::art;
 use crate::gfx::Canvas;
 use crate::notify::Notif;
+use crate::panels::kit::{self, FG, GLASS, HOVER_MS, MUT, PANEL_R, ROW_R};
 use crate::theme::*;
 use crate::ui::dots::{icon_sized, icon_sized_size};
-use crate::ui::flow::{Enter, Flow, Leave};
+use crate::ui::draw::Rgba;
+use crate::ui::flow::{Enter, Flow, Glide, Leave, FOLD, FOLD_ALL, GAP_MS, RESIZE_MS};
 use crate::ui::text::{Style, Text};
-use crate::ui::{fill, rrect, rrect_border, Hit};
-use std::time::Instant;
+use crate::ui::{rrect, rrect_border, Hit};
+use crate::view::{keys, Key as Press, Pointer, BTN_LEFT, BTN_MIDDLE};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use tiny_skia::{PixmapPaint, Transform};
 
-// Qt's line heights for the font at 14, 13 and 12 px (ascent + descent).
-const SUMMARY_H: f32 = 16.0;
+/// Above the first line and under the last.
+const PAD: f32 = 11.0;
+/// Where the words start, and what they leave on the right for the X and
+/// the chevron.
+const SIDE: f32 = 48.0;
+const TAIL: f32 = 34.0;
+/// The icon's middle.
+const ICON: f32 = 27.0;
+const APP_H: f32 = 17.0;
+const SUMMARY_H: f32 = 19.0;
 const BODY_H: f32 = 18.0;
-const SIDE: f32 = 47.;
-const INSET: f32 = SIDE + 29.;
-const PILL_H: f32 = 26.0;
+const PILL_H: f32 = 28.0;
+/// A body shows this much of itself, and this much once open.
+const SHORT: usize = 3;
+const LONG: usize = 24;
+/// What the edges behind a closed stack show of themselves.
+const EDGES: f32 = 9.0;
+/// Between the cards of an open stack.
+const TIGHT: f32 = 4.0;
 
-/// Where a card's pieces go at a width, before folding.
-struct Layout {
-    h: f32,
-    summary: Option<f32>,
-    body: Option<(f32, f32)>,
-    /// (x, y, w) of each button, in card coordinates.
-    pills: Vec<(f32, f32, f32)>,
-}
-
-fn layout(text: &mut Text, n: &Notif, w: f32) -> Layout {
-    let bw = w - INSET;
-    let mut y = 23.;
-    let mut summary = None;
-    if !n.summary.is_empty() {
-        y += 7.0;
-        summary = Some(y);
-        y += SUMMARY_H;
-    }
-    let mut body = None;
-    if !n.body.is_empty() {
-        y += 7.0;
-        let (_, h) = text.measure(&n.body, Style::new(14.0, SUBTEXT1).phase(false).lines(3).line(BODY_H), Some(bw));
-        let h = h.max(BODY_H);
-        body = Some((y, h));
-        y += h;
-    }
-    let mut pills = vec![];
-    let labels: Vec<&str> = n.buttons().map(|a| a.1.as_str()).collect();
-    if !labels.is_empty() {
-        // A Flow: left to right, wrapping, 8 apart.
-        y += 7.0 + 2.0;
-        let (mut px, mut py) = (0.0, y);
-        for l in labels {
-            let (lw, _) = text.measure(l, Style::new(13.0, MAUVE).phase(true), None);
-            let pw = (lw + 22.0).min(bw);
-            if px > 0.0 && px + pw > bw {
-                px = 0.0;
-                py += PILL_H + 8.0;
-            }
-            pills.push((SIDE + px, py, pw));
-            px += pw + 8.0;
+/// Notifications as they are held, sorted into what the panel shows: what is
+/// critical, or a question waiting for its answer, each on its own at the
+/// top; then the rest by app, the app heard from last first and each app's
+/// newest first. (`list` is newest first, but for critical ones.)
+pub fn stacks(list: Vec<&Notif>) -> Vec<Vec<&Notif>> {
+    let (loose, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|n| n.critical || n.id >= crate::notifs::DIALOG);
+    let mut out: Vec<Vec<&Notif>> = vec![];
+    for n in rest {
+        match out.iter_mut().find(|s| s[0].app == n.app) {
+            Some(s) => s.push(n),
+            None => out.push(vec![n]),
         }
-        y = py + PILL_H;
     }
-    Layout { h: y + 11.0, summary, body, pills }
-}
-
-/// NotifCard.qml's height at width w, unfolded.
-pub fn card_height(text: &mut Text, n: &Notif, w: f32) -> f32 {
-    layout(text, n, w).h
-}
-
-/// Draws one card into its own pixmap. `bg` is the card's own fill (none when a toast holds it);
-/// `pointer` is in card coordinates. Hits come back in card coordinates.
-pub fn card(text: &mut Text, n: &Notif, age: &str, w: f32, bg: bool, pointer: Option<(f32, f32)>) -> (Option<Canvas>, Vec<Hit>) {
-    let lay = layout(text, n, w);
-    let h = lay.h.ceil();
-    let mut hits = vec![Hit { x: 0.0, y: 0.0, w, h, id: format!("card:{}", n.id) }];
-    let Some(mut pm) = Canvas::new(w.ceil() as u32, h.max(1.0) as u32) else { return (None, hits) };
-    if bg {
-        fill(&mut pm, 0., h-1., w, 1., TEXT.a(0.1));
-    }
-    let bw = w - INSET;
-    let app = if n.app.is_empty() { "System" } else { n.app.as_str() };
-    let tint = if n.critical { RED } else { crate::notifs::tint(app) };
-    let glyph = match app.to_lowercase().as_str() {
-        "discord" | "messages" | "telegram" | "bluebubbles" | "signal" => art::BUBBLE,
-        "phone" | "kde connect" => art::PHONE,
-        "firefox" | "chromium" => art::INBOX,
-        _ => art::BELL,
-    };
-    let (iw,ih) = icon_sized_size(glyph, 2.5, 1.);
-    icon_sized(&mut pm, (40.-iw)*0.5, (lay.h-ih)*0.5, glyph, 2.5, 1., tint, 0.9);
-    let age_style=Style::new(13., SUBTEXT0).phase(false);
-    let aw=text.measure(age,age_style,Some(108.)).0;
-    text.draw(&mut pm,SIDE,6.,app,Style::new(13.,tint).phase(false),Some(bw-aw-10.));
-    text.draw(&mut pm,w-30.-aw,6.,age,age_style,Some(108.));
-    if bg {
-        let dx=w-27.;
-        let hot = pointer.is_some_and(|(x,y)| x>=dx && y>=0. && y<=h);
-        icon_sized(&mut pm,dx+7.,lay.h*0.5-7.,art::CLOSE,2.,1.,if hot { RED } else { SUBTEXT0 },0.);
-        hits.push(Hit { x:dx, y:0., w:27., h, id:format!("dismiss:{}",n.id) });
-    }
-    if let Some(y) = lay.summary {
-        // Qt puts the 14 px baseline a pixel lower than cosmic-text does.
-        text.draw(&mut pm, SIDE, y + 1.0, &n.summary, Style::new(15.0, TEXT).phase(true).line(SUMMARY_H), Some(bw));
-    }
-    if let Some((y, _)) = lay.body {
-        text.draw(&mut pm, SIDE, y, &n.body, Style::new(14.0, SUBTEXT1).phase(false).lines(3).line(BODY_H), Some(bw));
-    }
-    for (i, ((px, py, pw), (_, label))) in lay.pills.iter().zip(n.buttons()).enumerate() {
-        let hot = pointer.map_or(false, |(x, y)| x >= *px && x < px + pw && y >= *py && y < py + PILL_H);
-        rrect(&mut pm, *px, *py, *pw, PILL_H, 7.0, MAUVE.a(if hot { 0.22 } else { 0.12 }));
-        let st = Style::new(13.0, MAUVE).phase(true);
-        let (lw, lh) = text.measure(label, st, Some(pw - 22.0));
-        text.draw(&mut pm, px + (pw - lw) / 2.0, py + (PILL_H - lh) / 2.0, label, st, Some(pw - 22.0));
-        hits.push(Hit { x: *px, y: *py, w: *pw, h: PILL_H, id: format!("act:{}:{i}", n.id) });
-    }
-    hits.retain(|h| h.y < pm.height() as f32);
-    (Some(pm), hits)
-}
-
-/// Lays `src` on `dst` at (x, y) faded to `opacity`.
-pub fn lay(dst: &mut Canvas, src: &Canvas, x: f32, y: f32, opacity: f32) {
-    let pp = PixmapPaint { opacity: opacity.clamp(0.0, 1.0), ..Default::default() };
-    dst.draw_canvas(0, 0, src, &pp, Transform::from_translate(x.round(), y.round()));
-}
-
-/// "card:3" or "act:3:1" to (id, button).
-pub fn parse_hit(id: &str) -> Option<(u32, Option<usize>)> {
-    if let Some(n) = id.strip_prefix("card:") {
-        return Some((n.parse().ok()?, None));
-    }
-    let (n, b) = id.strip_prefix("act:")?.split_once(':')?;
-    Some((n.parse().ok()?, Some(b.parse().ok()?)))
+    loose.into_iter().map(|n| vec![n]).chain(out).collect()
 }
 
 /// What a card is known by: a sender that restates one thing (a tag) keeps
 /// one card.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
     Id(u32),
     Tag(String),
@@ -152,43 +69,470 @@ pub fn key(n: &Notif) -> Key {
     n.tag.as_ref().map_or(Key::Id(n.id), |t| Key::Tag(t.clone()))
 }
 
-/// A card as it is to be shown.
+/// One notification to show.
 #[derive(Clone)]
-pub struct Face {
+pub struct Card {
     pub n: Notif,
     pub age: String,
+    /// Not seen before the panel opened.
+    pub fresh: bool,
 }
+
+/// A card as it is to be drawn: the notification, and the stack it tops.
+#[derive(Clone)]
+pub struct Face {
+    pub c: Card,
+    /// How many it stands for; 1 for a card of its own (and one in an open stack).
+    stack: usize,
+    /// The stack it tops is open.
+    open: bool,
+    /// One of an open stack, under its top card.
+    inner: bool,
+    /// What dismissing it takes along: itself, or all of a closed stack.
+    ids: Vec<u32>,
+    /// Its body is longer than it shows folded.
+    cut: bool,
+}
+
+/// What can be pressed on a card.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part {
+    Card,
+    Button(usize),
+    Close,
+    /// The chevron of a body that is cut off.
+    More,
+    /// A stack's dots and chevron.
+    Stack,
+}
+
+/// "card:3", "act:3:1", "dismiss:3"... to the card and what of it.
+pub fn part(hit: &str) -> Option<(u32, Part)> {
+    let (what, rest) = hit.split_once(':')?;
+    let (id, b) = rest.split_once(':').map_or((rest, None), |(i, b)| (i, b.parse().ok()));
+    let p = match what {
+        "card" => Part::Card,
+        "act" => Part::Button(b?),
+        "dismiss" => Part::Close,
+        "more" => Part::More,
+        "stack" => Part::Stack,
+        _ => return None,
+    };
+    Some((id.parse().ok()?, p))
+}
+
+/// What someone wants of the notifications.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Act {
+    /// What a click on the card means to its sender.
+    Default(u32),
+    Button(u32, usize),
+    Dismiss(Vec<u32>),
+    /// The list under the pointer goes this far down.
+    Scroll(f32),
+}
+
+/// Does it; true if there was anything but scrolling to do.
+pub fn carry_out(nf: &mut crate::notifs::Notifs, acts: &[Act]) -> bool {
+    for a in acts {
+        match a {
+            Act::Default(id) => nf.act(*id, "default"),
+            Act::Button(id, b) => nf.press(*id, *b),
+            Act::Dismiss(ids) => ids.iter().for_each(|id| nf.dismiss(*id)),
+            Act::Scroll(_) => {}
+        }
+    }
+    acts.iter().any(|a| !matches!(a, Act::Scroll(_)))
+}
+
+fn does(n: &Notif) -> bool {
+    n.actions.iter().any(|a| a.0 == "default")
+}
+
+fn body_style(lines: usize) -> Style {
+    Style::new(14.0, MUT).phase(false).lines(lines).line(BODY_H)
+}
+
+/// Where a card's pieces go at a width.
+struct Layout {
+    h: f32,
+    summary: Option<f32>,
+    /// The body's top, and how tall it is.
+    body: Option<(f32, f32)>,
+    /// (x, y, w) of each button; y from the card's bottom up.
+    pills: Vec<(f32, f32, f32)>,
+}
+
+fn layout(text: &mut Text, n: &Notif, w: f32, lines: usize) -> Layout {
+    let bw = w - SIDE - TAIL;
+    let mut y = PAD + APP_H;
+    let mut summary = None;
+    if !n.summary.is_empty() {
+        y += 2.0;
+        summary = Some(y);
+        y += SUMMARY_H;
+    }
+    let mut body = None;
+    if !n.body.is_empty() {
+        y += 3.0;
+        let h = text.measure(&n.body, body_style(lines), Some(bw)).1.max(BODY_H);
+        body = Some((y, h));
+        y += h;
+    }
+    let mut pills = vec![];
+    if n.buttons().next().is_some() {
+        // Left to right, wrapping, 8 apart.
+        y += 9.0;
+        let (mut px, mut py) = (0.0, y);
+        for (_, l) in n.buttons() {
+            let (lw, _) = text.measure(l, Style::new(14.0, FG).phase(false), None);
+            let pw = (lw + 24.0).min(bw);
+            if px > 0.0 && px + pw > bw {
+                px = 0.0;
+                py += PILL_H + 8.0;
+            }
+            pills.push((SIDE + px, py, pw));
+            px += pw + 8.0;
+        }
+        y = py + PILL_H;
+    }
+    let h = y + PAD;
+    pills.iter_mut().for_each(|p| p.1 = h - p.1);
+    Layout { h, summary, body, pills }
+}
+
+/// A body, cut to so many lines. (The last one is laid out by itself, and no
+/// other as the last there may be: cosmic-text begins that one with the space
+/// it broke at.)
+fn words(text: &mut Text, pm: &mut Canvas, x: f32, y: f32, s: &str, lines: usize, w: f32) {
+    let last = if text.line_start(s, body_style(LONG + 1), Some(w), lines).is_some() { text.line_start(s, body_style(LONG + 1), Some(w), lines - 1) } else { None };
+    let Some(at) = last.filter(|at| s.is_char_boundary(*at)) else {
+        text.draw(pm, x, y, s, body_style(LONG + 1), Some(w));
+        return;
+    };
+    text.draw(pm, x, y, s[..at].trim_end(), body_style(LONG + 1), Some(w));
+    // (There is more: it says so even if a line break is what ends it.)
+    let end = s[at..].split('\n').next().unwrap_or("").trim();
+    let whole = text.measure(end, body_style(1), None).0 <= w - 12.0;
+    let end = if whole { format!("{end} …") } else { end.to_string() };
+    text.draw(pm, x, y + (lines - 1) as f32 * BODY_H, &end, body_style(1), Some(w));
+}
+
+fn cut(text: &mut Text, n: &Notif, w: f32) -> bool {
+    let mut h = |lines| text.measure(&n.body, body_style(lines), Some(w - SIDE - TAIL)).1;
+    !n.body.is_empty() && h(SHORT + 1) > h(SHORT)
+}
+
+/// How one card is to be drawn just now.
+struct Look {
+    /// Its height at this moment (it may be opening or folding).
+    tall: f32,
+    /// The body's lines, and whether its chevron points up.
+    lines: usize,
+    long: bool,
+    /// How far the hover has come on (0-1).
+    hot: f32,
+    /// How much of the edges behind it shows.
+    edge: f32,
+    /// A toast: its own glass, no fill of a row, its X only under the pointer.
+    loose: bool,
+    /// Where the keyboard is on it.
+    focus: Option<Part>,
+    pointer: Option<(f32, f32)>,
+}
+
+fn glyph(app: &str) -> &'static [&'static str] {
+    match app.to_lowercase().as_str() {
+        "discord" | "messages" | "telegram" | "bluebubbles" | "signal" => art::BUBBLE,
+        "phone" | "kde connect" => art::PHONE,
+        "firefox" | "chromium" => art::INBOX,
+        _ => art::BELL,
+    }
+}
+
+/// Draws one card into its own canvas, the edges behind it included. Hits
+/// come back in card coordinates.
+fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit>) {
+    let n = &f.c.n;
+    let lay = layout(text, n, w, l.lines);
+    let h = l.tall.round();
+    let mut hits = vec![Hit { x: 0.0, y: 0.0, w, h, id: format!("card:{}", n.id) }];
+    let Some(mut pm) = Canvas::new(w.ceil() as u32, (h + l.edge).ceil().max(1.0) as u32) else { return (None, hits) };
+    let over = |x: f32, y: f32, w: f32, h: f32| l.pointer.is_some_and(|(px, py)| px >= x && px < x + w && py >= y && py < y + h);
+    let app = if n.app.is_empty() { "System" } else { n.app.as_str() };
+    let tint = if n.critical { RED } else { crate::notifs::tint(app) };
+    let r = if l.loose { PANEL_R } else { ROW_R };
+    if l.loose {
+        rrect(&mut pm, 0.0, 0.0, w, h, r, GLASS.a(0.97));
+        rrect_border(&mut pm, 0.0, 0.0, w, h, r, TEXT.a(0.14));
+    } else {
+        rrect(&mut pm, 0.0, 0.0, w, h, r, FG.a(0.03));
+    }
+    kit::lit(&mut pm, 0.0, 0.0, w, h, r, l.hot);
+    // A closed stack: two more edges behind it, each a little shorter.
+    if l.edge > 0.5 {
+        for k in 1..=2 {
+            let (inset, y) = (4.0 + 9.0 * k as f32, h + l.edge * k as f32 / 2.0 - 1.5);
+            let m = ((w - 2.0 * inset) / 6.0).floor();
+            let x0 = (w - m * 6.0) / 2.0;
+            let c = tint.a(if k == 1 { 0.5 } else { 0.28 });
+            let row: Vec<_> = (0..=m as i32).map(|i| crate::panels::phase::pt(x0 + i as f32 * 6.0, y, 1.1, c)).collect();
+            crate::panels::phase::draw(&mut pm, 0.0, 0.0, &row);
+        }
+    }
+    // The icon, level with the first two lines.
+    let mid = PAD + (APP_H + 2.0 + SUMMARY_H) / 2.0;
+    let g = glyph(app);
+    let (iw, ih) = icon_sized_size(g, 2.5, 1.0);
+    icon_sized(&mut pm, ICON - iw / 2.0, (mid - ih / 2.0).round(), g, 2.5, 1.0, tint, 0.9);
+    if f.c.fresh {
+        crate::ui::draw::halo(&mut pm, 7.5, mid, tint, 0.35, 3.0);
+        crate::panels::phase::draw(&mut pm, 0.0, 0.0, &[crate::panels::phase::pt(7.5, mid, 2.4, tint)]);
+    }
+    // Who, and how many of theirs.
+    let line = PAD + APP_H / 2.0;
+    let ast = Style::new(13.0, MUT).phase(false);
+    let aw = if f.c.age.is_empty() { 0.0 } else { text.measure(&f.c.age, ast, None).0 };
+    let count = if f.stack > 1 { f.stack.min(5) } else { 0 };
+    let tag = if count > 0 { 8.0 + count as f32 * 7.0 + 18.0 } else { 0.0 };
+    let (nw, _) = text.draw(&mut pm, SIDE, PAD, app, Style::new(13.0, tint).phase(false), Some(w - SIDE - TAIL - aw - 8.0 - tag));
+    let chevron = |pm: &mut Canvas, x: f32, y: f32, up: bool, hot: bool| {
+        let g = if up { art::UNFOLDED } else { art::FOLDED };
+        icon_sized(pm, (x - 7.0).round(), (y - 4.0).round(), g, 2.0, 1.0, if hot { FG } else { MUT }, 0.0);
+    };
+    if count > 0 {
+        let x = SIDE + nw + 10.0;
+        let dots: Vec<_> = (0..count).map(|i| crate::panels::phase::pt(x + 2.0 + i as f32 * 7.0, line + 0.5, 2.2, tint)).collect();
+        crate::panels::phase::draw(&mut pm, 0.0, 0.0, &dots);
+        let (bx, bw) = (x - 7.0, tag + 6.0);
+        chevron(&mut pm, x + count as f32 * 7.0 + 9.0, line + 0.5, f.open, over(bx, 0.0, bw, line * 2.0));
+        hits.push(Hit { x: bx, y: 0.0, w: bw, h: line * 2.0, id: format!("stack:{}", n.id) });
+    }
+    if aw > 0.0 {
+        text.draw(&mut pm, w - TAIL - aw, PAD, &f.c.age, ast, None);
+    }
+    if !l.loose || l.hot > 0.01 {
+        let (x, s) = (w - 31.0, line * 2.0);
+        let c = if over(x, 0.0, 31.0, s) { RED } else { MUT };
+        icon_sized(&mut pm, x + 8.0, (line - 7.0).round(), art::CLOSE, 2.0, 1.0, c.a(if l.loose { l.hot } else { 1.0 }), 0.0);
+        hits.push(Hit { x, y: 0.0, w: 31.0, h: s, id: format!("dismiss:{}", n.id) });
+    }
+    let bw = w - SIDE - TAIL;
+    if let Some(y) = lay.summary {
+        text.draw(&mut pm, SIDE, y, &n.summary, Style::new(15.0, FG).phase(true).line(SUMMARY_H), Some(bw));
+    }
+    if let Some((y, bh)) = lay.body {
+        // While the card is not as tall as its words want, they show as far
+        // as there is room above the buttons.
+        let room = (h - (lay.h - y - bh) - y).round();
+        if room + 0.5 >= bh {
+            words(text, &mut pm, SIDE, y, &n.body, l.lines, bw);
+        } else if let Some(mut c) = Canvas::new(bw.ceil() as u32 + 2, room.max(1.0) as u32) {
+            words(text, &mut c, 0.0, 0.0, &n.body, l.lines, bw);
+            self::lay(&mut pm, &c, SIDE, y, 1.0);
+        }
+        if f.cut {
+            let cy = y + room - BODY_H / 2.0;
+            chevron(&mut pm, w - 16.0, cy, l.long, over(w - 31.0, cy - 14.0, 31.0, 28.0));
+            hits.push(Hit { x: w - 31.0, y: cy - 14.0, w: 31.0, h: 28.0, id: format!("more:{}", n.id) });
+        }
+    }
+    for (i, ((px, up, pw), (_, label))) in lay.pills.iter().zip(n.buttons()).enumerate() {
+        let py = h - up;
+        kit::pill(&mut pm, text, *px, py, *pw, PILL_H, label, if over(*px, py, *pw, PILL_H) { 1.0 } else { 0.0 }, false);
+        if l.focus == Some(Part::Button(i)) {
+            kit::focus(&mut pm, *px, py, *pw, PILL_H, ROW_R);
+        }
+        hits.push(Hit { x: *px, y: py, w: *pw, h: PILL_H, id: format!("act:{}:{i}", n.id) });
+    }
+    if l.focus == Some(Part::Card) {
+        kit::focus(&mut pm, 0.0, 0.0, w, h, r);
+    }
+    hits.retain(|t| t.y < h);
+    (Some(pm), hits)
+}
+
+/// Lays `src` on `dst` at (x, y) faded to `opacity`.
+pub fn lay(dst: &mut Canvas, src: &Canvas, x: f32, y: f32, opacity: f32) {
+    let pp = PixmapPaint { opacity: opacity.clamp(0.0, 1.0), ..Default::default() };
+    dst.draw_canvas(0, 0, src, &pp, Transform::from_translate(x.round(), y.round()));
+}
+
+/// What of a card is on its way somewhere, besides its place in the column.
+struct Body {
+    /// The card's height, what shows of the edges behind it, and the space
+    /// under it: together its slot, on the slot's clock.
+    tall: Glide,
+    edge: Glide,
+    gap: Glide,
+    hot: Glide,
+}
+
+/// A press on its way to being a click, a drag or a scroll.
+struct Grip {
+    /// The card and what of it; None on the list between cards.
+    on: Option<(Key, u32, Part)>,
+    at: (f32, f32),
+    way: Way,
+    /// The card had just moved there: not what was meant.
+    dead: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Way {
+    Open,
+    Aside,
+    Along,
+}
+
+/// A card following a finger.
+#[derive(Default)]
+struct Pull {
+    x: f32,
+    /// Where it was lately, for how fast it goes.
+    trail: Vec<(Instant, f32)>,
+}
+
+impl Pull {
+    fn to(&mut self, x: f32, now: Instant) {
+        self.x = x;
+        self.trail.push((now, x));
+        self.trail.retain(|t| now.saturating_duration_since(t.0) <= Duration::from_millis(80));
+    }
+    /// px a ms, the way it is off.
+    fn speed(&self, now: Instant) -> f32 {
+        let (Some(a), Some(b)) = (self.trail.first(), self.trail.last()) else { return 0.0 };
+        let ms = b.0.saturating_duration_since(a.0).as_secs_f32() * 1000.0;
+        if ms < 1.0 || now.saturating_duration_since(b.0) > Duration::from_millis(60) {
+            return 0.0;
+        }
+        (b.1 - a.1) / ms * self.x.signum()
+    }
+    /// Let go now, does a card `w` wide go for good?
+    fn commits(&self, w: f32, now: Instant) -> bool {
+        let v = self.speed(now);
+        v > 0.6 && self.x.abs() > 16.0 || v > -0.3 && self.x.abs() > 0.35 * w
+    }
+}
+
+/// A move this long says what a press, or two fingers, are about.
+const INTENT: f32 = 8.0;
 
 pub struct Deck {
     pub flow: Flow<Key, Option<Face>>,
+    bodies: HashMap<Key, Body>,
     w: f32,
     gap: f32,
     /// Toasts: each its own glass, not a row of the panel.
     loose: bool,
+    /// Every card there was at the last look, those inside closed stacks
+    /// too; and the ones shown, top to bottom.
+    known: HashSet<Key>,
+    shown: Vec<Key>,
+    /// Bodies opened up, and stacks (by app).
+    long: HashSet<Key>,
+    open: HashSet<String>,
+    grip: Option<Grip>,
+    /// Two fingers on the touchpad: how far they went, and which way that is.
+    pan: Option<(Key, (f32, f32), Way)>,
+    pull: Pull,
+    /// Where the keyboard is, and whether that shows (not once the pointer
+    /// has taken over).
+    focus: Option<(Key, Part)>,
+    keyed: bool,
 }
 
 impl Deck {
     pub fn new(w: f32, gap: f32, loose: bool) -> Deck {
-        Deck { flow: Flow::default(), w, gap, loose }
+        Deck {
+            flow: Flow::default(),
+            bodies: HashMap::new(),
+            w,
+            gap,
+            loose,
+            known: HashSet::new(),
+            shown: vec![],
+            long: HashSet::new(),
+            open: HashSet::new(),
+            grip: None,
+            pan: None,
+            pull: Pull::default(),
+            focus: None,
+            keyed: false,
+        }
     }
 
-    /// The cards there should be, top to bottom.
-    pub fn sync(&mut self, text: &mut Text, faces: Vec<Face>, empty: Option<f32>, now: Instant, hold: Option<&Key>) {
-        use crate::ui::flow::{FOLD, FOLD_ALL};
-        let all = self.flow.items.iter().any(|i| i.going() && i.swept());
-        let (wait, ms) = if all { FOLD_ALL } else { FOLD };
-        let mut want: Vec<(Key, Option<Face>, f32)> = faces.into_iter().map(|f| (key(&f.n), card_height(text, &f.n, self.w) + self.gap, f)).map(|(k, h, f)| (k, Some(f), h)).collect();
+    /// The cards there should be, top to bottom, a stack at a time.
+    /// `empty`: how tall "All caught up" is, where there is such a thing;
+    /// `hold`: the card a scrolled view keeps in its place.
+    pub fn sync(&mut self, text: &mut Text, cards: Vec<Vec<Card>>, empty: Option<f32>, hold: Option<&Key>, now: Instant) {
+        self.open.retain(|a| cards.iter().any(|s| s.len() > 1 && s[0].n.app == *a));
+        let all: HashSet<Key> = cards.iter().flatten().map(|c| key(&c.n)).collect();
+        self.long.retain(|k| all.contains(k));
+        let mut want: Vec<(Key, Option<Face>, f32)> = vec![];
+        // For a card that was held already but not seen: which of its open
+        // stack it is (0: the top of a closed one).
+        let mut nth: HashMap<Key, u32> = HashMap::new();
+        for s in cards {
+            let count = s.len();
+            let open = count > 1 && !s[0].n.critical && self.open.contains(&s[0].n.app);
+            let ids: Vec<u32> = s.iter().map(|c| c.n.id).collect();
+            let fresh = s.iter().any(|c| c.fresh);
+            for (i, mut c) in s.into_iter().enumerate() {
+                if i > 0 && !open {
+                    break;
+                }
+                let k = key(&c.n);
+                nth.insert(k.clone(), i as u32);
+                c.fresh |= fresh && !open;
+                let ids = if open { vec![c.n.id] } else { ids.clone() };
+                let cut = cut(text, &c.n, self.w);
+                let tall = layout(text, &c.n, self.w, self.lines(&k)).h;
+                let edge = if count > 1 && !open { EDGES } else { 0.0 };
+                let gap = if open && i + 1 < count { TIGHT } else { self.gap };
+                let b = self.bodies.entry(k.clone()).or_insert_with(|| Body { tall: Glide::still(tall), edge: Glide::still(edge), gap: Glide::still(gap), hot: Glide::still(0.0) });
+                b.tall.toward(tall, now, RESIZE_MS);
+                b.edge.toward(edge, now, RESIZE_MS);
+                b.gap.toward(gap, now, RESIZE_MS);
+                want.push((k, Some(Face { c, stack: if i == 0 { count } else { 1 }, open, inner: i > 0, ids, cut }), tall + edge + gap));
+            }
+        }
+        let shown: Vec<Key> = want.iter().map(|w| w.0.clone()).collect();
         if let (true, Some(h)) = (want.is_empty(), empty) {
             want.push((Key::Empty, None, h));
         }
+        // The card the keyboard was on is gone: on to the one in its place.
+        if let Some(at) = self.focus.as_ref().filter(|f| !shown.contains(&f.0)).map(|f| self.shown.iter().position(|k| *k == f.0).unwrap_or(0)) {
+            self.focus = shown.get(at.min(shown.len().saturating_sub(1))).map(|k| (k.clone(), Part::Card));
+        }
+        let swept = self.flow.items.iter().any(|i| i.going() && i.swept());
+        let (wait, ms) = if swept { FOLD_ALL } else { FOLD };
+        let came = shown.iter().any(|k| !self.known.contains(k));
+        let known = std::mem::replace(&mut self.known, all);
         self.flow.sync(
             want,
             now,
             self.loose,
             hold,
-            |k| if *k == Key::Empty { Enter::Appear(wait, ms) } else { Enter::Arrive },
-            |k, _| if *k == Key::Empty { Leave::Tuck(crate::ui::flow::GAP_MS) } else { Leave::Slide(1.0) },
+            |k| match nth.get(k) {
+                None => Enter::Appear(wait, ms),
+                Some(n) if known.contains(k) && *n > 0 => Enter::Fan(n - 1),
+                Some(_) if known.contains(k) => Enter::Appear(FOLD.0, FOLD.1),
+                Some(_) => Enter::Arrive,
+            },
+            |k, _| match k {
+                Key::Empty => Leave::Tuck(GAP_MS),
+                k if self.known.contains(k) => Leave::Tuck(if came { GAP_MS } else { 160 }),
+                _ => Leave::Slide,
+            },
         );
+        self.shown = shown;
+        let items = &self.flow.items;
+        self.bodies.retain(|k, _| items.iter().any(|i| i.key == *k));
+    }
+
+    fn lines(&self, k: &Key) -> usize {
+        if self.long.contains(k) { LONG } else { SHORT }
     }
 
     /// The column's height now, without the last one's spacing.
@@ -196,10 +540,19 @@ impl Deck {
         (self.flow.height(now) - self.gap).max(0.0)
     }
 
+    /// The same once everything rests.
+    pub fn end(&self) -> f32 {
+        (self.flow.end() - self.gap).max(0.0)
+    }
+
+    pub fn busy(&self, now: Instant) -> bool {
+        self.flow.busy(now) || self.bodies.values().any(|b| b.hot.busy(now) || b.tall.busy(now) || b.edge.busy(now))
+    }
+
     /// Everything goes at once, but what `keep` keeps: the ones in sight
     /// (from `top`, `view` tall) one after another, their room as one.
     pub fn sweep(&mut self, top: f32, view: f32, now: Instant, keep: impl Fn(&Notif) -> bool) {
-        self.flow.sweep(top, view, now, |v| v.as_ref().is_some_and(|f| !keep(&f.n)));
+        self.flow.sweep(top, view, now, |v| v.as_ref().is_some_and(|f| !keep(&f.c.n)));
     }
 
     /// Draws the cards with the column's top at (x0, y0) of `cv`, which is
@@ -208,27 +561,40 @@ impl Deck {
     pub fn draw(&mut self, text: &mut Text, cv: &mut Canvas, x0: f32, y0: f32, view: f32, pointer: Option<(f32, f32)>, now: Instant) -> Vec<Hit> {
         let mut out = vec![];
         let spots = self.flow.spots(now);
-        // Those leaving first: the ones closing in pass over them.
+        // Those leaving first: the ones closing in pass over them. A card
+        // being dragged over all.
+        let held = self.held();
         let mut order: Vec<usize> = (0..spots.len()).collect();
-        order.sort_by_key(|&i| !self.flow.items[i].going());
+        order.sort_by_key(|&i| (Some(&self.flow.items[i].key) == held.as_ref(), !self.flow.items[i].going()));
         for i in order {
             let (it, s) = (&self.flow.items[i], spots[i]);
-            let Some(f) = &it.val else { continue };
+            let (Some(f), Some(b)) = (&it.val, self.bodies.get_mut(&it.key)) else { continue };
             let (x, y) = ((x0 + s.x).round(), (y0 + s.y).round());
-            // A swept one fades whole; the window closes over it.
-            let room = if it.swept() { card_height(text, &f.n, self.w) } else { s.h - self.gap }.ceil();
+            let (tall, edge) = (b.tall.get(now), b.edge.get(now));
+            // As much of it as its slot has room for; a swept one fades
+            // whole (the window closes over it).
+            let whole = (tall + edge).ceil();
+            let room = if it.swept() { whole } else { (s.h - b.gap.get(now)).ceil().min(whole) };
+            let at = pointer.map(|(px, py)| (px - x, py - y));
+            let hot = !it.going() && at.is_some_and(|(px, py)| px >= 0.0 && px < self.w && py >= 0.0 && py < room);
+            let focus = self.focus.as_ref().filter(|f| self.keyed && !it.going() && f.0 == it.key).map(|f| f.1);
+            b.hot.toward(if hot || focus.is_some() { 1.0 } else { 0.0 }, now, HOVER_MS);
             if room < 1.0 || y + room <= 0.0 || y >= view {
                 continue;
             }
-            let (img, hits) = card(text, &f.n, &f.age, self.w, !self.loose, pointer.map(|(px, py)| (px - x, py - y)));
+            let long = self.long.contains(&it.key);
+            // Folding, the words it is losing are still there to be covered.
+            let lines = if long || f.cut && b.tall.busy(now) { LONG } else { SHORT };
+            let look = Look { tall, lines, long, hot: b.hot.get(now), edge, loose: self.loose, focus, pointer: at.filter(|_| hot) };
+            let (img, hits) = card(text, f, self.w, &look);
             let Some(img) = img else { continue };
-            let Some(mut frame) = Canvas::new(self.w as u32, room as u32) else { continue };
-            if self.loose {
-                rrect(&mut frame, 0.0, 0.0, self.w, room, 10.0, BASE.a(0.96));
-                rrect_border(&mut frame, 0.0, 0.0, self.w, room, 10.0, TEXT.a(0.14));
+            if room >= whole {
+                lay(cv, &img, x, y, s.alpha);
+            } else {
+                let Some(mut frame) = Canvas::new(self.w as u32, room as u32) else { continue };
+                lay(&mut frame, &img, 0.0, if s.under { room - img.height() as f32 } else { 0.0 }, 1.0);
+                lay(cv, &frame, x, y, s.alpha);
             }
-            lay(&mut frame, &img, 0.0, if s.under { room - img.height() as f32 } else { 0.0 }, 1.0);
-            lay(cv, &frame, x, y, s.alpha);
             if !it.going() {
                 out.extend(hits.into_iter().filter(|h| h.y < room).map(|h| Hit { x: h.x + x, y: h.y + y, h: h.h.min(room - h.y), ..h }));
             }
@@ -245,22 +611,307 @@ impl Deck {
     /// Each card that is here to stay: (id, x, y, w, h) with the column at (0, 0).
     pub fn frames(&self, now: Instant) -> Vec<(u32, f32, f32, f32, f32)> {
         let spots = self.flow.spots(now);
-        self.flow.items.iter().zip(spots).filter(|(i, _)| !i.going()).filter_map(|(i, s)| Some((i.val.as_ref()?.n.id, s.x, s.y, self.w, (s.h - self.gap).max(0.0)))).collect()
+        self.flow.items.iter().zip(spots).filter(|(i, _)| !i.going()).filter_map(|(i, s)| Some((i.val.as_ref()?.c.n.id, s.x, s.y, self.w, (s.h - self.gap).max(0.0)))).collect()
     }
 
-    /// The card with this id moved just now: a click on it was meant for
-    /// another.
-    pub fn unsettled(&self, id: u32, now: Instant) -> bool {
-        self.flow.items.iter().any(|i| i.val.as_ref().is_some_and(|f| f.n.id == id) && i.unsettled(now))
+    /// Where each card that stays has its top now, to hold the view by.
+    pub fn tops(&self, now: Instant) -> Vec<(Key, f32)> {
+        self.flow.items.iter().zip(self.flow.spots(now)).filter(|(i, _)| !i.going()).map(|(i, s)| (i.key.clone(), s.y)).collect()
+    }
+
+    fn face(&self, k: &Key) -> Option<&Face> {
+        self.flow.items.iter().find(|i| !i.going() && i.key == *k)?.val.as_ref()
+    }
+
+    fn find(&self, id: u32) -> Option<(&Key, &Face)> {
+        self.flow.items.iter().filter(|i| !i.going()).find_map(|i| i.val.as_ref().filter(|f| f.c.n.id == id).map(|f| (&i.key, f)))
+    }
+
+    /// The card a finger has hold of.
+    fn held(&self) -> Option<Key> {
+        let grip = self.grip.as_ref().filter(|g| g.way == Way::Aside).and_then(|g| g.on.as_ref()).map(|o| o.0.clone());
+        grip.or_else(|| self.pan.as_ref().filter(|p| p.2 == Way::Aside).map(|p| p.0.clone()))
+    }
+
+    /// Whether a click there does nothing (no hand over it).
+    pub fn inert(&self, hit: &str) -> bool {
+        let Some((id, Part::Card)) = part(hit) else { return false };
+        self.find(id).is_some_and(|(_, f)| !does(&f.c.n) && !f.cut)
+    }
+
+    fn toggle_long(&mut self, k: &Key) {
+        if !self.long.remove(k) {
+            self.long.insert(k.clone());
+        }
+    }
+
+    /// Opens a stack, or folds it (and the keyboard is on its top card then).
+    fn toggle_stack(&mut self, k: &Key) {
+        let Some(app) = self.face(k).map(|f| f.c.n.app.clone()) else { return };
+        if !self.open.remove(&app) {
+            self.open.insert(app);
+        } else if self.focus.as_ref().is_some_and(|f| self.face(&f.0).is_some_and(|f| f.inner && f.c.n.app == app)) {
+            let top = self.shown.iter().find(|k| self.face(k).is_some_and(|f| f.stack > 1 && f.c.n.app == app)).cloned();
+            self.focus = top.map(|k| (k, Part::Card));
+        }
+    }
+
+    fn click(&mut self, k: &Key, p: Part) -> Vec<Act> {
+        let Some(f) = self.face(k) else { return vec![] };
+        let id = f.c.n.id;
+        match p {
+            Part::Button(b) => return vec![Act::Button(id, b)],
+            Part::Close => return vec![Act::Dismiss(f.ids.clone())],
+            Part::Card if does(&f.c.n) => return vec![Act::Default(id)],
+            Part::Card | Part::More => {
+                if f.cut {
+                    self.toggle_long(&k.clone());
+                }
+            }
+            Part::Stack => self.toggle_stack(&k.clone()),
+        }
+        vec![]
+    }
+
+    /// The card is `x` off its place.
+    fn follow(&mut self, k: &Key, x: f32, now: Instant) {
+        self.pull.to(x, now);
+        self.flow.drag(k, x, 1.0 - 0.6 * (x.abs() / (0.7 * self.w)).min(1.0));
+    }
+
+    /// Let go of it: gone, or back it comes.
+    fn let_go(&mut self, k: &Key, keep: bool, now: Instant) -> Vec<Act> {
+        let pull = std::mem::take(&mut self.pull);
+        match self.face(k) {
+            Some(f) if !keep && pull.commits(self.w, now) => vec![Act::Dismiss(f.ids.clone())],
+            _ => {
+                self.flow.settle(k, now);
+                vec![]
+            }
+        }
+    }
+
+    /// The pointer, over `hit`. Some if it was the cards' business: what
+    /// comes of it.
+    pub fn pointer(&mut self, ev: &Pointer, hit: Option<&str>, now: Instant) -> Option<Vec<Act>> {
+        let on = |me: &Self| {
+            let (id, p) = part(hit?)?;
+            let (k, _) = me.find(id)?;
+            Some((k.clone(), id, p))
+        };
+        match *ev {
+            Pointer::Press { x, y, button } => {
+                let on = on(self);
+                if on.is_none() && hit != Some("list") {
+                    self.keyed = false;
+                    return None;
+                }
+                if !matches!(button, BTN_LEFT | BTN_MIDDLE) {
+                    return Some(vec![]);
+                }
+                self.keyed = false;
+                let dead = on.as_ref().is_some_and(|o| self.flow.items.iter().any(|i| i.key == o.0 && i.unsettled(now)));
+                if button == BTN_MIDDLE {
+                    return Some(match on.and_then(|o| self.face(&o.0)) {
+                        Some(f) if !dead => vec![Act::Dismiss(f.ids.clone())],
+                        _ => vec![],
+                    });
+                }
+                self.pull = Pull::default();
+                self.grip = Some(Grip { on, at: (x, y), way: Way::Open, dead });
+                Some(vec![])
+            }
+            Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
+                let g = self.grip.as_mut()?;
+                let (dx, dy) = (x - g.at.0, y - g.at.1);
+                if g.way == Way::Open && dx.abs().max(dy.abs()) > INTENT {
+                    // Buttons are for pressing: moving off one only lets go.
+                    let card = g.on.as_ref().is_some_and(|o| o.2 == Part::Card);
+                    if card && dx.abs() > dy.abs() {
+                        g.way = Way::Aside;
+                        // From here on it goes with the pointer.
+                        g.at.0 += INTENT * dx.signum();
+                    } else if dy.abs() >= dx.abs() && (card || g.on.is_none()) {
+                        g.way = Way::Along;
+                    }
+                }
+                match (g.way, g.on.as_ref().map(|o| o.0.clone())) {
+                    (Way::Aside, Some(k)) => {
+                        let dx = x - g.at.0;
+                        self.follow(&k, dx, now);
+                        Some(vec![])
+                    }
+                    (Way::Along, _) => {
+                        g.at.1 = y;
+                        Some(vec![Act::Scroll(-dy)])
+                    }
+                    _ => Some(vec![]),
+                }
+            }
+            Pointer::Release { button: BTN_LEFT, .. } => {
+                let g = self.grip.take()?;
+                Some(match (g.way, g.on) {
+                    (Way::Aside, Some((k, ..))) => self.let_go(&k, false, now),
+                    // The same thing under it as when it went down.
+                    (Way::Open, Some((k, id, p))) if !g.dead && hit.and_then(part) == Some((id, p)) => self.click(&k, p),
+                    _ => vec![],
+                })
+            }
+            Pointer::Leave => {
+                self.pan = None;
+                if let Some(k) = self.held() {
+                    self.grip = None;
+                    self.let_go(&k, true, now);
+                }
+                self.grip = None;
+                None
+            }
+            Pointer::Pan { dx, dy, lift, .. } => {
+                if self.grip.is_some() {
+                    return Some(vec![]);
+                }
+                if self.pan.is_none() && !lift {
+                    if let Some((k, ..)) = on(self) {
+                        self.pull = Pull::default();
+                        self.pan = Some((k, (0.0, 0.0), Way::Open));
+                    }
+                }
+                let (k, at, way) = self.pan.as_mut()?;
+                *at = (at.0 + dx, at.1 + dy);
+                if *way == Way::Open && at.0.abs().max(at.1.abs()) > INTENT {
+                    *way = if at.0.abs() > at.1.abs() { Way::Aside } else { Way::Along };
+                    at.0 = 0.0;
+                }
+                let (k, x, aside) = (k.clone(), at.0, *way == Way::Aside);
+                if lift {
+                    self.pan = None;
+                }
+                if !aside {
+                    return None;
+                }
+                if !lift {
+                    self.follow(&k, x, now);
+                    return Some(vec![]);
+                }
+                Some(self.let_go(&k, false, now))
+            }
+            // Fingers taking a card aside are not scrolling.
+            Pointer::Scroll { .. } if self.held().is_some() => Some(vec![]),
+            _ => None,
+        }
+    }
+
+    /// The card the keyboard is on, if that shows.
+    pub fn focused(&self) -> Option<&Key> {
+        self.focus.as_ref().filter(|_| self.keyed).map(|f| &f.0)
+    }
+
+    /// Off the cards (the header has it now).
+    pub fn blur(&mut self) {
+        self.keyed = false;
+        self.focus = None;
+    }
+
+    /// A key. None if it means nothing to the cards.
+    pub fn key(&mut self, k: &Press) -> Option<Vec<Act>> {
+        let n = self.shown.len();
+        if n == 0 {
+            return None;
+        }
+        // The first key only shows where one is.
+        let was = std::mem::replace(&mut self.keyed, true);
+        let (at, part) = match &self.focus {
+            Some((f, p)) => (self.shown.iter().position(|s| s == f).unwrap_or(0), *p),
+            None => {
+                if matches!(k.code, keys::DOWN | keys::TAB | keys::END) {
+                    let at = if k.code == keys::END { n - 1 } else { 0 };
+                    self.focus = Some((self.shown[at].clone(), Part::Card));
+                    return Some(vec![]);
+                }
+                self.keyed = was;
+                return None;
+            }
+        };
+        let here = self.shown[at].clone();
+        let Some(f) = self.face(&here).cloned() else { return Some(vec![]) };
+        let buttons = f.c.n.buttons().count();
+        let to = |me: &mut Self, at: usize, p: Part| {
+            me.focus = Some((me.shown[at].clone(), p));
+            Some(vec![])
+        };
+        match k.code {
+            keys::DOWN => to(self, (at + 1).min(n - 1), Part::Card),
+            keys::UP if at == 0 => {
+                self.keyed = was;
+                None
+            }
+            keys::UP => to(self, at - 1, Part::Card),
+            keys::HOME => to(self, 0, Part::Card),
+            keys::END => to(self, n - 1, Part::Card),
+            // Through the card's buttons, then on to the next card's.
+            keys::TAB if !k.shift => match part {
+                Part::Button(b) if b + 1 < buttons => to(self, at, Part::Button(b + 1)),
+                Part::Card if buttons > 0 => to(self, at, Part::Button(0)),
+                _ => to(self, (at + 1) % n, Part::Card),
+            },
+            keys::TAB => match part {
+                Part::Button(0) => to(self, at, Part::Card),
+                Part::Button(b) => to(self, at, Part::Button(b - 1)),
+                _ => {
+                    let up = (at + n - 1) % n;
+                    let last = self.face(&self.shown[up]).map_or(0, |f| f.c.n.buttons().count());
+                    to(self, up, if last > 0 { Part::Button(last - 1) } else { Part::Card })
+                }
+            },
+            keys::RIGHT => {
+                if f.stack > 1 && !f.open {
+                    self.toggle_stack(&here);
+                } else if f.cut && !self.long.contains(&here) {
+                    self.toggle_long(&here);
+                }
+                Some(vec![])
+            }
+            keys::LEFT => {
+                self.back(&here, &f);
+                Some(vec![])
+            }
+            keys::ENTER | keys::KPENTER => {
+                if part == Part::Card && !does(&f.c.n) && !f.cut && f.stack > 1 {
+                    self.toggle_stack(&here);
+                    return Some(vec![]);
+                }
+                Some(self.click(&here, part))
+            }
+            keys::DELETE => Some(vec![Act::Dismiss(f.ids)]),
+            keys::ESC if was => {
+                if part != Part::Card {
+                    return to(self, at, Part::Card);
+                }
+                self.back(&here, &f).then(Vec::new)
+            }
+            _ => {
+                self.keyed = was;
+                None
+            }
+        }
+    }
+
+    /// Folds what is open here: the body, then the stack.
+    fn back(&mut self, k: &Key, f: &Face) -> bool {
+        if self.long.contains(k) {
+            self.toggle_long(k);
+            return true;
+        }
+        if f.inner || f.open {
+            self.toggle_stack(k);
+            return true;
+        }
+        false
     }
 }
 
-/// A click on a card: the default action, if there is one, and dismiss.
-pub fn click(nf: &mut crate::notifs::Notifs, id: u32) {
-    let Some(n) = nf.get(id) else { return };
-    if n.actions.iter().any(|a| a.0 == "default") {
-        nf.act(id, "default");
-    }
-    // (Acting closes it already, unless it is resident.)
-    nf.dismiss(id);
+/// The tint and place of the dot that says a card is new, from its corner.
+pub fn dot(n: &Notif) -> (f32, f32, Rgba) {
+    let app = if n.app.is_empty() { "System" } else { &n.app };
+    (7.5, PAD + (APP_H + 2.0 + SUMMARY_H) / 2.0, if n.critical { RED } else { crate::notifs::tint(app) })
 }
