@@ -19,14 +19,37 @@
 //   <ms> lock                      the lock face comes up over everything
 //   <ms> page on|off               a bright window (a white page) in the
 //                                  middle of the desktop
+//   <ms> panel <Name>              `dotshell msg panel <Name>`: Notif or a
+//                                  settings page, toggled as the shell does
+//   <ms> notify <id> <app> [crit] [t=<ms>] [a=key:Label,...] | summary | body
+//                                  a notification comes in (`_` in the app
+//                                  name is a space; t is the sender's timeout)
+//   <ms> point bar|panel|toasts <id> [dur ms]   the pointer glides to the
+//                                  middle of what the surface last drew as
+//                                  `id` (or the first id starting so); on the
+//                                  bar, a dropdown's icon
+//   <ms> scroll up|down [events] [gap ms]       the wheel, where the pointer is
+//   <ms> middle | right            that button, pressed and let go
+//   <ms> type <text>               letters, one every 60 ms
+//   <ms> close <id>                the sender takes its notification back
+//   <ms> set <what> <n>            the machine's own news: networks, outputs,
+//                                  devices (how many), failed (services),
+//                                  misprofile (the next switch fails), level
 //   <ms> end
+//
+// The dropdown and the toasts are layer surfaces as app.rs keeps them: a
+// new size is asked for and takes effect only when the compositor's
+// configure comes back, a frame later; until then the old buffer stays on
+// screen. Each view's draw is timed (DOTSHELL_TOUR_COST=<csv> writes every
+// one). DOTSHELL_TOUR_LOG=<file> gets every input with its time, what the
+// notification server was told and what the shell was asked for.
 use super::desktop;
 use crate::blind::{sky, view::BlindView};
 use crate::gfx::Canvas;
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::text::{Style, Text};
-use crate::view::{keys, Cx, Key, Out, Pointer, View, BTN_LEFT};
+use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT, BTN_MIDDLE};
 use std::io::Write;
 use std::time::{Duration, Instant};
 use tiny_skia::{PathBuilder, PixmapPaint, Transform};
@@ -38,6 +61,8 @@ const H: u32 = 1080;
 enum Surf {
     Bar,
     Blind,
+    Panel,
+    Toasts,
     Outside,
 }
 
@@ -52,6 +77,14 @@ enum Do {
     IdleCancel,
     Lock,
     Page(bool),
+    Panel(String),
+    Notify(Box<crate::notify::Notif>),
+    Point(String, String, u64),
+    Scroll(i32, u32, u64),
+    Tap(u32, &'static str),
+    Type(String),
+    Close(u32),
+    Set(String, f32),
     End,
 }
 
@@ -104,6 +137,9 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                     "3" => (4, Some('3'), "3"),
                     "4" => (5, Some('4'), "4"),
                     "p" => (25, Some('p'), "P"),
+                    "Tab" => (keys::TAB, None, "TAB"),
+                    "Delete" => (keys::DELETE, None, "DELETE"),
+                    "Space" => (57, Some(' '), "SPACE"),
                     _ => return Err(bad()),
                 };
                 v.push((at, Do::Key(k.0, k.1, k.2)));
@@ -116,6 +152,50 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
             },
             "lock" => v.push((at, Do::Lock)),
             "page" => v.push((at, Do::Page(it.next() == Some("on")))),
+            "panel" => v.push((at, Do::Panel(it.next().ok_or_else(bad)?.to_string()))),
+            "notify" => {
+                let (head, rest) = line.split_once('|').unwrap_or((line, ""));
+                let mut h = head.split_whitespace().skip(2);
+                let id: u32 = h.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+                let app = h.next().ok_or_else(bad)?.replace('_', " ");
+                let mut n = crate::notify::Notif { id, app, timeout: -1, ..Default::default() };
+                for w in h {
+                    if w == "crit" {
+                        n.critical = true;
+                    } else if let Some(t) = w.strip_prefix("t=") {
+                        n.timeout = t.parse().map_err(|_| bad())?;
+                    } else if let Some(a) = w.strip_prefix("a=") {
+                        for kv in a.split(',') {
+                            let (k, l) = kv.split_once(':').ok_or_else(bad)?;
+                            n.actions.push((k.to_string(), l.replace('_', " ")));
+                        }
+                    } else {
+                        return Err(bad());
+                    }
+                }
+                let mut parts = rest.split('|').map(str::trim);
+                n.summary = parts.next().unwrap_or("").to_string();
+                n.body = parts.next().unwrap_or("").to_string();
+                v.push((at, Do::Notify(Box::new(n))));
+            }
+            "point" => {
+                let surf = it.next().ok_or_else(bad)?.to_string();
+                let id = it.next().ok_or_else(bad)?.to_string();
+                v.push((at, Do::Point(surf, id, num(it.next()).unwrap_or(300.0) as u64)));
+            }
+            "scroll" => {
+                let dir = match it.next() {
+                    Some("up") => 1,
+                    Some("down") => -1,
+                    _ => return Err(bad()),
+                };
+                v.push((at, Do::Scroll(dir, num(it.next()).unwrap_or(1.0) as u32, num(it.next()).unwrap_or(60.0) as u64)));
+            }
+            "middle" => v.push((at, Do::Tap(BTN_MIDDLE, "middle click"))),
+            "right" => v.push((at, Do::Tap(0x111, "right click"))),
+            "type" => v.push((at, Do::Type(it.collect::<Vec<_>>().join(" ")))),
+            "close" => v.push((at, Do::Close(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
+            "set" => v.push((at, Do::Set(it.next().ok_or_else(bad)?.to_string(), num(it.next()).unwrap_or(1.0)))),
             "end" => v.push((at, Do::End)),
             _ => return Err(bad()),
         }
@@ -159,6 +239,17 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         }
     };
     let end = script.iter().find(|e| matches!(e.1, Do::End)).map(|e| e.0).unwrap_or(10_000);
+    let file = |var: &str| std::env::var(var).ok().and_then(|p| std::fs::File::create(p).ok()).map(std::io::BufWriter::new);
+    let mut log = file("DOTSHELL_TOUR_LOG");
+    let mut cost = file("DOTSHELL_TOUR_COST");
+    if let Some(c) = cost.as_mut() {
+        let _ = writeln!(c, "ms,surface,width,height,draw_ms");
+    }
+    let mut tell = |ms: u64, s: &str| {
+        if let Some(l) = log.as_mut() {
+            let _ = writeln!(l, "{:>7.3} s  {s}", ms as f64 / 1000.0);
+        }
+    };
     let Ok(mut sink) = std::fs::File::create(out).map(std::io::BufWriter::new) else {
         eprintln!("tour: cannot write {out}");
         return 1;
@@ -179,6 +270,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut over = Surf::Outside;
     let mut held: Option<Surf> = None;
     let mut swipes: Vec<(u64, i32)> = vec![];
+    let mut wheel: Vec<(u64, i32)> = vec![];
     let mut caption: Option<(String, u64)> = None;
     let mut next = 0usize;
     let mut dirty = true;
@@ -186,6 +278,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut idle: Option<IdleSurf> = None;
     let mut lock: Option<(crate::lock::face::Face, crate::lock::face::Screen)> = None;
     let mut page = false;
+    // The dropdown and the toasts.
+    let mut panel: Option<Hung> = None;
+    let mut toasts: Option<Hung> = None;
+    let mut beat = 0u64;
+    let mut typing: Vec<(u64, char)> = vec![];
+    let mut desk = Canvas::new(W, H).unwrap();
+    desktop(&mut desk);
     // The countdown and the lock show the bar's (demo) time.
     let time = st.bar.time.trim_start_matches('0').to_string();
     let frames = end * 60 / 1000;
@@ -196,7 +295,14 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         let mut evs: Vec<(Surf, Pointer)> = vec![];
         let mut keyed: Vec<Key> = vec![];
         let blind_input = blind.as_ref().map(|b| b.0.input());
+        let (panel_at, toasts_at) = (panel.as_ref().map(Hung::reach), toasts.as_ref().map(Hung::reach));
         let under = |x: f32, y: f32| -> Surf {
+            if toasts_at.as_ref().is_some_and(|r| in_rects(r, x, y, W as f32, H as f32)) {
+                return Surf::Toasts;
+            }
+            if panel_at.as_ref().is_some_and(|r| in_rects(r, x, y, W as f32, H as f32)) {
+                return Surf::Panel;
+            }
             if y < strip && x >= 0.0 && x < W as f32 {
                 return Surf::Bar;
             }
@@ -222,14 +328,71 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             next += 1;
             match d {
                 Do::Move(x, y, dur) => glide = Some((px, py, *x, *y, *at, *dur)),
+                Do::Point(what, id, dur) => {
+                    let spot = match what.as_str() {
+                        "panel" => panel.as_ref().and_then(|h| h.spot(id)),
+                        "toasts" => toasts.as_ref().and_then(|h| h.spot(id)),
+                        _ => bar.icon_of(id).map(|x| (x, strip / 2.0)),
+                    };
+                    match spot {
+                        Some((x, y)) => glide = Some((px, py, x, y, *at, *dur)),
+                        None => {
+                            eprintln!("tour: {ms} ms: no {id} on {what}");
+                            tell(ms, &format!("(nothing called {id} on {what})"));
+                        }
+                    }
+                }
+                Do::Panel(name) => {
+                    caption = Some((format!("open or close: {name}"), ms));
+                    tell(ms, &format!("panel {name}"));
+                    let x = bar.icon_of(name).unwrap_or(-1.0);
+                    toggle(st, text, &mut panel, name, x, now, f);
+                    dirty = true;
+                }
+                Do::Notify(n) => {
+                    tell(ms, &format!("arrives: #{} {}{} | {} | {}", n.id, n.app, if n.critical { " (critical)" } else { "" }, n.summary, n.body));
+                    st.notifs.incoming((**n).clone(), now);
+                    dirty = true;
+                }
+                Do::Close(id) => {
+                    tell(ms, &format!("the sender closes #{id}"));
+                    st.notifs.close(*id, crate::notifs::CLOSED);
+                    dirty = true;
+                }
+                Do::Set(what, n) => {
+                    tell(ms, &format!("set {what} {n}"));
+                    news(st, what, *n);
+                    dirty = true;
+                }
+                Do::Scroll(dir, n, gap) => {
+                    caption = Some((format!("scroll {}", if *dir > 0 { "up ↑" } else { "down ↓" }), ms));
+                    tell(ms, &format!("scroll {} x{n}", if *dir > 0 { "up" } else { "down" }));
+                    for i in 0..*n as u64 {
+                        wheel.push((at + i * gap, *dir));
+                    }
+                }
+                Do::Tap(button, name) => {
+                    caption = Some((name.to_string(), ms));
+                    tell(ms, name);
+                    let s = under(px, py);
+                    evs.push((s, Pointer::Press { x: px, y: py, button: *button }));
+                    evs.push((s, Pointer::Release { x: px, y: py, button: *button }));
+                }
+                Do::Type(s) => {
+                    caption = Some((format!("type {s}"), ms));
+                    tell(ms, &format!("type {s}"));
+                    typing.extend(s.chars().enumerate().map(|(i, c)| (at + i as u64 * 60, c)));
+                }
                 Do::Press => {
                     let s = under(px, py);
                     held = Some(s);
                     caption = Some(("click".into(), ms));
+                    tell(ms, &format!("press at {px:.0},{py:.0} ({s:?})"));
                     evs.push((s, Pointer::Press { x: px, y: py, button: BTN_LEFT }));
                 }
                 Do::Release => {
                     let s = held.take().unwrap_or(over);
+                    tell(ms, &format!("release at {px:.0},{py:.0}"));
                     evs.push((s, Pointer::Release { x: px, y: py, button: BTN_LEFT }));
                 }
                 Do::Swipe(dir, n, gap) => {
@@ -240,9 +403,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 }
                 Do::Key(code, ch, name) => {
                     caption = Some((format!("key {name}"), ms));
+                    tell(ms, &format!("key {name}"));
                     keyed.push(Key { code: *code, ch: *ch, ctrl: false, shift: false, alt: false, logo: false });
                 }
-                Do::Note(s) => caption = Some((s.clone(), ms)),
+                Do::Note(s) => {
+                    caption = Some((s.clone(), ms));
+                    tell(ms, &format!("-- {s}"));
+                }
                 Do::IdleWarn(secs) => idle = Some(IdleSurf::warn(st, now, ms, *secs, &time)),
                 Do::Page(on) => page = *on,
                 Do::IdleCancel => {
@@ -264,6 +431,20 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 Do::End => {}
             }
         }
+        typing.retain(|&(at, c)| {
+            if at > ms {
+                return true;
+            }
+            keyed.push(Key { code: 0, ch: Some(c), ctrl: false, shift: false, alt: false, logo: false });
+            false
+        });
+        wheel.retain(|&(at, dir)| {
+            if at > ms {
+                return true;
+            }
+            evs.push((under(px, py), Pointer::Scroll { x: px, y: py, dir }));
+            false
+        });
         if moved {
             // Held, the pressed surface keeps the pointer (Wayland's implicit grab).
             let s = held.unwrap_or_else(|| under(px, py));
@@ -304,6 +485,25 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                         v.pointer(&mut cx, &e);
                     }
                 }
+                (Surf::Panel, e) => {
+                    if let Some(h) = panel.as_mut() {
+                        h.pointer(&mut cx, e);
+                    }
+                }
+                (Surf::Toasts, e) => {
+                    let press = matches!(e, Pointer::Press { .. });
+                    if let Some(h) = toasts.as_mut() {
+                        h.pointer(&mut cx, e);
+                    }
+                    // Not one of the grab's surfaces.
+                    if press {
+                        shut(cx.st, &mut panel);
+                    }
+                }
+                (Surf::Outside, Pointer::Press { .. }) if panel.is_some() => {
+                    tell(ms, "a click outside closes the panel");
+                    shut(cx.st, &mut panel);
+                }
                 // A click outside rolls it up (the shell's focus grab).
                 (Surf::Outside, Pointer::Press { .. }) if st.blind.stage > 0 => st.blind.set_stage(0, now),
                 _ => {}
@@ -317,6 +517,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     v.key(&mut cx, &k);
                     dirty = true;
                 }
+            } else if let Some(h) = panel.as_mut() {
+                let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+                h.view.key(&mut cx, &k);
+                dirty = true;
             }
         }
         // What the views asked of the shell.
@@ -330,7 +534,20 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                         st.blind.begin("DEMO", today, None, now);
                     }
                 }
+                Out::Panel(p, x) => {
+                    tell(ms, &format!("the bar asks for {p}"));
+                    toggle(st, text, &mut panel, &p, x, now, f);
+                }
                 Out::ClosePanel | Out::Close if st.blind.stage > 0 => st.blind.set_stage(0, now),
+                Out::ClosePanel | Out::Close => {
+                    tell(ms, "the panel closes");
+                    shut(st, &mut panel);
+                }
+                Out::Spawn(cmd) => tell(ms, &format!("runs {}", cmd.join(" "))),
+                o @ (Out::Audio(_) | Out::Net(_) | Out::Bt(_) | Out::Media(_) | Out::Phone(_) | Out::Bus(_)) => {
+                    tell(ms, &format!("asks {o:?}"));
+                    demo_answer(st, o);
+                }
                 Out::Tip(Some((s, x, ms))) => tip = Some((crate::tip::TipView::new(s, x, ms.map(|m| now + Duration::from_millis(m))), Canvas::new(1, 1).unwrap(), 0.0)),
                 Out::Tip(None) => tip = None,
                 Out::Wake(m) => wakes.push(ms + m),
@@ -344,6 +561,38 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         if wakes.iter().any(|&w| w <= ms) {
             wakes.retain(|&w| w > ms);
             dirty = true;
+        }
+        // The shell's turn of the loop: toasts' clocks, the server told.
+        {
+            let (changed, asks) = crate::toasts::pump(st, now);
+            for a in asks {
+                tell(ms, &format!("server told: {a:?}"));
+            }
+            let covered = st.open.is_some() || st.blind.covers("DEMO");
+            let show = !st.notifs.toasts.is_empty() && !covered;
+            if show && toasts.is_none() {
+                let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+                toasts = Some(Hung::open(Box::new(crate::toasts::Toasts::new()), &mut cx, f));
+            } else if !show && toasts.is_some() {
+                toasts = None;
+                st.notifs.hover(None, now);
+            }
+            dirty |= changed;
+        }
+        // What plays moves on; its deck gets a pulse, as main.rs gives it.
+        if st.media.has && st.media.playing && st.open.as_ref().is_some_and(|o| o.panel != "Notif") {
+            st.media.position = (st.media.position + 1.0 / 60.0).min(st.media.length);
+            if ms >= beat {
+                beat = ms + 83;
+                if let Some(h) = panel.as_mut() {
+                    h.dirty = true;
+                }
+            }
+        }
+        for h in panel.iter_mut().chain(toasts.iter_mut()) {
+            h.dirty |= dirty;
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            h.render(&mut cx, f, ms, cost.as_mut());
         }
         // Each surface drawn when the shell would draw it.
         {
@@ -388,7 +637,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         dirty = false;
         // The screen: desktop, blind, bar, tip, then the pointer and caption.
         let Some(mut screen) = Canvas::new(W, H) else { return 1 };
-        desktop(&mut screen);
+        screen.copy_from(&desk);
         if page {
             white_page(&mut screen);
         }
@@ -397,6 +646,12 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             screen.draw_canvas(0, strip as i32, pm, &pp, Transform::identity());
         }
         screen.draw_canvas(0, 0, &bar_pm, &pp, Transform::identity());
+        for h in panel.iter().chain(toasts.iter()) {
+            if let Some(pm) = &h.pm {
+                let (x, y) = h.origin();
+                screen.draw_canvas(x, y, pm, &pp, Transform::identity());
+            }
+        }
         if let Some((_, pm, x)) = &tip {
             screen.draw_canvas(*x as i32, strip as i32 + 2, pm, &pp, Transform::identity());
         }
@@ -433,6 +688,227 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let _ = sink.flush();
     eprintln!("tour: {} frames", frames + 1);
     0
+}
+
+/// A layer surface as app.rs keeps it (Win, open() and render()).
+struct Hung {
+    view: Box<dyn View>,
+    spec: Spec,
+    asked: (u32, u32),
+    size: (u32, u32),
+    configured: bool,
+    /// The frame the compositor's configure lands on.
+    due: Option<u64>,
+    dirty: bool,
+    /// The buffer on screen.
+    pm: Option<Canvas>,
+}
+
+impl Hung {
+    fn open(mut view: Box<dyn View>, cx: &mut Cx, f: u64) -> Hung {
+        let asked = view.size(cx);
+        let spec = view.spec();
+        Hung { view, spec, asked, size: (0, 0), configured: false, due: Some(f + 1), dirty: true, pm: None }
+    }
+
+    fn origin(&self) -> (i32, i32) {
+        // (The bar's exclusive zone pushes it down.)
+        let w = self.pm.as_ref().map_or(self.asked.0, |p| p.width());
+        let (x, y) = place(&self.spec, w, 0);
+        (x, y + crate::bar::STRIP as i32)
+    }
+
+    /// The rectangles that take the pointer, on the screen.
+    fn reach(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+        let (x, y) = self.origin();
+        let whole = self.pm.as_ref().map_or(vec![], |p| vec![(0, 0, p.width() as i32, p.height() as i32)]);
+        let r = if self.pm.is_some() { self.view.input().unwrap_or(whole) } else { vec![] };
+        Some(r.into_iter().map(|(a, b, w, h)| (a + x, b + y, w, h)).collect())
+    }
+
+    fn spot(&self, id: &str) -> Option<(f32, f32)> {
+        let (ox, oy) = self.origin();
+        let (x, y, w, h) = self.view.hit_rect(id)?;
+        Some((ox as f32 + x + w / 2.0, oy as f32 + y + h / 2.0))
+    }
+
+    fn pointer(&mut self, cx: &mut Cx, e: Pointer) {
+        let (ox, oy) = self.origin();
+        let (ox, oy) = (ox as f32, oy as f32);
+        let e = match e {
+            Pointer::Enter(x, y) => Pointer::Enter(x - ox, y - oy),
+            Pointer::Motion(x, y) => Pointer::Motion(x - ox, y - oy),
+            Pointer::Press { x, y, button } => Pointer::Press { x: x - ox, y: y - oy, button },
+            Pointer::Release { x, y, button } => Pointer::Release { x: x - ox, y: y - oy, button },
+            Pointer::Scroll { x, y, dir } => Pointer::Scroll { x: x - ox, y: y - oy, dir },
+            e => e,
+        };
+        self.view.pointer(cx, &e);
+        self.dirty = true;
+    }
+
+    fn render(&mut self, cx: &mut Cx, f: u64, ms: u64, cost: Option<&mut std::io::BufWriter<std::fs::File>>) {
+        if self.due.is_some_and(|d| f >= d) {
+            self.due = None;
+            self.size = self.asked;
+            self.configured = true;
+            self.dirty = true;
+        }
+        if !(self.dirty || self.view.animating(cx.now)) {
+            return;
+        }
+        let t = Instant::now();
+        let want = self.view.size(cx);
+        self.spec = self.view.spec();
+        if want != self.asked {
+            self.asked = want;
+            self.configured = false;
+            self.due = Some(f + 1);
+        }
+        if !self.configured {
+            return;
+        }
+        let (w, h) = self.size;
+        let Some(mut pm) = Canvas::new(w, h) else { return };
+        if self.dirty {
+            self.view.invalidate();
+        }
+        self.view.draw(cx, &mut pm);
+        self.dirty = false;
+        self.pm = Some(pm);
+        if let Some(c) = cost {
+            let _ = writeln!(c, "{ms},{},{w},{h},{:.3}", self.spec.namespace, t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+}
+
+/// App::close_kind(Panel).
+fn shut(st: &mut State, panel: &mut Option<Hung>) {
+    *panel = None;
+    st.open = None;
+}
+
+/// App::toggle_panel.
+fn toggle(st: &mut State, text: &mut Text, panel: &mut Option<Hung>, name: &str, x: f32, now: Instant, f: u64) {
+    use crate::panels::{make, resolve, settings_page};
+    let Some(want) = resolve(name, st) else { return };
+    let page = |n: &str| settings_page(n).is_some();
+    let was = st.open.clone();
+    if was.as_ref().is_some_and(|o| o.panel == want || settings_page(name) == Some("Settings") && page(&o.panel)) {
+        return shut(st, panel);
+    }
+    if was.as_ref().is_some_and(|o| page(&o.panel)) && page(&want) && panel.is_some() {
+        if let Some(o) = st.open.as_mut() {
+            o.panel = want.clone();
+        }
+        st.page = want;
+        return;
+    }
+    let fresh = was.is_none();
+    st.open = Some(crate::state::Open { panel: want.clone(), monitor: "DEMO".into(), x, fresh });
+    let mut outs = vec![];
+    *panel = make(&want, st, fresh).map(|v| Hung::open(v, &mut Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 }, f));
+}
+
+/// The machine's own news, for the script's `set`.
+fn news(st: &mut State, what: &str, n: f32) {
+    let k = n as usize;
+    match what {
+        "networks" => {
+            let more = ["harbour-cafe", "Lanternhouse IoT", "print-5F2A", "bluebird", "Studio 4", "tidepool", "attic", "greenhouse"];
+            for (i, name) in more.iter().enumerate() {
+                if st.net.networks.len() < k {
+                    st.net.networks.push(crate::net::Network { ssid: name.to_string(), signal: 48 - 5 * i as i32, secure: i % 3 != 0, enterprise: false, active: false, known: false });
+                }
+            }
+            st.net.networks.truncate(k);
+        }
+        "outputs" => {
+            let more = ["USB dock", "Living room", "Virtual sink"];
+            for name in more {
+                if st.sound.sinks.len() < k {
+                    st.sound.sinks.push(crate::audio::Device { name: name.into(), label: name.into(), active: false });
+                }
+            }
+            st.sound.sinks.truncate(k);
+        }
+        "devices" => {
+            let more = ["Speaker", "Gamepad", "Trackball", "Watch", "Tablet"];
+            for name in more {
+                if st.bt.devices.len() < k {
+                    st.bt.devices.push(crate::bt::Device { path: name.into(), name: name.into(), connected: false, paired: false, battery: -1.0 });
+                }
+            }
+            st.bt.devices.truncate(k);
+        }
+        "failed" => {
+            let mut left = k;
+            for (i, u) in st.machine.units.iter_mut().enumerate() {
+                if u.active == "failed" && left == 0 {
+                    u.active = "active".into();
+                    u.sub = "running".into();
+                } else if u.active == "failed" {
+                    left -= 1;
+                } else if left > 0 && i > 60 {
+                    *u = crate::machine::Unit { name: "nix-gc.service".into(), active: "failed".into(), sub: "failed".into() };
+                    left -= 1;
+                }
+            }
+        }
+        "level" => {
+            st.bar.volume = n / 100.0;
+            st.sound.volume = n / 100.0;
+        }
+        _ => eprintln!("tour: no news called {what}"),
+    }
+}
+
+/// What the services would do with what a view asked, on the demo's state.
+fn demo_answer(st: &mut State, o: Out) {
+    match o {
+        Out::Audio(a) => {
+            use crate::audio::Ask::*;
+            let s = &mut st.sound;
+            match a {
+                Step(d) => s.volume = (s.volume + d).clamp(0.0, 1.0),
+                SetVolume(v) => s.volume = v,
+                ToggleMute => s.muted = !s.muted,
+                SetMicVolume(v) => s.mic_volume = v,
+                ToggleMicMute => s.mic_muted = !s.mic_muted,
+                UseSink(n) => s.sinks.iter_mut().for_each(|d| d.active = d.name == n),
+                UseSource(n) => s.sources.iter_mut().for_each(|d| d.active = d.name == n),
+                Read => {}
+            }
+            st.bar.volume = s.volume;
+            st.bar.muted = s.muted;
+        }
+        Out::Net(a) => {
+            use crate::net::Ask::*;
+            match a {
+                ToggleWifi => st.net.wifi_on = !st.net.wifi_on,
+                Connect(ssid, _) => st.net.networks.iter_mut().for_each(|n| {
+                    n.active = n.ssid == ssid;
+                    n.known |= n.active;
+                }),
+                ToggleVpn(name) => st.net.vpns.iter_mut().filter(|v| v.name == name).for_each(|v| v.active = !v.active),
+                Watch(_) => {}
+            }
+        }
+        Out::Bt(a) => {
+            use crate::bt::Ask::*;
+            match a {
+                TogglePower => st.bt.on = !st.bt.on,
+                ToggleScan => st.bt.scanning = !st.bt.scanning,
+                Toggle(p) => st.bt.devices.iter_mut().filter(|d| d.path == p).for_each(|d| d.connected = !d.connected),
+            }
+        }
+        Out::Media(crate::media::Ask::Toggle) => {
+            st.media.playing = !st.media.playing;
+            st.bar.playing = st.media.playing;
+        }
+        Out::Bus(crate::dbus::Ask::Awake(on)) => st.bar.awake = on,
+        _ => {}
+    }
 }
 
 /// The idle countdown's surface as the shell shows it on this screen:

@@ -145,6 +145,11 @@ pub trait View {
     /// What it shows changed (state, not just time): views that keep a
     /// drawn layer between animation frames draw it afresh.
     fn invalidate(&mut self) {}
+    /// Where the clickable thing `id` was last drawn (x, y, w, h), in the
+    /// surface's coordinates: `--shot tour` points at things by name.
+    fn hit_rect(&self, _id: &str) -> Option<(f32, f32, f32, f32)> {
+        None
+    }
 }
 
 /// Eases t (0-1) like QML's Easing.OutCubic.

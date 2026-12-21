@@ -152,7 +152,7 @@ fn demo_net() -> crate::net::Net {
 
 fn demo_bt() -> crate::bt::Bt {
     use crate::bt::{Bt, Device};
-    let d = |name: &str, connected, battery| Device { path: String::new(), name: name.into(), connected, paired: true, battery };
+    let d = |name: &str, connected, battery| Device { path: name.into(), name: name.into(), connected, paired: true, battery };
     Bt {
         present: true,
         on: true,

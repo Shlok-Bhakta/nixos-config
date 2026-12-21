@@ -274,6 +274,31 @@ impl View for Toasts {
     fn animating(&self, now: Instant) -> bool {
         self.until.map_or(false, |u| u > now)
     }
+
+    fn hit_rect(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
+        crate::panels::find_hit(&self.hits, id)
+    }
+}
+
+/// Notifications after a turn of the event loop: they follow the open
+/// dropdown and the clock. True if anything changed, and what to tell the
+/// server.
+pub fn pump(st: &mut crate::state::State, now: Instant) -> (bool, Vec<crate::notify::Ask>) {
+    let focused = &st.bar.focused;
+    let watching = st.open.as_ref().map_or(false, |o| o.panel == "Notif");
+    // A dropdown on this screen's right side would sit under the toasts,
+    // as would the clock's blind pulled down to the calendar (its pocket).
+    let covered = st.open.as_ref().map_or(false, |o| o.monitor == *focused) || st.blind.covers(focused);
+    let nf = &mut st.notifs;
+    let mut changed = nf.sync(watching, covered, now);
+    changed |= nf.reap(now);
+    let beads = nf.beads();
+    if st.bar.beads != beads || st.bar.quiet != nf.quiet {
+        st.bar.beads = beads;
+        st.bar.quiet = nf.quiet;
+        changed = true;
+    }
+    (changed, nf.outbox.drain(..).collect())
 }
 
 /// After every turn of the event loop: follow the open dropdown, let time
@@ -293,15 +318,8 @@ pub fn tick(app: &mut App) -> Option<Duration> {
     }
     let next_dialog = app.dialogs.values().map(|(_, at)| at.saturating_duration_since(now)).min();
     let focused = app.st.bar.focused.clone();
-    let open = app.st.open.clone();
-    let watching = open.as_ref().map_or(false, |o| o.panel == "Notif");
-    // A dropdown on this screen's right side would sit under the toasts,
-    // as would the clock's blind pulled down to the calendar (its pocket).
-    let covered = open.as_ref().map_or(false, |o| o.monitor == focused) || app.st.blind.covers(&focused);
-    let nf = &mut app.st.notifs;
-    let mut changed = nf.sync(watching, covered, now);
-    changed |= nf.reap(now);
-    let outbox: Vec<_> = nf.outbox.drain(..).collect();
+    let covered = app.st.open.as_ref().map_or(false, |o| o.monitor == focused) || app.st.blind.covers(&focused);
+    let (changed, outbox) = pump(&mut app.st, now);
     for a in outbox {
         use crate::notify::Ask;
         match a {
@@ -318,13 +336,6 @@ pub fn tick(app: &mut App) -> Option<Duration> {
                 let _ = app.services.notify.try_send(a);
             }
         }
-    }
-    let nf = &mut app.st.notifs;
-    let beads = nf.beads();
-    if app.st.bar.beads != beads || app.st.bar.quiet != nf.quiet {
-        app.st.bar.beads = beads;
-        app.st.bar.quiet = nf.quiet;
-        changed = true;
     }
 
     let show = !app.st.notifs.toasts.is_empty() && !covered;

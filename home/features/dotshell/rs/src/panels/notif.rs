@@ -150,7 +150,7 @@ impl Panel for NotifPanel {
             ui.advance(39.);
         }
         // The cards, in a window at most 520 tall that scrolls.
-        let now = Instant::now();
+        let now = ui.now;
         let y0 = ui.next(0.0);
         let (x0, w) = (ui.x, ui.w);
         let mut tops = vec![];

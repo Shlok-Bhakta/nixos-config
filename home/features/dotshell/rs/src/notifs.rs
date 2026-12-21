@@ -199,7 +199,7 @@ impl Notifs {
     }
 
     fn record(&mut self, n: &Notif) {
-        let t = (now_ms() / 1000) as i64;
+        let t = self.demo_now.unwrap_or((now_ms() / 1000) as i64);
         self.log.push(Entry { t, critical: n.critical });
     }
 

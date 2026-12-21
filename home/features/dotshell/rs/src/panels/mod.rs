@@ -180,6 +180,7 @@ impl View for PanelView {
         self.place(cx);
         let w = self.panel.width();
         let mut ui = Ui::new(None, cx.text, PAD, 0.0, w - 2.0 * PAD, None);
+        ui.now = cx.now;
         self.panel.ui(&mut ui, cx.st);
         self.height = ui.y + 2.0 * PAD;
         (w as u32, (TOP + NECK + self.height + 1.0).ceil() as u32)
@@ -307,6 +308,16 @@ impl View for PanelView {
     fn invalidate(&mut self) {
         self.stale = true;
     }
+
+    fn hit_rect(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
+        find_hit(&self.hits, id)
+    }
+}
+
+/// The hit called `id` (or, failing that, the first whose id starts so).
+pub fn find_hit(hits: &[Hit], id: &str) -> Option<(f32, f32, f32, f32)> {
+    let h = hits.iter().find(|h| h.id == id).or_else(|| hits.iter().find(|h| h.id.starts_with(id)))?;
+    Some((h.x, h.y, h.w, h.h))
 }
 
 /// The neck: narrow at the icon, flaring into the card's top edge.
