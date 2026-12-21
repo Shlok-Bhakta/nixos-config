@@ -5,7 +5,7 @@
 // opens, then the hem, the cord and whatever is live (the spark, the rain,
 // a ripple) on top. Nothing here blooms per frame.
 use super::layouts::{self, Act, Hit, Row};
-use super::paint::{g4, pocket_x, Axis, DOT, PIT, POCKET_W};
+use super::paint::{d2, d2w, g4, pocket_x, Axis, D2H, DOT, PIT, POCKET_W};
 use super::sky::{self, Day, Now};
 use super::{Blind, CAL, DAY, HEM, RIPPLE_MS, RULER, STRIP, WEEK};
 use crate::gfx::Canvas;
@@ -24,8 +24,46 @@ const CLOTH: Rgba = Rgba(17, 17, 28, 1.0);
 /// The bloom on the blind's pictures (the bar's dimmer neon).
 const NEON: f32 = 0.8;
 /// A new face (another notch, month, the week big, a day unfolded) comes in
-/// over the old one in a short crossfade: nothing goes dark.
-const FADE_S: f32 = 0.11;
+/// over the old one in a short crossfade: nothing goes dark, and the old one
+/// is gone in a few frames (two layouts never read as one).
+const FADE_S: f32 = 0.07;
+/// How far past a notch the hem goes before the next face down takes over:
+/// pulled or swiped down, the face it is going to fills in under the hem.
+const TAKE_OVER: f32 = 32.0;
+
+/// The notches' names on the hem, and the notch each goes to.
+const NAMES: [(&str, usize); 4] = [("BAR", RULER), ("DAY", DAY), ("WEEK", WEEK), ("MONTH", CAL)];
+/// The room between two names (a dot in its middle).
+const NAME_GAP: f32 = 28.0;
+
+/// Keys in the small dot text, the arrows (two rows short) on the letters'
+/// middle.
+fn keys_text(cv: &mut Canvas, x: f32, y: f32, s: &str, c: Rgba) {
+    let short = |ch: char| matches!(ch, '←' | '→' | '↑' | '↓');
+    let (mut x, mut rest) = (x, s);
+    while let Some(ch) = rest.chars().next() {
+        let k = short(ch);
+        let end = rest.find(|q: char| short(q) != k).unwrap_or(rest.len());
+        d2(cv, x, if k { y + 3.0 } else { y }, &rest[..end], c, 0.0);
+        // The next run starts a column on (a dot and its gap).
+        x += d2w(&rest[..end]) + 4.0;
+        rest = &rest[end..];
+    }
+}
+
+/// Where the names sit on a hem `w` wide (their left edges and widths),
+/// centred under the cord.
+fn names_at(w: f32) -> [(f32, f32); 4] {
+    let total = NAMES.iter().map(|n| d2w(n.0)).sum::<f32>() + NAME_GAP * 3.0;
+    let mut x = ((w - total) / 2.0).round();
+    let mut out = [(0.0, 0.0); 4];
+    for (o, n) in out.iter_mut().zip(NAMES) {
+        let nw = d2w(n.0);
+        *o = (x, nw);
+        x += nw + NAME_GAP;
+    }
+    out
+}
 
 /// Where the hem rests at the foot of a screen `screen_h` tall (the bar's
 /// strip above it), on the grid.
@@ -224,16 +262,44 @@ enum Face {
 }
 
 impl Face {
+    /// The face of notch k (the ruler's is the day's: its strip).
+    fn of(b: &Blind, k: usize) -> Face {
+        match k {
+            WEEK => Face::Week,
+            CAL => Face::Month(b.month, b.week.then(|| sky::monday(b.sel)), b.unfolded),
+            _ => Face::Day,
+        }
+    }
+
+    /// The deeper face as soon as the hem is a little past a notch (or
+    /// halfway to the next, on a screen too short for that).
     fn at(b: &Blind, hem: f32) -> Face {
-        if hem < (b.stop(DAY) + b.stop(WEEK)) / 2.0 {
+        let past = |k: usize| (b.stop(k) + TAKE_OVER).min((b.stop(k) + b.stop(k + 1)) / 2.0);
+        if hem < past(DAY) {
             Face::Day
-        } else if hem < (b.stop(WEEK) + b.stop(CAL)) / 2.0 {
+        } else if hem < past(WEEK) {
             Face::Week
         } else {
-            Face::Month(b.month, b.week.then(|| sky::monday(b.sel)), b.unfolded)
+            Face::of(b, CAL)
         }
     }
 }
+
+/// What the hem shows besides its weave: the notch lit, the name under the
+/// pointer, whether Esc folds something (back) or closes, and a running
+/// timer's minutes left. Its picture is drawn again only when this changes.
+#[derive(Clone, Copy, PartialEq, Hash)]
+struct HemLook {
+    lit: usize,
+    hover: Option<usize>,
+    back: bool,
+    timer: Option<i64>,
+    /// A timer key was ignored just now: "0 STOP" lit as the answer.
+    nudge: bool,
+}
+
+/// How long "0 STOP" stays lit after an ignored timer key.
+const NUDGE_MS: u64 = 300;
 
 /// A day band on the face where something runs while live.
 #[derive(Clone, Copy)]
@@ -272,6 +338,12 @@ pub struct BlindView {
     width: f32,
     dragging: bool,
     hot: bool,
+    /// The notch whose name on the hem is under the pointer, and where the
+    /// hem was then (it moving off a still pointer ends the hover).
+    hover: Option<usize>,
+    hover_at: f32,
+    /// Until when "0 STOP" is lit (an ignored timer key).
+    nudge: Option<Instant>,
     /// Reused each frame for the live dots (no allocation while it moves).
     scratch: [Vec<(f32, f32)>; 3],
     /// What the faces not on show were last drawn for, and whether a frame
@@ -304,6 +376,9 @@ impl BlindView {
             width: 0.0,
             dragging: false,
             hot: false,
+            hover: None,
+            hover_at: 0.0,
+            nudge: None,
             scratch: Default::default(),
             warmed: 0,
             want_warm: false,
@@ -344,7 +419,8 @@ impl BlindView {
                 let ax = Axis::month(w);
                 let floor = b.stop(CAL);
                 let h = floor as u32;
-                let mk = key_of(base, (b.month, b.week, b.week.then(|| sky::monday(b.sel)), b.unfolded, floor.to_bits()));
+                let timing = layouts::timing(st, &now);
+                let mk = key_of(base, (b.month, b.week, b.week.then(|| sky::monday(b.sel)), b.unfolded, floor.to_bits(), timing));
                 // The rows go with the month's picture (worked out again only with it).
                 if mk != self.month.key || self.rows.is_empty() {
                     self.rows = layouts::month_rows(b);
@@ -358,7 +434,9 @@ impl BlindView {
                     self.bands[2] = rows.iter().filter(|_| shown).map(|r| band_of(st, r, &ax, &now)).filter(|x| x.wet).collect();
                 }
                 let px = pocket_x(w);
-                self.pocket.ensure(key_of(base, ("pocket", b.sel, floor.to_bits())), POCKET_W as u32, h, |cv| layouts::pocket(cv, text, st, b, &now, px));
+                let keys = layouts::keys_at(floor, rows).is_none();
+                let back = b.week || b.unfolded.is_some();
+                self.pocket.ensure(key_of(base, ("pocket", b.sel, floor.to_bits(), keys, back, b.unfolded.is_some(), timing)), POCKET_W as u32, h, |cv| layouts::pocket(cv, text, st, b, &now, px, keys));
                 match rows.iter().find(|r| r.n == b.sel).copied() {
                     Some(r) => {
                         self.mark.ensure(key_of(w.to_bits() as u64, (r.n, r.y.to_bits(), r.h.to_bits())), wi, (r.h + 16.0) as u32, |cv| {
@@ -412,7 +490,8 @@ impl BlindView {
         if t >= 1.0 {
             return;
         }
-        let a = 1.0 - t * t * (3.0 - 2.0 * t);
+        // Out fast from the first frame (the new face is whole under it).
+        let a = (1.0 - t) * (1.0 - t);
         let w = pm.width() as i32;
         let pp = PixmapPaint { opacity: a, ..Default::default() };
         pm.draw_canvas_clipped(old, &pp, Transform::identity(), [0, 0, w, hem as i32]);
@@ -454,29 +533,78 @@ impl BlindView {
         }
     }
 
-    /// The hem: its weave, the handle with a dot per notch (this one lit),
-    /// the shadow it casts; drawn once per notch.
-    fn hem_pic(&mut self, w: f32, stage: usize) {
-        let cx = (w / 2.0).round();
-        self.hem.ensure(key_of(w.to_bits() as u64, stage), w as u32, (HEM + 44.0) as u32, |cv| {
+    /// The hem: its weave, a tab with the notches' names (the one it is at,
+    /// or nearest while dragged, lit; those passed brighter than those to
+    /// come; the one under the pointer bright and underlined), the keys or
+    /// a running timer beside it, the shadow it casts. Drawn again only
+    /// when its look changes (a timer's minute, at most once a minute).
+    fn hem_pic(&mut self, st: &State, w: f32, look: HemLook) {
+        self.hem.ensure(key_of(w.to_bits() as u64, look), w as u32, (HEM + 44.0) as u32, |cv| {
             // The shadow under the hem, fading over 44 px (in 2 px steps:
             // the GPU's list has no gradients).
             for k in 0..22 {
                 crate::ui::draw::fill_rect(cv, 0.0, HEM + k as f32 * 2.0, w, 2.0, Rgba(0, 0, 0, 0.55 * (1.0 - k as f32 / 22.0)));
             }
-            crate::ui::draw::fill_rect(cv, 0.0, 0.0, w, HEM, Rgba(26, 26, 40, 1.0));
-            super::paint::fab(cv, 0.0, 0.0, w, PIT, OVERLAY0.a(0.55));
-            super::paint::fab(cv, 0.0, PIT, w, PIT, OVERLAY1.a(0.7));
-            super::paint::fab(cv, 0.0, 2.0 * PIT, w, PIT, SUBTEXT1.a(0.5));
-            crate::ui::rrect(cv, cx - 40.0, 0.0, 80.0, HEM + 3.0, 5.0, Rgba(38, 38, 58, 1.0));
-            for k in 1..=4usize {
-                let on = k == stage;
-                let c = if on { PEACH } else if k < stage { SUBTEXT0 } else { OVERLAY0 };
-                let x = cx - 27.0 + (k - 1) as f32 * 18.0;
-                crate::ui::draw::dots_k(cv, &[(x - 2.0, 4.0)], 4.0, c.a(if on { 1.0 } else { 0.7 }), if on { 2.5 } else { 0.0 }, 1.0);
+            let base = Rgba(26, 26, 40, 1.0);
+            crate::ui::draw::fill_rect(cv, 0.0, 0.0, w, HEM, base);
+            super::paint::fab(cv, 0.0, 0.0, w, 4.0 * PIT, OVERLAY0.a(0.3));
+            super::paint::fab(cv, 0.0, 4.0 * PIT, w, PIT, OVERLAY1.a(0.7));
+            super::paint::fab(cv, 0.0, 5.0 * PIT, w, PIT, SUBTEXT1.a(0.5));
+            let names = names_at(w);
+            let (x0, x1) = (names[0].0 - 16.0, names[3].0 + names[3].1 + 16.0);
+            crate::ui::rrect(cv, x0, 0.0, x1 - x0, HEM + 3.0, 5.0, Rgba(38, 38, 58, 1.0));
+            // A row up from the middle: room for the underline under it.
+            let ty = ((HEM - D2H) / 2.0).round() - 1.0;
+            let lit = look.lit;
+            for (k, (&(x, nw), (name, n))) in names.iter().zip(NAMES).enumerate() {
+                let hover = look.hover == Some(n);
+                let c = if n == lit { PEACH } else if hover { TEXT } else if n < lit { SUBTEXT0 } else { OVERLAY1 };
+                d2(cv, x, ty, name, c, if n == lit { 2.0 } else { 0.0 });
+                if hover {
+                    let pts: Vec<(f32, f32)> = (0..((nw + 1.0) / 3.0) as i32).map(|i| (x + i as f32 * 3.0, ty + D2H + 1.0)).collect();
+                    dots(cv, &pts, 2.0, c, 0.0, 0);
+                }
+                if k < 3 {
+                    d2(cv, (x + nw + NAME_GAP / 2.0 - 1.0).round(), ty, "·", OVERLAY0, 0.0);
+                }
+            }
+            // The keys, or a running timer, on a slot of their own (the
+            // weave would eat them).
+            let esc = if look.back { "ESC BACK" } else { "ESC CLOSE" };
+            let timer = st.timer.current.as_ref().filter(|_| look.timer.is_some());
+            let hint = match timer {
+                Some(t) => format!("{} {} LEFT", t.name().to_uppercase(), crate::timer::minutes(look.timer.unwrap_or(0) * 60)),
+                None if lit == CAL => format!("{esc} · 1–4 · P TIMER"),
+                None => format!("↓ ↑ OR SWIPE · {esc} · 1–4 · P TIMER"),
+            };
+            // With a timer: its time, then " · 0 STOP · ESC ..." (0 STOP lit
+            // a moment when a timer key was ignored).
+            let tail = format!(" · {esc}");
+            let rest: [(&str, Rgba); 3] = [(" · ", SUBTEXT0), ("0 STOP", if look.nudge { TEXT } else { SUBTEXT0 }), (&tail, SUBTEXT0)];
+            let rest_w: f32 = rest.iter().map(|r| d2w(r.0) + 4.0).sum();
+            let (hx, hw) = (x1 + 20.0, d2w(&hint) + if timer.is_some() { rest_w } else { 0.0 });
+            crate::ui::rrect(cv, hx, 0.0, hw + 24.0, HEM, 5.0, base);
+            match timer {
+                Some(t) => {
+                    let mut x = hx + 12.0 + d2(cv, hx + 12.0, ty, &hint, t.color(), 0.0) + 4.0;
+                    for (part, c) in rest {
+                        x += d2(cv, x, ty, part, c, if look.nudge && part == "0 STOP" { 2.0 } else { 0.0 }) + 4.0;
+                    }
+                }
+                None => keys_text(cv, hx + 12.0, ty, &hint, SUBTEXT0),
             }
             vec![]
         });
+    }
+
+    /// The notch whose name is under (x, y) on the hem, if one is.
+    fn name_at(&self, x: f32, y: f32) -> Option<usize> {
+        let hem = self.shown_hem;
+        if y < hem - 2.0 || y > hem + HEM + 3.0 {
+            return None;
+        }
+        let pad = NAME_GAP / 2.0;
+        names_at(self.width).iter().zip(NAMES).find(|((nx, nw), _)| x >= nx - pad && x < nx + nw + pad).map(|(_, n)| n.1)
     }
 
     /// The ring at the cord's end, bloom and all (normal and under the pointer).
@@ -532,7 +660,7 @@ impl BlindView {
         match a {
             Act::Day(n) => st.blind.click_day(n, now),
             Act::Pick(n) => st.blind.pick(n, now),
-            Act::Month(d) => st.blind.turn(d, today, now),
+            Act::Month(d) => st.blind.turn(d, now),
             Act::Today => st.blind.today(today, now),
             Act::Week => st.blind.toggle_week(now),
             Act::Timer(secs) => crate::timer::start(st, secs, "", crate::timer::Kind::Plain),
@@ -599,7 +727,24 @@ impl View for BlindView {
         let b = &cx.st.blind;
         let hem = b.hem.round().clamp(0.0, pm.height() as f32);
         let (stage, sway, sel) = (b.stage, b.sway, b.sel);
-        let face = Face::at(b, hem);
+        // Held (or let go and settling): the notch nearest the hem, the
+        // one lit and the one it lands on. Rolling up to close: the face it
+        // is leaving, until the hem is up. Going down: the face it is going
+        // to, from the start, revealed as the hem comes down. Up to the day
+        // or the week: the shallower face once the hem is near it.
+        let closing = b.drag.is_none() && !b.dropped && stage <= RULER && hem > b.stop(stage) + 0.5;
+        let kept = self.face.filter(|_| closing);
+        let face = if b.drag.is_some() {
+            Face::of(b, b.nearest(b.hem))
+        } else if b.dropped {
+            Face::of(b, stage)
+        } else if let Some(f) = kept {
+            f
+        } else if hem < b.stop(stage) - 0.5 {
+            Face::of(b, stage)
+        } else {
+            Face::at(b, hem)
+        };
         // A new face: the old one, as it was last shown, fades out over it
         // (only what the window shows of it: a fade at the floor is a
         // screenful, one picture mid-pull is a few rows).
@@ -609,7 +754,11 @@ impl View for BlindView {
         } else if self.fade.as_ref().is_some_and(|f| now.saturating_duration_since(f.1).as_secs_f32() >= FADE_S) {
             self.fade = None;
         }
-        self.prepare(cx.st, cx.text, face, w);
+        // (What is kept while it rolls up is drawn already, and stays as it
+        // was: nothing is drawn afresh on the way up.)
+        if kept.is_none() {
+            self.prepare(cx.st, cx.text, face, w);
+        }
         cx.st.blind.face_live = self.has_live(face, hem);
         let st = &*cx.st;
         self.face = Some(face);
@@ -625,9 +774,10 @@ impl View for BlindView {
             self.live(pm, face, hem, live, clock(now), w);
             self.fade_out(pm, hem, now);
             // Under the ruler: the weather now and what is next, until the
-            // blind is pulled past them.
+            // blind is pulled past them (over the day's strip only: not
+            // over a face kept while it rolls up).
             let a = (1.0 - (hem - STRIP) / 70.0).clamp(0.0, 1.0);
-            if a > 0.01 {
+            if a > 0.01 && face == Face::Day {
                 let nowv = Now::of(st);
                 let key = data_key(st, &nowv, w);
                 self.tags.ensure(key, w as u32, STRIP as u32, |cv| {
@@ -639,23 +789,33 @@ impl View for BlindView {
             }
         }
 
-        // The hem, the cord and its ring.
-        self.hem_pic(w, stage);
+        // The hem (the notch it is at lit, or while dragged the nearest),
+        // the cord and its ring.
+        let b = &st.blind;
+        let lit = if b.drag.is_some() { b.nearest(b.hem) } else { stage };
+        let tnow = crate::when::now(st);
+        let timer = st.timer.current.as_ref().filter(|t| t.left(tnow) > 0).map(|t| (t.left(tnow) + 59) / 60);
+        if (hem - self.hover_at).abs() > 0.5 {
+            self.hover = None;
+        }
+        let nudge = timer.is_some() && self.nudge.is_some_and(|t| now < t);
+        let look = HemLook { lit, hover: self.hover, back: lit == CAL && (b.week || b.unfolded.is_some()), timer, nudge };
+        self.hem_pic(st, w, look);
         self.hem.lay(pm, 0.0, hem, [0, 0, w as i32, pm.height() as i32], 1.0);
         if let Some(t) = st.blind.landed {
             let ms = now.saturating_duration_since(t).as_millis() as u64;
             if ms < RIPPLE_MS {
                 // The click into a notch runs out from the handle along the hem.
                 let ct = ms as f32 / 1000.0;
-                let rip = (-ct * 2.6).exp();
+                let rip = (-ct * 4.0).exp();
                 let v = &mut self.scratch[0];
                 v.clear();
                 let cxm = (w / 2.0).round();
                 let mut x = 1.0;
                 while x < w {
-                    let d = (x + 1.5 - cxm).abs() - ct * 2000.0;
+                    let d = (x + 1.5 - cxm).abs() - ct * 5000.0;
                     if rip * (-(d * d) / 9000.0).exp() > 0.08 {
-                        v.push((x, hem + PIT + 1.0));
+                        v.push((x, hem + HEM - PIT + 1.0));
                     }
                     x += PIT;
                 }
@@ -720,10 +880,19 @@ impl View for BlindView {
                     cx.st.blind.pull(y, now);
                 }
                 self.hot = self.on_handle(x, y);
+                self.hover = if self.dragging { None } else { self.name_at(x, y) };
+                self.hover_at = self.shown_hem;
             }
-            Pointer::Leave => self.hot = false,
+            Pointer::Leave => {
+                self.hot = false;
+                self.hover = None;
+            }
             Pointer::Press { x, y, .. } => {
-                if self.on_handle(x, y) {
+                self.hover = None;
+                if let Some(k) = self.name_at(x, y) {
+                    // A notch's name: straight there.
+                    cx.st.blind.set_stage(k, now);
+                } else if self.on_handle(x, y) {
                     self.dragging = true;
                     cx.st.blind.grab(y, now);
                 } else if let Some(a) = self.act_at(x, y) {
@@ -745,6 +914,29 @@ impl View for BlindView {
     fn key(&mut self, cx: &mut Cx, k: &Key) {
         let now = cx.now;
         let today = Now::of(cx.st).day;
+        // The timers, from any notch, as their pills: 1-4 (5, 10, 25, 50
+        // minutes) and P (a pomodoro); 0 stops one. While one runs, 1-4
+        // and P do nothing (no silent restart).
+        if cx.st.blind.stage > 0 && !(k.ctrl || k.alt || k.logo) && matches!(k.code, 2..=5 | 11 | 25) {
+            let tnow = crate::when::now(cx.st);
+            let running = cx.st.timer.current.as_ref().is_some_and(|t| t.left(tnow) > 0);
+            let a = match k.code {
+                11 => running.then_some(Act::Stop),
+                25 => (!running).then_some(Act::Pomo),
+                c => (!running).then(|| Act::Timer([300, 600, 1500, 3000][c as usize - 2])),
+            };
+            match a {
+                Some(a) => self.act(cx, a),
+                // Ignored (a timer runs): "0 STOP" lights up for a moment,
+                // one redraw now and one when it ends.
+                None if running => {
+                    self.nudge = Some(cx.now + std::time::Duration::from_millis(NUDGE_MS));
+                    cx.out.push(Out::Wake(NUDGE_MS + 10));
+                }
+                None => {}
+            }
+            return;
+        }
         let b = &mut cx.st.blind;
         match k.code {
             keys::ESC => b.esc(now),
@@ -755,11 +947,11 @@ impl View for BlindView {
             keys::ENTER | keys::KPENTER => b.enter(now),
             keys::W => b.toggle_week(now),
             keys::HOME | 20 => b.today(today, now),
-            keys::PAGEUP => b.turn(-1, today, now),
-            keys::PAGEDOWN => b.turn(1, today, now),
+            keys::PAGEUP => b.turn(-1, now),
+            keys::PAGEDOWN => b.turn(1, now),
             _ => match k.ch {
-                Some('[') => b.turn(-1, today, now),
-                Some(']') => b.turn(1, today, now),
+                Some('[') => b.turn(-1, now),
+                Some(']') => b.turn(1, now),
                 _ => {}
             },
         }

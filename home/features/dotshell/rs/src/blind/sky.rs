@@ -115,6 +115,10 @@ pub struct Plan {
     /// It comes back week after week (standups, the gym): the month leaves
     /// it unnamed so the rest stands out.
     pub routine: bool,
+    /// It starts on this day, and ends on it (an all-day plan over several
+    /// days is one plan per day: the first has `first`, the last `last`).
+    pub first: bool,
+    pub last: bool,
 }
 
 impl Plan {
@@ -180,6 +184,8 @@ impl Day {
                 place: e.location.split(',').next().unwrap_or("").trim().to_string(),
                 color: cal.color(e),
                 routine: routine.is_some_and(|r| r.contains(&e.title)),
+                first: e.start >= from,
+                last: e.end <= to,
             };
             if e.all_day || (e.start <= from && e.end >= to) {
                 all.push(p);
@@ -369,7 +375,7 @@ mod tests {
 
     #[test]
     fn words() {
-        let p = |from, to| Plan { from, to, title: String::new(), place: String::new(), color: TEXT, routine: false };
+        let p = |from, to| Plan { from, to, title: String::new(), place: String::new(), color: TEXT, routine: false, first: true, last: true };
         if !CLOCK24 {
             assert_eq!(trange(&p(17 * 60 + 30, 19 * 60)), "5:30-7 PM");
             assert_eq!(trange(&p(11 * 60, 12 * 60 + 30)), "11 AM-12:30 PM");

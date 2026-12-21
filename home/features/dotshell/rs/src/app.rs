@@ -565,6 +565,16 @@ impl App {
                 Out::Changed => self.dirty_all(),
                 Out::Copy(text) => self.copy(text),
                 Out::Tip(what) => self.tip(what),
+                Out::Wake(ms) => {
+                    if let Some(k) = from {
+                        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(ms)), move |_, _, app: &mut App| {
+                            for w in app.wins.iter_mut().filter(|w| w.kind == k) {
+                                w.dirty = true;
+                            }
+                            TimeoutAction::Drop
+                        });
+                    }
+                }
             }
         }
     }

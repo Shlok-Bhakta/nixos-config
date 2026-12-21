@@ -153,8 +153,8 @@ fn strip(cv: &mut Canvas, ax: &Axis) {
         let x = ax.x(h as f32 * 60.0);
         let s = sky::hour_name(h);
         let sw = d2w(&s);
-        let c = if h % 6 == 0 { SUBTEXT0 } else { OVERLAY1 };
-        d2(cv, (if h == 24 { x - sw } else { x - sw / 2.0 }).round(), 4.0, &s, c.a(if h % 3 == 0 { 1.0 } else { 0.7 }), 0.0);
+        let c = if h % 6 == 0 { SUBTEXT1 } else { SUBTEXT0 };
+        d2(cv, (if h == 24 { x - sw } else { x - sw / 2.0 }).round(), 4.0, &s, c.a(if h % 3 == 0 { 1.0 } else { 0.8 }), 0.0);
     }
 }
 
@@ -234,14 +234,14 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
         let wide = lw.max(d2w(&sub)).min(w - 16.0 - x);
         let Some(k) = (0..2).find(|&k| taken[k].iter().all(|&(u, v)| x + wide + 16.0 <= u || x >= v)) else { continue };
         taken[k].push((x, x + wide + 16.0));
-        let al = if past { 0.45 } else { 1.0 };
+        let al = if past { 0.6 } else { 1.0 };
         let ly = levels[k];
         let w0 = d2(cv, x, ly, &s, p.color.a(al), if past { 0.0 } else { 2.0 });
         if is_next {
             d2(cv, x + w0 + 12.0, ly, &until, PEACH, 2.0);
         }
-        d2(cv, x, ly + 22.0, &sub, SUBTEXT0.a(al), 0.0);
-        let mut yy = ly + 46.0;
+        d2(cv, x, ly + 25.0, &sub, SUBTEXT1.a(0.85 * al), 0.0);
+        let mut yy = ly + 49.0;
         while yy < by - 2.0 {
             b.add(x + 2.5, (yy / PIT).floor() * PIT + 2.5, p.color.a(0.4 * al), 0.0);
             yy += PIT;
@@ -256,7 +256,7 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
             let night = m < sr || m > ss;
             let rows: &[&str] = if night { crate::art::MOON } else { wx_rows(wx.code) };
             let c = if night { LAVENDER } else { wx_color(wx.code) };
-            let al = if d.n == now.day && m + 180 < now.min { 0.5 } else { 1.0 };
+            let al = if d.n == now.day && m + 180 < now.min { 0.65 } else { 1.0 };
             let ih = icon_size(rows, 2.0).1;
             let (iw, _) = wx_icon(cv, x, 238.0 + ((D2H - ih) / 2.0).round(), rows, 2.0, c.a(al), 0.0);
             if let Some(t) = wx.at(m as f32) {
@@ -304,7 +304,10 @@ fn timers(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
     let mut hit = |x: f32, y: f32, w: f32, act: Act| hits.push(Hit { x, y, w, h: 32.0, act });
     match &st.timer.current {
         None => {
-            d2(cv, x, 56.0, "TIMER", OVERLAY1, 0.0);
+            d2(cv, x, 56.0, "TIMER", SUBTEXT0, 0.0);
+            // Their keys (from any notch), under the pills: the heading has
+            // no room for them at the screen's edge.
+            d2(cv, x, 206.0, "1–4 · P", SUBTEXT0, 0.0);
             let rows: [&[(&str, Act)]; 3] = [&[("5", Act::Timer(300)), ("10", Act::Timer(600))], &[("25", Act::Timer(1500)), ("50", Act::Timer(3000))], &[("POMO", Act::Pomo)]];
             for (i, row) in rows.iter().enumerate() {
                 let y = 84.0 + i as f32 * 40.0;
@@ -322,7 +325,7 @@ fn timers(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
             d2(cv, x, 56.0, &t.name().to_uppercase(), c, 2.0);
             let mins = ((t.left(now.t) + 59) / 60).to_string();
             let bw = big(cv, x, 84.0, &mins, c, 3.0);
-            d2(cv, x + bw + 8.0, 95.0, "MIN", OVERLAY1, 0.0);
+            d2(cv, x + bw + 8.0, 95.0, "MIN", SUBTEXT0, 0.0);
             let n = 12usize;
             let lit_n = t.lit(now.t, n);
             let mut b = Batch::default();
@@ -335,7 +338,7 @@ fn timers(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
             let sw = pill(cv, x, 180.0, "STOP", OVERLAY1, false);
             hit(x, 180.0, sw, Act::Stop);
             let end = sky::minute(t.end);
-            d2(cv, x, 224.0, "ENDS", OVERLAY1, 0.0);
+            d2(cv, x, 224.0, "ENDS", SUBTEXT0, 0.0);
             d2(cv, x, 246.0, &sky::tclock(end), SUBTEXT0, 0.0);
         }
     }
@@ -370,8 +373,25 @@ pub fn slat(cv: &mut Canvas, d: &Day, y: f32, h: f32, ax: &Axis, now: &Now, mont
         rain_cells(cv, ax, b.by, 7);
     }
     if let (Some(a), true) = (d.all.first(), b.mode != Mode::Pleat) {
-        lit(cv, x0, b.by, x1 - x0, PIT, a.color.a(0.6 * dim), 0.0);
-        lit(cv, x0, b.by + b.bh - PIT, x1 - x0, PIT, a.color.a(0.6 * dim), 0.0);
+        let c = a.color.a(0.6 * dim);
+        if b.mode == Mode::Fold && !(a.first && a.last) {
+            // Over several days in the month: one frame round all of them,
+            // its top on the first day, its foot on the last, its sides
+            // running through (and over a seam between weeks).
+            let top = if a.first { b.by } else if sky::wday(d.n) == 0 { y - PIT } else { y };
+            let foot = if a.last { b.by + b.bh } else { y + h };
+            if a.first {
+                lit(cv, x0, b.by, x1 - x0, PIT, c, 0.0);
+            }
+            if a.last {
+                lit(cv, x0, b.by + b.bh - PIT, x1 - x0, PIT, c, 0.0);
+            }
+            lit(cv, x0, top, PIT, foot - top, c, 0.0);
+            lit(cv, x1 - PIT, top, PIT, foot - top, c, 0.0);
+        } else {
+            lit(cv, x0, b.by, x1 - x0, PIT, c, 0.0);
+            lit(cv, x0, b.by + b.bh - PIT, x1 - x0, PIT, c, 0.0);
+        }
     }
     if today {
         if let Some(p) = d.next(now.min) {
@@ -404,7 +424,7 @@ pub fn slat(cv: &mut Canvas, d: &Day, y: f32, h: f32, ax: &Axis, now: &Now, mont
                 let ih = icon_size(rows, 2.0).1;
                 let (iw, _) = wx_icon(cv, 14.0, yy + ((D2H - ih) / 2.0).round(), rows, 2.0, wx_color(wx.code), 2.0);
                 let w1 = d2(cv, 14.0 + iw + 8.0, yy, &deg(wx.hi), TEXT, 0.0);
-                d2(cv, 14.0 + iw + 8.0 + w1 + 10.0, yy, &deg(wx.lo), OVERLAY1, 0.0);
+                d2(cv, 14.0 + iw + 8.0 + w1 + 10.0, yy, &deg(wx.lo), SUBTEXT0, 0.0);
             }
             if today {
                 d2(cv, 14.0, b.by - 50.0, "TODAY", PEACH, 2.0);
@@ -428,9 +448,16 @@ fn fold_labels(cv: &mut Canvas, d: &Day, ax: &Axis, y: f32, dim: f32, now: &Now,
     let mut taken: Vec<(f32, f32)> = d.timed.iter().filter_map(|p| span(p, ax)).map(|(x, w)| (x, x + w + PIT)).collect();
     let free = |taken: &[(f32, f32)], a: f32, b: f32| a >= ax.x0 && b <= lim && taken.iter().all(|&(u, v)| b <= u - 6.0 || a >= v + 4.0);
     for p in &d.all {
+        // Named once: on its first day (or the month's first, if it began
+        // before), in the first place clear of the plans.
+        if !p.first && sky::ymd(d.n).2 != 1 {
+            continue;
+        }
         let s = p.label();
-        let (x, w) = (ax.x0 + 8.0, d2w(&s));
-        if free(&taken, x, x + w) {
+        let w = d2w(&s);
+        let mut at: Vec<f32> = std::iter::once(ax.x0 + 8.0).chain(taken.iter().map(|t| t.1 + 8.0)).collect();
+        at.sort_by(f32::total_cmp);
+        if let Some(x) = at.into_iter().find(|&x| free(&taken, x, x + w)) {
             taken.push((x, x + w));
             d2(cv, x, y + 4.0, &s, p.color.a(dim), 2.0 * dim);
         }
@@ -480,7 +507,7 @@ fn open_labels(cv: &mut Canvas, d: &Day, ax: &Axis, by: f32, dim: f32, now: &Now
         let Some(k) = (0..2).find(|&k| taken[k].iter().all(|&(u, v)| x + w + 14.0 <= u || x >= v)) else { continue };
         taken[k].push((x, x + w + 14.0));
         let past = !all && now.past(d.n, p.to);
-        let a = if past { 0.45 } else { 1.0 } * dim;
+        let a = if past { 0.6 } else { 1.0 } * dim;
         let w0 = d2(cv, x, ys[k], &s, p.color.a(a), if past { 0.0 } else { 2.0 });
         if is_next {
             d2(cv, x + w0 + 12.0, ys[k], &until, PEACH, 2.0);
@@ -567,6 +594,31 @@ fn keys_y(floor: f32) -> f32 {
     MONTH_TOP + MAX_DAYS * fold_h(floor) + MAX_SEAMS * PIT + 18.0
 }
 
+/// The calendar's keys (on one line under the month, wrapped at the
+/// pocket's foot); Esc folds what is open ("back"), else closes; with a
+/// timer running, 0 stops it (1-4 and P start one otherwise).
+fn key_groups(b: &Blind, timing: bool) -> [&'static str; 8] {
+    let back = b.week || b.unfolded.is_some();
+    let enter = if b.unfolded.is_some() { "Enter  fold the day" } else { "Enter  open the day" };
+    let esc = if back { "Esc  back" } else { "Esc  close" };
+    let timer = if timing { "0  stop timer" } else { "1–4 · P  timer" };
+    ["←  →  day", "↑  ↓  week", enter, "W  week big", "T  today", "[  ]  month", timer, esc]
+}
+
+/// A timer running (its keys change).
+pub fn timing(st: &State, now: &Now) -> bool {
+    st.timer.current.as_ref().is_some_and(|t| t.left(now.t) > 0)
+}
+
+/// Where the keys go under the month: below the tallest month, or None
+/// when the rows (a day unfolded, the week big) run on to the floor; then
+/// they go at the pocket's foot instead, so they are always on show.
+pub fn keys_at(floor: f32, rows: &[Row]) -> Option<f32> {
+    let prev = rows.last().map_or(MONTH_TOP, |r| r.y + r.h);
+    let ky = keys_y(floor).max(prev + 18.0);
+    (ky + 22.0 < floor).then_some(ky)
+}
+
 /// The month's rows: folded slats (as tall as the screen allows), the
 /// unfolded day or the week opened big (the rest of the month pleated thin).
 pub fn month_rows(b: &Blind) -> Vec<Row> {
@@ -632,7 +684,7 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
     let tw = pill(cv, x, 8.0, "TODAY", LAVENDER, on_today);
     hits.push(Hit { x, y: 8.0, w: tw, h: 32.0, act: Act::Today });
     x += tw + 12.0;
-    let ww = pill(cv, x, 8.0, "WEEK", LAVENDER, b.week);
+    let ww = pill(cv, x, 8.0, "WEEK BIG", LAVENDER, b.week);
     hits.push(Hit { x, y: 8.0, w: ww, h: 32.0, act: Act::Week });
     x += ww + 48.0;
     for c in &st.calendar.cals {
@@ -650,7 +702,7 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
         if h % 3 == 0 {
             let s = sky::hour_name(h);
             let sw = d2w(&s);
-            d2(cv, if h == 24 { xx - sw + 4.0 } else { (xx + 2.0 - sw / 2.0).round() }, 46.0, &s, OVERLAY1, 0.0);
+            d2(cv, if h == 24 { xx - sw + 4.0 } else { (xx + 2.0 - sw / 2.0).round() }, 46.0, &s, SUBTEXT0, 0.0);
         }
     }
     tb.draw(cv);
@@ -666,36 +718,45 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
         hits.push(Hit { x: 0.0, y: r.y, w: right, h: r.h, act: Act::Day(r.n) });
         prev = r.y + r.h;
     }
-    let ky = keys_y(floor).max(prev + 18.0);
-    if ky + 22.0 < floor {
-        let keys = "←  →  day      ↑  ↓  week      Enter  open the day      W  week big      T  today      [  ]  month      Esc  roll up a notch";
-        let style = Style::new(15.0, OVERLAY1.a(0.9)).phase(false);
-        text.draw(cv, 24.0, ky, keys, style, Some(right - 40.0));
+    // The keys under the month (at the pocket's foot while the rows leave
+    // no room for them: keys_at).
+    if let Some(ky) = keys_at(floor, rows) {
+        let style = Style::new(15.0, SUBTEXT0).phase(false);
+        text.draw(cv, 24.0, ky, &key_groups(b, timing(st, now)).join("      "), style, Some(right - 40.0));
     }
     hits
 }
 
-/// The chosen day marked over the month: its slat lit lavender, a lit edge,
-/// and a tab joining it to the pocket. Drawn on a canvas as wide as the
-/// blind and 16 px taller than the row (laid 8 px above it).
+/// The chosen day marked over the month: its slat lit lavender, its date
+/// inverted (dark on a lavender block, where today's is bright on the
+/// cloth), a lit edge, and a tab joining it to the pocket. Drawn on a
+/// canvas as wide as the blind and 16 px taller than the row (laid 8 px
+/// above it).
 pub fn mark(cv: &mut Canvas, row: &Row) {
     let w = cv.width() as f32;
     let ax = Axis::month(w);
     let px = pocket_x(w);
     let (y, h) = (8.0, row.h);
     let b = band(y, h);
-    fab(cv, 0.0, y, ax.x0 - 8.0, h, LAVENDER.a(0.16));
-    fab(cv, ax.x0, b.by, ax.end() - ax.x0, b.bh, LAVENDER.a(0.07));
+    fab(cv, 0.0, y, ax.x0 - 8.0, h, LAVENDER.a(0.24));
+    fab(cv, ax.x0, b.by, ax.end() - ax.x0, b.bh, LAVENDER.a(0.2));
     let label = day_label(row.n);
     match b.mode {
         Mode::Fold => {
-            d2(cv, 14.0, y + 4.0, &label, TEXT, 2.0);
+            let lw = d2w(&label);
+            rrect(cv, 8.0, y + 1.0, lw + 12.0, h - 2.0, 4.0, LAVENDER);
+            d2(cv, 14.0, y + 4.0, &label, CRUST, 0.0);
         }
         Mode::Open => {
-            d3(cv, 13.0, b.by + 1.0, &label, TEXT, 3.0);
+            let lw = crate::ui::dots::led_text_w(&label);
+            rrect(cv, 7.0, b.by - 3.0, lw + 12.0, 34.0, 5.0, LAVENDER);
+            d3(cv, 13.0, b.by + 1.0, &label, CRUST, 0.0);
         }
         Mode::Pleat => {
-            crate::ui::chip::mini(cv, 14.0, y + 2.0, &sky::ymd(row.n).2.to_string(), 1.0, 0.5, TEXT, 0.0);
+            let s = sky::ymd(row.n).2.to_string();
+            let lw = crate::ui::chip::mini_w(&s, 1.0, 0.5);
+            rrect(cv, 11.0, y, lw + 6.0, h, 3.0, LAVENDER);
+            crate::ui::chip::mini(cv, 14.0, y + 2.0, &s, 1.0, 0.5, CRUST, 0.0);
         }
     }
     lit(cv, 0.0, y + PIT, PIT, h - 2.0 * PIT, LAVENDER, 1.0);
@@ -711,9 +772,10 @@ fn date_w() -> f32 {
 
 /// The pocket: the chosen day readable in full. Its date, weather, sun and
 /// all-day plans; its hours as a vertical ruler with every plan named; the
-/// next six days' forecast at the foot. A canvas POCKET_W wide, laid at
+/// next six days' forecast at the foot, and under it the keys when the
+/// month has no room for them (`keys`). A canvas POCKET_W wide, laid at
 /// pocket_x; hits come back in the blind's coordinates.
-pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now, at: f32) -> Vec<Hit> {
+pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now, at: f32, keys: bool) -> Vec<Hit> {
     let floor = b.stop(super::CAL);
     let mut hits = vec![];
     let d = Day::get(st, b.sel, None);
@@ -734,7 +796,7 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
             let (iw, ih) = icon_size(rows, 3.0);
             wx_icon(cv, x, 84.0 + ((31.0 - ih) / 2.0).round(), rows, 3.0, wx_color(wx.code), 2.0);
             let w1 = big(cv, x + iw + 14.0, 84.0, &deg(wx.hi), TEXT, 3.0);
-            let w2 = d2(cv, x + iw + 14.0 + w1 + 12.0, 96.0, &deg(wx.lo), OVERLAY1, 0.0);
+            let w2 = d2(cv, x + iw + 14.0 + w1 + 12.0, 96.0, &deg(wx.lo), SUBTEXT0, 0.0);
             let word = weather::word(wx.code);
             d2(cv, x + iw + 14.0 + w1 + 12.0 + w2 + 22.0, 96.0, word, if wx.wet() { SKY } else if wx.sunny() { YELLOW } else { SUBTEXT1 }, 0.0);
         }
@@ -769,7 +831,7 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
         tb.add(cx - 9.5, (yh / PIT).floor() * PIT + 2.5, OVERLAY1.a(if h % 3 == 0 { 0.7 } else { 0.3 }), 0.0);
         if h % 3 == 0 {
             let s = sky::hour_name(h);
-            d2(cv, cx - 18.0 - d2w(&s), (yh - 8.0).round(), &s, OVERLAY1, 0.0);
+            d2(cv, cx - 18.0 - d2w(&s), (yh - 8.0).round(), &s, SUBTEXT0, 0.0);
         }
     }
     tb.draw(cv);
@@ -799,7 +861,7 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
     let mut cb = Batch::default();
     for p in &d.timed {
         let done = past || (today && p.to <= now.min);
-        let al = if done { 0.5 } else { 1.0 };
+        let al = if done { 0.6 } else { 1.0 };
         let y0 = g4(py(p.from.max(360) as f32));
         let y1 = (g4(py(p.to as f32)) - PIT).max(y0 + 8.0);
         if p.to <= 360 {
@@ -831,11 +893,13 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
             d2(cv, lx, ty, s, p.color.a(al), if done { 0.0 } else { 2.0 });
             ty += 22.0;
         }
+        // A little air between the name and its time and place.
+        ty += 3.0;
         for s in &subs {
             if ty + 20.0 > fy - 24.0 {
                 break;
             }
-            d2(cv, lx, ty, s, SUBTEXT0.a(al), 0.0);
+            d2(cv, lx, ty, s, SUBTEXT1.a(0.85 * al), 0.0);
             ty += 22.0;
         }
         bottom = ty - 4.0;
@@ -854,8 +918,21 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
         lit(cv, cx - 6.0, g4(py(now.min as f32)), cw + 12.0, PIT, TEXT, 1.0);
     }
 
-    // The next six days.
-    d2(cv, x, fy, "NEXT 6 DAYS", OVERLAY1, 0.0);
+    // The next six days, from today (whatever month is shown): titled
+    // with the days they are.
+    let (_, m0, a) = sky::ymd(now.day);
+    let (_, m1, z) = sky::ymd(now.day + 5);
+    let mon = |m: i32| &MONTHS[m as usize][..3];
+    let span = if m0 == m1 { format!("{} {a} – {z}", mon(m0)) } else { format!("{} {a} – {} {z}", mon(m0), mon(m1)) };
+    // The day chosen outside them: said to be from today, clearly dimmer,
+    // so it does not read as that day's forecast.
+    let apart = !(now.day..=now.day + 5).contains(&b.sel);
+    let (c_hi, c_lo, c_dow, c_wx) = if apart { (OVERLAY1, OVERLAY1.a(0.75), OVERLAY1, 0.5) } else { (TEXT, SUBTEXT0, SUBTEXT0, 1.0) };
+    if apart {
+        d2(cv, x, fy, &format!("FROM TODAY · {span}"), OVERLAY1, 0.0);
+    } else {
+        d2(cv, x, fy, &span, SUBTEXT0, 0.0);
+    }
     for k in 0..6 {
         let n = now.day + k;
         let fd = Day::get(st, n, None);
@@ -864,21 +941,39 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
         if on {
             fab(cv, fx - 8.0, fy + 28.0, 70.0, 112.0, LAVENDER.a(0.16));
         }
-        let dc = if on { TEXT } else if sky::weekend(n) { MAUVE } else { SUBTEXT0 };
+        let dc = if on { TEXT } else if sky::weekend(n) { MAUVE.a(c_wx) } else { c_dow };
         d2(cv, fx, fy + 34.0, DOWS[sky::wday(n)], dc, if on { 2.0 } else { 0.0 });
         match &fd.wx {
             Some(wx) => {
                 let rows = wx_rows(wx.code);
                 let ih = icon_size(rows, 2.0).1;
-                wx_icon(cv, fx, fy + 62.0 + ((D2H - ih) / 2.0).round(), rows, 2.0, wx_color(wx.code), 0.0);
-                d2(cv, fx, fy + 90.0, &deg(wx.hi), TEXT, 0.0);
-                d2(cv, fx, fy + 114.0, &deg(wx.lo), OVERLAY1, 0.0);
+                wx_icon(cv, fx, fy + 62.0 + ((D2H - ih) / 2.0).round(), rows, 2.0, wx_color(wx.code).a(c_wx), 0.0);
+                d2(cv, fx, fy + 90.0, &deg(wx.hi), c_hi, 0.0);
+                d2(cv, fx, fy + 114.0, &deg(wx.lo), c_lo, 0.0);
             }
             None => {
                 d2(cv, fx, fy + 90.0, "--", OVERLAY0, 0.0);
             }
         }
         hits.push(Hit { x: at + fx - 8.0, y: fy + 28.0, w: 70.0, h: 112.0, act: Act::Pick(n) });
+    }
+    if keys {
+        // Wrapped by hand at the groups (never inside one), on two lines.
+        let style = Style::new(15.0, SUBTEXT0).phase(false);
+        let room = POCKET_W - 2.0 * x;
+        let mut lines: Vec<String> = vec![String::new()];
+        for g in key_groups(b, timing(st, now)) {
+            let last = lines.last_mut().unwrap();
+            let joined = if last.is_empty() { g.to_string() } else { format!("{last}     {g}") };
+            if last.is_empty() || text.measure(&joined, style, None).0 <= room {
+                *last = joined;
+            } else {
+                lines.push(g.to_string());
+            }
+        }
+        for (k, s) in lines.iter().enumerate() {
+            text.draw(cv, x, fy + 146.0 + k as f32 * 20.0, s, style, Some(room));
+        }
     }
     hits
 }

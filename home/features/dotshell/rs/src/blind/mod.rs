@@ -12,7 +12,7 @@
 // Battery: nothing runs at rest. Frames come only while the hem moves, a
 // notch lands (a ripple), the pictures change (a short crossfade) or, for a
 // few seconds after something was done, the spark runs to the next plan and
-// rain falls on wet days. Otherwise the bar's minute tick moves "now". The
+// rain falls on wet days (under half a second, then a short fade). Otherwise the bar's minute tick moves "now". The
 // bar is drawn only while it changes (the ruler coming or going, the spark),
 // not for every frame the hem moves.
 pub mod sky;
@@ -27,8 +27,10 @@ use std::time::{Duration, Instant};
 
 /// Below the bar: the strip of hour names the ruler hangs.
 pub const STRIP: f32 = 48.0;
-/// The hem's height.
-pub const HEM: f32 = 12.0;
+/// The hem's height: tall enough for the notches' names (BAR DAY WEEK
+/// MONTH) in the small dot text, so they can be read and clicked even at
+/// the floor, where nothing shows below the hem.
+pub const HEM: f32 = 24.0;
 /// Stops (the hem's top, from the bar's foot): rest, ruler, day, week; the
 /// calendar's is the floor, which depends on the screen.
 const STOPS: [f32; 4] = [0.0, STRIP, 300.0, 672.0];
@@ -39,11 +41,11 @@ pub const CAL: usize = 4;
 /// The quiet that ends a scroll gesture.
 const SCROLL_GAP_MS: u64 = 180;
 /// How long the spark and the rain run after the last thing done, then
-/// how long they take to fade.
-const LIVE: Duration = Duration::from_secs(4);
-const FADE: f32 = 1.0;
+/// how long they take to fade: decoration, so kept short (frames cost).
+const LIVE: Duration = Duration::from_millis(450);
+const FADE: f32 = 0.2;
 /// The ripple along the hem when it clicks into a notch.
-pub const RIPPLE_MS: u64 = 700;
+pub const RIPPLE_MS: u64 = 300;
 /// How long the bar takes to turn into the ruler, and back (a fixed time,
 /// so the morph is a known, short run of frames).
 const MORPH_IN: f32 = 0.22;
@@ -92,6 +94,10 @@ pub struct Blind {
     /// When the hem last clicked into a notch: the ripple runs from there.
     pub landed: Option<Instant>,
     pub drag: Option<Drag>,
+    /// Let go after a drag and settling into the notch it lands on: the
+    /// face shown stays the landing's (as it was while held), not the
+    /// hem's way down or up. Any other move ends it.
+    pub dropped: bool,
     /// The last thing done (the spark and the rain run a while after).
     touched: Option<Instant>,
     /// The last scroll event and its direction: a gesture's events, however
@@ -155,7 +161,8 @@ impl Blind {
         if k >= CAL { floor } else { STOPS[k].min(floor) }
     }
 
-    fn nearest(&self, y: f32) -> usize {
+    /// The notch nearest a hem at `y`.
+    pub fn nearest(&self, y: f32) -> usize {
         (0..=CAL).min_by(|a, b| (y - self.stop(*a)).abs().total_cmp(&(y - self.stop(*b)).abs())).unwrap_or(0)
     }
 
@@ -185,6 +192,7 @@ impl Blind {
     pub fn set_stage(&mut self, s: usize, now: Instant) {
         let s = s.min(CAL);
         self.wake();
+        self.dropped = false;
         if s != self.stage {
             self.stage = s;
             self.landed_here = false;
@@ -229,10 +237,13 @@ impl Blind {
         let acc = (self.v - pv) / dt;
         self.sway_v -= acc * 0.0001;
         let (mut s, mut sv) = (self.sway, self.sway_v);
-        spring(&mut s, &mut sv, 0.0, dt, 50.0, 7.0);
+        spring(&mut s, &mut sv, 0.0, dt, 150.0, 22.0);
         self.sway = s.clamp(-0.7, 0.7);
         self.sway_v = sv;
-        if self.sway.abs() < 0.004 && self.sway_v.abs() < 0.02 {
+        // Settled once the ring (35 px down the cord, laid on whole
+        // pixels) would move less than half a pixel more: no frames for a
+        // swing too small to see.
+        if self.sway.abs() < 0.015 && self.sway_v.abs() < 0.1 {
             self.sway = 0.0;
             self.sway_v = 0.0;
         }
@@ -320,15 +331,17 @@ impl Blind {
         self.pick(self.sel + days, now);
     }
 
-    /// Another month: today if it is this one, else its first day.
-    pub fn turn(&mut self, d: i32, today: i32, now: Instant) {
+    /// Another month, on the same day of it (the last day, in a shorter
+    /// month): paging there and back keeps the day chosen. T is for today.
+    pub fn turn(&mut self, d: i32, now: Instant) {
         if self.stage < CAL {
             self.set_stage(CAL, now);
         }
         self.wake();
+        let dom = self.sel - sky::month_first(self.month);
         self.month += d;
         self.unfolded = None;
-        self.sel = if sky::month_of(today) == self.month { today } else { sky::month_first(self.month) };
+        self.sel = sky::month_first(self.month) + dom.clamp(0, sky::month_days(self.month) - 1);
     }
 
     pub fn today(&mut self, today: i32, now: Instant) {
@@ -369,7 +382,8 @@ impl Blind {
         }
     }
 
-    /// Escape: fold what is open, else up a notch (from the ruler: away).
+    /// Escape: fold what is open (an unfolded day, then the week big),
+    /// else all the way up, from any notch (↑ and a swipe go a notch).
     pub fn esc(&mut self, now: Instant) {
         self.wake();
         if self.stage == CAL && self.unfolded.is_some() {
@@ -377,7 +391,7 @@ impl Blind {
         } else if self.stage == CAL && self.week {
             self.week = false;
         } else {
-            self.set_stage(self.stage.saturating_sub(1), now);
+            self.set_stage(0, now);
         }
     }
 
@@ -390,8 +404,9 @@ impl Blind {
     }
 
     /// A scroll (+1 is up), over the bar or anywhere on the blind: a notch
-    /// up or down. One gesture moves one notch: a touchpad sends a stream of
-    /// events, so the next notch needs a pause (or a turn the other way).
+    /// up or down (up from the ruler: away). One gesture moves one notch: a
+    /// touchpad sends a stream of events, so the next notch needs a pause
+    /// (or a turn the other way), and closing from the ruler a fresh swipe.
     pub fn scroll(&mut self, dir: i32, now: Instant) {
         let dir = dir.signum();
         let same = self.scrolled.is_some_and(|(t, d)| d == dir && now.saturating_duration_since(t) < Duration::from_millis(SCROLL_GAP_MS));
@@ -400,7 +415,7 @@ impl Blind {
             return;
         }
         if dir > 0 {
-            self.set_stage(self.stage.saturating_sub(1).max(RULER), now);
+            self.set_stage(self.stage.saturating_sub(1), now);
         } else {
             self.set_stage(self.stage + 1, now);
         }
@@ -445,6 +460,9 @@ impl Blind {
     pub fn release(&mut self, tug: Tug, now: Instant) {
         let Some(d) = self.drag.take() else { return };
         self.stepped = None;
+        // Held still before letting go: no throw (the last move's speed is
+        // stale), it lands on the notch nearest the hem, as shown and lit.
+        let v = if now.saturating_duration_since(d.at) > Duration::from_millis(60) { 0.0 } else { d.v };
         if d.moved < 4.0 {
             let to = match tug {
                 Tug::Next if self.stage < CAL => self.stage + 1,
@@ -452,8 +470,9 @@ impl Blind {
             };
             return self.set_stage(to, now);
         }
-        let proj = self.hem + d.v.clamp(-3000.0, 3000.0) * 0.12;
+        let proj = self.hem + v.clamp(-3000.0, 3000.0) * 0.12;
         let n = self.nearest(proj);
+        self.dropped = true;
         self.landed_here = (self.hem - self.stop(n)).abs() < 3.0;
         if n != self.stage {
             self.stage = n;
@@ -484,14 +503,17 @@ mod tests {
         let mut b = Blind { floor: 1032.0, ..Default::default() };
         b.begin("M", 100, None, t);
         assert_eq!(b.stage, RULER);
-        run(&mut b, &mut t, 2000);
+        // The spark runs under half a second after opening (if there is
+        // one on show), fades, then nothing at all.
+        b.face_live = true;
+        run(&mut b, &mut t, 500);
+        assert!(b.busy(t) && b.live(t) > 0.0 && b.live(t) < 1.0);
+        run(&mut b, &mut t, 300);
+        assert_eq!(b.live(t), 0.0);
+        run(&mut b, &mut t, 1200);
         assert_eq!((b.hem, b.open), (STRIP, 1.0));
         assert!(!b.moving());
-        // The spark runs a few seconds after opening (if there is one on
-        // show), then nothing at all.
-        b.face_live = true;
-        assert!(b.busy(t));
-        run(&mut b, &mut t, 4000);
+        assert_eq!(b.live(t), 0.0);
         assert!(!b.busy(t));
         // Choosing days runs nothing.
         b.set_stage(CAL, t);
@@ -509,12 +531,50 @@ mod tests {
         assert_eq!((b.stage, b.sel, b.month), (CAL, 120, sky::month_of(120)));
         run(&mut b, &mut t, 2000);
         assert_eq!(b.hem, 1032.0);
+        // Esc folds what is open first: the day, then the week big...
+        b.enter(t);
+        assert_eq!(b.unfolded, Some(120));
+        b.week = true;
         b.esc(t);
-        assert_eq!(b.stage, WEEK);
-        b.set_stage(0, t);
+        assert_eq!((b.stage, b.week, b.unfolded), (CAL, true, None));
+        b.esc(t);
+        assert_eq!((b.stage, b.week), (CAL, false));
+        // ...then rolls it all the way up in one press.
+        b.esc(t);
+        assert_eq!(b.stage, 0);
         assert!(!b.gone());
         run(&mut b, &mut t, 3000);
         assert!(b.gone());
+        // From any notch.
+        for k in [RULER, DAY, WEEK] {
+            b.begin("M", 100, None, t);
+            b.set_stage(k, t);
+            run(&mut b, &mut t, 1000);
+            b.esc(t);
+            assert_eq!(b.stage, 0);
+        }
+    }
+
+    #[test]
+    fn paging_months_keeps_the_day() {
+        let mut t = Instant::now();
+        let mut b = Blind { floor: 1032.0, ..Default::default() };
+        let dec6 = sky::civil(2026, 11, 6);
+        let today = sky::civil(2026, 11, 4);
+        b.begin("M", today, Some(dec6), t);
+        b.turn(1, t);
+        assert_eq!(sky::ymd(b.sel), (2027, 0, 6));
+        assert_eq!(b.month, sky::month_of(b.sel));
+        b.turn(-1, t);
+        assert_eq!(b.sel, dec6);
+        // A shorter month: its last day.
+        b.select(sky::civil(2027, 0, 31));
+        b.turn(1, t);
+        assert_eq!(sky::ymd(b.sel), (2027, 1, 28));
+        // T still goes to today.
+        t += Duration::from_millis(16);
+        b.today(today, t);
+        assert_eq!((b.sel, b.month), (today, sky::month_of(today)));
     }
 
     #[test]
@@ -532,15 +592,21 @@ mod tests {
         t += Duration::from_millis(300);
         b.scroll(-1, t);
         assert_eq!(b.stage, WEEK);
-        // Turning back counts at once; up stops at the ruler.
+        // Turning back counts at once.
         t += Duration::from_millis(16);
         b.scroll(1, t);
         assert_eq!(b.stage, DAY);
-        for _ in 0..3 {
-            t += Duration::from_millis(300);
+        // One swipe up, however long, stops at the ruler...
+        t += Duration::from_millis(300);
+        for _ in 0..30 {
             b.scroll(1, t);
+            t += Duration::from_millis(16);
         }
         assert_eq!(b.stage, RULER);
+        // ...and a fresh one closes it.
+        t += Duration::from_millis(300);
+        b.scroll(1, t);
+        assert_eq!(b.stage, 0);
     }
 
     #[test]
@@ -577,6 +643,53 @@ mod tests {
         b.grab(10.0, t);
         b.release(Tug::Up, t);
         assert_eq!(b.stage, 0);
+    }
+
+    #[test]
+    fn frames_stop_soon_after_a_move() {
+        // Every move, with the spark and rain on show: how long frames are
+        // wanted after it (under 850 ms) (the hem, the cord's swing, the ripple, the live
+        // run), as the frames would step it.
+        let mut t = Instant::now();
+        let mut b = Blind { floor: 1032.0, ..Default::default() };
+        b.begin("M", 100, None, t);
+        b.face_live = true;
+        run(&mut b, &mut t, 3000);
+        for k in [DAY, WEEK, CAL, WEEK, RULER, CAL, DAY, CAL, RULER] {
+            b.set_stage(k, t);
+            let t0 = t;
+            while b.busy(t) {
+                run(&mut b, &mut t, 16);
+            }
+            // ~0.4 s to land, then the ripple's 0.3 s; the cord has settled
+            // with it, and the spark and the rain (0.45 + 0.2 s) before.
+            let ms = t.duration_since(t0).as_millis();
+            assert!(ms < 850, "to {k}: {ms} ms of frames");
+            assert!(!b.moving());
+        }
+    }
+
+    #[test]
+    fn a_held_drag_lands_where_it_shows() {
+        let mut t = Instant::now();
+        let mut b = Blind { floor: 1032.0, ..Default::default() };
+        b.begin("M", 100, None, t);
+        b.set_stage(WEEK, t);
+        run(&mut b, &mut t, 2000);
+        // Pulled slowly past the week toward the floor, held, let go.
+        b.grab(672.0, t);
+        for k in 1..=40 {
+            t += Duration::from_millis(16);
+            b.pull(672.0 + k as f32 * 2.0, t);
+        }
+        assert_eq!(b.nearest(b.hem), WEEK);
+        t += Duration::from_millis(300);
+        b.release(Tug::Next, t);
+        assert_eq!(b.stage, WEEK);
+        assert!(b.dropped);
+        // Any other move ends the drop.
+        b.set_stage(CAL, t);
+        assert!(!b.dropped);
     }
 
     #[test]

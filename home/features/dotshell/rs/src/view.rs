@@ -101,6 +101,9 @@ pub enum Out {
     Tip(Option<(String, f32, Option<u64>)>),
     /// Something changed in State that other surfaces show.
     Changed,
+    /// Draw this surface once more in so many ms (a short look ends then:
+    /// one redraw, no frames between).
+    Wake(u64),
 }
 
 /// What a view gets while drawing or handling input.

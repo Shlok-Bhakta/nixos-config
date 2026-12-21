@@ -31,6 +31,8 @@ use crate::view::{Cx, View};
 use std::time::{Duration, Instant};
 use crate::gfx::Canvas;
 
+mod tour;
+
 /// Where a dropdown's icon sits on the demo bar.
 fn icon_x(st: &mut State, text: &mut Text, name: &str) -> Option<f32> {
     let mut bar = crate::bar::BarView::new("DEMO".into());
@@ -176,6 +178,9 @@ pub fn run(what: &str, out: &str) -> i32 {
     if flash {
         // A quarter second into the flash at the frame that is kept.
         st.timer.flash = Some(Instant::now() + Duration::from_secs(6) - Duration::from_millis(250));
+    }
+    if what == "tour" {
+        return tour::tour(&mut st, &mut text, out);
     }
     let mut typed = None;
     let mut turn_to: Option<String> = None;
@@ -442,8 +447,8 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
             "week" => st.blind.toggle_week(now),
             "up" => st.blind.set_stage(0, now),
             _ => match (turn(x, "next"), turn(x, "prev")) {
-                (Some(n), _) => (0..n).for_each(|_| st.blind.turn(1, today, now)),
-                (_, Some(n)) => (0..n).for_each(|_| st.blind.turn(-1, today, now)),
+                (Some(n), _) => (0..n).for_each(|_| st.blind.turn(1, now)),
+                (_, Some(n)) => (0..n).for_each(|_| st.blind.turn(-1, now)),
                 _ => return false,
             },
         }
