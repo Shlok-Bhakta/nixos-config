@@ -66,6 +66,9 @@ const FRONT_MS: f32 = 150.0;
 const LEAD_MS: f32 = 12.0;
 const TRAIL_MS: f32 = 36.0;
 const RIPPLE_K: f32 = 1.6;
+/// A padlock dot is written in over this long, from LEAD_MS before the
+/// front reaches it, so the padlock fills as the ring crosses it.
+const WRITE_MS: f32 = 24.0;
 
 /// How hot the ring is at a dot it reaches at `pass`, `after` ms past zero:
 /// 1 on the front, 0 before LEAD_MS ahead of it and from TRAIL_MS behind.
@@ -289,9 +292,10 @@ struct Plan {
     lock: (f32, f32, f32),
     /// Behind the warning: left, top, right, bottom.
     backing: (f32, f32, f32, f32),
-    /// When the ring passes each of `cells`, and the padlock (ms after zero).
+    /// When the ring passes each of `cells`, and each of the padlock's dots
+    /// (ms after zero).
     pass: Vec<f32>,
-    lock_pass: f32,
+    lock_pass: Vec<f32>,
 }
 
 fn hash(i: u32, salt: u32) -> f32 {
@@ -390,12 +394,10 @@ impl Plan {
         // the farthest dot or the padlock's middle by FRONT_MS.
         let last = colon.iter().copied().max_by(|&a, &b| lit[a].total_cmp(&lit[b])).unwrap_or(0);
         let (ox, oy) = cells.get(last).map_or((0.0, 0.0), |c| (c.0 + s.dot / 2.0, c.1 + s.dot / 2.0));
-        let (lw, lh) = crate::ui::dots::icon_sized_size(crate::art::LOCK, ld, 1.0);
-        let lock_mid = (lx - x0 + lw / 2.0, ly - y0 + lh / 2.0);
         let far = |x: f32, y: f32| ((x - ox).powi(2) + (y - oy).powi(2)).sqrt();
         let dist: Vec<f32> = cells.iter().map(|c| far(c.0 + s.dot / 2.0, c.1 + s.dot / 2.0)).collect();
-        let lock_d = far(lock_mid.0, lock_mid.1);
-        let reach = dist.iter().copied().fold(lock_d, f32::max).max(1.0);
+        let lock_d: Vec<f32> = lock_cells((lx - x0, ly - y0, ld)).iter().map(|c| far(c.0 + ld / 2.0, c.1 + ld / 2.0)).collect();
+        let reach = dist.iter().chain(&lock_d).copied().fold(1.0, f32::max);
         Plan {
             screen: (sw, sh),
             key: format!("{time}|{date}|{secs}|{finger}"),
@@ -417,7 +419,7 @@ impl Plan {
                 (l1.0 - x0 - pad, l1.1 - y0 - pad, l1.0 + l1w - x0 + pad, l1.1 + s.date_h - y0 + pad)
             },
             pass: dist.iter().map(|d| FRONT_MS * d / reach).collect(),
-            lock_pass: FRONT_MS * lock_d / reach,
+            lock_pass: lock_d.iter().map(|d| FRONT_MS * d / reach).collect(),
         }
     }
 }
@@ -445,6 +447,20 @@ impl Mote {
         let (x, y) = (self.tx + self.dx * (1.0 - e) + sway, self.ty + self.dy * (1.0 - e));
         (x + off, y + off, size, e, Is::Flying)
     }
+}
+
+/// The padlock's dots (art::LOCK at left, top, dot; gap 1, as icon_sized).
+fn lock_cells(lock: (f32, f32, f32)) -> Vec<(f32, f32)> {
+    let pitch = lock.2 + 1.0;
+    let mut out = vec![];
+    for (y, r) in crate::art::LOCK.iter().enumerate() {
+        for (x, ch) in r.chars().enumerate() {
+            if ch != '.' {
+                out.push((lock.0 + x as f32 * pitch, lock.1 + y as f32 * pitch));
+            }
+        }
+    }
+    out
 }
 
 fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
@@ -654,11 +670,17 @@ impl View for IdleView {
                 }
             }
             text_sized(pm, p.date.0, p.date.1, &cx.st.idle.date, p.ddot, p.dgap, SUBTEXT0, 2.0, 1);
-            if after >= p.lock_pass - LEAD_MS {
-                // Comes in on the front's lead, peach, and cools to the lock's.
-                let h = if after >= RIPPLE_MS as f32 { 0.0 } else { heat(after, p.lock_pass) };
-                let c = if after < p.lock_pass { PEACH.a(h) } else { mix(OVERLAY1, PEACH, h) };
-                icon_sized(pm, p.lock.0, p.lock.1, crate::art::LOCK, p.lock.2, 1.0, c, GLOW);
+            if after >= RIPPLE_MS as f32 {
+                icon_sized(pm, p.lock.0, p.lock.1, crate::art::LOCK, p.lock.2, 1.0, OVERLAY1, GLOW);
+            } else {
+                // Written in dot by dot as the front crosses it, peach, each
+                // cooling to the lock's colour behind the ring.
+                for (c, &at) in lock_cells(p.lock).iter().zip(&p.lock_pass) {
+                    let a = ((after - at + LEAD_MS) / WRITE_MS).clamp(0.0, 1.0);
+                    if a > 0.0 {
+                        dots(pm, std::slice::from_ref(c), p.lock.2, mix(OVERLAY1, PEACH, heat(after, at)).a(a), GLOW, 1);
+                    }
+                }
             }
             self.plan = Some(p);
             return;
@@ -826,8 +848,11 @@ mod tests {
                     let warm = p.pass.iter().filter(|&&m| heat(t, m) > 0.0).count();
                     assert!(warm > 0 && 2 * warm < p.pass.len(), "{warm} of {} warm at {t}", p.pass.len());
                 }
-                assert!(p.pass.iter().all(|&m| heat(RIPPLE_MS as f32, m) == 0.0) && heat(RIPPLE_MS as f32, p.lock_pass) == 0.0);
-                assert!(p.lock_pass > 0.0 && p.lock_pass <= FRONT_MS);
+                assert!(p.pass.iter().chain(&p.lock_pass).all(|&m| heat(RIPPLE_MS as f32, m) == 0.0));
+                // The padlock: every dot on the ring's way, written in (and
+                // cold) before the ripple ends, over no more than 32 ms each.
+                assert!(!p.lock_pass.is_empty() && p.lock_pass.iter().all(|&m| m > 0.0 && m <= FRONT_MS && m - LEAD_MS + WRITE_MS < RIPPLE_MS as f32));
+                assert!(WRITE_MS <= 32.0);
                 // The lock's date where the lock draws it.
                 assert!((p.date.0 + p.x as f32 - s.date_x).abs() < 1e-3 && (p.date.1 + p.y as f32 - s.date_y).abs() < 1e-3);
                 // Everything inside the surface, the padlock too.

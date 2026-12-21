@@ -200,16 +200,17 @@ impl Panel for NotifPanel {
         }
         ui.advance(vis);
 
-        let y = ui.footer();
+        // Clear all under a rule; nothing at all under "All caught up".
         if !list.is_empty() {
+            let y = ui.footer();
             let hot = ui.hovered(right-132., y-2., 132., 36.);
             let style = crate::ui::text::Style::new(14., if hot { GOLD } else { MUT }).phase(false);
             let text = format!("Clear all ({})", list.len());
             let width = ui.measure(&text,style,None).0;
             ui.label(right-width-4., y+6., &text, style,None);
             ui.hit(right-132., y-2., 132., 36., "clear");
+            ui.advance(30.);
         }
-        ui.advance(30.);
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {

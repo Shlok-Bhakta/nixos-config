@@ -500,16 +500,24 @@ fn fold_spots(d: &Day, ax: &Axis, dim: f32, now: &Now, right: f32) -> Vec<(f32, 
     out
 }
 
-/// The chosen folded slat's lettering, as boxes (left, top, right, foot):
+/// The chosen slat's lettering (folded: weather and names; opened: its
+/// weather), as boxes (left, top, right, foot):
 /// the month picture is laid again through them over the chosen day's
 /// lavender, so its weather and names sit on plain cloth and stay legible.
 pub fn fold_backs(st: &State, row: &Row, w: f32, now: &Now) -> Vec<[f32; 4]> {
     let b = band(row.y, row.h);
+    let d = Day::get(st, row.n, Some(&sky::routine(st)));
+    if b.mode == Mode::Open {
+        // Opened (unfolded, or the week big): its weather above the plans.
+        return d.wx.iter().map(|wx| {
+            let (yy, iw) = (b.by - 26.0, icon_size(wx_rows(wx.code), 2.0).0);
+            [12.0, yy - 2.0, 14.0 + iw + 8.0 + d2w(&deg(wx.hi)) + 10.0 + d2w(&deg(wx.lo)) + 2.0, yy + D2H + 2.0]
+        }).collect();
+    }
     if b.mode != Mode::Fold {
         return vec![];
     }
     let ax = Axis::month(w);
-    let d = Day::get(st, row.n, Some(&sky::routine(st)));
     let (top, foot) = (row.y + 2.0, (row.y + 4.0 + D2H + 2.0).min(row.y + row.h));
     let mut out = vec![];
     if let Some(wx) = &d.wx {

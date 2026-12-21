@@ -863,9 +863,9 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         "Phone" => {
             let p = &s.phone;
             control(ui, x + 259., y + 14., 105., "Settings", "details", false);
-            label(ui, x + 16., y + LIST_Y - 6., 148., "Messages", 14., MUT, false);
-            // Where messages come from, only when not the phone itself.
+            // Where messages come from, headed, only when not the phone itself.
             if s.imsg.up || crate::imsg::on() {
+                label(ui, x + 16., y + LIST_Y - 6., 148., "Messages", 14., MUT, false);
                 right(ui, x + 363., y + LIST_Y - 6., if s.imsg.up { "BlueBubbles" } else { "Mac offline" }, if s.imsg.up { GOLD } else { MUT });
             }
             if p.threads.is_empty() {
