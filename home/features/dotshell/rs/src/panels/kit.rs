@@ -44,9 +44,9 @@ pub fn pill(pm: &mut Canvas, text: &mut Text, x: f32, y: f32, w: f32, h: f32, s:
 }
 
 /// How far a list is scrolled: `off` of `total`, `view` of it in sight.
-pub fn thumb(pm: &mut Canvas, x: f32, y: f32, view: f32, total: f32, off: f32) {
-    if total > view + 0.5 {
-        rrect(pm, x, y + off * view / total, 3.0, view * view / total, 1.5, LILAC.a(0.55));
+pub fn thumb(pm: &mut Canvas, x: f32, y: f32, view: f32, total: f32, off: f32, k: f32) {
+    if total > view + 0.5 && k > 0.0 {
+        rrect(pm, x, y + off * view / total, 3.0, view * view / total, 1.5, LILAC.a(0.55 * k));
     }
 }
 

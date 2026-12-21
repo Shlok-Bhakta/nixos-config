@@ -23,6 +23,10 @@ pub struct NotifPanel {
     /// (keys glide it; the wheel and a finger have it at once).
     scroll: f32,
     push: Glide,
+    /// How far the scroll thumb has come on (there is more than shows).
+    thumb: Glide,
+    /// It is neither at the top nor at the end.
+    free: bool,
     /// Where the cards stood in the window when last drawn, topmost in
     /// sight first: scrolled, the first that is still there stays put.
     stood: Vec<(CardKey, f32)>,
@@ -52,6 +56,8 @@ impl NotifPanel {
             deck: Deck::new(W - 2.0 * PAD, GAP, false),
             scroll: 0.0,
             push: Glide::still(0.0),
+            thumb: Glide::still(0.0),
+            free: false,
             stood: vec![],
             hold: None,
             reveal: None,
@@ -185,10 +191,17 @@ impl NotifPanel {
     fn anchor(&mut self, now: Instant) {
         let tops = self.deck.tops(now);
         if self.scroll > 0.0 || self.hold.is_some() {
-            let first = self.hold.iter().filter_map(|k| self.stood.iter().find(|s| s.0 == *k)).chain(self.stood.iter());
-            let still = first.filter_map(|(k, was)| tops.iter().find(|t| t.0 == *k).map(|t| t.1 - was)).next();
-            if let Some(s) = still {
+            let whole = self.deck.flow.busy(now);
+            let base = self.deck.flow.base.as_ref().filter(|_| whole);
+            let first = base.into_iter().chain(self.hold.iter()).filter_map(|k| self.stood.iter().find(|s| s.0 == *k)).chain(self.stood.iter());
+            // (While things move it stands on a whole pixel: half-way between
+            // two, what is around it would be rounded now up, now down.)
+            let at = |was: f32| if whole { was.round() } else { was };
+            let still = first.filter_map(|(k, was)| tops.iter().find(|t| t.0 == *k).map(|t| (k.clone(), t.1 - at(*was)))).next();
+            if let Some((k, s)) = still {
                 self.scroll = s;
+                // (That one, until all of it rests.)
+                self.hold = Some(k);
             }
         }
         if self.reveal.is_some_and(|t| now >= t) {
@@ -197,7 +210,7 @@ impl NotifPanel {
         if self.reveal.is_some() {
             if let Some((y, h)) = self.deck.focused().and_then(|k| self.deck.flow.rest(k)) {
                 let view = self.deck.end().min(LIST_MAX);
-                let to = self.scroll.min(y).max((y + h - GAP - view).min(y));
+                let to = self.scroll.min(y).max((y + h - view).min(y));
                 if (to - self.scroll).abs() > 0.5 {
                     let now_at = self.scroll + self.push.get(now);
                     self.scroll = to;
@@ -207,6 +220,12 @@ impl NotifPanel {
             }
         }
         let most = (self.deck.height(now).max(self.deck.end()) - LIST_MAX).max(0.0);
+        // (Not for something that goes again at once.)
+        let more = if self.deck.end() > LIST_MAX { 1.0 } else { 0.0 };
+        if self.thumb.end() != more {
+            self.thumb.go(more, now, if more > 0.0 { 160 } else { 0 }, kit::HOVER_MS, Curve::Out);
+        }
+        self.free = self.scroll > 0.0 && self.scroll < most;
         self.scroll = self.scroll.clamp(0.0, most);
         if !self.deck.flow.busy(now) {
             self.hold = None;
@@ -217,6 +236,8 @@ impl NotifPanel {
         self.scroll += d;
         self.stood.clear();
         self.push = Glide::still(0.0);
+        // (Whoever scrolls has the say, not the card the keyboard is on.)
+        self.reveal = None;
     }
 
     /// Does what the cards want done.
@@ -245,8 +266,11 @@ impl Panel for NotifPanel {
         let faces = |s: Vec<&crate::notify::Notif>| s.into_iter().map(|n| Card { n: n.clone(), age: nf.age(n.id), fresh: nf.fresh.contains(&n.id) }).collect();
         let list: Vec<Vec<Card>> = cards::stacks(nf.list()).into_iter().map(faces).collect();
         let newest = list.iter().flatten().max_by_key(|c| nf.when(c.n.id)).map(|c| (cards::key(&c.n), cards::dot(&c.n)));
-        let hold = self.hold.as_ref().or(self.stood.first().filter(|_| self.scroll > 0.0).map(|s| &s.0));
-        self.deck.sync(cx.text, list, Some(EMPTY + GAP), hold, now);
+        // (A list that is all in sight, or pushed against an end, hangs from
+        // its top.)
+        let held = self.free && self.deck.end().max(self.deck.height(now)) > LIST_MAX;
+        let hold: Vec<CardKey> = if held && (self.scroll > 0.0 || self.hold.is_some()) { self.hold.iter().chain(self.stood.iter().map(|s| &s.0)).cloned().collect() } else { vec![] };
+        self.deck.sync(cx.text, list, Some(EMPTY), &hold, now);
         self.anchor(now);
         if self.boot.is_none() {
             // Two swells as it opens, then it rests.
@@ -266,7 +290,7 @@ impl Panel for NotifPanel {
         self.flies.retain(|f| now < f.2 + Duration::from_millis(FLY_MS));
         self.seen = nf.log.len();
         self.count.toward(nf.fresh.len() as f32, now, COUNT_MS);
-        2.0 * PAD + HEAD + UNDER + self.deck.height(now).min(LIST_MAX)
+        2.0 * PAD + HEAD + UNDER + self.view(now)
     }
 
     fn ui(&mut self, ui: &mut Ui, st: &State) {
@@ -302,7 +326,7 @@ impl Panel for NotifPanel {
         let ox = x - PAD;
         let pointer = ui.pointer.map(|(px, py)| (px - ox, py - y0)).filter(|p| p.1 >= 0.0 && p.1 < vis);
         if let (true, Some(mut v)) = (ui.pm.is_some(), Canvas::new(W as u32, vis.max(1.0) as u32)) {
-            let hits = self.deck.draw(ui.text, &mut v, PAD, -off, vis, pointer, now);
+            let hits = self.deck.draw(ui.text, &mut v, PAD, off, vis, pointer, now);
             // Hits only where the window shows them.
             for h in hits {
                 let (t, b) = (h.y.max(0.0), (h.y + h.h).min(vis));
@@ -310,7 +334,7 @@ impl Panel for NotifPanel {
                     ui.hits.push(Hit { x: h.x + ox, y: t + y0, h: b - t, ..h });
                 }
             }
-            kit::thumb(&mut v, W - 9.0, 0.0, vis, total, off);
+            kit::thumb(&mut v, W - 9.0, 0.0, vis, total, off, self.thumb.get(now));
             ui.paint(|pm, _| cards::lay(pm, &v, ox, y0, 1.0));
         }
         self.stood = self.deck.tops(now).into_iter().map(|(k, y)| (k, y - self.scroll)).collect();
@@ -405,7 +429,7 @@ impl Panel for NotifPanel {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.deck.busy(now) || self.push.busy(now)
+        self.deck.busy(now) || self.push.busy(now) || self.thumb.busy(now)
     }
 
     fn alive(&self, now: Instant) -> bool {
@@ -518,7 +542,7 @@ mod tests {
             (0..frames).for_each(|_| self.frame());
         }
         fn press(&mut self, id: &str) {
-            let (x, y, w, h) = self.view.hit_rect(id).unwrap_or_else(|| panic!("no {id}"));
+            let (x, y, w, h) = self.at(id).unwrap_or_else(|| panic!("no {id}"));
             let (x, y, button) = (x + w / 2.0, y + h / 2.0, BTN_LEFT);
             self.cx(|v, cx| {
                 v.pointer(cx, &Pointer::Motion(x, y));
@@ -532,8 +556,11 @@ mod tests {
     }
 
     impl Desk {
+        fn at(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
+            crate::panels::find_hit(self.view.hits(), id)
+        }
         fn mid(&self, id: &str) -> (f32, f32) {
-            let (x, y, w, h) = self.view.hit_rect(id).unwrap_or_else(|| panic!("no {id}"));
+            let (x, y, w, h) = self.at(id).unwrap_or_else(|| panic!("no {id}"));
             (x + w / 2.0, y + h / 2.0)
         }
         /// Press on `id`, move by (dx, dy) over so many frames, let go.
@@ -555,11 +582,11 @@ mod tests {
             self.run(20);
         }
         fn has(&self, id: &str) -> bool {
-            self.view.hit_rect(id).is_some()
+            self.at(id).is_some()
         }
         /// The cards shown, top to bottom.
         fn cards(&self, of: &[u32]) -> Vec<u32> {
-            let mut v: Vec<(i32, u32)> = of.iter().filter_map(|id| Some((self.view.hit_rect(&format!("card:{id}"))?.1 as i32, *id))).filter(|(_, id)| self.has(&format!("card:{id}"))).collect();
+            let mut v: Vec<(i32, u32)> = of.iter().filter_map(|id| Some((self.at(&format!("card:{id}"))?.1 as i32, *id))).filter(|(_, id)| self.has(&format!("card:{id}"))).collect();
             v.sort();
             v.into_iter().map(|c| c.1).collect()
         }
@@ -573,6 +600,56 @@ mod tests {
     }
 
     #[test]
+    fn nothing_flickers_whatever_cuts_in() {
+        use crate::shot::flicker::{lively, Guard};
+        for mut g in Guard::each() {
+        let mut d = Desk::new(vec![]);
+        let (mut id, mut next, mut glides) = (0, 0, 0i32);
+        for f in 0..450 {
+            // Something every 1 to 14 frames: most of it lands mid-motion.
+            let asked = f >= next && f < 420;
+            // (After a key the view glides while the list still settles: two
+            // ways at once, for the asking.)
+            glides = if asked { 0 } else { glides - 1 };
+            if asked {
+                next = f + 1 + g.dice(14);
+                let pick = |d: &Desk, g: &mut Guard, what: &str| {
+                    let all: Vec<String> = d.view.hits().iter().filter(|h| h.id.starts_with(what)).map(|h| h.id.clone()).collect();
+                    (!all.is_empty()).then(|| all[g.dice(all.len() as u32) as usize].clone())
+                };
+                let what = ["in", "in", "in", "in", "stack:", "stack:", "more:", "dismiss:", "dismiss:", "key", "key", "wheel", "clear"][g.dice(13) as usize];
+                match what {
+                    "in" => {
+                        id += 1;
+                        let app = ["Mail", "Chat", "News", "Phone"][g.dice(4) as usize];
+                        let long = [1, 6, 40][g.dice(3) as usize];
+                        let n = Notif { summary: g.words(2), body: g.words(long), critical: g.dice(9) == 0, ..note(id, app) };
+                        d.st.notifs.incoming(n, d.now);
+                    }
+                    "key" => {
+                        glides = 12;
+                        let code = [keys::DOWN, keys::UP, keys::RIGHT, keys::LEFT, keys::DELETE][g.dice(5) as usize];
+                        d.cx(|v, cx| v.key(cx, &Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false }));
+                    }
+                    "wheel" => {
+                        let dir = if g.dice(2) == 0 { 1 } else { -1 };
+                        d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x: 200.0, y: 300.0, dir }));
+                    }
+                    what => {
+                        if let Some(hit) = pick(&d, &mut g, what) {
+                            d.press(&hit);
+                        }
+                    }
+                }
+            }
+            d.frame();
+            g.look(&d.pm, "dotshell-panel", d.view.as_ref(), &lively("Notif", 0, 0), asked || glides > 0);
+        }
+        assert!(id > 8);
+        }
+    }
+
+    #[test]
     fn a_plain_click_never_dismisses() {
         let mut d = Desk::new(vec![note(1, "Mail"), acting(2, "Chat"), long(3, "News")]);
         // Nothing to do on it: nothing done, and no hand over it.
@@ -582,13 +659,13 @@ mod tests {
         let (x, y) = d.mid("card:1");
         assert!(!d.view.clickable(x, y));
         // Cut off: it opens, and folds again.
-        let h = d.view.hit_rect("card:3").unwrap().3;
+        let h = d.at("card:3").unwrap().3;
         d.press("card:3");
         d.run(20);
-        assert!(d.view.hit_rect("card:3").unwrap().3 > h + 40.0);
+        assert!(d.at("card:3").unwrap().3 > h + 40.0);
         d.press("card:3");
         d.run(20);
-        assert_eq!(d.view.hit_rect("card:3").unwrap().3, h);
+        assert_eq!(d.at("card:3").unwrap().3, h);
         // Its default action, once.
         d.press("card:2");
         d.run(20);
@@ -612,17 +689,17 @@ mod tests {
         d.drag("card:9", 60.0, 4.0, 30);
         d.run(20);
         assert!(d.told.is_empty());
-        assert_eq!(d.view.hit_rect("card:9").unwrap().0, PAD);
+        assert_eq!(d.at("card:9").unwrap().0, PAD);
         // A button is no handle.
         d.drag("act:9:0", 200.0, 0.0, 10);
         d.run(20);
         assert!(d.told.is_empty());
         // Up: the list goes along, and nothing is clicked.
-        let y = d.view.hit_rect("card:8").unwrap().1;
+        let y = d.at("card:8").unwrap().1;
         d.drag("card:8", 3.0, -70.0, 12);
         d.run(20);
         assert!(d.told.is_empty());
-        assert!((y - 70.0 - d.view.hit_rect("card:8").unwrap().1).abs() < 1.5);
+        assert!((y - 70.0 - d.at("card:8").unwrap().1).abs() < 1.5);
         // Past a third of its width, or a flick: gone, either way.
         d.drag("card:8", -160.0, 0.0, 40);
         d.run(20);
@@ -745,13 +822,13 @@ mod tests {
         let mut d = Desk::new((1..=12).map(|i| note(i, &format!("App {i}"))).collect());
         d.drag("card:10", 0.0, -150.0, 10);
         d.run(20);
-        let y = d.view.hit_rect("card:8").unwrap().1;
+        let y = d.at("card:8").unwrap().1;
         for k in 0..30 {
             if k == 2 {
                 d.st.notifs.incoming(note(20, "New"), d.now);
             }
             d.frame();
-            let now = d.view.hit_rect("card:8").unwrap().1;
+            let now = d.at("card:8").unwrap().1;
             assert!((now - y).abs() <= 1.0, "frame {k}: {y} to {now}");
         }
     }
@@ -836,6 +913,6 @@ mod tests {
         assert_eq!(d.told.len(), 2);
         assert_eq!(d.st.notifs.list().len(), 1);
         // Nothing left that it would clear.
-        assert!(d.view.hit_rect("clear").is_none());
+        assert!(d.at("clear").is_none());
     }
 }

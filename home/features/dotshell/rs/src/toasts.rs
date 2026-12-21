@@ -61,7 +61,7 @@ impl View for Toasts {
         let nf = &cx.st.notifs;
         // No age on a toast: it has only just come (the panel's cards keep theirs).
         let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| vec![Card { n: n.clone(), age: String::new(), fresh: false }]).collect();
-        self.deck.sync(cx.text, faces, None, None, cx.now);
+        self.deck.sync(cx.text, faces, None, &[], cx.now);
         let view = pm.height() as f32;
         self.hits = self.deck.draw(cx.text, pm, SLACK, 0.0, view, self.pointer, cx.now);
         self.moving = self.deck.busy(cx.now);
@@ -99,8 +99,8 @@ impl View for Toasts {
         self.deck.busy(now) || self.moving
     }
 
-    fn hit_rect(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
-        crate::panels::find_hit(&self.hits, id)
+    fn hits(&self) -> &[Hit] {
+        &self.hits
     }
 }
 
@@ -209,11 +209,12 @@ mod tests {
         view: Toasts,
         now: Instant,
         told: Vec<Ask>,
+        pm: Canvas,
     }
 
     impl Corner {
         fn new(n: u32) -> Corner {
-            let mut c = Corner { st: State::default(), text: Text::default(), view: Toasts::new(), now: Instant::now(), told: vec![] };
+            let mut c = Corner { st: State::default(), text: Text::default(), view: Toasts::new(), now: Instant::now(), told: vec![], pm: Canvas::new(1, 1).unwrap() };
             for id in 1..=n {
                 let n = Notif { id, app: "Mail".into(), summary: format!("note {id}"), timeout: 1000 * (id as i32).pow(3), ..Default::default() };
                 c.st.notifs.incoming(n, c.now);
@@ -229,15 +230,47 @@ mod tests {
             for _ in 0..frames {
                 self.now += Duration::from_millis(16);
                 self.told.extend(pump(&mut self.st, self.now).1);
+                let mut pm = Canvas::new(1, 1).unwrap();
                 self.cx(|v, cx| {
                     let (w, h) = v.size(cx);
-                    v.draw(cx, &mut Canvas::new(w, h).unwrap())
+                    pm = Canvas::new(w, h).unwrap();
+                    v.draw(cx, &mut pm)
                 });
+                self.pm = pm;
             }
         }
         fn at(&self, id: &str) -> (f32, f32) {
-            let (x, y, w, h) = self.view.hit_rect(id).unwrap();
+            let (x, y, w, h) = crate::panels::find_hit(self.view.hits(), id).unwrap();
             (x + w / 2.0, y + h / 2.0)
+        }
+    }
+
+    #[test]
+    fn nothing_flickers_as_they_come_and_go() {
+        for mut g in crate::shot::flicker::Guard::each() {
+        let mut c = Corner::new(0);
+        let (mut id, mut next, mut had) = (100, 0, vec![]);
+        for f in 0..500 {
+            let mut asked = f >= next && f < 380;
+            if asked {
+                next = f + 1 + g.dice(22);
+                if g.dice(3) > 0 || c.st.notifs.toasts.is_empty() {
+                    id += 1;
+                    let long = [1, 6, 40][g.dice(3) as usize];
+                    let n = Notif { id, app: "Mail".into(), summary: g.words(2), body: g.words(long), timeout: 300 + 100 * g.dice(12) as i32, ..Default::default() };
+                    c.st.notifs.incoming(n, c.now);
+                } else {
+                    let one = c.st.notifs.toasts[g.dice(c.st.notifs.toasts.len() as u32) as usize];
+                    c.st.notifs.dismiss(one);
+                }
+            }
+            c.run(1);
+            // (One whose time is up asks too.)
+            asked |= had != c.st.notifs.toasts;
+            had = c.st.notifs.toasts.clone();
+            g.look(&c.pm, "dotshell-toasts", &c.view, &[], asked);
+        }
+        assert!(had.is_empty() && !c.view.animating(c.now));
         }
     }
 

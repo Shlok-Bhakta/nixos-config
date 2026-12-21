@@ -638,8 +638,14 @@ impl App {
             w.kind = Kind::Gone;
         }
         // (Its frame() takes the old one away; this is for a first frame
-        // that never comes.)
-        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(150)), |_, _, app: &mut App| {
+        // that asks for no other. Until the new one has something on screen
+        // the old one stays: better late than a hole.)
+        let mut left = 10;
+        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(150)), move |_, _, app: &mut App| {
+            left -= 1;
+            if left > 0 && app.wins.iter().any(|w| w.kind == Kind::Panel && w.shown.is_none()) {
+                return TimeoutAction::ToDuration(Duration::from_millis(150));
+            }
             app.wins.retain(|w| w.kind != Kind::Gone);
             TimeoutAction::Drop
         });

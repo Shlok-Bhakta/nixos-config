@@ -11,7 +11,7 @@ use crate::panels::kit::{self, FG, GLASS, HOVER_MS, MUT, PANEL_R, ROW_R};
 use crate::theme::*;
 use crate::ui::dots::{icon_sized, icon_sized_size};
 use crate::ui::draw::Rgba;
-use crate::ui::flow::{Enter, Flow, Glide, Leave, FOLD, FOLD_ALL, GAP_MS, RESIZE_MS};
+use crate::ui::flow::{Enter, Flow, Glide, Leave, Want, FOLD, FOLD_ALL, GAP, RESIZE, TUCK};
 use crate::ui::text::{Style, Text};
 use crate::ui::{rrect, rrect_border, Hit};
 use crate::view::{keys, Key as Press, Pointer, BTN_LEFT, BTN_MIDDLE};
@@ -196,7 +196,8 @@ fn layout(text: &mut Text, n: &Notif, w: f32, lines: usize) -> Layout {
         }
         y = py + PILL_H;
     }
-    let h = y + PAD;
+    // (Whole pixels: see Want.)
+    let h = (y + PAD).ceil();
     pills.iter_mut().for_each(|p| p.1 = h - p.1);
     Layout { h, summary, body, pills }
 }
@@ -238,7 +239,8 @@ struct Look {
     loose: bool,
     /// Where the keyboard is on it.
     focus: Option<Part>,
-    pointer: Option<(f32, f32)>,
+    /// How far each part's own hover has come on.
+    over: Vec<(Part, f32)>,
 }
 
 fn glyph(app: &str) -> &'static [&'static str] {
@@ -255,24 +257,27 @@ fn glyph(app: &str) -> &'static [&'static str] {
 fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit>) {
     let n = &f.c.n;
     let lay = layout(text, n, w, l.lines);
-    let h = l.tall.round();
+    let h = l.tall;
     let mut hits = vec![Hit { x: 0.0, y: 0.0, w, h, id: format!("card:{}", n.id) }];
-    let Some(mut pm) = Canvas::new(w.ceil() as u32, (h + l.edge).ceil().max(1.0) as u32) else { return (None, hits) };
-    let over = |x: f32, y: f32, w: f32, h: f32| l.pointer.is_some_and(|(px, py)| px >= x && px < x + w && py >= y && py < y + h);
+    let Some(mut pm) = Canvas::new(w.ceil() as u32, (h + l.edge).max(1.0) as u32) else { return (None, hits) };
+    let over = |p: Part| l.over.iter().find(|o| o.0 == p).map_or(0.0, |o| o.1);
     let app = if n.app.is_empty() { "System" } else { n.app.as_str() };
     let tint = if n.critical { RED } else { crate::notifs::tint(app) };
     let r = if l.loose { PANEL_R } else { ROW_R };
     if l.loose {
-        rrect(&mut pm, 0.0, 0.0, w, h, r, GLASS.a(0.97));
+        rrect(&mut pm, 0.0, 0.0, w, h, r, GLASS.a(0.99));
         rrect_border(&mut pm, 0.0, 0.0, w, h, r, TEXT.a(0.14));
     } else {
+        // (On ground of its own: words of a card it passes over do not mix
+        // with its.)
+        rrect(&mut pm, 0.0, 0.0, w, h + l.edge, r, GLASS);
         rrect(&mut pm, 0.0, 0.0, w, h, r, FG.a(0.03));
     }
     kit::lit(&mut pm, 0.0, 0.0, w, h, r, l.hot);
     // A closed stack: two more edges behind it, each a little shorter.
     if l.edge > 0.5 {
         for k in 1..=2 {
-            let (inset, y) = (4.0 + 9.0 * k as f32, h + l.edge * k as f32 / 2.0 - 1.5);
+            let (inset, y) = (4.0 + 9.0 * k as f32, (h + l.edge * k as f32 / 2.0).round() - 1.5);
             let m = ((w - 2.0 * inset) / 6.0).floor();
             let x0 = (w - m * 6.0) / 2.0;
             let c = tint.a(if k == 1 { 0.5 } else { 0.28 });
@@ -296,16 +301,16 @@ fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit
     let count = if f.stack > 1 { f.stack.min(5) } else { 0 };
     let tag = if count > 0 { 8.0 + count as f32 * 7.0 + 18.0 } else { 0.0 };
     let (nw, _) = text.draw(&mut pm, SIDE, PAD, app, Style::new(13.0, tint).phase(false), Some(w - SIDE - TAIL - aw - 8.0 - tag));
-    let chevron = |pm: &mut Canvas, x: f32, y: f32, up: bool, hot: bool| {
+    let chevron = |pm: &mut Canvas, x: f32, y: f32, up: bool, k: f32| {
         let g = if up { art::UNFOLDED } else { art::FOLDED };
-        icon_sized(pm, (x - 7.0).round(), (y - 4.0).round(), g, 2.0, 1.0, if hot { FG } else { MUT }, 0.0);
+        icon_sized(pm, (x - 7.0).round(), (y - 4.0).round(), g, 2.0, 1.0, kit::mix(MUT, FG, k), 0.0);
     };
     if count > 0 {
         let x = SIDE + nw + 10.0;
         let dots: Vec<_> = (0..count).map(|i| crate::panels::phase::pt(x + 2.0 + i as f32 * 7.0, line + 0.5, 2.2, tint)).collect();
         crate::panels::phase::draw(&mut pm, 0.0, 0.0, &dots);
         let (bx, bw) = (x - 7.0, tag + 6.0);
-        chevron(&mut pm, x + count as f32 * 7.0 + 9.0, line + 0.5, f.open, over(bx, 0.0, bw, line * 2.0));
+        chevron(&mut pm, x + count as f32 * 7.0 + 9.0, line + 0.5, f.open, over(Part::Stack));
         hits.push(Hit { x: bx, y: 0.0, w: bw, h: line * 2.0, id: format!("stack:{}", n.id) });
     }
     if aw > 0.0 {
@@ -313,7 +318,7 @@ fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit
     }
     if !l.loose || l.hot > 0.01 {
         let (x, s) = (w - 31.0, line * 2.0);
-        let c = if over(x, 0.0, 31.0, s) { RED } else { MUT };
+        let c = kit::mix(MUT, RED, over(Part::Close));
         icon_sized(&mut pm, x + 8.0, (line - 7.0).round(), art::CLOSE, 2.0, 1.0, c.a(if l.loose { l.hot } else { 1.0 }), 0.0);
         hits.push(Hit { x, y: 0.0, w: 31.0, h: s, id: format!("dismiss:{}", n.id) });
     }
@@ -333,13 +338,13 @@ fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit
         }
         if f.cut {
             let cy = y + room - BODY_H / 2.0;
-            chevron(&mut pm, w - 16.0, cy, l.long, over(w - 31.0, cy - 14.0, 31.0, 28.0));
+            chevron(&mut pm, w - 16.0, cy, l.long, over(Part::More));
             hits.push(Hit { x: w - 31.0, y: cy - 14.0, w: 31.0, h: 28.0, id: format!("more:{}", n.id) });
         }
     }
     for (i, ((px, up, pw), (_, label))) in lay.pills.iter().zip(n.buttons()).enumerate() {
         let py = h - up;
-        kit::pill(&mut pm, text, *px, py, *pw, PILL_H, label, if over(*px, py, *pw, PILL_H) { 1.0 } else { 0.0 }, false);
+        kit::pill(&mut pm, text, *px, py, *pw, PILL_H, label, over(Part::Button(i)), false);
         if l.focus == Some(Part::Button(i)) {
             kit::focus(&mut pm, *px, py, *pw, PILL_H, ROW_R);
         }
@@ -358,14 +363,12 @@ pub fn lay(dst: &mut Canvas, src: &Canvas, x: f32, y: f32, opacity: f32) {
     dst.draw_canvas(0, 0, src, &pp, Transform::from_translate(x.round(), y.round()));
 }
 
-/// What of a card is on its way somewhere, besides its place in the column.
+/// How far a card's hover has come on.
 struct Body {
-    /// The card's height, what shows of the edges behind it, and the space
-    /// under it: together its slot, on the slot's clock.
-    tall: Glide,
-    edge: Glide,
-    gap: Glide,
     hot: Glide,
+    /// What the pointer is on, or was: each comes on and goes off by itself,
+    /// so a pointer passing over leaves no flash.
+    over: Vec<(Part, Glide)>,
 }
 
 /// A press on its way to being a click, a drag or a scroll.
@@ -464,20 +467,27 @@ impl Deck {
 
     /// The cards there should be, top to bottom, a stack at a time.
     /// `empty`: how tall "All caught up" is, where there is such a thing;
-    /// `hold`: the card a scrolled view keeps in its place.
-    pub fn sync(&mut self, text: &mut Text, cards: Vec<Vec<Card>>, empty: Option<f32>, hold: Option<&Key>, now: Instant) {
+    /// `hold`: the card a scrolled view keeps in its place, or else the next.
+    pub fn sync(&mut self, text: &mut Text, cards: Vec<Vec<Card>>, empty: Option<f32>, hold: &[Key], now: Instant) {
         self.open.retain(|a| cards.iter().any(|s| s.len() > 1 && s[0].n.app == *a));
         let all: HashSet<Key> = cards.iter().flatten().map(|c| key(&c.n)).collect();
         self.long.retain(|k| all.contains(k));
-        let mut want: Vec<(Key, Option<Face>, f32)> = vec![];
+        let mut want: Vec<Want<Key, Option<Face>>> = vec![];
         // For a card that was held already but not seen: which of its open
         // stack it is (0: the top of a closed one).
         let mut nth: HashMap<Key, u32> = HashMap::new();
+        // The card that topped a closed stack until now, by the one that does
+        // from here on.
+        let mut was_top: HashMap<Key, Key> = HashMap::new();
+        let topped: HashMap<&str, &Key> = self.flow.items.iter().filter(|i| !i.going()).filter_map(|i| i.val.as_ref().filter(|f| !f.inner && !f.open && !f.c.n.critical).map(|f| (f.c.n.app.as_str(), &i.key))).collect();
         for s in cards {
             let count = s.len();
             let open = count > 1 && !s[0].n.critical && self.open.contains(&s[0].n.app);
             let ids: Vec<u32> = s.iter().map(|c| c.n.id).collect();
             let fresh = s.iter().any(|c| c.fresh);
+            if let Some(old) = topped.get(s[0].n.app.as_str()).filter(|_| !open && !self.loose && s[0].n.id < crate::notifs::DIALOG && !s[0].n.critical) {
+                was_top.insert(key(&s[0].n), (*old).clone());
+            }
             for (i, mut c) in s.into_iter().enumerate() {
                 if i > 0 && !open {
                     break;
@@ -490,41 +500,55 @@ impl Deck {
                 let tall = layout(text, &c.n, self.w, self.lines(&k)).h;
                 let edge = if count > 1 && !open { EDGES } else { 0.0 };
                 let gap = if open && i + 1 < count { TIGHT } else { self.gap };
-                let b = self.bodies.entry(k.clone()).or_insert_with(|| Body { tall: Glide::still(tall), edge: Glide::still(edge), gap: Glide::still(gap), hot: Glide::still(0.0) });
-                b.tall.toward(tall, now, RESIZE_MS);
-                b.edge.toward(edge, now, RESIZE_MS);
-                b.gap.toward(gap, now, RESIZE_MS);
-                want.push((k, Some(Face { c, stack: if i == 0 { count } else { 1 }, open, inner: i > 0, ids, cut }), tall + edge + gap));
+                self.bodies.entry(k.clone()).or_insert_with(|| Body { hot: Glide::still(0.0), over: vec![] });
+                let val = Some(Face { c, stack: if i == 0 { count } else { 1 }, open, inner: i > 0, ids, cut });
+                want.push(Want { key: k, val, tall, edge, gap });
             }
         }
-        let shown: Vec<Key> = want.iter().map(|w| w.0.clone()).collect();
+        let shown: Vec<Key> = want.iter().map(|w| w.key.clone()).collect();
+        // (Only if nothing else trades places with it: else it comes in at
+        // its new one, and the old one folds.)
+        let above = |list: &[Key], other: &[Key], k: &Key| list.iter().take_while(|o| *o != k).filter(|o| other.contains(o)).cloned().collect::<HashSet<_>>();
+        was_top.retain(|new, old| above(&shown, &self.shown, new) == above(&self.shown, &shown, old));
         if let (true, Some(h)) = (want.is_empty(), empty) {
-            want.push((Key::Empty, None, h));
+            want.push(Want { key: Key::Empty, val: None, tall: h, edge: 0.0, gap: self.gap });
         }
         // The card the keyboard was on is gone: on to the one in its place.
         if let Some(at) = self.focus.as_ref().filter(|f| !shown.contains(&f.0)).map(|f| self.shown.iter().position(|k| *k == f.0).unwrap_or(0)) {
             self.focus = shown.get(at.min(shown.len().saturating_sub(1))).map(|k| (k.clone(), Part::Card));
         }
-        let swept = self.flow.items.iter().any(|i| i.going() && i.swept());
-        let (wait, ms) = if swept { FOLD_ALL } else { FOLD };
+        let swept = self.flow.items.iter().any(|i| i.swept());
         let came = shown.iter().any(|k| !self.known.contains(k));
         let known = std::mem::replace(&mut self.known, all);
+        // Those no longer shown: tucked into a stack, or gone for good.
+        let mut gone = self.flow.items.iter().filter(|i| !i.going() && i.key != Key::Empty && !shown.contains(&i.key)).map(|i| !self.known.contains(&i.key));
+        let settle = match gone.next().map(|g| g || gone.any(|g| g)) {
+            _ if swept => FOLD_ALL,
+            _ if came => GAP,
+            None => RESIZE,
+            Some(false) => TUCK,
+            Some(true) => FOLD,
+        };
         self.flow.sync(
             want,
             now,
             self.loose,
             hold,
             |k| match nth.get(k) {
-                None => Enter::Appear(wait, ms),
+                Some(0) if was_top.get(k).is_some_and(|o| o != k) => {
+                    let old = was_top[k].clone();
+                    if known.contains(k) { Enter::Under(old) } else { Enter::Over(old) }
+                }
+                None => Enter::Appear(settle.0),
                 Some(n) if known.contains(k) && *n > 0 => Enter::Fan(n - 1),
-                Some(_) if known.contains(k) => Enter::Appear(FOLD.0, FOLD.1),
+                Some(_) if known.contains(k) => Enter::Appear(settle.0),
                 Some(_) => Enter::Arrive,
             },
             |k, _| match k {
-                Key::Empty => Leave::Tuck(GAP_MS),
-                k if self.known.contains(k) => Leave::Tuck(if came { GAP_MS } else { 160 }),
+                k if *k == Key::Empty || self.known.contains(k) => Leave::Tuck,
                 _ => Leave::Slide,
             },
+            settle,
         );
         self.shown = shown;
         let items = &self.flow.items;
@@ -546,7 +570,7 @@ impl Deck {
     }
 
     pub fn busy(&self, now: Instant) -> bool {
-        self.flow.busy(now) || self.bodies.values().any(|b| b.hot.busy(now) || b.tall.busy(now) || b.edge.busy(now))
+        self.flow.busy(now) || self.bodies.values().any(|b| b.hot.busy(now) || b.over.iter().any(|o| o.1.busy(now)))
     }
 
     /// Everything goes at once, but what `keep` keeps: the ones in sight
@@ -555,26 +579,23 @@ impl Deck {
         self.flow.sweep(top, view, now, |v| v.as_ref().is_some_and(|f| !keep(&f.c.n)));
     }
 
-    /// Draws the cards with the column's top at (x0, y0) of `cv`, which is
-    /// `view` tall; the hits come back in the same coordinates. Ghosts have none.
+    /// Draws the cards into `cv`, a window `view` tall that begins `off` down
+    /// the column, from `x0` on; the hits come back in the same coordinates.
+    /// Ghosts have none.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, text: &mut Text, cv: &mut Canvas, x0: f32, y0: f32, view: f32, pointer: Option<(f32, f32)>, now: Instant) -> Vec<Hit> {
+    pub fn draw(&mut self, text: &mut Text, cv: &mut Canvas, x0: f32, off: f32, view: f32, pointer: Option<(f32, f32)>, now: Instant) -> Vec<Hit> {
         let mut out = vec![];
-        let spots = self.flow.spots(now);
-        // Those leaving first: the ones closing in pass over them. A card
-        // being dragged over all.
+        let spots = self.flow.spots(now, off);
+        // A card being dragged goes over all.
         let held = self.held();
-        let mut order: Vec<usize> = (0..spots.len()).collect();
-        order.sort_by_key(|&i| (Some(&self.flow.items[i].key) == held.as_ref(), !self.flow.items[i].going()));
+        let mut order = self.flow.order();
+        order.sort_by_key(|&i| Some(&self.flow.items[i].key) == held.as_ref());
         for i in order {
             let (it, s) = (&self.flow.items[i], spots[i]);
             let (Some(f), Some(b)) = (&it.val, self.bodies.get_mut(&it.key)) else { continue };
-            let (x, y) = ((x0 + s.x).round(), (y0 + s.y).round());
-            let (tall, edge) = (b.tall.get(now), b.edge.get(now));
-            // As much of it as its slot has room for; a swept one fades
-            // whole (the window closes over it).
-            let whole = (tall + edge).ceil();
-            let room = if it.swept() { whole } else { (s.h - b.gap.get(now)).ceil().min(whole) };
+            let (x, y) = ((x0 + s.x).round(), s.y);
+            // Coming or going it is whole, and shows as far as there is room.
+            let (tall, whole, room) = (s.tall, s.whole, s.room);
             let at = pointer.map(|(px, py)| (px - x, py - y));
             let hot = !it.going() && at.is_some_and(|(px, py)| px >= 0.0 && px < self.w && py >= 0.0 && py < room);
             let focus = self.focus.as_ref().filter(|f| self.keyed && !it.going() && f.0 == it.key).map(|f| f.1);
@@ -584,11 +605,25 @@ impl Deck {
             }
             let long = self.long.contains(&it.key);
             // Folding, the words it is losing are still there to be covered.
-            let lines = if long || f.cut && b.tall.busy(now) { LONG } else { SHORT };
-            let look = Look { tall, lines, long, hot: b.hot.get(now), edge, loose: self.loose, focus, pointer: at.filter(|_| hot) };
+            let lines = if long || f.cut && s.growing { LONG } else { SHORT };
+            let look = Look { tall, lines, long, hot: b.hot.get(now), edge: whole - tall, loose: self.loose, focus, over: b.over.iter().map(|o| (o.0, o.1.get(now))).collect() };
             let (img, hits) = card(text, f, self.w, &look);
+            // What the pointer is on by now shows from the next frame.
+            let on = at.filter(|_| hot).and_then(|(px, py)| hits.iter().rev().find(|h| h.contains(px, py))).and_then(|h| part(&h.id)).map(|p| p.1);
+            for p in on.iter().filter(|p| **p != Part::Card) {
+                if !b.over.iter().any(|o| o.0 == *p) {
+                    b.over.push((*p, Glide::still(0.0)));
+                }
+            }
+            b.over.iter_mut().for_each(|(p, g)| g.toward(if on == Some(*p) { 1.0 } else { 0.0 }, now, HOVER_MS));
+            b.over.retain(|(_, g)| g.end() > 0.0 || g.busy(now));
             let Some(img) = img else { continue };
-            if room >= whole {
+            if s.wipe && s.alpha < 1.0 {
+                let from = ((1.0 - s.alpha) * self.w).round();
+                let Some(mut frame) = Canvas::new((self.w - from).max(1.0) as u32, room as u32) else { continue };
+                lay(&mut frame, &img, -from, 0.0, 1.0);
+                lay(cv, &frame, x + from, y, 1.0);
+            } else if room >= whole {
                 lay(cv, &img, x, y, s.alpha);
             } else {
                 let Some(mut frame) = Canvas::new(self.w as u32, room as u32) else { continue };
@@ -605,18 +640,18 @@ impl Deck {
     /// "All caught up", as far as it has faded in (at the column's top).
     pub fn empty(&self, now: Instant) -> Option<f32> {
         let n = self.flow.items.iter().position(|i| i.key == Key::Empty)?;
-        Some(self.flow.spots(now)[n].alpha)
+        Some(self.flow.spots(now, 0.0)[n].alpha)
     }
 
     /// Each card that is here to stay: (id, x, y, w, h) with the column at (0, 0).
     pub fn frames(&self, now: Instant) -> Vec<(u32, f32, f32, f32, f32)> {
-        let spots = self.flow.spots(now);
-        self.flow.items.iter().zip(spots).filter(|(i, _)| !i.going()).filter_map(|(i, s)| Some((i.val.as_ref()?.c.n.id, s.x, s.y, self.w, (s.h - self.gap).max(0.0)))).collect()
+        let spots = self.flow.spots(now, 0.0);
+        self.flow.items.iter().zip(spots).filter(|(i, _)| !i.going()).filter_map(|(i, s)| Some((i.val.as_ref()?.c.n.id, s.x, s.y, self.w, s.room))).collect()
     }
 
     /// Where each card that stays has its top now, to hold the view by.
     pub fn tops(&self, now: Instant) -> Vec<(Key, f32)> {
-        self.flow.items.iter().zip(self.flow.spots(now)).filter(|(i, _)| !i.going()).map(|(i, s)| (i.key.clone(), s.y)).collect()
+        self.flow.items.iter().zip(self.flow.tops(now)).filter(|(i, _)| !i.going()).map(|(i, y)| (i.key.clone(), y)).collect()
     }
 
     fn face(&self, k: &Key) -> Option<&Face> {

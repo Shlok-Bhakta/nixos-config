@@ -148,6 +148,7 @@ pub struct PanelView {
     /// more, so the card rests on its final look.
     moving: bool,
     height: f32,
+    placed: bool,
     x: f32,
     point: f32,
     hits: Vec<Hit>,
@@ -157,10 +158,16 @@ pub struct PanelView {
 
 impl PanelView {
     fn new(panel: Box<dyn Panel>, fresh: bool) -> PanelView {
-        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None }
+        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, placed: false, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None }
     }
 
+    /// Where it hangs, once: a layer surface that changes its size or
+    /// margins while shown makes Hyprland draw a frame of the old picture
+    /// in the new box.
     fn place(&mut self, cx: &Cx) {
+        if std::mem::replace(&mut self.placed, true) {
+            return;
+        }
         let w = self.panel.width();
         let screen = cx.screen_w;
         self.point = cx.st.open.as_ref().map(|o| o.x).filter(|x| *x >= 0.0).unwrap_or(screen - 8.0);
@@ -198,7 +205,7 @@ impl View for PanelView {
         self.panel.prepare(cx);
         self.place(cx);
         // The room it may need, whatever its height now: below the card the
-        // surface is clear (no blur: Hyprland's ignore_alpha) and takes no
+        // surface is clear and takes no
         // clicks (input()), so a click there goes to what is under it and
         // closes the dropdown like any other outside.
         (self.panel.width() as u32, (TOP + NECK + self.panel.room() + 1.0).ceil() as u32)
@@ -336,8 +343,8 @@ impl View for PanelView {
         self.stale = true;
     }
 
-    fn hit_rect(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
-        find_hit(&self.hits, id)
+    fn hits(&self) -> &[Hit] {
+        &self.hits
     }
 }
 

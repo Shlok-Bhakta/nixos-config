@@ -1,0 +1,542 @@
+// The flicker checker: looks at every frame of a recording, not samples, for
+// what the eye catches as a flash. A 16 px tile that shows one thing, then
+// for one to three frames another, then the first again (A-B-A) is one,
+// unless what came and went is something passing over: that is somewhere
+// next to it in the frame before or after. Used by the tour
+// (DOTSHELL_TOUR_FLICKER), by the views' tests, and on any raw recording
+// (`--shot flicker <raw>`, see run()).
+//
+// Regions that glow or turn by design (`lively`) are only held to not
+// blinking: their light as a whole may not drop or leap for a frame or two.
+
+const T: usize = 16;
+/// How different two tiles are (mean of the channels' differences, 0-255)
+/// to count as the same, and as another picture. A card's faint fill on the
+/// panel is about 8.
+const SAME: f32 = 0.6;
+const OTHER: f32 = 3.5;
+/// How far something passes over in a frame.
+const REACH: i32 = 96;
+/// How many frames a flash may last.
+const LAST: usize = 3;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flash {
+    /// The frame it began on, and how many it lasted.
+    pub frame: u64,
+    pub frames: usize,
+    pub what: &'static str,
+    /// Around the tiles that did it.
+    pub at: (usize, usize, usize, usize),
+    pub tiles: usize,
+}
+
+/// A region watched for its light alone.
+pub type Rect = (usize, usize, usize, usize);
+
+#[derive(Default)]
+pub struct Checker {
+    w: usize,
+    h: usize,
+    /// The last few frames, newest last, as RGB (over black).
+    past: Vec<Vec<u8>>,
+    n: u64,
+    /// The frames something was asked for on.
+    asked: Vec<u64>,
+    pub found: Vec<Flash>,
+    /// What was let pass because it was asked for: called back on its way,
+    /// or two requests that close together; or as something that went by
+    /// between others.
+    pub excused: usize,
+}
+
+fn luma(p: &[u8]) -> f32 {
+    (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0
+}
+
+impl Checker {
+    /// Something was asked for just before the next frame: what is on the
+    /// move may turn round there.
+    pub fn asked(&mut self) {
+        self.asked.push(self.n);
+    }
+
+    /// What there was is gone because it was closed: opened again at once,
+    /// it did not blink.
+    pub fn cut(&mut self) {
+        self.past.clear();
+    }
+
+    /// Something was asked for on the frame that is `i` in `past`, or up
+    /// to `ago` before.
+    fn asked_at(&self, i: usize, ago: u64) -> bool {
+        let f = self.n + 1 + i as u64 - self.past.len() as u64;
+        self.asked.iter().any(|a| *a <= f && a + ago >= f)
+    }
+
+    /// Whether the picture `from`, moved by this much, is what `to` shows
+    /// in a tile.
+    fn moved(&self, from: &[u8], to: &[u8], x: usize, y: usize, dx: i32, dy: i32) -> bool {
+        let (x1, y1) = ((x + T).min(self.w), (y + T).min(self.h));
+        let (sx, sy, n) = (x as i32 - dx, y as i32 - dy, (x1 - x) * 3);
+        if sx < 0 || sy < 0 || sx + (x1 - x) as i32 > self.w as i32 || sy + (y1 - y) as i32 > self.h as i32 {
+            return false;
+        }
+        let most = (1.5 * (n * (y1 - y)) as f32) as u32;
+        let mut sum = 0u32;
+        (0..y1 - y).all(|k| {
+            let (a, o) = (((y + k) * self.w + x) * 3, ((sy as usize + k) * self.w + sx as usize) * 3);
+            sum += to[a..a + n].iter().zip(&from[o..o + n]).map(|(p, q)| p.abs_diff(*q) as u32).sum::<u32>();
+            sum <= most
+        })
+    }
+
+    /// Something moved near a tile (up to REACH above or below it) between
+    /// frame `i` and the one before.
+    fn stirs(&self, i: usize, x: usize, y: usize) -> bool {
+        let top = y.saturating_sub(REACH as usize) / T * T;
+        i > 0 && (top..(y + REACH as usize).min(self.h)).step_by(T).any(|yy| self.diff(&self.past[i - 1], &self.past[i], x, yy) > SAME)
+    }
+
+    /// The same picture on the move, from `a` through its neighbour to `z`:
+    /// on one way (lines of text come round, dots in a row do), or, if that
+    /// was `asked`, called back.
+    fn moving(&self, a: usize, z: usize, x: usize, y: usize, asked: bool) -> bool {
+        [(0, 1), (1, 0)].into_iter().any(|(h, v)| {
+            let ways = |p: usize, q: usize| [1, -1].map(|s| (1..=REACH).any(|d| self.moved(&self.past[p], &self.past[q], x, y, h * d * s, v * d * s)));
+            let (on, then) = (ways(a, a + 1), ways(z - 1, z));
+            on[0] && then[0] || on[1] && then[1] || asked && (on[0] || on[1]) && (then[0] || then[1])
+        })
+    }
+
+    /// The last few frames next to each other, to see what was found.
+    pub fn strip(&self, file: &str) {
+        let n = self.past.len();
+        let Some(mut pm) = tiny_skia::Pixmap::new((self.w * n) as u32, self.h as u32) else { return };
+        for (i, f) in self.past.iter().enumerate() {
+            for (y, row) in f.chunks_exact(self.w * 3).enumerate() {
+                let at = (y * self.w * n + i * self.w) * 4;
+                for (o, p) in pm.data_mut()[at..at + self.w * 4].chunks_exact_mut(4).zip(row.chunks_exact(3)) {
+                    o.copy_from_slice(&[p[0], p[1], p[2], 255]);
+                }
+            }
+        }
+        let _ = pm.save_png(file);
+    }
+
+    /// The next frame, RGBA (premultiplied, so what is clear is black).
+    pub fn push(&mut self, px: &[u8], w: usize, h: usize, lively: &[Rect]) {
+        if (w, h) != (self.w, self.h) {
+            if self.w > 0 {
+                self.found.push(Flash { frame: self.n, frames: 0, what: "the surface changed size", at: (0, 0, w, h), tiles: 0 });
+            }
+            (self.w, self.h) = (w, h);
+            self.past.clear();
+        }
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for p in px.chunks_exact(4) {
+            rgb.extend_from_slice(&p[..3]);
+        }
+        if self.past.len() == LAST + 3 {
+            self.past.remove(0);
+        }
+        self.past.push(rgb);
+        self.look(lively);
+        self.n += 1;
+    }
+
+    fn diff(&self, a: &[u8], b: &[u8], x: usize, y: usize) -> f32 {
+        let (x1, y1) = ((x + T).min(self.w), (y + T).min(self.h));
+        let mut sum = 0u32;
+        for yy in y..y1 {
+            let (s, e) = ((yy * self.w + x) * 3, (yy * self.w + x1) * 3);
+            sum += a[s..e].iter().zip(&b[s..e]).map(|(p, q)| p.abs_diff(*q) as u32).sum::<u32>();
+        }
+        sum as f32 / ((x1 - x) * (y1 - y) * 3) as f32
+    }
+
+    /// How much is drawn in a tile (0: one flat colour).
+    fn busy(&self, a: &[u8], x: usize, y: usize) -> f32 {
+        let (x1, y1) = ((x + T).min(self.w), (y + T).min(self.h));
+        let (mut lo, mut hi) = (255.0f32, 0.0f32);
+        for yy in y..y1 {
+            for p in a[(yy * self.w + x) * 3..(yy * self.w + x1) * 3].chunks_exact(3) {
+                lo = lo.min(luma(p));
+                hi = hi.max(luma(p));
+            }
+        }
+        hi - lo
+    }
+
+    /// Whether what `of` shows in the tile, over the `ground` it is on
+    /// otherwise, is in `other` too, a little way off: something passing.
+    /// (Cut off by an edge it passes under, or fading as it goes, it still
+    /// has the same shape.)
+    fn passing(&self, of: &[u8], ground: &[u8], other: &[u8], x: usize, y: usize) -> bool {
+        let (x1, y1) = ((x + T).min(self.w), (y + T).min(self.h));
+        let mut spots: Vec<(i32, i32, [f32; 3], [f32; 3])> = vec![];
+        let mut own = 0.0;
+        for yy in y..y1 {
+            for xx in x..x1 {
+                let i = (yy * self.w + xx) * 3;
+                let g = [0, 1, 2].map(|c| ground[i + c] as f32);
+                let d = [0, 1, 2].map(|c| of[i + c] as f32 - g[c]);
+                let e = d.iter().map(|v| v * v).sum::<f32>();
+                if e > 12.0 {
+                    own += e;
+                    spots.push((xx as i32, yy as i32, d, g));
+                }
+            }
+        }
+        let fits = |dx: i32, dy: i32| {
+            let (mut dot, mut size) = (0.0f32, 0.0f32);
+            for (sx, sy, d, g) in &spots {
+                let (ox, oy) = (sx + dx, sy + dy);
+                if ox < 0 || oy < 0 || ox >= self.w as i32 || oy >= self.h as i32 {
+                    return false;
+                }
+                let i = (oy as usize * self.w + ox as usize) * 3;
+                for c in 0..3 {
+                    let v = other[i + c] as f32 - g[c];
+                    dot += v * d[c];
+                    size += v * v;
+                }
+            }
+            size > 0.04 * own && dot > 0.85 * (own * size).sqrt()
+        };
+        // (Down or across, or down while it still comes in from the side.)
+        (1..=REACH).any(|d| fits(0, d) || fits(0, -d) || fits(d, 0) || fits(-d, 0)) || (1..=24).any(|x| (1..=REACH / 2).any(|y| fits(x, y) || fits(-x, y) || fits(x, -y) || fits(-x, -y)))
+    }
+
+    fn look(&mut self, lively: &[Rect]) {
+        let n = self.past.len();
+        let inside = |x: usize, y: usize| lively.iter().any(|r| x + T > r.0 && x < r.0 + r.2 && y + T > r.1 && y < r.1 + r.3);
+        for k in 1..=LAST {
+            if n < k + 2 {
+                return;
+            }
+            let (a, z) = (n - 2 - k, n - 1);
+            let mut hit: Vec<(usize, usize)> = vec![];
+            let mut both = 0;
+            for y in (0..self.h).step_by(T) {
+                for x in (0..self.w).step_by(T) {
+                    if inside(x, y) || self.diff(&self.past[a], &self.past[z], x, y) > SAME {
+                        continue;
+                    }
+                    if !(a + 1..z).all(|m| self.diff(&self.past[a], &self.past[m], x, y) > OTHER) {
+                        continue;
+                    }
+                    // Over plain ground something may just be passing.
+                    let plain = self.busy(&self.past[a], x, y) < 40.0;
+                    let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
+                    if (plain || called) && (self.passing(&self.past[a + 1], &self.past[a], &self.past[a], x, y) || self.passing(&self.past[z - 1], &self.past[z], &self.past[z], x, y)) {
+                        continue;
+                    }
+                    if self.moving(a, z, x, y, called) {
+                        continue;
+                    }
+                    // On its way already when it was called back: what it had
+                    // uncovered is covered again.
+                    if called && self.stirs(a, x, y) {
+                        both += 1;
+                        continue;
+                    }
+                    // Both ways for the asking: two requests a few frames
+                    // apart (what arrives shows up to four later).
+                    if self.asked_at(a + 1, 4) && self.asked_at(z, 4) && self.asked.iter().filter(|f| **f + 4 >= self.n + 1 - (n - 1 - a) as u64).count() > 1 {
+                        both += 1;
+                        continue;
+                    }
+                    hit.push((x, y));
+                }
+            }
+            self.excused += usize::from(both >= 3);
+            // Between things that cross at speed, before (or set off just
+            // then) and after, something went by: a spot no bigger than a few words, or a thin strip of
+            // bare card or panel.
+            let low = hit.iter().map(|t| t.1).min().unwrap_or(0);
+            let busy = hit.iter().all(|t| (self.asked_at(a + 1, 1) || self.stirs(a, t.0, t.1)) && self.stirs(z, t.0, t.1));
+            let thin = hit.len() < 24 && hit.iter().all(|t| t.1 <= low + T && self.busy(&self.past[a], t.0, t.1) < 12.0);
+            if hit.len() >= 3 && busy && (hit.len() < 8 || thin) {
+                self.excused += 1;
+                hit.clear();
+            }
+            // One tile alone is the tip of something moving, not a flash.
+            if hit.len() >= 3 {
+                let x0 = hit.iter().map(|t| t.0).min().unwrap_or(0);
+                let y0 = hit.iter().map(|t| t.1).min().unwrap_or(0);
+                let x1 = hit.iter().map(|t| t.0 + T).max().unwrap_or(0).min(self.w);
+                let y1 = hit.iter().map(|t| t.1 + T).max().unwrap_or(0).min(self.h);
+                self.found.push(Flash { frame: self.n + 1 - z as u64 + a as u64, frames: k, what: "there and back", at: (x0, y0, x1 - x0, y1 - y0), tiles: hit.len() });
+            }
+            // All of it, and what glows by design: its light as a whole.
+            // (What was called back half-way may have grown and shrunk; it
+            // may not have gone.)
+            let whole = (0, 0, self.w, self.h);
+            let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
+            let held = if called { (0.3, 3.0) } else if k == 1 { (0.94, 1.06) } else { (0.8, 1.25) };
+            for (r, (low, high)) in lively.iter().map(|r| (r, (0.75, 1.3))).chain([(&whole, held)]) {
+                let light = |f: &[u8]| {
+                    let mut s = 0u64;
+                    for y in r.1..(r.1 + r.3).min(self.h) {
+                        s += f[(y * self.w + r.0) * 3..(y * self.w + (r.0 + r.2).min(self.w)) * 3].iter().map(|v| *v as u64).sum::<u64>();
+                    }
+                    s as f32 + 1.0
+                };
+                let (la, lz) = (light(&self.past[a]), light(&self.past[z]));
+                let mids: Vec<f32> = (a + 1..z).map(|m| light(&self.past[m])).collect();
+                if mids.iter().all(|m| *m < low * la.min(lz)) || mids.iter().all(|m| *m > high * la.max(lz)) {
+                    self.found.push(Flash { frame: self.n + 1 - z as u64 + a as u64, frames: k, what: if *r == whole { "all of it blinks" } else { "its light blinks" }, at: *r, tiles: 0 });
+                }
+            }
+        }
+    }
+}
+
+/// Edges on the move. One jitters if, with nobody asking for anything, it
+/// turns back and then back again within a few frames, or steps out from
+/// where it rested and is there again. (To turn round once, smoothly, is no
+/// jitter: a card that is still being uncovered while the list it is in
+/// scrolls. That what is laid out goes one way only is tested where it is
+/// laid out, ui/flow.rs.)
+#[derive(Default)]
+pub struct Edges {
+    /// Where each was on the last frames, newest last.
+    seen: std::collections::HashMap<String, Vec<f32>>,
+    asked: u64,
+    n: u64,
+    pub found: Vec<Flash>,
+}
+
+impl Edges {
+    /// This frame's edges by name; `asked`: something was asked for since
+    /// the last one (whatever turns, turns for that).
+    pub fn push(&mut self, asked: bool, edges: impl Iterator<Item = (String, f32)>) {
+        self.n += 1;
+        if asked {
+            self.asked = self.n;
+        }
+        let mut next = std::collections::HashMap::new();
+        for (name, v) in edges {
+            let mut past = self.seen.remove(&name).unwrap_or_default();
+            past.push(v);
+            if past.len() > 7 {
+                past.remove(0);
+            }
+            // (An answer shows a frame after it was asked for, at most two.)
+            let quiet = (self.n - self.asked).saturating_sub(1).min(7) as usize;
+            let own = &past[past.len().saturating_sub(quiet)..];
+            if jitters(own) {
+                self.found.push(Flash { frame: self.n - 1, frames: 1, what: "an edge jitters", at: (v as usize, own[own.len() - 2] as usize, 0, 0), tiles: 0 });
+                eprintln!("flicker: {name}: {own:?}");
+                past.clear();
+            }
+            next.insert(name, past);
+        }
+        self.seen = next;
+    }
+}
+
+fn jitters(at: &[f32]) -> bool {
+    let steps: Vec<f32> = at.windows(2).map(|w| w[1] - w[0]).collect();
+    let n = steps.len();
+    if n < 3 || steps[n - 1] == 0.0 {
+        return false;
+    }
+    // The last step turns; so did one up to four before it.
+    let moves: Vec<(usize, f32)> = steps.iter().copied().enumerate().filter(|s| s.1 != 0.0).collect();
+    let turns: Vec<usize> = moves.windows(2).filter(|w| w[0].1 * w[1].1 < 0.0).map(|w| w[1].0).collect();
+    let twice = turns.len() > 1 && turns[turns.len() - 1] == n - 1 && n - 1 - turns[turns.len() - 2] <= 4;
+    // At rest, away for up to three frames, and there again.
+    let back = (1..=3).any(|k| n > k + 1 && steps[n - 2 - k] == 0.0 && at[n] == at[n - 1 - k] && steps[n - 1 - k] != 0.0);
+    twice || back
+}
+
+/// What glows and turns by design in a dropdown whose corner is at (x, y),
+/// and is only held to not blinking: the notifications' ring (it swells and
+/// takes an arrival's dot) and the margin that dot flies up in; a settings
+/// page's toy with its number, the media deck's disc and level line.
+pub fn lively(panel: &str, x: i32, y: i32) -> Vec<Rect> {
+    let at = |dx: i32, dy: i32, w: usize, h: usize| ((x + dx).max(0) as usize, (y + dy).max(0) as usize, w, h);
+    match panel {
+        "Notif" => vec![at(0, 14, 100, 100), at(0, 114, 28, 560)],
+        _ => vec![at(0, 14, 392, 420), at(16, 620, 520, 70)],
+    }
+}
+
+/// The edges of a surface that must not turn back: the dropdown's lower one,
+/// each card's, and the gaps between cards.
+pub fn edges(name: &str, view: &dyn crate::view::View) -> Vec<(String, f32)> {
+    let mut edges = vec![];
+    if let Some(r) = view.input().filter(|_| name == "dotshell-panel").and_then(|r| r.first().copied()) {
+        edges.push((format!("{name} bottom"), (r.1 + r.3) as f32));
+    }
+    let mut cards: Vec<_> = view.hits().iter().filter(|h| h.id.starts_with("card:")).collect();
+    cards.sort_by(|a, b| a.y.total_cmp(&b.y));
+    for (i, h) in cards.iter().enumerate() {
+        edges.push((format!("{name} {} top", h.id), h.y));
+        edges.push((format!("{name} {} bottom", h.id), h.y + h.h));
+        if let Some(o) = cards.get(i + 1) {
+            edges.push((format!("{name} {} to {}", h.id, o.id), o.y - h.y - h.h));
+        }
+    }
+    edges
+}
+
+/// A view's frames looked over in a test: fails on the first flicker, and
+/// on a surface that changes size while it is up.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Guard {
+    pixels: Checker,
+    edges: Edges,
+    seed: u32,
+}
+
+#[cfg(test)]
+impl Guard {
+    /// One for each run of random numbers: two, or DOTSHELL_SEEDS=<from>-<to>.
+    pub fn each() -> impl Iterator<Item = Guard> {
+        let many = std::env::var("DOTSHELL_SEEDS").ok().and_then(|s| s.split_once('-').and_then(|(a, b)| Some(a.parse().ok()?..b.parse().ok()?)));
+        many.unwrap_or(0..2).map(|seed: u32| {
+            eprintln!("seed {seed}");
+            Guard { seed: seed.wrapping_mul(7919), ..Default::default() }
+        })
+    }
+    pub fn look(&mut self, pm: &crate::gfx::Canvas, name: &str, view: &dyn crate::view::View, lively: &[Rect], asked: bool) {
+        if asked {
+            self.pixels.asked();
+        }
+        // Over a dark desktop.
+        let px: Vec<u8> = pm.pixmap().unwrap().data().chunks_exact(4).flat_map(|p| [0, 1, 2, 3].map(|c| p[c] + ([24, 24, 37, 255][c] * (255 - p[3] as u32) / 255) as u8)).collect();
+        self.pixels.push(&px, pm.width() as usize, pm.height() as usize, lively);
+        self.edges.push(asked, edges(name, view).into_iter());
+        if let (false, Ok(dir)) = (self.pixels.found.is_empty(), std::env::var("DOTSHELL_FLICKER_SEEN")) {
+            self.pixels.strip(&format!("{dir}/{name}.png"));
+        }
+        assert!(self.pixels.found.is_empty() && self.edges.found.is_empty(), "{:?} {:?}", self.pixels.found, self.edges.found);
+    }
+    /// The next of a fixed run of random numbers, below `n`.
+    pub fn dice(&mut self, n: u32) -> u32 {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.seed >> 16) % n
+    }
+    /// So many words, never the same line twice.
+    pub fn words(&mut self, n: u32) -> String {
+        const W: [&str; 20] = ["amber", "birch", "cobalt", "drift", "ember", "fjord", "grove", "harbor", "jasper", "kelp", "lumen", "maple", "onyx", "quartz", "ridge", "sable", "tundra", "velvet", "willow", "zephyr"];
+        (0..n).map(|_| W[self.dice(20) as usize]).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// `--shot flicker <raw>`: checks raw RGBA frames (a file or a fifo).
+/// DOTSHELL_FLICKER=<w>x<h>[:<x>,<y>,<w>,<h>] is the frames' size and the
+/// part looked at; DOTSHELL_FLICKER_BREAK=blank|jump spoils frame 100 on the
+/// way in, to see it caught.
+pub fn run(raw: &str) -> i32 {
+    use std::io::Read;
+    let size = std::env::var("DOTSHELL_FLICKER").unwrap_or_else(|_| "1920x1080".into());
+    let (size, part) = size.split_once(':').unwrap_or((&size, ""));
+    let nums = |s: &str, c: char| s.split(c).filter_map(|v| v.parse::<usize>().ok()).collect::<Vec<_>>();
+    let wh = nums(size, 'x');
+    let &[w, h] = wh.as_slice() else { return 1 };
+    let p = nums(part, ',');
+    let &[cx, cy, cw, ch] = (if p.len() == 4 { p.as_slice() } else { &[0, 0, w, h] }) else { return 1 };
+    let spoil = std::env::var("DOTSHELL_FLICKER_BREAK").unwrap_or_default();
+    let Ok(mut f) = std::fs::File::open(raw) else { return 1 };
+    let mut c = Checker::default();
+    let mut frame = vec![0u8; w * h * 4];
+    let mut crop = Vec::with_capacity(cw * ch * 4);
+    while f.read_exact(&mut frame).is_ok() {
+        crop.clear();
+        for y in cy..(cy + ch).min(h) {
+            crop.extend_from_slice(&frame[(y * w + cx) * 4..(y * w + cx + cw) * 4]);
+        }
+        if c.n == 100 {
+            broken(&mut crop, cw, &spoil);
+        }
+        c.push(&crop, cw, ch, &[]);
+    }
+    println!("{} frames, {} flashes", c.n, c.found.len());
+    for f in &c.found {
+        println!("{}", line(f));
+    }
+    i32::from(!c.found.is_empty())
+}
+
+pub fn line(f: &Flash) -> String {
+    let (x, y, w, h) = f.at;
+    format!("frame {} ({} ms), {} frames, at {x},{y} {w}x{h}, {} tiles: {}", f.frame, f.frame * 1000 / 60, f.frames, f.tiles, f.what)
+}
+
+/// A frame spoiled on purpose: gone, or all of it 6 px lower.
+pub fn broken(px: &mut [u8], w: usize, how: &str) {
+    match how {
+        "blank" => px.fill(0),
+        "jump" => {
+            let row = w * 4;
+            let n = px.len();
+            px.copy_within(0..n - 6 * row, 6 * row);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A header that stays, and lines of "text" `y` down.
+    fn frame(y: usize) -> Vec<u8> {
+        let (w, h) = (160, 200);
+        let mut px = vec![20u8; w * h * 4];
+        for yy in 6..40 {
+            for x in (8..150).filter(|x| (x * 5 + yy * 3) % 7 < 3) {
+                px[(yy * w + x) * 4..(yy * w + x) * 4 + 3].fill(200);
+            }
+        }
+        for line in 0..4 {
+            for yy in y + line * 24..y + line * 24 + 9 {
+                for x in 16..140 {
+                    if (x * 7 + yy * (line + 3)) % 5 < 2 && yy < h {
+                        px[(yy * w + x) * 4..(yy * w + x) * 4 + 3].fill(220);
+                    }
+                }
+            }
+        }
+        px
+    }
+
+    fn check(frames: impl Iterator<Item = Vec<u8>>) -> Vec<Flash> {
+        let mut c = Checker::default();
+        frames.for_each(|f| c.push(&f, 160, 200, &[]));
+        c.found
+    }
+
+    #[test]
+    fn an_edge_that_wobbles_jitters_and_one_that_turns_does_not() {
+        for ok in [&[5., 5., 7., 10., 12., 13., 13.][..], &[5., 9., 12., 14., 13., 11., 8.], &[5., 5., 5., 5., 9., 12., 14.], &[9., 12., 12., 10., 7., 7., 6.]] {
+            assert!((1..=ok.len()).all(|n| !jitters(&ok[..n])), "{ok:?}");
+        }
+        for bad in [&[5., 5., 6., 5.][..], &[5., 5., 11., 11., 5.], &[5., 7., 9., 8., 11.], &[20., 14., 15., 11.], &[5., 6., 5., 6.]] {
+            assert!(jitters(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn what_moves_is_no_flicker_and_a_spoiled_frame_is() {
+        assert_eq!(check((0..60).map(|k| frame(48 + k * 3 / 2))), []);
+        assert_eq!(check((0..8).map(|k| frame(110 - k * 8))), []);
+        for how in ["blank", "jump"] {
+            for (y, step) in [(60, 0), (48, 2)] {
+                let found = check((0..30).map(|k| {
+                    let mut f = frame(y + k * step);
+                    if k == 12 {
+                        broken(&mut f, 160, how);
+                    }
+                    f
+                }));
+                assert!(found.iter().any(|f| f.frame == 12 && f.frames == 1), "{how}: {found:?}");
+            }
+        }
+    }
+}

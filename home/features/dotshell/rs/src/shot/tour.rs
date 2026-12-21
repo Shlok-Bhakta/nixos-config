@@ -44,7 +44,12 @@
 // new size is asked for and takes effect only when the compositor's
 // configure comes back, a frame later; until then the old buffer stays on
 // screen, and a dropdown that replaces another covers it only then. Each view's draw is timed (DOTSHELL_TOUR_COST=<csv> writes every
-// one). DOTSHELL_TOUR_LOG=<file> gets every input with its time, what the
+// one). DOTSHELL_TOUR_CONFIGURE=<n> has the compositor take n frames over a
+// configure. DOTSHELL_RENDER=gpu draws the dropdown and the toasts with the
+// GPU renderer (read back). DOTSHELL_TOUR_FLICKER=<file> checks every frame of
+// them, without the pointer and the captions, for flicker (flicker.rs);
+// DOTSHELL_FLICKER_BREAK=blank|jump:<ms> spoils one frame first.
+// DOTSHELL_TOUR_LOG=<file> gets every input with its time, what the
 // notification server was told and what the shell was asked for.
 use super::desktop;
 use crate::blind::{sky, view::BlindView};
@@ -270,6 +275,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     };
     let strip = crate::bar::STRIP as f32;
     let t0 = Instant::now();
+    let gpu = crate::gfx::backend();
+    crate::gfx::set_backend(crate::gfx::Backend::Cpu);
+    let late = std::env::var("DOTSHELL_TOUR_CONFIGURE").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut watch = std::env::var("DOTSHELL_TOUR_FLICKER").ok().map(Watch::new);
     st.blind.floor = crate::blind::view::floor_for(H as f32);
     let today = sky::day_of(crate::when::now(st));
     let mut bar = crate::bar::BarView::new("DEMO".into());
@@ -331,6 +340,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             Surf::Outside
         };
         let mut moved = false;
+        let mut asked = !typing.is_empty() || !wheel.is_empty() || !pans.is_empty() || held.is_some() || glide.is_some();
         if let Some((x0, y0, x1, y1, s, d)) = glide {
             let k = ((ms.saturating_sub(s)) as f32 / d.max(1) as f32).min(1.0);
             let e = k * k * (3.0 - 2.0 * k);
@@ -343,6 +353,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         while next < script.len() && script[next].0 <= ms {
             let (at, d) = &script[next];
             next += 1;
+            asked = true;
             match d {
                 Do::Move(x, y, dur) => glide = Some((px, py, *x, *y, *at, *dur)),
                 Do::Point(what, id, dur) => {
@@ -363,7 +374,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     caption = Some((format!("open or close: {name}"), ms));
                     tell(ms, &format!("panel {name}"));
                     let x = bar.icon_of(name).unwrap_or(-1.0);
-                    toggle(st, text, &mut panel, name, x, now, f);
+                    toggle(st, text, &mut panel, name, x, now, f, (gpu, late));
                     dirty = true;
                 }
                 Do::Notify(n) => {
@@ -569,7 +580,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 }
                 Out::Panel(p, x) => {
                     tell(ms, &format!("the bar asks for {p}"));
-                    toggle(st, text, &mut panel, &p, x, now, f);
+                    toggle(st, text, &mut panel, &p, x, now, f, (gpu, late));
                 }
                 Out::ClosePanel | Out::Close if st.blind.stage > 0 => st.blind.set_stage(0, now),
                 Out::ClosePanel | Out::Close => {
@@ -606,12 +617,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             let show = (!st.notifs.toasts.is_empty() || last) && !covered;
             if show && toasts.is_none() {
                 let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
-                toasts = Some(Hung::open(Box::new(crate::toasts::Toasts::new()), &mut cx, f));
+                toasts = Some(Hung::open(Box::new(crate::toasts::Toasts::new()), &mut cx, f, (gpu, late)));
             } else if !show && toasts.is_some() {
                 toasts = None;
                 st.notifs.hover(None, now);
             }
             dirty |= changed;
+            asked |= changed;
         }
         // What plays moves on; its deck gets a pulse, as main.rs gives it.
         if st.media.has && st.media.playing && st.open.as_ref().is_some_and(|o| o.panel != "Notif") {
@@ -627,6 +639,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             h.dirty |= dirty;
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
             h.render(&mut cx, f, ms, cost.as_mut());
+        }
+        if let Some(w) = watch.as_mut() {
+            let shown: Vec<&Hung> = panel.iter().flat_map(|p| p.under.as_deref().into_iter().chain([p])).chain(toasts.iter()).collect();
+            w.look(&desk, &shown, st, asked);
         }
         for name in stills.drain(..) {
             if let Some(pm) = panel.as_ref().or(toasts.as_ref()).and_then(|h| h.pm.as_ref()).and_then(|c| c.pixmap()) {
@@ -674,6 +690,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             blind = None;
         }
         dirty = false;
+        if watch.is_some() && out == "/dev/null" {
+            continue;
+        }
         // The screen: desktop, blind, bar, tip, then the pointer and caption.
         let Some(mut screen) = Canvas::new(W, H) else { return 1 };
         screen.copy_from(&desk);
@@ -725,6 +744,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         }
     }
     let _ = sink.flush();
+    if let Some(w) = watch {
+        w.done();
+    }
     eprintln!("tour: {} frames", frames + 1);
     0
 }
@@ -736,6 +758,8 @@ struct Hung {
     asked: (u32, u32),
     size: (u32, u32),
     configured: bool,
+    /// Drawn with, and how many frames a configure takes.
+    with: (crate::gfx::Backend, u64),
     /// The frame the compositor's configure lands on.
     due: Option<u64>,
     dirty: bool,
@@ -746,10 +770,10 @@ struct Hung {
 }
 
 impl Hung {
-    fn open(mut view: Box<dyn View>, cx: &mut Cx, f: u64) -> Hung {
+    fn open(mut view: Box<dyn View>, cx: &mut Cx, f: u64, with: (crate::gfx::Backend, u64)) -> Hung {
         let asked = view.size(cx);
         let spec = view.spec();
-        Hung { view, spec, asked, size: (0, 0), configured: false, due: Some(f + 1), dirty: true, pm: None, under: None }
+        Hung { view, spec, asked, size: (0, 0), configured: false, with, due: Some(f + with.1), dirty: true, pm: None, under: None }
     }
 
     fn origin(&self) -> (i32, i32) {
@@ -769,7 +793,7 @@ impl Hung {
 
     fn spot(&self, id: &str) -> Option<(f32, f32)> {
         let (ox, oy) = self.origin();
-        let (x, y, w, h) = self.view.hit_rect(id)?;
+        let (x, y, w, h) = crate::panels::find_hit(self.view.hits(), id)?;
         Some((ox as f32 + x + w / 2.0, oy as f32 + y + h / 2.0))
     }
 
@@ -808,22 +832,105 @@ impl Hung {
         if want != self.asked {
             self.asked = want;
             self.configured = false;
-            self.due = Some(f + 1);
+            self.due = Some(f + self.with.1);
         }
         if !self.configured {
             return;
         }
         let (w, h) = self.size;
+        crate::gfx::set_backend(self.with.0);
         let Some(mut pm) = Canvas::new(w, h) else { return };
         if self.dirty {
             self.view.invalidate();
         }
         self.view.draw(cx, &mut pm);
+        #[cfg(feature = "gpu")]
+        if let Canvas::Gpu(l) = &pm {
+            let Some(px) = crate::gfx::gpu::read_back(l) else { return };
+            pm = Canvas::Cpu(px);
+        }
+        crate::gfx::set_backend(crate::gfx::Backend::Cpu);
         self.dirty = false;
         self.pm = Some(pm);
         if let Some(c) = cost {
             let _ = writeln!(c, "{ms},{},{w},{h},{:.3}", self.spec.namespace, t.elapsed().as_secs_f64() * 1000.0);
         }
+    }
+}
+
+/// Every frame of the dropdown and the toasts, looked over for flicker.
+struct Watch {
+    file: String,
+    pixels: super::flicker::Checker,
+    edges: super::flicker::Edges,
+    /// Whether a dropdown and toasts were there the frame before.
+    up: (bool, bool),
+    spoil: Option<(String, u64)>,
+    n: u64,
+}
+
+/// The part of the screen they hang in.
+const PART: (usize, usize, usize, usize) = (1184, 32, 736, 800);
+
+impl Watch {
+    fn new(file: String) -> Watch {
+        let spoil = std::env::var("DOTSHELL_FLICKER_BREAK").ok().and_then(|s| s.split_once(':').and_then(|(h, at)| Some((h.to_string(), at.parse::<u64>().ok()? * 60 / 1000))));
+        Watch { file, pixels: Default::default(), edges: Default::default(), up: (false, false), spoil, n: 0 }
+    }
+
+    fn look(&mut self, desk: &Canvas, shown: &[&Hung], st: &State, asked: bool) {
+        let (px, py, w, h) = PART;
+        let Some(mut c) = Canvas::new(w as u32, h as u32) else { return };
+        let pp = PixmapPaint::default();
+        c.draw_canvas(-(px as i32), -(py as i32), desk, &pp, Transform::identity());
+        let mut lively = vec![];
+        let mut edges = vec![];
+        for s in shown {
+            let Some(pm) = &s.pm else { continue };
+            let (x, y) = s.origin();
+            let (x, y) = (x - px as i32, y - py as i32);
+            c.draw_canvas(x, y, pm, &pp, Transform::identity());
+            if s.spec.namespace == "dotshell-panel" {
+                lively.extend(super::flicker::lively(st.open.as_ref().map_or("", |o| &o.panel), x, y));
+            }
+            edges.extend(super::flicker::edges(s.spec.namespace, s.view.as_ref()));
+        }
+        if let Some(p) = c.pixmap_mut() {
+            if let Some((how, _)) = self.spoil.as_ref().filter(|s| s.1 == self.n) {
+                super::flicker::broken(p.data_mut(), w, how);
+            }
+            // (Closed by hand, not replaced.)
+            let up = shown.iter().any(|s| s.spec.namespace == "dotshell-panel");
+            // (And toasts make way for a dropdown at once.)
+            let toasts = shown.iter().any(|s| s.spec.namespace == "dotshell-toasts");
+            if self.up.0 && !up && st.open.is_none() || self.up.1 && !toasts && st.open.is_some() {
+                self.pixels.cut();
+            }
+            self.up = (up, toasts);
+            if asked {
+                self.pixels.asked();
+            }
+            let had = self.pixels.found.len();
+            self.pixels.push(p.data(), w, h, &lively);
+            if let (true, Ok(dir)) = (self.pixels.found.len() > had, std::env::var("DOTSHELL_FLICKER_SEEN")) {
+                self.pixels.strip(&format!("{dir}/{:05}.png", self.n));
+            }
+        }
+        self.edges.push(asked, edges.into_iter());
+        self.n += 1;
+    }
+
+    fn done(self) {
+        let excused = self.pixels.excused;
+        let mut all = [self.pixels.found, self.edges.found].concat();
+        all.sort_by_key(|f| f.frame);
+        let mut s = format!("{} frames, {} flashes ({} more were asked for: called back half-way, two requests within a few frames, or something going by between others)\n", self.n, all.len(), excused);
+        for f in &all {
+            s += &super::flicker::line(f);
+            s.push('\n');
+        }
+        let _ = std::fs::write(&self.file, &s);
+        eprint!("flicker: {s}");
     }
 }
 
@@ -834,7 +941,7 @@ fn shut(st: &mut State, panel: &mut Option<Hung>) {
 }
 
 /// App::toggle_panel.
-fn toggle(st: &mut State, text: &mut Text, panel: &mut Option<Hung>, name: &str, x: f32, now: Instant, f: u64) {
+fn toggle(st: &mut State, text: &mut Text, panel: &mut Option<Hung>, name: &str, x: f32, now: Instant, f: u64, with: (crate::gfx::Backend, u64)) {
     use crate::panels::{make, resolve, settings_page};
     let Some(want) = resolve(name, st) else { return };
     let page = |n: &str| settings_page(n).is_some();
@@ -853,7 +960,7 @@ fn toggle(st: &mut State, text: &mut Text, panel: &mut Option<Hung>, name: &str,
     st.open = Some(crate::state::Open { panel: want.clone(), monitor: "DEMO".into(), x, fresh });
     let mut outs = vec![];
     let old = panel.take().map(Box::new);
-    *panel = make(&want, st, fresh).map(|v| Hung::open(v, &mut Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 }, f));
+    *panel = make(&want, st, fresh).map(|v| Hung::open(v, &mut Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 }, f, with));
     if let Some(p) = panel.as_mut() {
         p.under = old;
     }

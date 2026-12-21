@@ -31,6 +31,7 @@ use crate::view::{Cx, View};
 use std::time::{Duration, Instant};
 use crate::gfx::Canvas;
 
+pub mod flicker;
 mod tour;
 
 /// Where a dropdown's icon sits on the demo bar.
@@ -99,6 +100,9 @@ pub fn run(what: &str, out: &str) -> i32 {
     }
     if let Some(size) = what.strip_prefix("idle:") {
         return idle_match(size, out);
+    }
+    if what == "flicker" {
+        return flicker::run(out);
     }
     let mut st = State::demo();
     let mut text = Text::default();

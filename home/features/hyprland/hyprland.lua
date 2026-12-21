@@ -409,14 +409,15 @@ local function borderRule(name, match, colors)
   })
 end
 
--- dotshell's bar, dropdowns and toasts are translucent; blur what is behind
--- them, but not behind their fully transparent parts (a dropdown's surface
--- and the toasts' keep all the room they may need, and grow inside it).
+-- dotshell's bar, launcher and pills are translucent; blur what is behind
+-- them, but not behind their fully transparent parts.
 hl.layer_rule({
   name = "dotshell-blur",
-  -- Not the calendar blind: its cloth is opaque, and its surface is the
-  -- whole screen (it never resizes while shown), mostly clear below the hem.
-  match = { namespace = "^dotshell-(bar|panel|toasts|osd|launcher|cheats|idle|tip)$" },
+  -- Not the calendar blind, the dropdowns or the toasts: they are opaque,
+  -- and their surfaces keep all the room they may need (they never resize
+  -- while shown), so most of it is clear. And blur would come and go in one
+  -- frame behind a card that is fading, as it passes ignore_alpha.
+  match = { namespace = "^dotshell-(bar|osd|launcher|cheats|idle|tip)$" },
   blur = true,
   blur_popups = true,
   ignore_alpha = 0.3,

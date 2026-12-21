@@ -608,7 +608,8 @@ fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, keep: bool, reveal: &dy
             ui.hits.push(hit);
         }
     }
-    ui.paint(|pm, _| pm.lay_rows(&canvas, ox.round() as i32, oy.round() as i32, reveal, 9.));
+    // (No slide with it: rows a pixel apart in it make the words waver.)
+    ui.paint(|pm, _| pm.lay_rows(&canvas, ox.round() as i32, oy.round() as i32, reveal, 0.));
 }
 
 /// A network's place on the radar: stable per name, nudged off its
