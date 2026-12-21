@@ -300,15 +300,15 @@ impl Panel for NotifPanel {
         let y = ui.next(0.);
         let mid = y + HEAD / 2.0;
         let on = |id: &str| self.head.is_some_and(|h| HEADER[h] == id);
-        let (_, k) = super::settings::hover(ui, "quiet", right - 90., mid - 17., 90., 34.);
-        ui.toggle("quiet", right - 40., mid - 9., nf.quiet, GOLD);
+        let (_, k) = kit::hover(ui, "quiet", right - 90., mid - 17., 90., 34.);
+        ui.toggle("quiet", right - 40., mid - 9., nf.quiet);
         label(ui, right - 82., mid - 9.5, 44., "Quiet", 14., if nf.quiet { GOLD } else { kit::mix(MUT, FG, k) }, false);
         ui.hit(right - 90., mid - 17., 90., 34., "quiet");
         if on("quiet") {
             ui.paint(|pm, _| kit::focus(pm, right - 90., mid - 17., 90., 34., kit::ROW_R));
         }
         if nf.clearable() {
-            let (_, k) = super::settings::hover(ui, "clear", right - 178., mid - 17., 76., 34.);
+            let (_, k) = kit::hover(ui, "clear", right - 178., mid - 17., 76., 34.);
             ui.label(right - 178., mid - 9.5, "Clear all", Style::new(14., kit::mix(MUT, FG, k)).phase(false).center(), Some(76.));
             ui.hit(right - 178., mid - 17., 76., 34., "clear");
             if on("clear") {

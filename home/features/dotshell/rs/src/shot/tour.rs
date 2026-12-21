@@ -35,7 +35,9 @@
 //   <ms> close <id>                the sender takes its notification back
 //   <ms> set <what> <n>            the machine's own news: networks, outputs,
 //                                  devices (how many), failed (services),
-//                                  misprofile (the next switch fails), level
+//                                  switching (a power profile on its way),
+//                                  misprofile (it did not take), scanning,
+//                                  battery and level (percent)
 //   <ms> still <name>              the dropdown (or the toasts) as it is then,
 //                                  to DOTSHELL_TOUR_STILLS/<name>.png
 //   <ms> end
@@ -389,7 +391,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 }
                 Do::Set(what, n) => {
                     tell(ms, &format!("set {what} {n}"));
-                    news(st, what, *n);
+                    news(st, what, *n, now);
                     dirty = true;
                 }
                 Do::Scroll(dir, n, gap) => {
@@ -967,7 +969,8 @@ fn toggle(st: &mut State, text: &mut Text, panel: &mut Option<Hung>, name: &str,
 }
 
 /// The machine's own news, for the script's `set`.
-fn news(st: &mut State, what: &str, n: f32) {
+fn news(st: &mut State, what: &str, n: f32, now: Instant) {
+    use crate::machine::Profile;
     let k = n as usize;
     match what {
         "networks" => {
@@ -1011,6 +1014,13 @@ fn news(st: &mut State, what: &str, n: f32) {
                 }
             }
         }
+        "switching" => st.machine.profile_want = Some(Profile::Performance),
+        "misprofile" => {
+            st.machine.profile_want = None;
+            st.machine.profile_failed = Some((Profile::Performance, now));
+        }
+        "scanning" => st.bt.scanning = n > 0.0,
+        "battery" => st.bar.battery = n / 100.0,
         "level" => {
             st.bar.volume = n / 100.0;
             st.sound.volume = n / 100.0;
@@ -1050,6 +1060,7 @@ fn demo_answer(st: &mut State, o: Out) {
                 Watch(_) => {}
             }
         }
+        Out::Phone(crate::phone::Ask::Open(t)) => st.phone.convo = (!t.is_empty()).then(|| crate::phone::Convo { thread: t, ..crate::phone::demo_convo(st.fixed_now) }),
         Out::Bt(a) => {
             use crate::bt::Ask::*;
             match a {

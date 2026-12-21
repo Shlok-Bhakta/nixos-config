@@ -59,8 +59,8 @@ pub struct Machine {
     pub profile: Option<Profile>,
     /// A switch in flight, until the re-read comes back.
     pub profile_want: Option<Profile>,
-    /// The last switch did not take.
-    pub profile_failed: bool,
+    /// The last switch did not take: the one asked for, and when.
+    pub profile_failed: Option<(Profile, std::time::Instant)>,
     temp_file: Option<PathBuf>,
     recording: bool,
     demo: bool,
@@ -81,7 +81,7 @@ impl Default for Machine {
             profiles: false,
             profile: None,
             profile_want: None,
-            profile_failed: false,
+            profile_failed: None,
             temp_file: None,
             recording: false,
             demo: false,
@@ -121,27 +121,6 @@ impl Profile {
             Profile::Balanced => "Balanced",
             Profile::TurboLite => "Turbo lite",
             Profile::Performance => "Performance",
-        }
-    }
-
-    /// What it does to the processor (power-profile-status's notes).
-    pub fn note(self) -> &'static str {
-        match self {
-            Profile::Saver => "CPU 40%",
-            Profile::Balanced => "NO TURBO",
-            Profile::TurboLite => "2.9 GHZ",
-            Profile::Performance => "TURBO",
-        }
-    }
-
-    /// Balanced is the quiet default; the others wear a colour.
-    pub fn tint(self) -> crate::ui::draw::Rgba {
-        use crate::theme::*;
-        match self {
-            Profile::Saver => TEAL,
-            Profile::Balanced => MAUVE,
-            Profile::TurboLite => YELLOW,
-            Profile::Performance => PEACH,
         }
     }
 }
@@ -292,7 +271,7 @@ pub fn set_profile(st: &mut State, p: Profile) {
     if !m.profiles || m.profile_want.is_some() || m.profile == Some(p) {
         return;
     }
-    m.profile_failed = false;
+    m.profile_failed = None;
     if m.demo {
         m.profile = Some(p);
         st.bar.profile = Some(p);
@@ -492,9 +471,9 @@ pub fn apply(app: &mut App, f: Fact) {
         Fact::BatteryTime(t) => app.st.machine.battery_time = t,
         Fact::Profile(set, got) => {
             let m = &mut app.st.machine;
-            if set.is_some() {
+            if let Some(p) = set {
                 m.profile_want = None;
-                m.profile_failed = got != set;
+                m.profile_failed = (got != set).then(|| (p, std::time::Instant::now()));
             }
             m.profile = got;
             if app.st.bar.profile != got {

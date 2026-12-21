@@ -60,6 +60,7 @@ pub mod keys {
     pub const Q: u32 = 16;
     pub const W: u32 = 17;
     pub const F: u32 = 33;
+    pub const SPACE: u32 = 57;
     pub const V: u32 = 47;
     pub const H: u32 = 35;
     pub const J: u32 = 36;

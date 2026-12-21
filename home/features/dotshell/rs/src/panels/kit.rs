@@ -1,14 +1,17 @@
-// Pieces the Sys, Body and Phone dropdowns share: a Section with
-// things on its right, ListRow with something trailing, the hairline rule.
-use crate::theme::*;
-use crate::ui::dots::{self, icon_sized_size, text_sized, text_sized_w, TEXT_H};
-use crate::ui::draw::Rgba;
-use crate::ui::text::Style;
-use crate::ui::{rrect, Ui};
-
-pub use super::phase::{mix, FG, GOLD, LILAC, MUT};
+// What every page, details view, card and toast is made of. One column with
+// MARGIN each side; what has a ground of its own (a row, a button) fills it,
+// what has none (headings, graphs, numbers) lines up INSET further in, with
+// the words in the rows.
+use super::phase::{icon, label};
+use crate::art;
 use crate::gfx::Canvas;
-use crate::ui::text::Text;
+use crate::theme::*;
+use crate::ui::dots::{grid, icon_sized, icon_sized_size, meter, Cell};
+use crate::ui::draw::Rgba;
+use crate::ui::text::{Style, Text};
+use crate::ui::{fill, rrect, rrect_border, Ui};
+
+pub use super::phase::{mix, DIM, FG, GOLD, LILAC, MUT};
 
 /// How round things are: a row or a card in a panel, a panel or a toast.
 pub const ROW_R: f32 = 8.0;
@@ -17,6 +20,15 @@ pub const PANEL_R: f32 = 12.0;
 pub const GLASS: Rgba = Rgba::hex(0x12111c);
 /// A hover comes on over so long.
 pub const HOVER_MS: u64 = 120;
+/// A row, and from one to the next.
+pub const ROW: f32 = 38.0;
+pub const STEP: f32 = ROW + 2.0;
+/// From a row's edge to its words; and a column's width between them: 60
+/// dots of 4 + 2, or 30 of 9 + 3.
+pub const INSET: f32 = 11.0;
+pub const INNER: f32 = 358.0;
+/// A graph's dots before and after its values.
+pub const GHOST: Rgba = FG.a(0.08);
 
 /// The fill under something the pointer is on, as far as it has come (0-1).
 pub fn lit(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, k: f32) {
@@ -27,7 +39,14 @@ pub fn lit(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, k: f32) {
 
 /// What the keyboard is on: a gold line round it.
 pub fn focus(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    crate::ui::rrect_border(pm, x, y, w, h, r, GOLD.a(0.9));
+    rrect_border(pm, x, y, w, h, r, GOLD.a(0.9));
+}
+
+/// Under the pointer, and how far its hover has come on.
+pub fn hover(ui: &mut Ui, id: &str, x: f32, y: f32, w: f32, h: f32) -> (bool, f32) {
+    let hot = ui.hovered(x, y, w, h);
+    let k = ui.ease(&format!("hover:{id}"), if hot { 1.0 } else { 0.0 }, HOVER_MS);
+    (hot, k.clamp(0.0, 1.0))
 }
 
 /// A button: its word on a faint fill; gold while on.
@@ -36,11 +55,30 @@ pub fn pill(pm: &mut Canvas, text: &mut Text, x: f32, y: f32, w: f32, h: f32, s:
     let c = if on { GOLD } else { mix(MUT, FG, k) };
     rrect(pm, x, y, w, h, ROW_R, c.a(0.07 + 0.08 * k));
     if on {
-        crate::ui::rrect_border(pm, x, y, w, h, ROW_R, c.a(0.45));
+        rrect_border(pm, x, y, w, h, ROW_R, c.a(0.45));
     }
     let st = Style::new(14.0, c).phase(on).center();
     let lh = text.measure(s, st, Some(w)).1;
     text.draw(pm, x, y + ((h - lh) / 2.0).round(), s, st, Some(w));
+}
+
+/// A pill on a page, 34 high.
+pub const PILL: f32 = 34.0;
+pub fn button(ui: &mut Ui, x: f32, y: f32, w: f32, s: &str, id: &str, on: bool) {
+    let (_, k) = hover(ui, id, x, y, w, PILL);
+    ui.paint(|pm, text| pill(pm, text, x, y, w, PILL, s, k, on));
+    ui.hit(x, y, w, PILL, id);
+}
+
+/// An icon to click, centred at (x, y): brighter under the pointer, or red
+/// if what it does cannot be taken back.
+#[allow(clippy::too_many_arguments)]
+pub fn press(ui: &mut Ui, id: &str, x: f32, y: f32, rows: &[&str], pitch: f32, c: Rgba, danger: bool) {
+    let (w, h) = icon_sized_size(rows, pitch * 0.78, pitch * 0.22);
+    let (w, h) = ((w + 16.0).max(30.0), (h + 16.0).max(30.0));
+    let (_, k) = hover(ui, id, x - w / 2.0, y - h / 2.0, w, h);
+    icon(ui, x, y, rows, pitch, mix(c, if danger { RED } else { FG }, k), 0.0);
+    ui.hit(x - w / 2.0, y - h / 2.0, w, h, id);
 }
 
 /// How far a list is scrolled: `off` of `total`, `view` of it in sight.
@@ -50,107 +88,142 @@ pub fn thumb(pm: &mut Canvas, x: f32, y: f32, view: f32, total: f32, off: f32, k
     }
 }
 
-/// Something laid in a row: dot text or a dot icon.
-pub enum R {
-    /// Text, colour, glow.
-    Text(String, Rgba, f32),
-    /// Rows, dot, gap, colour, lettered tints.
-    Icon(&'static [&'static str], f32, f32, Rgba, Vec<(char, Rgba, f32)>),
+/// A line in a list: a mark (its colour, and whether it glows), a name, a
+/// word beside it, and a value at the right. The one chosen has its name in
+/// gold and a check. Without an id it is only read.
+#[derive(Default)]
+pub struct Row<'a> {
+    pub id: &'a str,
+    pub mark: Option<(Rgba, bool)>,
+    pub name: &'a str,
+    pub sub: &'a str,
+    pub value: &'a str,
+    pub on: bool,
+    /// Room kept at the right for what the caller puts there.
+    pub tail: f32,
 }
 
-impl R {
-    pub fn text(s: impl Into<String>, c: Rgba) -> R {
-        R::Text(s.into(), c, GLOW)
+pub fn row_at(ui: &mut Ui, x: f32, y: f32, w: f32, r: &Row) {
+    if !r.id.is_empty() {
+        let (_, k) = hover(ui, r.id, x, y, w, ROW);
+        ui.paint(|pm, _| lit(pm, x, y, w, ROW, ROW_R, k));
+        ui.hit(x, y, w, ROW, r.id);
     }
-    pub fn size(&self) -> (f32, f32) {
-        match self {
-            R::Text(s, ..) => (text_sized_w(&s.to_uppercase(), 2.0, 1.0), TEXT_H),
-            R::Icon(rows, d, g, ..) => icon_sized_size(rows, *d, *g),
-        }
-    }
-    pub fn draw(&self, ui: &mut Ui, x: f32, y: f32) {
-        match self {
-            R::Text(s, c, g) => {
-                let (s, c, g) = (s.clone(), *c, *g);
-                ui.paint(|pm, _| text_sized(pm, x, y, &s, 2.0, 1.0, c, g, 1));
+    let mut nx = x + INSET;
+    if let Some((c, glow)) = r.mark {
+        ui.paint(|pm, _| {
+            if glow {
+                crate::ui::draw::halo(pm, nx + 4.0, y + ROW / 2.0, c, 0.5, 4.5);
             }
-            R::Icon(rows, d, gap, c, tints) => {
-                let (rows, d, gap, c) = (*rows, *d, *gap, *c);
-                if d == 2.0 && gap == 1.0 {
-                    let tints = tints.clone();
-                    ui.paint(|pm, _| dots::icon(pm, x, y, rows, c, GLOW, &tints));
-                } else {
-                    ui.paint(|pm, _| dots::icon_sized(pm, x, y, rows, d, gap, c, GLOW));
-                }
-            }
-        }
+            super::phase::draw(pm, 0.0, 0.0, &[super::phase::pt(nx + 4.0, y + ROW / 2.0, 3.6, c)]);
+        });
+        nx += 18.0;
+    }
+    let mut right = x + w - INSET - r.tail;
+    if !r.value.is_empty() {
+        let st = Style::new(14.0, MUT).phase(false);
+        let vw = ui.measure(r.value, st, None).0;
+        ui.label(right - vw, y + 10.0, r.value, st, None);
+        right -= vw + 10.0;
+    }
+    let (cw, ch) = icon_sized_size(art::CHECK, 2.0, 1.0);
+    let after = if r.on { cw + 10.0 } else { 0.0 } + if r.sub.is_empty() { 0.0 } else { 56.0 };
+    let st = Style::new(15.0, if r.on { GOLD } else { FG }).phase(r.on);
+    let (nw, _) = ui.label(nx, y + 9.0, r.name, st, Some((right - nx - after).max(40.0)));
+    let mut sx = (nx + nw + 9.0).round();
+    if r.on {
+        ui.paint(|pm, _| icon_sized(pm, sx, y + ((ROW - ch) / 2.0).round(), art::CHECK, 2.0, 1.0, GREEN, GLOW));
+        sx += cw + 10.0;
+    }
+    if !r.sub.is_empty() {
+        label(ui, sx, y + 10.0, (right - sx).max(1.0), r.sub, 14.0, MUT, false);
     }
 }
 
-/// Lays `items` right-aligned in a row of height `h` at y, `spacing` apart,
-/// each centred vertically. Returns where the first starts.
-pub fn right(ui: &mut Ui, y: f32, h: f32, spacing: f32, items: &[R]) -> f32 {
-    let total: f32 = items.iter().map(|i| i.size().0).sum::<f32>() + spacing * (items.len().max(1) - 1) as f32;
-    let start = ui.x + ui.w - total;
-    let mut x = start;
-    for it in items {
-        let (w, ih) = it.size();
-        it.draw(ui, x, y + ((h - ih) / 2.0).round());
-        x += w + spacing;
-    }
-    start
+/// The next row of a column. Returns where it is.
+pub fn row(ui: &mut Ui, r: &Row) -> (f32, f32, f32, f32) {
+    let (x, y, w) = (ui.x, ui.next(0.0), ui.w);
+    row_at(ui, x, y, w, r);
+    ui.advance(ROW);
+    (x, y, w, ROW)
 }
 
-/// Section.qml: a dot title (or a 3px dot icon) on the left, `items` on the
-/// right. `top` is its top margin. Returns the row's top and height.
-pub fn section(ui: &mut Ui, top: f32, title: &str, icon: &'static [&'static str], color: Rgba, items: &[R]) -> (f32, f32) {
-    section_gap(ui, top, title, icon, color, items, 12.0)
+/// A row that is a switch: all of it flips it.
+pub fn switch(ui: &mut Ui, id: &str, name: &str, on: bool) {
+    let (x, y, w, h) = row(ui, &Row { id, name, tail: 44.0, ..Default::default() });
+    ui.toggle(id, x + w - INSET - 34.0, y + (h - 18.0) / 2.0, on);
 }
 
-/// As section(), with `gap` px between the items on the right.
-pub fn section_gap(ui: &mut Ui, top: f32, title: &str, icon: &'static [&'static str], color: Rgba, items: &[R], gap: f32) -> (f32, f32) {
-    let left = if icon.is_empty() { R::text(title, color) } else { R::Icon(icon, 3.0, 1.0, color, vec![]) };
-    let lh = left.size().1;
-    let h = items.iter().map(|i| i.size().1).fold(lh, f32::max);
+/// A row with an icon at its right, for what it does.
+pub fn row_icon(ui: &mut Ui, r: &Row, rows: &[&str], c: Rgba) {
+    let (iw, ih) = icon_sized_size(rows, 2.0, 1.0);
+    let (x, y, w, h) = row(ui, &Row { tail: iw + 10.0, ..*r });
+    ui.paint(|pm, _| icon_sized(pm, x + w - INSET - iw, y + ((h - ih) / 2.0).round(), rows, 2.0, 1.0, c, 0.0));
+}
+
+/// What comes next, in a word, and how much of it there is. `top` is the
+/// space over it.
+pub fn heading(ui: &mut Ui, top: f32, title: &str, value: &str) {
     let y = ui.next(top);
-    let x = ui.x;
-    if icon.is_empty() {
-        // Sentence case, but an initialism stays one ("CPU", not "Cpu").
-        let mut section = title.to_ascii_lowercase();
-        if title == "CPU" {
-            section = title.to_string();
-        } else if let Some(first) = section.get_mut(..1) {
-            first.make_ascii_uppercase();
-        }
-        ui.label(x, y + (h - 21.) / 2., &section, Style::new(16., color).phase(true), Some(ui.w));
-    } else {
-        left.draw(ui, x, y + ((h - lh) / 2.0).round());
-    }
-    right(ui, y, h, gap, items);
-    ui.advance(h);
-    (y, h)
+    label(ui, ui.x + INSET, y, 200.0, title, 14.0, MUT, false);
+    let st = Style::new(14.0, FG).phase(false);
+    let w = ui.measure(value, st, None).0;
+    ui.label(ui.x + ui.w - INSET - w, y, value, st, None);
+    ui.advance(24.0);
 }
 
-/// ListRow.qml with `trailing` px of controls on the right (laid out by the
-/// caller in the returned rectangle).
-pub fn list_row(ui: &mut Ui, id: &str, name: &str, note: &str, on: bool, clickable: bool, trailing: f32) -> (f32, f32, f32, f32) {
-    let y = ui.next(0.0);
-    let (x, w, h) = (ui.x, ui.w, 36.0);
-    let hot = ui.hovered(x, y, w, h) && clickable;
-    let lit = ui.ease(&format!("hover:{id}:{y}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
-    let bg = if on { MAUVE.a(0.14) } else { TEXT.a(0.05 * lit) };
-    ui.paint(|pm, _| rrect(pm, x, y, w, h, 8.0, bg));
-    let ny = y + (h - 18.0) / 2.0 + 1.0;
-    let (nw, _) = ui.label(x + 11.0, ny, name, Style::new(14.0, TEXT).phase(on), Some(190.0));
-    if !note.is_empty() {
-        // name, note (filling), the trailing row: 10 apart, 11 in from each side.
-        let room = w - 22.0 - nw - 20.0 - trailing;
-        // (Placed by eye against Quickshell's: its text boxes centre differently.)
-        ui.label(x + 11.0 + nw + 9.0, ny, note, Style::new(13.0, SUBTEXT0).phase(false), Some(room.max(1.0)));
+/// A hairline between two kinds of things.
+pub fn rule(ui: &mut Ui) {
+    let y = ui.next(8.0);
+    let (x, w) = (ui.x + INSET, ui.w - 2.0 * INSET);
+    ui.paint(|pm, _| fill(pm, x, y, w, 1.0, FG.a(0.1)));
+    ui.advance(9.0);
+}
+
+/// A level to drag, the width of the column.
+pub fn slider(ui: &mut Ui, id: &str, level: f32) {
+    let (x, y) = (ui.x + INSET, ui.next(6.0));
+    ui.paint(|pm, _| meter(pm, x, y, level, 30, 9.0, 3.0, GOLD));
+    ui.hit(x, y - 10.0, INNER, 29.0, format!("drag:{id}"));
+    ui.advance(17.0);
+}
+
+/// Columns filled from the bottom, the top dot of each brighter. A negative
+/// value leaves its column dark.
+pub fn columns(values: &[f32], cols: usize, rows: usize, tint: Rgba) -> Vec<Cell> {
+    let mut out = vec![Cell::Ghost; cols * rows];
+    for (c, v) in values.iter().rev().take(cols).enumerate().map(|(i, v)| (cols - 1 - i, *v)) {
+        if v < 0.0 {
+            continue;
+        }
+        let h = ((v * rows as f32).round() as usize).clamp(1, rows);
+        for k in 1..=h {
+            out[(rows - k) * cols + c] = Cell::Lit(if k == h { tint } else { tint.a(0.45) });
+        }
     }
-    if clickable {
-        ui.hit(x, y, w, h, id);
+    out
+}
+
+/// A grid of dots under a heading.
+pub fn dots(ui: &mut Ui, cols: usize, cells: &[Cell], dot: f32, gap: f32) {
+    let (x, y) = (ui.x + INSET, ui.next(0.0));
+    ui.paint(|pm, _| grid(pm, x, y, cols, cells, dot, gap, GLOW, GHOST));
+    ui.advance(cells.len().div_ceil(cols) as f32 * (dot + gap) - gap);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_hang_right_and_stand_on_the_floor() {
+        let c = columns(&[0.0, -1.0, 1.0], 4, 3, LILAC);
+        let at = |x: usize, y: usize| c[y * 4 + x];
+        // Fewer values than columns: the newest is at the right.
+        assert!((0..3).all(|y| at(0, y) == Cell::Ghost && at(2, y) == Cell::Ghost));
+        assert_eq!((at(1, 1), at(1, 2)), (Cell::Ghost, Cell::Lit(LILAC)));
+        assert_eq!((at(3, 0), at(3, 2)), (Cell::Lit(LILAC), Cell::Lit(LILAC.a(0.45))));
+        // More values than columns: the oldest fall off.
+        assert_eq!(columns(&[1.0, 0.0], 1, 1, LILAC), [Cell::Lit(LILAC)]);
     }
-    ui.advance(h);
-    (x, y, w, h)
 }

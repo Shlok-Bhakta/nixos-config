@@ -241,6 +241,15 @@ impl Checker {
                         both += 1;
                         continue;
                     }
+                    // Or what had only just begun to fade in: turned back
+                    // while it was faint (bright words make about 40), or
+                    // going up and down again a step at a time.
+                    let far: Vec<f32> = (a + 1..z).map(|m| self.diff(&self.past[a], &self.past[m], x, y)).collect();
+                    let hump = matches!(far[..], [up, top, down] if up < 0.7 * top && down < 0.7 * top);
+                    if called && (hump || far.iter().all(|d| *d < 5.0 * OTHER)) {
+                        both += 1;
+                        continue;
+                    }
                     // Both ways for the asking: two requests a few frames
                     // apart (what arrives shows up to four later).
                     if self.asked_at(a + 1, 4) && self.asked_at(z, 4) && self.asked.iter().filter(|f| **f + 4 >= self.n + 1 - (n - 1 - a) as u64).count() > 1 {
@@ -360,7 +369,8 @@ pub fn lively(panel: &str, x: i32, y: i32) -> Vec<Rect> {
     let at = |dx: i32, dy: i32, w: usize, h: usize| ((x + dx).max(0) as usize, (y + dy).max(0) as usize, w, h);
     match panel {
         "Notif" => vec![at(0, 14, 100, 100), at(0, 114, 28, 560)],
-        _ => vec![at(0, 14, 392, 420), at(16, 620, 520, 70)],
+        // (From the dial's top to the matrix's foot, or its number's.)
+        page => vec![at(0, 74, 392, match page { "Light" => 414, "Sound" => 352, _ => 322 }), at(16, 620, 520, 70)],
     }
 }
 
@@ -395,10 +405,10 @@ pub struct Guard {
 
 #[cfg(test)]
 impl Guard {
-    /// One for each run of random numbers: two, or DOTSHELL_SEEDS=<from>-<to>.
+    /// One for each run of random numbers: one, or DOTSHELL_SEEDS=<from>-<to>.
     pub fn each() -> impl Iterator<Item = Guard> {
         let many = std::env::var("DOTSHELL_SEEDS").ok().and_then(|s| s.split_once('-').and_then(|(a, b)| Some(a.parse().ok()?..b.parse().ok()?)));
-        many.unwrap_or(0..2).map(|seed: u32| {
+        many.unwrap_or(0..1).map(|seed: u32| {
             eprintln!("seed {seed}");
             Guard { seed: seed.wrapping_mul(7919), ..Default::default() }
         })

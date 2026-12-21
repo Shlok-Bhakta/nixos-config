@@ -136,7 +136,8 @@ pub fn grid(pm: &mut Canvas, ox: f32, oy: f32, cols: usize, cells: &[Cell], dot:
 pub fn core_cells(levels: &[u8]) -> (usize, Vec<Cell>) {
     let share = ((levels.len() + 63) / 64).max(1);
     let count = (levels.len() + share - 1) / share;
-    let tints = [None, Some(MAUVE.a(0.35)), Some(MAUVE.a(0.6)), Some(MAUVE), Some(PEACH), Some(RED)];
+    use crate::panels::kit::{GOLD, LILAC};
+    let tints = [None, Some(LILAC.a(0.35)), Some(LILAC.a(0.6)), Some(LILAC), Some(GOLD), Some(GOLD)];
     let cols = ((count + 1) / 2).clamp(1, 16);
     let mut out = vec![];
     for i in 0..count {
@@ -161,10 +162,6 @@ pub fn meter(pm: &mut Canvas, ox: f32, oy: f32, level: f32, total: usize, dot: f
     let on: Vec<_> = (0..lit).map(at).collect();
     dots(pm, &off, dot, Rgba(204, 214, 245, 0.14), 0.0, 0);
     dots(pm, &on, dot, c, GLOW, 1);
-}
-
-pub fn meter_w(total: usize, dot: f32, gap: f32) -> f32 {
-    total as f32 * (dot + gap) - gap
 }
 
 /// Dot text at any dot size (DotText.qml's dot/gap).

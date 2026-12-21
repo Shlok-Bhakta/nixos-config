@@ -8,7 +8,6 @@ pub mod draw;
 pub mod flow;
 pub mod text;
 
-use crate::theme::*;
 use draw::Rgba;
 use text::{Style, Text};
 pub use crate::gfx::Canvas;
@@ -183,86 +182,16 @@ impl<'a> Ui<'a> {
         self.text.measure(s, st, max_w)
     }
 
-    // -- the shared pieces of a dropdown --
-
-    /// Section.qml: a dot symbol or dot title on the left. Returns the row's
-    /// top and height so the caller can put controls on the right.
-    pub fn section(&mut self, title: &str, icon: &[&str], color: Rgba, divider: bool) -> (f32, f32) {
-        let y = self.next(if divider { 10.0 } else { 0.0 });
-        let h = if icon.is_empty() { dots::TEXT_H } else { dots::icon_sized_size(icon, 3.0, 1.0).1 };
-        let x = self.x;
-        let t = title.to_string();
-        let icon: Vec<String> = icon.iter().map(|s| s.to_string()).collect();
-        self.paint(|pm, _| {
-            if icon.is_empty() {
-                dots::text(pm, x, y, &t, color, GLOW, 1);
-            } else {
-                let rows: Vec<&str> = icon.iter().map(|s| s.as_str()).collect();
-                dots::icon_sized(pm, x, y, &rows, 3.0, 1.0, color, GLOW);
-            }
-        });
-        self.advance(h);
-        (y, h)
-    }
-
-    /// ListRow.qml: name, dim note, a highlight when on or hovered. Returns
-    /// the row's rectangle for trailing controls; the whole row is `id`.
-    pub fn row(&mut self, id: &str, name: &str, note: &str, on: bool, clickable: bool) -> (f32, f32, f32, f32) {
-        let y = self.next(0.0);
-        let (x, w, h) = (self.x, self.w, 36.0);
-        let hot = clickable && self.hovered(x, y, w, h);
-        let lit = self.ease(&format!("hover:{id}"), if hot { 1.0 } else { 0.0 }, 90).clamp(0.0, 1.0);
-        let bg = if on { MAUVE.a(0.14) } else { TEXT.a(0.05 * lit) };
-        self.paint(|pm, _| rrect(pm, x, y, w, h, 8.0, bg));
-        let ny = y + (h - 18.0) / 2.0 + 1.0;
-        let (nw, _) = self.label(x + 11.0, ny, name, Style::new(14.0, TEXT).phase(on), Some(190.0));
-        if !note.is_empty() {
-            self.label(x + 11.0 + nw + 10.0, ny, note, Style::new(13.0, SUBTEXT0).phase(false), Some((w - nw - 120.0).max(40.0)));
-        }
-        if clickable {
-            self.hit(x, y, w, h, id);
-        }
-        self.advance(h);
-        (x, y, w, h)
-    }
-
-    /// Toggle.qml at (x, y).
-    pub fn toggle(&mut self, id: &str, x: f32, y: f32, on: bool, tint: Rgba) {
+    /// A switch at (x, y), 34 x 18: gold while on.
+    pub fn toggle(&mut self, id: &str, x: f32, y: f32, on: bool) {
+        use crate::panels::kit::{mix, DIM, FG, GOLD};
         // The knob slides over, overshooting a hair, and takes the colour as it goes.
         let k = self.ease(&format!("toggle:{id}"), if on { 1.0 } else { 0.0 }, 160);
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k.clamp(0.0, 1.0)).round() as u8;
-        let c = Rgba(mix(OVERLAY0.0, tint.0), mix(OVERLAY0.1, tint.1), mix(OVERLAY0.2, tint.2), 1.0);
+        let c = mix(mix(DIM, FG, 0.25), GOLD, k);
         self.paint(|pm, _| {
-            rrect(pm, x, y, 34.0, 18.0, 6.0, TEXT.a(0.08));
+            rrect(pm, x, y, 34.0, 18.0, 6.0, FG.a(0.08));
             rrect(pm, x + 2.0 + 16.0 * k, y + 2.0, 14.0, 14.0, 4.0, c);
         });
         self.hit(x - 6.0, y - 6.0, 46.0, 30.0, id);
     }
-
-    /// IconButton.qml at (x, y): brighter under the pointer.
-    pub fn icon_button(&mut self, id: &str, x: f32, y: f32, rows: &'static [&'static str], c: Rgba) -> (f32, f32) {
-        let (w, h) = dots::icon_sized_size(rows, 2.0, 1.0);
-        let hot = self.hovered(x - 8.0, y - 8.0, w + 16.0, h + 16.0);
-        self.paint(|pm, _| dots::icon_sized(pm, x, y, rows, 2.0, 1.0, c, if hot { GLOW + 2.0 } else { GLOW }));
-        self.hit(x - 8.0, y - 8.0, w + 16.0, h + 16.0, id);
-        (w, h)
-    }
-
-    /// Footer.qml: a hairline, then a row the caller fills. Returns the row's top.
-    pub fn footer(&mut self) -> f32 {
-        let y = self.next(4.0);
-        let (x, w) = (self.x, self.w);
-        self.paint(|pm, _| fill(pm, x, y, w, 1.0, TEXT.a(0.08)));
-        self.advance(1.0);
-        self.next(0.0)
-    }
-
-    /// A hairline across the column, `top` px below the item before.
-    pub fn divider(&mut self, top: f32) {
-        let y = self.next(top);
-        let (x, w) = (self.x, self.w);
-        self.paint(|pm, _| fill(pm, x, y, w, 1.0, TEXT.a(0.08)));
-        self.advance(1.0);
-    }
 }
-

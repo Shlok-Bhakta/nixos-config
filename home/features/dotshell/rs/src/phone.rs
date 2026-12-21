@@ -929,22 +929,27 @@ pub fn demo(st: &mut State) {
         thread("c", "+1 844 555 0110", "Your code is 481 220", false),
     ];
     if std::env::var_os("DOTSHELL_SHOT_CONVO").is_some() {
-        let t0 = st.fixed_now.unwrap_or(1_796_500_000) - 26 * 3600;
-        let m = |body: &str, outgoing: bool, mins: i64| Message { handle: String::new(), body: body.into(), outgoing, read: true, when: t0 + mins * 60 };
-        p.convo = Some(Convo {
-            thread: "b".into(),
-            messages: vec![
-                m("you coming tonight?", false, 0),
-                m("ya after the gym", true, 3),
-                m("did the deploy go through", true, 1500),
-                m("bro the build finally passed", false, 1502),
-                m("the bar is so much faster now, like actually instant. whatever you did to the launcher worked", false, 1503),
-                m("lets go", true, 1504),
-            ],
-            sending: false,
-            error: String::new(),
-        });
+        p.convo = Some(demo_convo(st.fixed_now));
     }
     p.files = vec![File { filename: "IMG_4471.HEIC".into(), path: "/home/shlok/Downloads/IMG_4471.HEIC".into() }];
     rings(st);
+}
+
+/// The conversation of the demo.
+pub fn demo_convo(now: Option<i64>) -> Convo {
+    let t0 = now.unwrap_or(1_796_500_000) - 26 * 3600;
+    let m = |body: &str, outgoing: bool, mins: i64| Message { handle: String::new(), body: body.into(), outgoing, read: true, when: t0 + mins * 60 };
+    Convo {
+        thread: "b".into(),
+        messages: vec![
+            m("you coming tonight?", false, 0),
+            m("ya after the gym", true, 3),
+            m("did the deploy go through", true, 1500),
+            m("bro the build finally passed", false, 1502),
+            m("the bar is so much faster now, like actually instant. whatever you did to the launcher worked", false, 1503),
+            m("lets go", true, 1504),
+        ],
+        sending: false,
+        error: String::new(),
+    }
 }

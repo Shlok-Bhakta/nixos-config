@@ -1,13 +1,16 @@
-// PhonePanel.qml: the iPhone's charge and signal, a call if there is one,
-// then what it has been saying. Everything here comes from phone.rs.
+// The Phone page's own: how the phone is reached, a call if there is one,
+// what it has been saying, and an open conversation. Everything here comes
+// from phone.rs.
 mod chat;
-use super::kit::{list_row, section, R};
+use super::kit::{self, press, Row, DIM, FG, GHOST, GOLD, LILAC, MUT, ROW_R};
+use super::phase::{icon, label};
+use super::settings::Part;
 use super::Panel;
 use crate::art;
 use crate::phone::Ask;
 use crate::state::State;
 use crate::theme::*;
-use crate::ui::dots::{grid, icon_sized, icon_sized_size, meter, text, text_sized, text_sized_w, text_w, Cell, TEXT_H};
+use crate::ui::dots::{grid, icon_sized_size, meter, text_sized, text_sized_w, Cell};
 use crate::ui::text::Style;
 use crate::ui::{rrect, rrect_border, Ui};
 use crate::view::{Cx, Out};
@@ -35,80 +38,69 @@ impl Phone {
     fn reach(&mut self, ui: &mut Ui, st: &State) {
         let p = &st.phone;
         let r = &p.reach;
-        let x = ui.x;
-        // A way back where the title would be, then how the phone is reached
-        // now, as the same two glyphs the main page shows.
+        // A way back, then how the phone is reached now, as the same two
+        // glyphs the page before shows.
         let y = ui.next(0.0);
-        let (bw, bh) = icon_sized_size(art::BACK, 2.0, 1.0);
-        let h = TEXT_H.max(bh);
-        button(ui, "link", x + 2.0, y + ((h - bh) / 2.0).round(), art::BACK, 2.0, 1.0, SUBTEXT0);
-        ui.paint(|pm, _| text(pm, x + 2.0 + bw + 12.0, y + ((h - TEXT_H) / 2.0).round(), "LINK", TEXT, GLOW, 1));
-        links(ui, y, h, p.wifi, p.near, false);
-        ui.advance(h);
+        press(ui, "link", ui.x + kit::INSET + 6.0, y + 15.0, art::BACK, 2.6, MUT, false);
+        label(ui, ui.x + kit::INSET + 24.0, y + 5.0, 150.0, "Link", 15.0, FG, true);
+        links(ui, y + 15.0, p.wifi, p.near, false);
+        ui.advance(34.0);
 
         // The whole thing off, for when the phone isn't wanted: saves the
         // daemon, the Bluetooth chatter and the polling.
-        let (rx, ry, rw, rh) = list_row(ui, "", "Phone link", "", false, false, 34.0);
-        ui.toggle("power", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, true, MAUVE);
+        kit::switch(ui, "power", "Phone link", true);
 
-        section(ui, 10.0, "TAILSCALE", &[], OVERLAY1, &[]);
+        kit::heading(ui, 12.0, "Tailscale", "");
         if r.tailnet.is_empty() {
-            list_row(ui, "", "No iPhone on the tailnet", "", false, false, 0.0);
+            kit::row(ui, &Row { name: "No iPhone on the tailnet", ..Default::default() });
         }
         for (i, t) in r.tailnet.iter().enumerate() {
-            let chosen = t.label == r.chosen;
-            let (rx, ry, rw, rh) = list_row(ui, &format!("ts{i}"), &t.label, "", chosen, true, 0.0);
-            // Reachable or not, as a bead; the chosen one gets a check beside it.
-            let bx = rx + rw - 11.0 - 7.0;
-            bead(ui, bx, ry + (rh - 7.0) / 2.0, t.online);
-            if chosen {
-                let (iw, ih) = icon_sized_size(art::CHECK, 2.0, 1.0);
-                ui.paint(|pm, _| icon_sized(pm, bx - 10.0 - iw, ry + (rh - ih) / 2.0, art::CHECK, 2.0, 1.0, GREEN, GLOW));
-            }
+            // Reachable or not, by its mark.
+            kit::row(ui, &Row { id: &format!("ts{i}"), mark: Some(bead(t.online)), name: &t.label, on: t.label == r.chosen, ..Default::default() });
         }
 
         if !r.pending.is_empty() {
-            section(ui, 10.0, "WANTS TO PAIR", &[], PEACH, &[]);
+            kit::heading(ui, 12.0, "Wants to pair", "");
             for (i, d) in r.pending.iter().enumerate() {
-                let (rx, ry, rw, rh) = list_row(ui, &format!("accept{i}"), &d.name, "", false, true, 14.0);
-                let (iw, ih) = icon_sized_size(art::CHECK, 2.0, 1.0);
-                ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - iw, ry + (rh - ih) / 2.0, art::CHECK, 2.0, 1.0, PEACH, GLOW));
+                kit::row_icon(ui, &Row { id: &format!("accept{i}"), name: &d.name, ..Default::default() }, art::CHECK, GOLD);
             }
         }
         if !r.paired.is_empty() {
-            section(ui, 10.0, "PAIRED", &[], OVERLAY1, &[]);
+            kit::heading(ui, 12.0, "Paired", "");
             for (i, d) in r.paired.iter().enumerate() {
-                let (rx, ry, rw, rh) = list_row(ui, "", &d.name, "", false, false, 14.0);
-                ui.icon_button(&format!("forget{i}"), rx + rw - 11.0 - 14.0, ry + (rh - 14.0) / 2.0, art::CLOSE, OVERLAY1);
+                let (x, y, w, h) = kit::row(ui, &Row { name: &d.name, tail: 26.0, ..Default::default() });
+                press(ui, &format!("forget{i}"), x + w - kit::INSET - 7.0, y + h / 2.0, art::CLOSE, 2.6, MUT, true);
             }
         }
 
-        section(ui, 10.0, "BLUETOOTH", &[], OVERLAY1, &[]);
+        kit::heading(ui, 12.0, "Bluetooth", "");
         if r.bt_bonded {
             let name = if r.bt_name.is_empty() { "Paired" } else { r.bt_name.as_str() };
-            let (rx, ry, rw, rh) = list_row(ui, "", name, "", false, false, 7.0);
-            bead(ui, rx + rw - 11.0 - 7.0, ry + (rh - 7.0) / 2.0, p.near);
-            let (rx, ry, rw, rh) = list_row(ui, "", "Phone audio on laptop", "", false, false, 34.0);
-            ui.toggle("audio", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, r.audio_here, MAUVE);
+            kit::row(ui, &Row { mark: Some(bead(p.near)), name, ..Default::default() });
+            kit::switch(ui, "audio", "Phone audio on laptop", r.audio_here);
         }
         if let Some((code, _)) = &r.bt_code {
-            let (rx, ry, rw, rh) = list_row(ui, "", &format!("Same code on the phone? {code}"), "", true, false, 50.0);
-            let by = ry + (rh - 14.0) / 2.0;
-            ui.icon_button("btno", rx + rw - 11.0 - 14.0, by, art::CLOSE, RED);
-            ui.icon_button("btyes", rx + rw - 11.0 - 14.0 - 28.0, by, art::CHECK, GREEN);
+            let (x, y, w, h) = kit::row(ui, &Row { name: &format!("Same code on the phone? {code}"), tail: 60.0, ..Default::default() });
+            press(ui, "btno", x + w - kit::INSET - 7.0, y + h / 2.0, art::CLOSE, 2.6, MUT, true);
+            press(ui, "btyes", x + w - kit::INSET - 41.0, y + h / 2.0, art::CHECK, 2.6, GOLD, false);
         }
         if !r.bt_step.is_empty() {
-            list_row(ui, "", &r.bt_step, "", false, false, 0.0);
+            kit::row(ui, &Row { name: &r.bt_step, ..Default::default() });
         }
         if !r.bt_bonded && r.bt_code.is_none() {
             if r.bt_devices.is_empty() {
-                list_row(ui, "btscan", "Pair over Bluetooth", "", false, true, 0.0);
+                kit::row(ui, &Row { id: "btscan", name: "Pair over Bluetooth", ..Default::default() });
             }
             for (i, d) in r.bt_devices.iter().enumerate().take(5) {
-                list_row(ui, &format!("btpair{i}"), &d.name, "", false, true, 0.0);
+                kit::row(ui, &Row { id: &format!("btpair{i}"), name: &d.name, ..Default::default() });
             }
         }
     }
+}
+
+/// Reachable, or not: a mark that glows or a faint one.
+fn bead(on: bool) -> (crate::ui::draw::Rgba, bool) {
+    if on { (GOLD, true) } else { (DIM, false) }
 }
 
 /// When a message was sent, for the line over it: "3:04 PM" today,
@@ -129,259 +121,167 @@ pub(crate) fn stamp(t: i64, now: i64) -> String {
     }
 }
 
-/// The Wi-Fi link and Bluetooth as glyphs at the right of a row: lit when
-/// up, faint when not. With `open`, they lead to the link page.
-fn links(ui: &mut Ui, y: f32, h: f32, wifi: bool, near: bool, open: bool) {
-    let w_on = if wifi { GREEN } else { OVERLAY0.a(0.6) };
-    let b_on = if near { BLUE } else { OVERLAY0.a(0.6) };
-    let mut items = vec![
-        R::Icon(art::WIFI, 2.0, 1.0, w_on, vec![('a', w_on, GLOW), ('b', w_on, GLOW), ('c', w_on, GLOW)]),
-        R::Icon(art::BT, 2.0, 1.0, b_on, vec![]),
-    ];
+/// The Wi-Fi link and Bluetooth as glyphs at the right of a line centred at
+/// `y`: lit when up, faint when not. With `open`, they lead to the link page.
+fn links(ui: &mut Ui, y: f32, wifi: bool, near: bool, open: bool) {
+    let c = |on: bool| if on { GOLD } else { DIM };
+    let mut x = ui.x + ui.w - kit::INSET;
+    let from = x - if open { 98.0 } else { 58.0 };
+    let (_, k) = if open { kit::hover(ui, "link", from, y - 17.0, x + kit::INSET - from, 34.0) } else { (false, 0.0) };
     if open {
-        items.push(R::Icon(art::GEAR, 2.0, 1.0, SUBTEXT0, vec![]));
+        let (x0, w) = (from, x + kit::INSET - from);
+        ui.paint(|pm, _| kit::lit(pm, x0, y - 17.0, w, 34.0, ROW_R, k));
+        icon(ui, x - 9.0, y, art::GEAR, 2.6, kit::mix(MUT, FG, k), 0.0);
+        ui.hit(x0, y - 17.0, w, 34.0, "link");
+        x -= 34.0;
     }
-    let start = super::kit::right(ui, y, h, 12.0, &items);
-    if open {
-        let (x1, w) = (start - 8.0, ui.x + ui.w - start + 16.0);
-        ui.hit(x1, y - 6.0, w, h + 12.0, "link");
-    }
-}
-
-/// A round status bead: lit green when reachable, a hollow ring when not.
-fn bead(ui: &mut Ui, x: f32, y: f32, on: bool) {
-    ui.paint(|pm, _| {
-        if on {
-            crate::ui::draw::dots(pm, &[(x, y)], 7.0, GREEN, GLOW, 1);
-        } else {
-            rrect_border(pm, x, y, 7.0, 7.0, 3.5, OVERLAY0);
-        }
-    });
-}
-
-/// IconButton.qml at any dot size: brighter under the pointer.
-fn button(ui: &mut Ui, id: &str, x: f32, y: f32, rows: &'static [&'static str], dot: f32, gap: f32, c: crate::ui::draw::Rgba) {
-    let (w, h) = icon_sized_size(rows, dot, gap);
-    let hot = ui.hovered(x - 8.0, y - 8.0, w + 16.0, h + 16.0);
-    ui.paint(|pm, _| icon_sized(pm, x, y, rows, dot, gap, c, if hot { GLOW + 2.0 } else { GLOW }));
-    ui.hit(x - 8.0, y - 8.0, w + 16.0, h + 16.0, id);
+    icon(ui, x - 6.0, y, art::BT, 2.6, c(near), if near { 1.0 } else { 0.0 });
+    icon(ui, x - 34.0, y, super::phase::WIFI, 2.2, c(wifi), if wifi { 1.0 } else { 0.0 });
 }
 
 /// The breath over a ringing card: up to 0.7 and back, 650 ms each way, eased in and out.
-fn breath(since: Instant) -> f32 {
-    let t = since.elapsed().as_millis() % 1300;
-    let p = (t % 650) as f32 / 650.0;
-    let e = -((std::f32::consts::PI * p).cos() - 1.0) / 2.0;
-    0.7 * if t < 650 { e } else { 1.0 - e }
+fn breath(since: Instant, now: Instant) -> f32 {
+    let t = now.saturating_duration_since(since).as_secs_f32() % 1.3;
+    0.35 - 0.35 * (t / 1.3 * std::f32::consts::TAU).cos()
 }
 
-/// Conversations on the main page; the rest are a row away.
-const SHOWN: usize = 6;
-
 impl Phone {
-    /// Conversations, newest first: `max` of them from `from`, and (with
-    /// `more`) a row for the rest.
-    fn chats(&mut self, ui: &mut Ui, st: &State, from: usize, max: usize, more: bool) {
-        let p = &st.phone;
-        if p.threads.is_empty() {
-            return;
-        }
-        let mut items = vec![];
-        if p.unread() > 0 {
-            items.push(R::text(p.unread().to_string(), BLUE));
-        }
-        section(ui, 10.0, "", art::BUBBLE, OVERLAY1, &items);
-        let from = from.min(p.threads.len().saturating_sub(max));
-        for (i, t) in p.threads.iter().enumerate().skip(from).take(max) {
-            let (rx, ry, rw, rh) = list_row(ui, &format!("thread{i}"), &t.name, &t.preview, false, true, if t.unread { 6.0 } else { 0.0 });
-            // Unread: a blue bead, like the bell's.
-            if t.unread {
-                ui.paint(|pm, _| rrect(pm, rx + rw - 11.0 - 6.0, ry + (rh - 6.0) / 2.0, 6.0, 6.0, 2.0, BLUE));
-            }
-        }
-        if more && p.threads.len() > max {
-            let more = p.threads.len() - max;
-            list_row(ui, "allchats", &format!("{more} more in Messages"), "", false, true, 0.0);
-        }
-    }
-
     /// Switched off: the phone, faint, and the switch.
-    fn switched_off(&mut self, ui: &mut Ui, _st: &State) {
-        let x = ui.x;
+    fn switched_off(&mut self, ui: &mut Ui) {
         let y = ui.next(0.0);
-        let (pw, ph) = icon_sized_size(art::PHONE, 3.0, 1.0);
-        ui.paint(|pm, _| icon_sized(pm, x, y, art::PHONE, 3.0, 1.0, OVERLAY0, 0.0));
-        ui.paint(|pm, _| text(pm, x + pw + 12.0, y + ((ph - TEXT_H) / 2.0).round(), "OFF", OVERLAY1, 0.0, 1));
-        ui.advance(ph);
-        let (rx, ry, rw, rh) = list_row(ui, "", "Phone link", "", false, false, 34.0);
-        ui.toggle("power", rx + rw - 11.0 - 34.0, ry + (rh - 18.0) / 2.0, false, MAUVE);
-        // iMessage comes from the Mac, phone or not.
-        self.chats(ui, _st, 0, SHOWN, true);
+        icon(ui, ui.x + kit::INSET + 8.0, y + 17.0, art::PHONE, 3.4, DIM, 0.0);
+        label(ui, ui.x + kit::INSET + 28.0, y + 7.0, 200.0, "Off", 15.0, MUT, false);
+        ui.advance(38.0);
+        kit::switch(ui, "power", "Phone link", false);
     }
 
-    /// The phone at a glance: battery, a call, messages, alerts, files.
+    /// The phone at a glance: battery, a call, alerts, files. (Its messages
+    /// are on the page this is the settings of.)
     fn home(&mut self, ui: &mut Ui, st: &State) {
         let p = &st.phone;
-        let x = ui.x;
+        let x = ui.x + kit::INSET;
         let ringing = p.ringing();
         if ringing != self.ringing.is_some() {
-            self.ringing = ringing.then(Instant::now);
+            self.ringing = ringing.then_some(ui.now);
         }
 
         // The phone and its carrier on the left; on the right, how it is
         // linked (Wi-Fi, Bluetooth) and the way to the link page.
         let y = ui.next(0.0);
-        let (pw, ph) = icon_sized_size(art::PHONE, 3.0, 1.0);
-        ui.paint(|pm, _| icon_sized(pm, x, y, art::PHONE, 3.0, 1.0, TEXT, GLOW));
-        if !p.carrier.is_empty() {
-            let c: String = p.carrier.chars().take(10).collect();
-            ui.paint(|pm, _| text(pm, x + pw + 12.0, y + ((ph - TEXT_H) / 2.0).round(), &c.to_uppercase(), OVERLAY1, 0.0, 1));
-        }
-        links(ui, y, ph, p.wifi, p.near, true);
-        ui.advance(ph);
+        icon(ui, x + 8.0, y + 17.0, art::PHONE, 3.4, FG, 1.0);
+        label(ui, x + 28.0, y + 7.0, 200.0, &p.carrier, 15.0, FG, false);
+        links(ui, y + 17.0, p.wifi, p.near, true);
+        ui.advance(38.0);
 
         // Away: say so and stop.
         if !p.near && !p.wifi {
             let y = ui.next(10.0);
-            let cx = x + ((ui.w - text_w("OUT OF REACH")) / 2.0).round();
-            ui.paint(|pm, _| text(pm, cx, y, "OUT OF REACH", OVERLAY1, GLOW, 1));
-            ui.advance(TEXT_H);
+            let st = Style::new(15.0, MUT).center();
+            ui.label(x, y, "Out of reach", st, Some(kit::INNER));
+            ui.advance(24.0);
             if !p.reason.is_empty() {
                 let y = ui.next(0.0);
-                // Wrapped, each line centred.
-                let st = Style::new(12.0, OVERLAY1).lines(4).center();
-                let w = ui.w;
-                let h = ui.measure(&p.reason, st, Some(w)).1;
-                ui.label(x, y, &p.reason, st, Some(w));
+                let st = Style::new(14.0, MUT).phase(false).lines(4).center();
+                let h = ui.label(x, y, &p.reason, st, Some(kit::INNER)).1;
                 ui.advance(h + 6.0);
             }
         }
 
         // A switch to flip on the phone, in its words: that's the fix.
         if !p.hint.is_empty() {
-            let y = ui.next(0.0);
-            let w = ui.w;
-            let st = Style::new(12.0, PEACH).lines(3);
-            let h = ui.measure(&p.hint, st, Some(w - 24.0)).1 + 16.0;
+            let y = ui.next(6.0);
+            let (bx, w) = (ui.x, ui.w);
+            let st = Style::new(14.0, GOLD).phase(false).lines(3);
+            let h = ui.measure(&p.hint, st, Some(kit::INNER)).1 + 20.0;
             ui.paint(|pm, _| {
-                rrect(pm, x, y, w, h, 10.0, PEACH.a(0.08));
-                rrect_border(pm, x, y, w, h, 10.0, PEACH.a(0.25));
+                rrect(pm, bx, y, w, h, ROW_R, GOLD.a(0.07));
+                rrect_border(pm, bx, y, w, h, ROW_R, GOLD.a(0.25));
             });
-            ui.label(x + 12.0, y + 8.0, &p.hint, st, Some(w - 24.0));
+            ui.label(x, y + 10.0, &p.hint, st, Some(kit::INNER));
             ui.advance(h);
         }
 
         // Charge as a number and a row of dots; signal as five rising bars.
         if p.near {
-            let y = ui.next(0.0);
-            let big_h: f32 = 8.0 * 6.0 - 2.0;
-            let n = if p.battery < 0.0 { "--".to_string() } else { ((p.battery * 100.0 + 0.5).floor() as i32).to_string() };
-            let c = if p.battery >= 0.0 && p.battery <= 0.2 { RED } else { GREEN };
-            let mc = if p.battery <= 0.2 { RED } else { GREEN };
+            let y = ui.next(10.0);
+            let n = if p.battery < 0.0 { "--".to_string() } else { format!("{:.0}", p.battery * 100.0) };
+            let low = (0.0..=0.2).contains(&p.battery);
             let nw = text_sized_w(&n, 4.0, 2.0);
-            let mut bars = vec![];
-            for r in 0..5 {
-                for c in 0..5 {
-                    bars.push(if 4 - r > c { Cell::Hole } else if c < p.signal { Cell::Lit(SKY) } else { Cell::Ghost });
-                }
-            }
-            let right = x + ui.w;
+            let bars: Vec<Cell> = (0..25).map(|i| (4 - i / 5, i % 5)).map(|(up, c)| if up > c { Cell::Hole } else if (c as i32) < p.signal as i32 { Cell::Lit(FG) } else { Cell::Ghost }).collect();
             let level = p.battery.max(0.0);
             ui.paint(|pm, _| {
-                text_sized(pm, x, y, &n, 4.0, 2.0, c, GLOW, 1);
-                meter(pm, x + nw + 14.0, y + ((big_h - 5.0) / 2.0).round(), level, 20, 5.0, 3.0, mc);
-                grid(pm, right - 28.0, y + big_h - 28.0, 5, &bars, 4.0, 2.0, GLOW, TEXT.a(0.07));
+                text_sized(pm, x, y, &n, 4.0, 2.0, if low { RED } else { FG }, GLOW, 1);
+                meter(pm, x + nw + 14.0, y + 21.0, level, 20, 5.0, 3.0, if low { RED } else { LILAC });
+                grid(pm, x + kit::INNER - 28.0, y + 18.0, 5, &bars, 4.0, 2.0, GLOW, GHOST);
             });
-            ui.advance(big_h);
+            ui.advance(54.0);
         }
 
         // A call: who, and what to do about it. Ringing, the card breathes and
         // offers the handset; once talking, where the sound goes and the hang-up.
         if let Some(call) = p.call() {
             let talking = call.connected;
-            let y = ui.next(4.0);
-            let (w, h) = (ui.w, 64.0);
-            let tint = if ringing { GREEN } else { TEXT };
-            let glow = self.ringing.map(breath);
+            let y = ui.next(6.0);
+            let (bx, w, h) = (ui.x, ui.w, 64.0);
+            let tint = if ringing { GOLD } else { FG };
+            let glow = self.ringing.map_or(0.0, |s| breath(s, ui.now));
             ui.paint(|pm, _| {
-                rrect(pm, x, y, w, h, 10.0, tint.a(if ringing { 0.1 } else { 0.05 }));
-                rrect_border(pm, x, y, w, h, 10.0, tint.a(0.25));
-                if let Some(o) = glow {
-                    rrect_border(pm, x, y, w, h, 10.0, GREEN.a(o));
-                }
+                rrect(pm, bx, y, w, h, ROW_R, tint.a(0.06));
+                rrect_border(pm, bx, y, w, h, ROW_R, tint.a(0.2 + glow));
             });
             // Buttons from the right edge in.
-            let mut bx = x + w - 16.0;
-            let mut place = |rows: &'static [&'static str], dot: f32, gap: f32| {
-                let (bw, bh) = icon_sized_size(rows, dot, gap);
-                bx -= bw;
-                let at = (bx, y + ((h - bh) / 2.0).round());
-                bx -= 18.0;
-                at
-            };
-            let mut buttons = vec![];
-            let hang = place(art::HANGUP, 3.0, 1.0);
-            buttons.push(("hangup", art::HANGUP, 3.0, 1.0, RED, hang));
+            let mut buttons = vec![("hangup", art::HANGUP, 3.4, RED)];
             if talking {
-                let ph = place(art::PHONE, 2.0, 1.0);
-                buttons.push(("there", art::PHONE, 2.0, 1.0, SUBTEXT0, ph));
-                let lp = place(art::LAPTOP, 2.0, 1.0);
-                buttons.push(("here", art::LAPTOP, 2.0, 1.0, SUBTEXT0, lp));
+                buttons.extend([("there", art::PHONE, 2.8, MUT), ("here", art::LAPTOP, 2.8, MUT)]);
             }
             if ringing {
-                let hs = place(art::HANDSET, 3.0, 1.0);
-                buttons.push(("answer", art::HANDSET, 3.0, 1.0, GREEN, hs));
+                buttons.push(("answer", art::HANDSET, 3.4, GOLD));
             }
-            for (id, rows, d, g, c, (bx, by)) in buttons {
-                button(ui, id, bx, by, rows, d, g, c);
+            let mut right = bx + w - 16.0;
+            for (id, rows, pitch, c) in buttons {
+                let bw = icon_sized_size(rows, pitch * 0.78, pitch * 0.22).0;
+                press(ui, id, (right - bw / 2.0).round(), y + h / 2.0, rows, pitch, c, false);
+                right -= bw + 22.0;
             }
-            let who = [&call.name, &call.number].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| "Unknown caller".into());
+            let who = [&call.name, &call.number].into_iter().find(|s| !s.is_empty()).map_or("Unknown caller", |s| s.as_str());
             // Dialling out and not yet answered: the name waits, dimmed.
-            let dim = if call.outgoing && !call.connected { 0.6 } else { 1.0 };
-            let tw = (bx + 18.0 - 18.0 - (x + 14.0)).max(1.0);
-            ui.label(x + 14.0, y + (h - 22.0) / 2.0, &who, Style::new(17.0, TEXT.a(dim)), Some(tw));
+            let c = if call.outgoing && !talking { MUT } else { FG };
+            label(ui, x + 3.0, y + 21.0, (right - x - 3.0).max(1.0), who, 17.0, c, true);
             ui.advance(h);
         }
 
-        self.chats(ui, st, 0, SHOWN, true);
-
         if !p.alerts.is_empty() {
-            section(ui, 10.0, "", art::BELL, OVERLAY1, &[]);
+            kit::rule(ui);
             for (i, a) in p.alerts.iter().enumerate() {
-                let (rx, ry, rw, rh) = list_row(ui, "", &a.title, &a.body, false, false, 14.0);
-                let (bx, by) = (rx + rw - 11.0 - 14.0, ry + (rh - 14.0) / 2.0);
-                let id = format!("dismiss{i}");
-                let shown = ui.hovered(rx, ry, rw, rh);
-                if shown {
-                    ui.icon_button(&id, bx, by, art::CLOSE, OVERLAY1);
-                } else {
-                    ui.hit(bx - 8.0, by - 8.0, 30.0, 30.0, id);
-                }
+                let (x, y, w, h) = kit::row(ui, &Row { mark: Some((LILAC, false)), name: &a.title, sub: &a.body, tail: 26.0, ..Default::default() });
+                press(ui, &format!("dismiss{i}"), x + w - kit::INSET - 7.0, y + h / 2.0, art::CLOSE, 2.6, MUT, true);
             }
         }
 
         if !p.files.is_empty() {
-            section(ui, 10.0, "", art::INBOX, OVERLAY1, &[]);
+            kit::rule(ui);
             for (i, f) in p.files.iter().enumerate() {
-                list_row(ui, &format!("file{i}"), &f.filename, "", false, true, 0.0);
+                kit::row_icon(ui, &Row { id: &format!("file{i}"), name: &f.filename, ..Default::default() }, art::INBOX, MUT);
             }
         }
 
         // The phone's screen in a window (dotmirror), whenever it is reachable.
-        if p.near || p.wifi || p.reach.tailnet.iter().any(|t| t.online && t.label == p.reach.chosen) {
-            let (lw, lh) = icon_sized_size(art::PHONE, 2.0, 1.0);
-            let (rx, ry, rw, rh) = list_row(ui, "mirror", "Phone screen", "", false, true, lw);
-            ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - lw, ry + ((rh - lh) / 2.0).round(), art::PHONE, 2.0, 1.0, SUBTEXT0, GLOW));
+        let mirror = p.near || p.wifi || p.reach.tailnet.iter().any(|t| t.online && t.label == p.reach.chosen);
+        if mirror {
+            kit::rule(ui);
+            kit::row_icon(ui, &Row { id: "mirror", name: "Phone screen", ..Default::default() }, art::PHONE, MUT);
         }
-
         // Over the Wi-Fi link: hand the phone this computer's clipboard.
         if p.wifi {
-            let (cw, ch) = icon_sized_size(art::CLIP, 2.0, 1.0);
-            let (rx, ry, rw, rh) = list_row(ui, "share", "Send clipboard to phone", "", false, true, cw);
-            ui.paint(|pm, _| icon_sized(pm, rx + rw - 11.0 - cw, ry + ((rh - ch) / 2.0).round(), art::CLIP, 2.0, 1.0, SUBTEXT0, GLOW));
+            kit::row_icon(ui, &Row { id: "share", name: "Send clipboard to phone", ..Default::default() }, art::CLIP, MUT);
         }
     }
+}
 
+impl Part for Phone {
+    fn typing(&self, st: &State) -> bool {
+        st.phone.convo.is_some()
+    }
 }
 
 impl Panel for Phone {
@@ -390,7 +290,7 @@ impl Panel for Phone {
             return self.convo(ui, st);
         }
         if st.phone.off {
-            self.switched_off(ui, st);
+            self.switched_off(ui);
         } else if self.linking {
             self.reach(ui, st);
         } else {

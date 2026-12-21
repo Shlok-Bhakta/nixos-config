@@ -1,164 +1,113 @@
-// WifiPanel.qml: the radio, nearby networks, VPNs, and traffic while open.
-// A new secured network asks for its password right under its row (Net.qml
-// opened nmtui in a terminal for this).
+// The Wi-Fi page's own: every network nearby (a new secured one asks for its
+// password right under its row), and in the details the VPNs and the traffic.
+use super::kit::{self, Row, FG, GOLD, LILAC, MUT, STEP};
+use super::phase::{icon, label};
+use super::settings::Part;
 use super::Panel;
 use crate::art;
+use crate::gfx::Canvas;
 use crate::net::Ask;
 use crate::state::State;
-use crate::theme::*;
-use crate::ui::dots::{icon_sized, icon_sized_size, meter, meter_w, text, text_w, TEXT_H};
+use crate::ui::dots::{icon_sized, icon_sized_size};
+use crate::ui::flow::{Curve, Glide};
 use crate::ui::text::Style;
-use crate::ui::{rrect, rrect_border, Ui};
+use crate::ui::{fill, rrect, rrect_border, Ui};
 use crate::view::{keys, Cx, Key, Out};
+use std::time::Instant;
+use tiny_skia::{PixmapPaint, Transform};
 
+#[derive(Default)]
 pub struct Wifi {
-    /// The SSID whose password is being typed, and what has been typed.
+    /// The network whose password is being typed, and what has been typed.
     asking: Option<(String, String)>,
-}
-
-impl Wifi {
-    pub fn new(_: &mut State) -> Wifi {
-        Wifi { asking: None }
-    }
+    /// The password lines under their networks: how long what was typed
+    /// is, and how far each has opened (or has left to fold).
+    lines: Vec<(String, usize, Glide)>,
 }
 
 /// Both speeds in one unit, megabytes once either is past 100 KB/s.
 fn rate(bytes: f64, mega: bool) -> String {
     if mega {
-        format!("{:.*}", if bytes >= 1e7 { 0 } else { 1 }, bytes / 1e6)
+        format!("{:.*} MB/s", if bytes >= 1e7 { 0 } else { 1 }, bytes / 1e6)
     } else {
-        (bytes / 1e3).round().to_string()
+        format!("{:.0} KB/s", bytes / 1e3)
     }
 }
 
-/// ListRow's trailing row: items laid right to left, 12 apart, centred.
-pub(super) struct Trail {
-    x: f32,
-    y: f32,
-    h: f32,
+/// The password line: a lock, the typed dots, a caret.
+fn password(ui: &mut Ui, x: f32, y: f32, w: f32, typed: usize) {
+    let (lw, lh) = icon_sized_size(art::LOCK, 2.0, 1.0);
+    ui.paint(|pm, _| {
+        rrect(pm, x, y, w, kit::ROW, kit::ROW_R, FG.a(0.06));
+        rrect_border(pm, x, y, w, kit::ROW, kit::ROW_R, GOLD.a(0.45));
+        icon_sized(pm, x + kit::INSET, y + (kit::ROW - lh) / 2.0, art::LOCK, 2.0, 1.0, MUT, 0.0);
+    });
+    let tx = x + kit::INSET + 18.0_f32.max(lw + 6.0);
+    let dots = "•".repeat(typed.min(32));
+    let (s, c) = if typed == 0 { ("Password", MUT) } else { (dots.as_str(), FG) };
+    let (tw, _) = ui.label(tx, y + 10.0, s, Style::new(14.0, c).phase(false), Some(w - 60.0));
+    let cx = if typed == 0 { tx - 3.0 } else { tx + tw + 2.0 };
+    ui.paint(|pm, _| fill(pm, cx, y + 11.0, 1.5, kit::ROW - 22.0, GOLD));
 }
 
-impl Trail {
-    pub(super) fn new(row: (f32, f32, f32, f32)) -> Trail {
-        Trail { x: row.0 + row.2 - 11.0 + 12.0, y: row.1, h: row.3 }
+impl Part for Wifi {
+    fn list(&mut self, ui: &mut Ui, st: &State) {
+        let now = ui.now;
+        // The line being typed opens; any other folds.
+        for l in self.lines.iter_mut() {
+            let typed = self.asking.as_ref().filter(|a| a.0 == l.0).map(|a| a.1.chars().count());
+            l.1 = typed.unwrap_or(l.1);
+            l.2.toward(if typed.is_some() { 1.0 } else { 0.0 }, now, 160);
+        }
+        self.lines.retain(|l| l.2.end() > 0.0 || l.2.busy(now));
+        if let Some((ssid, typed)) = self.asking.as_ref().filter(|a| self.lines.iter().all(|l| l.0 != a.0)) {
+            let mut open = Glide::still(0.0);
+            open.go(1.0, now, 0, 160, Curve::Out);
+            self.lines.push((ssid.clone(), typed.chars().count(), open));
+        }
+        for (i, n) in st.net.networks.iter().enumerate() {
+            let mark = if n.active { GOLD } else if n.known { FG } else { LILAC };
+            kit::row(ui, &Row { id: &format!("net{i}"), mark: Some((mark, n.active)), name: &n.ssid, sub: if n.secure { "" } else { "Open" }, value: &format!("{}%", n.signal), on: n.active, ..Default::default() });
+            for (_, typed, open) in self.lines.iter().filter(|l| l.0 == n.ssid) {
+                let (x, y, w, room) = (ui.x, ui.y + ui.spacing, ui.w, (STEP * open.get(now)).round());
+                if let Some(mut c) = Canvas::new(w as u32, kit::ROW as u32).filter(|_| ui.pm.is_some()) {
+                    let mut sub = Ui::new(Some(&mut c), ui.text, 0.0, 0.0, w, None);
+                    password(&mut sub, 0.0, 0.0, w, *typed);
+                    ui.paint(|pm, _| pm.draw_canvas_clipped(&c, &PixmapPaint::default(), Transform::from_translate(x, y), [x as i32, y as i32, (x + w) as i32, (y + room) as i32]));
+                }
+                ui.hit(x, y, w, (room - ui.spacing).max(0.0), "pw");
+                ui.advance(room);
+            }
+        }
     }
-    /// Takes room for a w x h item; returns its top-left.
-    pub(super) fn take(&mut self, w: f32, h: f32) -> (f32, f32) {
-        self.x -= 12.0 + w;
-        (self.x, self.y + (self.h - h) / 2.0)
+
+    fn typing(&self, _: &State) -> bool {
+        self.asking.is_some()
     }
-}
 
-pub(super) fn check(ui: &mut Ui, t: &mut Trail) {
-    let (w, h) = icon_sized_size(art::CHECK, 2.0, 1.0);
-    let (x, y) = t.take(w, h);
-    ui.paint(|pm, _| icon_sized(pm, x, y, art::CHECK, 2.0, 1.0, GREEN, GLOW));
-}
-
-pub(super) fn small_meter(ui: &mut Ui, t: &mut Trail, level: f32, c: crate::ui::draw::Rgba) {
-    let (x, y) = t.take(meter_w(5, 5.0, 2.0), 5.0);
-    ui.paint(|pm, _| meter(pm, x, y, level, 5, 5.0, 2.0, c));
-}
-
-/// A centred dot note where a list would be.
-pub(super) fn empty(ui: &mut Ui, s: &str) {
-    let y = ui.next(10.0);
-    let x = (ui.x + (ui.w - text_w(s)) / 2.0).round();
-    let s = s.to_string();
-    ui.paint(|pm, _| text(pm, x, y, &s, OVERLAY1, GLOW, 1));
-    ui.advance(TEXT_H + 6.0);
-}
-
-impl Wifi {
-    /// The password line: a lock, the typed dots, a caret.
-    fn password(&self, ui: &mut Ui, typed: &str) {
-        let y = ui.next(0.0);
-        let (x, w, h) = (ui.x, ui.w, 36.0);
-        ui.paint(|pm, _| {
-            rrect(pm, x, y, w, h, 8.0, TEXT.a(0.05));
-            rrect_border(pm, x, y, w, h, 8.0, MAUVE.a(0.4));
-        });
-        let (lw, lh) = icon_sized_size(art::LOCK, 2.0, 1.0);
-        ui.paint(|pm, _| icon_sized(pm, x + 11.0, y + (h - lh) / 2.0, art::LOCK, 2.0, 1.0, OVERLAY1, 0.0));
-        let tx = x + 11.0 + lw + 10.0;
-        let ty = y + (h - 18.0) / 2.0 + 1.0;
-        let (tw, _) = if typed.is_empty() {
-            ui.label(tx, ty, "Password", Style::new(14.0, OVERLAY1), None);
-            (0.0, 0.0)
-        } else {
-            let dots: String = "•".repeat(typed.chars().count().min(32));
-            ui.label(tx, ty, &dots, Style::new(14.0, TEXT), Some(w - lw - 40.0))
-        };
-        let cx = tx + tw + 1.0;
-        ui.paint(|pm, _| crate::ui::fill(pm, cx, y + 10.0, 2.0, h - 20.0, MAUVE));
-        ui.hit(x, y, w, h, "pw");
-        ui.advance(h);
+    fn sight(&self, st: &State) -> Option<(f32, f32)> {
+        let (ssid, _) = self.asking.as_ref()?;
+        let i = st.net.networks.iter().position(|n| n.ssid == *ssid)?;
+        Some((STEP * i as f32, STEP + kit::ROW))
     }
 }
 
 impl Panel for Wifi {
-    fn width(&self) -> f32 {
-        400.0
-    }
-
     fn ui(&mut self, ui: &mut Ui, st: &State) {
         let n = &st.net;
-        let right = ui.x + ui.w;
-        let (y, h) = ui.section("", art::WIFI, TEXT, false);
-        ui.toggle("wifi", right - 34.0, y + (h - 18.0) / 2.0, n.wifi_on, MAUVE);
-        if n.wifi_on {
-            for (i, net) in n.networks.iter().enumerate() {
-                let row = ui.row(&format!("net{i}"), &net.ssid, "", net.active, true);
-                let mut t = Trail::new(row);
-                small_meter(ui, &mut t, net.signal as f32 / 100.0, MAUVE);
-                let (bx, by) = t.take(14.0, 14.0);
-                if net.secure {
-                    let (lw, lh) = icon_sized_size(art::LOCK, 2.0, 1.0);
-                    ui.paint(|pm, _| icon_sized(pm, bx + (14.0 - lw) / 2.0, by + (14.0 - lh) / 2.0, art::LOCK, 2.0, 1.0, OVERLAY1, 0.0));
-                }
-                if net.active {
-                    check(ui, &mut t);
-                }
-                if let Some((ssid, typed)) = &self.asking {
-                    if *ssid == net.ssid {
-                        let typed = typed.clone();
-                        self.password(ui, &typed);
-                    }
-                }
-            }
-            if n.networks.is_empty() {
-                empty(ui, if n.wired { "WIRED" } else { "NO NETWORKS" });
-            }
+        for (i, v) in n.vpns.iter().enumerate() {
+            kit::row(ui, &Row { id: &format!("vpn{i}"), name: &v.name, sub: &v.kind, on: v.active, ..Default::default() });
         }
         if !n.vpns.is_empty() {
-            ui.divider(4.0);
-            ui.section("", art::SHIELD, if n.vpn_on { GREEN } else { TEXT }, false);
-            for (i, v) in n.vpns.iter().enumerate() {
-                let row = ui.row(&format!("vpn{i}"), &v.name, &v.kind, v.active, true);
-                if v.active {
-                    check(ui, &mut Trail::new(row));
-                }
-            }
+            kit::rule(ui);
         }
-
         let mega = n.down.max(n.up) >= 1e5;
-        let (down, up) = (rate(n.down, mega), rate(n.up, mega));
-        let unit = if mega { "MB/S" } else { "KB/S" };
-        let y = ui.footer();
-        let x = ui.x + 4.0;
-        let (iw, ih) = icon_sized_size(art::DOWN, 2.0, 1.0);
-        let iy = y + (TEXT_H - ih) / 2.0;
-        let right = ui.x + ui.w - 4.0;
-        ui.paint(|pm, _| {
-            icon_sized(pm, x, iy, art::DOWN, 2.0, 1.0, SKY, GLOW);
-            let x = x + iw + 10.0;
-            text(pm, x, y, &down, SKY, GLOW, 1);
-            let x = x + text_w(&down) + 10.0 + 6.0 + 10.0;
-            icon_sized(pm, x, iy, art::UP, 2.0, 1.0, PEACH, GLOW);
-            text(pm, x + iw + 10.0, y, &up, PEACH, GLOW, 1);
-            text(pm, right - text_w(unit), y, unit, OVERLAY1, GLOW, 1);
-        });
-        ui.advance(TEXT_H);
+        let (x, y) = (ui.x + kit::INSET, ui.next(6.0));
+        for (dx, rows, v, c) in [(0.0, art::DOWN, n.down, LILAC), (kit::INNER / 2.0, art::UP, n.up, GOLD)] {
+            icon(ui, x + dx + 7.0, y + 11.0, rows, 3.0, c, 1.0);
+            label(ui, x + dx + 24.0, y, 140.0, &rate(v, mega), 17.0, FG, true);
+        }
+        ui.advance(24.0);
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {
@@ -167,23 +116,28 @@ impl Panel for Wifi {
         }
         self.asking = None;
         let n = &cx.st.net;
+        let nth = |s: &str| id.strip_prefix(s).and_then(|i| i.parse::<usize>().ok());
         if id == "wifi" {
             cx.out.push(Out::Net(Ask::ToggleWifi));
-        } else if let Some(net) = id.strip_prefix("net").and_then(|i| i.parse::<usize>().ok()).and_then(|i| n.networks.get(i)) {
+        } else if let Some(net) = nth("net").and_then(|i| n.networks.get(i)) {
             if net.active {
                 return;
             }
             if net.known || !net.secure {
                 cx.out.push(Out::Net(Ask::Connect(net.ssid.clone(), None)));
             } else if net.enterprise {
-                // More than a password: nmtui asks, as Net.qml did for every new network.
+                // More than a password: nmtui asks.
                 cx.out.push(Out::Spawn(vec!["ghostty".into(), "-e".into(), "nmtui-connect".into(), net.ssid.clone()]));
             } else {
                 self.asking = Some((net.ssid.clone(), String::new()));
             }
-        } else if let Some(v) = id.strip_prefix("vpn").and_then(|i| i.parse::<usize>().ok()).and_then(|i| n.vpns.get(i)) {
+        } else if let Some(v) = nth("vpn").and_then(|i| n.vpns.get(i)) {
             cx.out.push(Out::Net(Ask::ToggleVpn(v.name.clone())));
         }
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        self.lines.iter().any(|l| l.2.busy(now))
     }
 
     fn paste(&mut self, text: &str, _cx: &mut Cx) {

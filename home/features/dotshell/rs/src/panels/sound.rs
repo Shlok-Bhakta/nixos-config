@@ -1,47 +1,40 @@
-// SoundPanel.qml: output volume and device, microphone volume and device,
-// and who is listening.
+// The Sound page's own: the microphone's level and which one, the apps that
+// listen, and the outputs its main page has no room for.
+use super::kit::{self, Row, FG, GOLD, MUT};
+use super::phase::{icon, label};
+use super::settings::Part;
 use super::Panel;
 use crate::art;
-use crate::audio::Ask;
+use crate::audio::{Ask, Device};
 use crate::state::State;
-use crate::theme::*;
-use crate::ui::dots::{icon_sized, icon_sized_size, meter, meter_w, text, text_w, TEXT_H};
-use crate::ui::draw::Rgba;
 use crate::ui::Ui;
 use crate::view::{Cx, Out};
 
 pub struct Sound;
 
-impl Sound {
-    pub fn new(_: &mut State) -> Sound {
-        let _ = ();
-        Sound
+/// How many outputs the main page has room for.
+const OUTPUTS: usize = 3;
+
+/// The outputs on the main page, by their place in the list: the first few,
+/// with the one in use always among them.
+pub(super) fn outputs(sinks: &[Device]) -> Vec<usize> {
+    let mut show: Vec<usize> = (0..sinks.len().min(OUTPUTS)).collect();
+    match sinks.iter().position(|d| d.active) {
+        Some(i) if i >= OUTPUTS => show[OUTPUTS - 1] = i,
+        _ => {}
     }
+    show
 }
 
-/// A 22-dot meter you can drag, with its value on the right.
-fn slider(ui: &mut Ui, id: &str, level: f32, c: Rgba) {
-    let y = ui.next(0.0);
-    let x = ui.x + 2.0;
-    let (total, dot, gap) = (22, 9.0, 3.0);
-    let mw = meter_w(total, dot, gap);
-    let label = (level * 100.0).round().to_string();
-    let lw = text_w(&label);
-    let right = ui.x + ui.w;
-    ui.paint(|pm, _| {
-        meter(pm, x, y + (TEXT_H - dot) / 2.0, level, total, dot, gap, c);
-        text(pm, right - lw, y, &label, TEXT, GLOW, 1);
-    });
-    ui.hit(x - 8.0, y + (TEXT_H - dot) / 2.0 - 8.0, mw + 16.0, dot + 16.0, format!("drag:{id}"));
-    ui.advance(TEXT_H);
+fn device(ui: &mut Ui, id: &str, d: &Device) {
+    kit::row(ui, &Row { id, name: &d.label, on: d.active, ..Default::default() });
 }
 
-fn devices(ui: &mut Ui, prefix: &str, list: &[crate::audio::Device]) {
-    for (i, d) in list.iter().enumerate() {
-        let (x, y, w, h) = ui.row(&format!("{prefix}{i}"), &d.label, "", d.active, true);
-        if d.active {
-            let (iw, ih) = icon_sized_size(art::CHECK, 2.0, 1.0);
-            ui.paint(|pm, _| icon_sized(pm, x + w - 11.0 - iw, y + (h - ih) / 2.0, art::CHECK, 2.0, 1.0, GREEN, GLOW));
+impl Part for Sound {
+    /// The outputs, under the dial.
+    fn list(&mut self, ui: &mut Ui, st: &State) {
+        for i in outputs(&st.sound.sinks) {
+            device(ui, &format!("sink{i}"), &st.sound.sinks[i]);
         }
     }
 }
@@ -49,44 +42,40 @@ fn devices(ui: &mut Ui, prefix: &str, list: &[crate::audio::Device]) {
 impl Panel for Sound {
     fn ui(&mut self, ui: &mut Ui, st: &State) {
         let snd = &st.sound;
-        let right = ui.x + ui.w;
-        let (y, h) = ui.section("", art::SPEAKER, TEXT, false);
-        ui.toggle("mute", right - 34.0, y + (h - 18.0) / 2.0, !snd.muted, MAUVE);
-        slider(ui, "volume", if snd.muted { 0.0 } else { snd.volume }, MAUVE);
-        devices(ui, "sink", &snd.sinks);
-        ui.divider(4.0);
         let busy = !snd.listeners.is_empty();
-        let (y, h) = ui.section("", art::MIC, if busy { PEACH } else { TEXT }, false);
-        ui.toggle("micmute", right - 34.0, y + (h - 18.0) / 2.0, !snd.mic_muted, PEACH);
-        slider(ui, "mic", if snd.mic_muted { 0.0 } else { snd.mic_volume }, PEACH);
-        devices(ui, "source", &snd.sources);
+        let y = ui.next(0.0);
+        let level = if snd.mic_muted { 0.0 } else { snd.mic_volume };
+        icon(ui, ui.x + kit::INSET + 10.0, y + 16.0, art::MIC, 3.0, if busy { GOLD } else { FG }, if busy { 1.4 } else { 0.0 });
+        let said = if snd.mic_muted { "Muted".to_string() } else { format!("{:.0}%", level * 100.0) };
+        label(ui, ui.x + kit::INSET + 34.0, y + 7.0, 100.0, &said, 14.0, MUT, false);
+        ui.toggle("micmute", ui.x + ui.w - kit::INSET - 34.0, y + 7.0, !snd.mic_muted);
+        ui.advance(32.0);
+        kit::slider(ui, "mic", level);
+        for (i, d) in snd.sources.iter().enumerate() {
+            device(ui, &format!("source{i}"), d);
+        }
         if busy {
-            let y = ui.footer();
-            let x = ui.x + 4.0;
-            let who: String = snd.listeners[0].chars().take(16).collect();
-            let (iw, ih) = icon_sized_size(art::MIC, 2.0, 1.0);
-            ui.paint(|pm, _| {
-                icon_sized(pm, x, y + (TEXT_H - ih) / 2.0, art::MIC, 2.0, 1.0, PEACH, GLOW);
-                text(pm, x + iw + 10.0, y, &who, OVERLAY1, GLOW, 1);
-            });
-            ui.advance(TEXT_H);
+            kit::rule(ui);
+            for who in &snd.listeners {
+                kit::row(ui, &Row { mark: Some((GOLD, true)), name: who, ..Default::default() });
+            }
+        }
+        let shown = outputs(&snd.sinks);
+        if shown.len() < snd.sinks.len() {
+            kit::rule(ui);
+            for (i, d) in snd.sinks.iter().enumerate().filter(|(i, _)| !shown.contains(i)) {
+                device(ui, &format!("sink{i}"), d);
+            }
         }
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {
         let snd = &cx.st.sound;
+        let nth = |s: &str| id.strip_prefix(s).and_then(|i| i.parse::<usize>().ok());
         let ask = match id {
             "mute" => Some(Ask::ToggleMute),
             "micmute" => Some(Ask::ToggleMicMute),
-            _ => {
-                if let Some(i) = id.strip_prefix("sink").and_then(|i| i.parse::<usize>().ok()) {
-                    snd.sinks.get(i).map(|d| Ask::UseSink(d.name.clone()))
-                } else if let Some(i) = id.strip_prefix("source").and_then(|i| i.parse::<usize>().ok()) {
-                    snd.sources.get(i).map(|d| Ask::UseSource(d.name.clone()))
-                } else {
-                    None
-                }
-            }
+            _ => nth("sink").and_then(|i| snd.sinks.get(i)).map(|d| Ask::UseSink(d.name.clone())).or_else(|| nth("source").and_then(|i| snd.sources.get(i)).map(|d| Ask::UseSource(d.name.clone()))),
         };
         if let Some(a) = ask {
             cx.out.push(Out::Audio(a));
@@ -95,26 +84,31 @@ impl Panel for Sound {
 
     fn drag(&mut self, id: &str, frac: f32, cx: &mut Cx) {
         // Show the new level at once; the server's answer follows.
-        match id {
-            "drag:volume" => {
-                cx.st.sound.volume = frac;
-                cx.st.sound.muted = false;
-                cx.out.push(Out::Audio(Ask::SetVolume(frac)));
-            }
-            "drag:mic" => {
-                cx.st.sound.mic_volume = frac;
-                cx.out.push(Out::Audio(Ask::SetMicVolume(frac)));
-            }
-            _ => {}
+        if id == "drag:mic" {
+            cx.st.sound.mic_volume = frac;
+            cx.out.push(Out::Audio(Ask::SetMicVolume(frac)));
         }
     }
 
     fn scroll(&mut self, id: &str, dir: i32, cx: &mut Cx) {
-        let s = &cx.st.sound;
-        match id {
-            "drag:volume" => cx.out.push(Out::Audio(Ask::SetVolume((s.volume + dir as f32 * 0.05).clamp(0.0, 1.0)))),
-            "drag:mic" => cx.out.push(Out::Audio(Ask::SetMicVolume((s.mic_volume + dir as f32 * 0.05).clamp(0.0, 1.0)))),
-            _ => {}
+        if id == "drag:mic" {
+            let v = (cx.st.sound.mic_volume + dir as f32 * 0.03).clamp(0.0, 1.0);
+            self.drag(id, v, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_output_in_use_is_always_on_the_main_page() {
+        let list = |n: usize, on: usize| (0..n).map(|i| Device { name: i.to_string(), label: i.to_string(), active: i == on }).collect::<Vec<_>>();
+        assert_eq!(outputs(&[]), [0usize; 0]);
+        assert_eq!(outputs(&list(2, 1)), [0, 1]);
+        assert_eq!(outputs(&list(5, 1)), [0, 1, 2]);
+        assert_eq!(outputs(&list(5, 4)), [0, 1, 4]);
+        assert_eq!(outputs(&list(3, 9)), [0, 1, 2]);
     }
 }

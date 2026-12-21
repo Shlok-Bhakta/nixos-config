@@ -1,17 +1,22 @@
+// Settings: eight pages, each with its toy in a matrix of dots, what the page
+// is about under it, and behind a button what it takes less often. The page
+// list at the right and the music under it are the same on all of them.
+use super::kit;
 use super::phase::*;
 use super::{body, bt, phone, sound, sys, wifi, Panel};
 use crate::art;
 use crate::machine::Profile;
 use crate::state::State;
 use crate::theme::*;
-use crate::ui::dots::{text_sized, text_sized_w};
+use crate::ui::dots::{grid, text_sized, text_sized_w};
 use crate::ui::draw::Rgba;
+use crate::ui::flow::{Curve, Glide};
 use super::glyph::{self, Frame};
 use crate::gfx::Canvas;
 use tiny_skia::{PixmapPaint, Transform};
 
 use crate::ui::{fill, rrect, Hit, Ui};
-use crate::view::{Cx, Key, Out};
+use crate::view::{keys, Cx, Key, Out, Pointer, BTN_LEFT};
 use std::time::Instant;
 
 /// The pages, in tab order, by the names `dotshell msg panel` and the rest
@@ -20,30 +25,104 @@ pub const PAGES: [&str; 8] = [
     "Light", "Sound", "Wifi", "Bt", "Power", "Sys", "Phone", "Body",
 ];
 
-type Parts = Vec<(&'static str, Box<dyn Panel>)>;
-
-/// A page's dropdowns, each under its id prefix. (A page can stack several;
-/// Wi-Fi and Bluetooth together outgrew a 1080p screen, so each is one.)
-fn build(page: &str, st: &mut State) -> Parts {
-    match page {
-        "Light" => vec![],
-        "Wifi" => vec![("w", Box::new(wifi::Wifi::new(st)) as Box<dyn Panel>)],
-        "Bt" => vec![("b", Box::new(bt::Bt::new(st)))],
-        "Sound" => vec![("s", Box::new(sound::Sound::new(st)))],
-        "Power" => vec![("p", Box::new(sys::Sys::power(st)))],
-        "Sys" => vec![("y", Box::new(sys::Sys::system(st)))],
-        "Phone" => vec![("f", Box::new(phone::Phone::new(st)))],
-        _ => vec![("d", Box::new(body::Body::new(st)))],
+/// What a page keeps to itself: as a Panel its details, and these.
+pub(super) trait Part: Panel {
+    /// What it has under the toy on its main page.
+    fn list(&mut self, _ui: &mut Ui, _st: &State) {}
+    /// Something beside the page's switch, centred on (ui.x, ui.y).
+    fn corner(&mut self, _ui: &mut Ui, _st: &State) {}
+    /// Letters go to it.
+    fn typing(&self, _st: &State) -> bool {
+        false
+    }
+    /// What of its list is to be in sight now: where, and how tall.
+    fn sight(&self, _st: &State) -> Option<(f32, f32)> {
+        None
     }
 }
 
-pub struct Settings {
-    /// Pages built so far (a page is built the first time it shows).
-    pages: Vec<(&'static str, Parts)>,
-    details: bool,
-    offset: f32,
+/// A page's own part, and the prefix its ids go by.
+fn build(page: &str, st: &mut State) -> Option<(&'static str, Box<dyn Part>)> {
+    if matches!(page, "Power" | "Sys") {
+        crate::machine::opened(st);
+    }
+    Some(match page {
+        "Wifi" => ("w", Box::new(wifi::Wifi::default())),
+        "Bt" => ("b", Box::new(bt::Bt::default())),
+        "Sound" => ("s", Box::new(sound::Sound)),
+        "Sys" => ("y", Box::new(sys::Sys)),
+        "Phone" => ("f", Box::new(phone::Phone::new(st))),
+        "Body" => ("d", Box::new(body::Body::new(st))),
+        _ => return None,
+    })
+}
+
+/// The page has something behind it.
+fn detailed(page: &str) -> bool {
+    matches!(page, "Sound" | "Wifi" | "Sys" | "Phone" | "Body")
+}
+
+/// A page as built (the first time it shows).
+struct Page {
+    name: &'static str,
+    part: Option<(&'static str, Box<dyn Part>)>,
+    /// Its list on the main page and its details, each where it was left.
+    list: Scroll,
+    inside: Scroll,
+}
+
+/// How far something is scrolled, and how far it goes; and the window it
+/// showed through last (top, height).
+#[derive(Default, Clone, Copy)]
+struct Scroll {
+    off: f32,
     limit: f32,
+    window: (f32, f32),
+}
+
+impl Scroll {
+    fn by(&mut self, d: f32) {
+        self.off = (self.off + d).clamp(0., self.limit);
+    }
+    /// Enough to have this much of it in sight.
+    fn show(&mut self, y: f32, h: f32) {
+        self.off = self.off.min(y).max(y + h - self.window.1).max(0.);
+    }
+}
+
+/// Where the keyboard can go.
+#[derive(Clone, Debug)]
+struct Stop {
+    id: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    /// Over what scrolls, in it (y is where it is in there), or under it.
+    zone: u8,
+}
+
+pub struct Settings {
+    pages: Vec<Page>,
+    /// Looking behind the page.
+    details: bool,
+    /// The way there: 0 on the page, 1 behind it. Straight on, so that
+    /// going back goes back the way it came.
+    inside: Glide,
+    /// The words up now (which page, and whether what is behind it), and how
+    /// far they have come (rows()): others wait until these have gone the
+    /// way they came, from wherever they were.
+    said: (&'static str, bool),
+    words: Glide,
+    /// Those as last drawn, to go out by.
+    picture: Option<Canvas>,
     grab: Option<(f32, f32, f32, bool)>,
+
+    /// What the keyboard is on (only after a key), what it can go to, and
+    /// what it was on before the details opened.
+    focus: Option<String>,
+    stops: Vec<Stop>,
+    before: Option<String>,
 
     /// The page drawn last, for animating().
     shown: &'static str,
@@ -54,15 +133,19 @@ pub struct Settings {
     /// The page the matrix shows, and the turn to it: when, and the matrix
     /// as it was the moment it began.
     page_now: &'static str,
-    turn: Option<(&'static str, Instant, Frame)>,
+    turn: Option<(Instant, Frame)>,
+    /// How far the matrix is down from its usual place, and how much of the
+    /// dial round it there is.
+    down: Glide,
+    sweep: Glide,
     /// The matrix as last drawn.
     last: Frame,
     /// Values on their way to where the state says (levels, loads).
     eased: Vec<(&'static str, f32)>,
     loads: Vec<f32>,
     tick: Option<Instant>,
-    /// The overview shows: breathe.
-    live_on: bool,
+    /// A profile that did not take is still showing it.
+    failing: bool,
 }
 
 impl Settings {
@@ -71,45 +154,70 @@ impl Settings {
         let mut s = Settings {
             pages: vec![],
             details: false,
-            offset: 0.,
-            limit: 0.,
+            inside: Glide::still(0.),
+            said: ("", false),
+            words: Glide::still(0.),
+            picture: None,
+            sweep: Glide::still(0.),
             grab: None,
+            focus: None,
+            stops: vec![],
+            before: None,
             shown: page,
             boot: None,
             page_now: "",
             turn: None,
+            down: Glide::still(lower(page)),
             last: Frame::default(),
             eased: vec![],
             loads: vec![],
             tick: None,
-            live_on: false,
+            failing: false,
         };
         s.ensure(page, st);
         s
     }
 
     fn ensure(&mut self, page: &'static str, st: &mut State) {
-        if !self.pages.iter().any(|p| p.0 == page) {
-            let parts = build(page, st);
-            self.pages.push((page, parts));
+        if !self.pages.iter().any(|p| p.name == page) {
+            let part = build(page, st);
+            self.pages.push(Page { name: page, part, list: Default::default(), inside: Default::default() });
         }
     }
 
-    fn parts(&mut self, page: &str) -> Option<&mut Parts> {
-        self.pages
-            .iter_mut()
-            .find(|p| p.0 == page)
-            .map(|p| &mut p.1)
+    fn at(&mut self, page: &str) -> Option<&mut Page> {
+        self.pages.iter_mut().find(|p| p.name == page)
+    }
+
+    fn part(&mut self, page: &str) -> Option<&mut Box<dyn Part>> {
+        self.at(page)?.part.as_mut().map(|p| &mut p.1)
+    }
+
+    /// What scrolls now: the list on the page, or the view behind it.
+    fn scrolled(&mut self, page: &str) -> Option<&mut Scroll> {
+        let details = self.details;
+        self.at(page).map(|p| if details { &mut p.inside } else { &mut p.list })
+    }
+
+    /// Behind the page, or back. By the keyboard it finds its place again.
+    fn go(&mut self, details: bool) {
+        if details != self.details {
+            self.details = details;
+            self.focus = if details {
+                self.before = self.focus.take();
+                None
+            } else {
+                self.before.take()
+            };
+        }
     }
 
     fn switch(&mut self, page: &str, cx: &mut Cx) {
         let Some(page) = PAGES.iter().copied().find(|p| *p == page) else {
             return;
         };
-        if page == current(cx.st) && page != "Light" {
-            self.details = !self.details;
-            self.offset = 0.;
-            return;
+        if page == current(cx.st) {
+            return self.go(!self.details && detailed(page));
         }
         self.ensure(page, cx.st);
         if let Some(o) = cx.st.open.as_mut() {
@@ -147,11 +255,56 @@ fn wrap(hits: &mut [Hit], prefix: &str) {
     }
 }
 
-/// Runs a part's layout, prefixing the ids it registered.
-fn part_ui(ui: &mut Ui, st: &State, prefix: &str, panel: &mut dyn Panel) {
-    let start = ui.hits.len();
-    panel.ui(ui, st);
-    wrap(&mut ui.hits[start..], prefix);
+/// What the keyboard is on: as if under the pointer, and the line round it.
+fn on(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+    kit::lit(pm, x, y, w, h, kit::ROW_R, 1.);
+    kit::focus(pm, x, y, w, h, kit::ROW_R);
+}
+
+/// Draws what scrolls through a window: a column `w` wide, its hits cut to
+/// what shows and its places for the keyboard all noted.
+#[allow(clippy::too_many_arguments)]
+fn window(ui: &mut Ui, (x, y, w, h): (f32, f32, f32, f32), scroll: &mut Scroll, stops: &mut Vec<Stop>, focus: Option<&str>, prefix: &str, f: &mut dyn FnMut(&mut Ui)) {
+    let Some(mut canvas) = Canvas::new(w as u32, h as u32) else { return };
+    let (off, hits) = loop {
+        let off = scroll.off.min(scroll.limit).max(0.).round();
+        scroll.off = off;
+        let pointer = ui.pointer.map(|(px, py)| (px - x, py - y)).filter(|p| p.1 >= 0. && p.1 < h);
+        let mut sub = Ui::new(Some(&mut canvas), ui.text, 0., -off, w, pointer);
+        sub.spacing = kit::STEP - kit::ROW;
+        sub.now = ui.now;
+        sub.anim = ui.anim.as_deref_mut();
+        f(&mut sub);
+        scroll.limit = (sub.y + off - h).max(0.).round();
+        scroll.window = (y, h);
+        wrap(&mut sub.hits, prefix);
+        if off <= scroll.limit {
+            let hits = std::mem::take(&mut sub.hits);
+            if let Some(r) = focus.and_then(|f| hits.iter().find(|r| r.id == f)).cloned() {
+                sub.paint(|pm, _| on(pm, r.x, r.y, r.w, r.h));
+            }
+            break (off, hits);
+        }
+        // The list shrank. Repeat with the new bottom in the window.
+        scroll.off = scroll.limit;
+        canvas.clear();
+    };
+    for mut hit in hits {
+        stops.push(Stop { id: hit.id.clone(), x: x + hit.x, y: hit.y + off, w: hit.w, h: hit.h, zone: 1 });
+        let end = (hit.y + hit.h).min(h);
+        hit.y = hit.y.max(0.);
+        hit.h = end - hit.y;
+        if hit.h > 0. {
+            hit.x += x;
+            hit.y += y;
+            ui.hits.push(hit);
+        }
+    }
+    let total = h + scroll.limit;
+    ui.paint(|pm, _| {
+        pm.draw_canvas(x as i32, y as i32, &canvas, &PixmapPaint::default(), Transform::identity());
+        kit::thumb(pm, x + w + 7., y, h, total, off, 1.);
+    });
 }
 
 const W: f32 = 680.;
@@ -172,8 +325,29 @@ const REVEAL_MS: f32 = 560.;
 const COUNT_MS: f32 = 700.;
 /// A page turn: the matrix dissolves into the next toy.
 const TURN_MS: f32 = 440.;
+/// Its words: out, and the next in. (In details and out it is quicker.)
+const OUT_MS: f32 = 110.;
+const IN_MS: f32 = 260.;
 /// Where the rows under the matrix start.
 const LIST_Y: f32 = 382.;
+/// In details and out again; and the matrix is gone this far on the way.
+const INSIDE_MS: f32 = 220.;
+const GONE: f32 = 0.6;
+/// The button at a page's foot, and what ends over it (four rows).
+const FOOT: f32 = H - 16. - kit::PILL;
+const OVER_FOOT: f32 = LIST_Y + 4. * kit::STEP - 2.;
+/// A page's column.
+const COL: f32 = 380.;
+/// Its left and right edges for what has no ground of its own.
+const LEFT: f32 = kit::INSET;
+const RIGHT: f32 = COL - kit::INSET;
+/// How long a profile that did not take shows it.
+const FAIL_MS: u64 = 900;
+
+/// How far down a page has its matrix: with nothing under it, in the middle.
+fn lower(page: &str) -> f32 {
+    if page == "Light" { 62. } else { 0. }
+}
 pub(super) const CHAT_HEIGHT: f32 = H - 16. - 13.;
 const ICON: &[&str] = &["###", "#.#", "#.#", "#.#", "###"];
 fn time_left(s: &State) -> String {
@@ -301,7 +475,7 @@ fn rack(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         let top = y + 6. + step * i as f32;
         let cy = top + step * 0.5;
         let on = page == cur;
-        let (hot, k) = hover(ui, page, x - 7., top, 249., step);
+        let (hot, k) = kit::hover(ui, page, x - 7., top, 249., step);
         let c = if on { GOLD } else { mix(FG, LILAC, k) };
         ui.paint(|pm, _| {
             if k > 0.01 {
@@ -404,30 +578,6 @@ fn number(ui: &mut Ui, x: f32, y: f32, v: f32, alpha: f32) {
     let left = x - (tw + 22.) / 2.;
     ui.paint(|pm, _| text_sized(pm, left, y, &txt, 4.5, 1.35, FG.a(alpha), 1.3, 1));
     label(ui, left + tw + 5., y + 18., 24., "%", 18., MUT.a(alpha), false);
-}
-/// Under the pointer, and how far its hover has eased in (about 120 ms).
-pub(super) fn hover(ui: &mut Ui, id: &str, x: f32, y: f32, w: f32, h: f32) -> (bool, f32) {
-    let hot = ui.hovered(x, y, w, h);
-    let k = ui.ease(&format!("hover:{id}"), if hot { 1. } else { 0. }, 120);
-    (hot, k.clamp(0., 1.))
-}
-fn control(ui: &mut Ui, x: f32, y: f32, w: f32, text: &str, id: &str, on: bool) {
-    let (_, k) = hover(ui, id, x, y, w, 34.);
-    let c = if on { GOLD } else { mix(MUT, FG, k) };
-    ui.paint(|pm, _| {
-        rrect(pm, x, y, w, 34., 7., c.a(0.06 + 0.1 * k));
-        if on {
-            crate::ui::rrect_border(pm, x, y, w, 34., 7., c.a(0.45))
-        }
-    });
-    ui.label(
-        x,
-        y + 8.,
-        text,
-        crate::ui::text::Style::new(14., c).phase(on).center(),
-        Some(w),
-    );
-    ui.hit(x, y, w, 34., id);
 }
 /// The music card's still part: what plays, the buttons.
 fn deck(ui: &mut Ui, s: &State, x: f32, y: f32) {
@@ -581,17 +731,21 @@ fn ms(since: Instant, now: Instant) -> f32 {
     now.saturating_duration_since(since).as_secs_f32() * 1000.
 }
 
+/// How much of a row there is, `yy` down a page whose words have come this
+/// far: top to bottom, and going, the other way.
+fn rows(w: f32, yy: f32) -> f32 {
+    smooth((w - 0.45 * yy / H) / 0.55)
+}
+fn dial(page: &str) -> bool {
+    matches!(page, "Light" | "Sound")
+}
+
 /// Draws `f` into its own layer at (ox, oy) and lays it down row by row
 /// (lay_rows). Fully shown, it draws straight onto the card instead.
 #[allow(clippy::too_many_arguments)]
-fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, keep: bool, reveal: &dyn Fn(f32) -> f32, f: impl FnOnce(&mut Ui, f32, f32)) {
+fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, reveal: &dyn Fn(f32) -> f32, f: impl FnOnce(&mut Ui, f32, f32)) {
     if reveal(0.) >= 1. && reveal(h) >= 1. {
-        let start = ui.hits.len();
-        f(ui, ox, oy);
-        if !keep {
-            ui.hits.truncate(start);
-        }
-        return;
+        return f(ui, ox, oy);
     }
     let Some(mut canvas) = Canvas::new(w.ceil() as u32, h.ceil() as u32) else { return };
     let hits = {
@@ -601,12 +755,10 @@ fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, keep: bool, reveal: &dy
         f(&mut sub, 0., 0.);
         sub.hits
     };
-    if keep {
-        for mut hit in hits {
-            hit.x += ox;
-            hit.y += oy;
-            ui.hits.push(hit);
-        }
+    for mut hit in hits {
+        hit.x += ox;
+        hit.y += oy;
+        ui.hits.push(hit);
     }
     // (No slide with it: rows a pixel apart in it make the words waver.)
     ui.paint(|pm, _| pm.lay_rows(&canvas, ox.round() as i32, oy.round() as i32, reveal, 0.));
@@ -614,7 +766,7 @@ fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, keep: bool, reveal: &dy
 
 /// A network's place on the radar: stable per name, nudged off its
 /// neighbours.
-fn blips(s: &State, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Vec<glyph::Blip> {
+fn blips(s: &State, hot: Option<usize>) -> Vec<glyph::Blip> {
     let mut out: Vec<glyph::Blip> = vec![];
     for (i, n) in s.net.networks.iter().take(4).enumerate() {
         let mut angle = glyph::hash_str(&n.ssid) * std::f32::consts::TAU;
@@ -624,9 +776,7 @@ fn blips(s: &State, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Vec<glyph::B
         }) {
             angle += 0.6;
         }
-        let ry = y + LIST_Y + 40. * i as f32;
-        let hot = pointer.is_some_and(|(px, py)| px >= x && px < x + 368. && py >= ry && py < ry + 38.);
-        out.push(glyph::Blip { angle, signal: n.signal as f32 / 100., known: n.known, active: n.active, hot });
+        out.push(glyph::Blip { angle, signal: n.signal as f32 / 100., known: n.known, active: n.active, hot: hot == Some(i) });
     }
     out
 }
@@ -643,41 +793,15 @@ fn spoke_at(s: &State, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Option<us
     Some(((a / std::f32::consts::TAU * n as f32).round() as usize) % n)
 }
 
-/// A row under the matrix: a marker dot, a name, and a value on the right.
-#[allow(clippy::too_many_arguments)]
-fn row(ui: &mut Ui, x: f32, ry: f32, mark: Rgba, glow: bool, name: &str, sub: &str, value: &str, active: bool, id: &str) {
-    let (_, k) = hover(ui, id, x + 6., ry, 362., 38.);
-    if k > 0.01 {
-        ui.paint(|pm, _| rrect(pm, x + 6., ry, 362., 38., 7., FG.a(0.065 * k)))
-    }
-    ui.paint(|pm, _| {
-        if glow {
-            crate::ui::draw::halo(pm, x + 24., ry + 19., mark, 0.5, 4.5);
-        }
-        draw(pm, 0., 0., &[pt(x + 24., ry + 19., 3.6, mark)]);
-    });
-    let (nw, _) = ui.measure(name, crate::ui::text::Style::new(15., FG).phase(active), Some(190.));
-    label(ui, x + 40., ry + 9., 190., name, 15., if active { GOLD } else { FG }, active);
-    if active {
-        // Connected: the details' check, not the word.
-        let (_, ch) = crate::ui::dots::icon_sized_size(art::CHECK, 2., 1.);
-        let (cx, cy) = ((x + 48. + nw).round(), (ry + 19. - ch / 2.).round());
-        ui.paint(|pm, _| crate::ui::dots::icon_sized(pm, cx, cy, art::CHECK, 2., 1., GREEN, GLOW));
-    } else if !sub.is_empty() {
-        label(ui, x + 48. + nw, ry + 10., 120., sub, 14., MUT, false);
-    }
-    right(ui, x + 361., ry + 10., value, MUT);
-    ui.hit(x + 6., ry, 362., 38., id);
-}
-
 /// A centred label.
 fn centred(ui: &mut Ui, cx: f32, y: f32, w: f32, s: &str, size: f32, c: Rgba, bold: bool) {
     ui.label(cx - w / 2., y, s, crate::ui::text::Style::new(size, c).phase(bold).center(), Some(w));
 }
 
-/// The memory row under "Memory": always MEM_DOTS dots (x 229 to 355, 9
-/// apart, inside the column's right edge at 365), and how many are lit.
+/// The memory row under "Memory": always MEM_DOTS dots, 9 apart, inside the
+/// column's right edge, and how many are lit.
 const MEM_DOTS: usize = 15;
+const MEM_X: f32 = 237.;
 fn mem_dots(used_gb: f64, total_gb: f64) -> (usize, usize) {
     let share = (used_gb / total_gb).clamp(0., 1.);
     // Any use at all shows at least one dot.
@@ -685,207 +809,297 @@ fn mem_dots(used_gb: f64, total_gb: f64) -> (usize, usize) {
     (MEM_DOTS, if used_gb > 0.05 { lit.max(1) } else { lit })
 }
 
-/// One page's still layer: titles, rows and controls around the matrix.
-fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
-    let b = &s.bar;
-    let bottom = y + H - 50.;
-    match cur {
-        "Light" | "Sound" => {
-            let light = cur == "Light";
-            if !light {
-                let hot = ui.hovered(x + 326., y + 8., 50., 38.);
-                icon(
-                    ui,
-                    x + 350.,
-                    y + 27.,
-                    if b.muted { MUTE } else { AUDIO },
-                    2.6,
-                    if b.muted { RED } else if hot { GOLD } else { MUT },
-                    if b.muted { 1.4 } else { 0. },
-                );
-                ui.hit(x + 326., y + 8., 50., 38., "s/mute");
-            }
-            if light && b.brightness < 0. {
-                centred(ui, x + MX, y + MY + 150., 260., "Backlight unavailable", 16., MUT, false);
-            } else {
-                ui.hit(x + MX - 164., y + MY - 158., 328., 318., "drag:level");
-            }
-            // The output under the volume (muted shows in its icon and
-            // the column); the one display needs no name.
-            if !light {
-                let out = s.sound.sinks.iter().find(|d| d.active).map_or("No output", |d| d.label.as_str());
-                centred(ui, x + MX, y + NUM_Y + 68., 300., out, 14., MUT, false);
-            }
-            control(
-                ui,
-                x + 15.,
-                bottom,
-                350.,
-                if light { "Display & backlight" } else { "Outputs & devices" },
-                if light { "powerdetails" } else { "details" },
-                false,
-            );
-        }
-        "Wifi" | "Bt" => {
-            let bt = cur == "Bt";
-            let on = if bt { s.bt.on } else { s.net.wifi_on };
-            ui.toggle(if bt { "b/power" } else { "w/wifi" }, x + 327., y + 19., on, GOLD);
-            let n = if bt { s.bt.devices.len().min(4) } else { s.net.networks.len().min(4) };
-            if !on || n == 0 {
-                centred(
-                    ui,
-                    x + MX,
-                    y + LIST_Y + 30.,
-                    300.,
-                    if !on { "Off" } else if bt { "No devices" } else { "No networks" },
-                    15.,
-                    MUT,
-                    false,
-                );
-            } else {
-                for i in 0..n {
-                    let ry = y + LIST_Y + 40. * i as f32;
-                    if bt {
-                        let d = &s.bt.devices[i];
-                        row(
-                            ui,
-                            x,
-                            ry,
-                            if d.connected { FG } else { LILAC.a(0.6) },
-                            d.connected,
-                            &d.name,
-                            "",
-                            &if d.battery >= 0. { format!("{:.0}%", 100. * d.battery) } else { String::new() },
-                            d.connected,
-                            &format!("b/dev{i}"),
-                        );
-                    } else {
-                        let d = &s.net.networks[i];
-                        row(
-                            ui,
-                            x,
-                            ry,
-                            if d.active { GOLD } else if d.known { FG } else { LILAC },
-                            d.active,
-                            &d.ssid,
-                            if !d.secure { "Open" } else { "" },
-                            &format!("{}%", d.signal),
-                            d.active,
-                            &format!("w/net{i}"),
-                        );
-                    }
+/// Three readings side by side, each under its word.
+fn reading(ui: &mut Ui, x: f32, y: f32, w: f32, name: &str, value: &str) {
+    label(ui, x, y, w, name, 14., MUT, false);
+    label(ui, x, y + 20., w, value, 17., FG, true);
+}
+
+/// The last while as columns of dots, across the page.
+fn graph(ui: &mut Ui, x: f32, y: f32, values: &[f32]) {
+    let cells = kit::columns(values, 60, 7, LILAC);
+    ui.paint(|pm, _| grid(pm, x + LEFT, y, 60, &cells, 4., 2., GLOW, kit::GHOST));
+}
+
+impl Settings {
+    /// One page's still layer: rows and controls around the matrix.
+    fn page(&mut self, ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
+        let b = &s.bar;
+        let foot = y + FOOT;
+        let mid = y + 28.;
+        let more = |ui: &mut Ui, s: &str| kit::button(ui, x, foot, COL, s, "details", false);
+        match cur {
+            "Light" => {
+                if b.brightness < 0. {
+                    centred(ui, x + MX, y + MY + lower(cur) + 150., 260., "Backlight unavailable", 16., MUT, false);
+                } else {
+                    ui.hit(x + MX - 164., y + MY + lower(cur) - 158., 328., 318., "drag:level");
                 }
-                if !bt {
+            }
+            "Sound" => {
+                let c = if b.muted { RED } else { MUT };
+                kit::press(ui, "s/mute", x + RIGHT - 14., mid, if b.muted { MUTE } else { AUDIO }, 2.6, c, false);
+                ui.hit(x + MX - 164., y + MY - 158., 328., 318., "drag:level");
+                if s.sound.sinks.is_empty() {
+                    centred(ui, x + MX, y + 434., 300., "No output", 15., MUT, false);
+                }
+                more(ui, "Microphone & apps");
+            }
+            "Wifi" | "Bt" => {
+                let bt = cur == "Bt";
+                let on = if bt { s.bt.on } else { s.net.wifi_on };
+                let none = if bt { s.bt.devices.is_empty() } else { s.net.networks.is_empty() };
+                if !on || none {
+                    let why = if !on { "Off" } else if bt { "No devices" } else if s.net.wired { "Wired" } else { "No networks" };
+                    centred(ui, x + MX, y + LIST_Y + 30., 300., why, 15., MUT, false);
+                } else if !bt {
                     // The blips are buttons too.
-                    for (i, bl) in blips(s, None, x, y).iter().enumerate() {
+                    for (i, bl) in blips(s, None).iter().enumerate() {
                         let (u, w) = glyph::blip_at(bl);
                         let (bx, by) = (x + MX + u * glyph::PITCH, y + MY + w * glyph::PITCH);
                         ui.hit(bx - 12., by - 12., 24., 24., format!("w/net{i}"));
                     }
                 }
-            }
-            control(ui, x + 15., bottom, 350., if bt { "Devices & pairing" } else { "All networks & VPN" }, "details", false);
-        }
-        "Power" => {
-            // Keep-awake, named for macOS's caffeinate (as the bar's cup is).
-            control(ui, x + 257., y + 9., 108., "Caffeinate", "tile:awake", b.awake);
-            let status = time_left(s);
-            centred(ui, x + MX, y + LIST_Y - 2., 300., &status, 17., FG, true);
-            // On battery or plugged in, only under "Full": an estimate
-            // ("left", "to full"), "Charging" and "On battery" say it already.
-            if status == "Full" {
-                centred(ui, x + MX, y + LIST_Y + 23., 300., if b.charging { "Plugged in" } else { "On battery" }, 14., MUT, false);
-            }
-            if s.machine.profiles {
-                // Each pill its name's width, the same padding in all four
-                // (at least 10) and 8 between, across the page's 350.
-                let tw: Vec<f32> = Profile::ALL.iter().map(|p| ui.measure(p.label(), crate::ui::text::Style::new(14., FG), None).0).collect();
-                let pad = ((350. - 3. * 8. - tw.iter().sum::<f32>()) / 8.).max(10.).floor();
-                let mut px = x + 15.;
-                for (i, p) in Profile::ALL.into_iter().enumerate() {
-                    let w = tw[i] + 2. * pad;
-                    control(ui, px, y + LIST_Y + 74., w, p.label(), &format!("mode:{i}"), s.machine.profile_want.or(s.machine.profile) == Some(p));
-                    px += w + 8.;
+                ui.toggle(if bt { "b/power" } else { "w/wifi" }, x + RIGHT - 34., mid - 9., on);
+                if !bt {
+                    more(ui, if s.net.vpns.is_empty() { "Traffic" } else { "VPN & traffic" });
                 }
             }
-            control(ui, x + 15., bottom, 350., "Power history & backlight", "details", false);
+            "Power" => {
+                // Keep-awake, named for macOS's caffeinate (as the bar's cup is).
+                kit::button(ui, x + COL - 108., mid - 17., 108., "Caffeinate", "tile:awake", b.awake);
+                let status = time_left(s);
+                centred(ui, x + MX, y + LIST_Y + 4., 300., &status, 17., FG, true);
+                // On battery or plugged in, only under "Full": an estimate
+                // ("left", "to full"), "Charging" and "On battery" say it already.
+                if status == "Full" {
+                    centred(ui, x + MX, y + LIST_Y + 29., 300., if b.charging { "Plugged in" } else { "On battery" }, 14., MUT, false);
+                }
+                if b.battery >= 0. && !s.machine.battery_history.is_empty() {
+                    graph(ui, x, y + 456., &s.machine.battery_series(60, crate::when::now(s)));
+                }
+                if s.machine.profiles {
+                    self.profiles(ui, s, x, foot);
+                }
+            }
+            "Sys" => {
+                let m = &s.machine;
+                // The thread under the pointer (the star shows how many).
+                let pick = spoke_at(s, ui.pointer, x, y);
+                if let Some(hint) = pick.and_then(|i| m.threads.get(i).map(|l| format!("Thread {} · {:.0}%", i + 1, l * 100.))) {
+                    right(ui, x + RIGHT, mid - 9., &hint, GOLD);
+                }
+                let ry = y + LIST_Y + 4.;
+                reading(ui, x + LEFT, ry, 90., "CPU", &format!("{:.0}%", m.load * 100.));
+                reading(ui, x + 124., ry, 90., "Temp", &if m.temp < 0. { "—".into() } else { format!("{:.0}°C", m.temp) });
+                reading(ui, x + MEM_X, ry, 150., "Memory", &format!("{:.1} / {:.0} GB", m.mem.apps / 1048576., m.mem.total / 1048576.));
+                // Memory, as a share of a fixed row that fits under its column
+                // whatever the total (a dot a gigabyte ran into the page list
+                // past about 15 GB).
+                let total = m.mem.total / 1048576.;
+                if total > 0. {
+                    let (n, used) = mem_dots(m.mem.apps / 1048576., total);
+                    ui.paint(|pm, _| {
+                        let at = |i: usize| x + MEM_X + 3. + i as f32 * 9.;
+                        for i in 0..used {
+                            crate::ui::draw::halo(pm, at(i), ry + 54., LILAC, 0.25, 3.5);
+                        }
+                        let row: Vec<_> = (0..n).map(|i| if i < used { pt(at(i), ry + 54., 2.6, LILAC) } else { pt(at(i), ry + 54., 2., DIM) }).collect();
+                        draw(pm, 0., 0., &row);
+                    });
+                }
+                graph(ui, x, y + 456., &m.history);
+                // Something broke: which, and on to the rest of it.
+                if let [first, rest @ ..] = sys::failed(&m.units).as_slice() {
+                    let n = if rest.is_empty() { "Failed".to_string() } else { format!("{} failed", rest.len() + 1) };
+                    kit::row_at(ui, x, foot - 6. - kit::ROW, COL, &sys::broken("failed", first, &n));
+                }
+                more(ui, "Threads & services");
+            }
+            "Body" => {
+                let (kcal, goal) = s.body.of("kcal");
+                let ry = y + LIST_Y + 4.;
+                reading(ui, x + LEFT, ry, 170., "Steps", &format!("{:.0} / {:.0}", s.body.steps(), crate::body::STEP_GOAL));
+                reading(ui, x + 214., ry, 150., "Calories", &if goal > 0. { format!("{kcal:.0} / {goal:.0}") } else { format!("{kcal:.0}") });
+                more(ui, "Nutrition & history");
+            }
+            "Phone" => {
+                let p = &s.phone;
+                kit::button(ui, x + COL - 104., mid - 17., 104., "Settings", "details", false);
+                // Where messages come from, headed, only when not the phone itself.
+                if s.imsg.up || crate::imsg::on() {
+                    label(ui, x + LEFT, y + LIST_Y - 8., 148., "Messages", 14., MUT, false);
+                    right(ui, x + RIGHT, y + LIST_Y - 8., if s.imsg.up { "BlueBubbles" } else { "Mac offline" }, if s.imsg.up { GOLD } else { MUT });
+                }
+                if p.threads.is_empty() {
+                    centred(ui, x + MX, y + LIST_Y + 50., 340., "No recent conversations", 15., MUT, false)
+                }
+                for (i, t) in p.threads.iter().take(3).enumerate() {
+                    let ty = y + LIST_Y + 18. + i as f32 * 48.;
+                    let id = format!("f/thread{i}");
+                    let (_, k) = kit::hover(ui, &id, x, ty, COL, 46.);
+                    ui.paint(|pm, _| kit::lit(pm, x, ty, COL, 46., kit::ROW_R, k));
+                    icon(ui, x + LEFT + 10., ty + 23., art::BUBBLE, 3., if t.unread { GOLD } else { LILAC }, if t.unread { 2. } else { 0. });
+                    label(ui, x + LEFT + 34., ty + 3., RIGHT - LEFT - 34., &t.name, 15., FG, true);
+                    label(ui, x + LEFT + 34., ty + 23., RIGHT - LEFT - 34., &t.preview, 14., MUT, false);
+                    ui.hit(x, ty, COL, 46., id);
+                }
+                kit::button(ui, x, foot, COL, "Open Messages", "f/allchats", false)
+            }
+            _ => {}
         }
-        "Sys" => {
-            let m = &s.machine;
-            // The thread under the pointer (the star shows how many).
-            let pick = spoke_at(s, ui.pointer, x, y);
-            if let Some(hint) = pick.and_then(|i| m.threads.get(i).map(|l| format!("Thread {} · {:.0}%", i + 1, l * 100.))) {
-                right(ui, x + 363., y + 19., &hint, GOLD);
+        // The page's own: beside the switch, and under the matrix.
+        let focus = self.focus.clone();
+        let mut stops = std::mem::take(&mut self.stops);
+        if let Some(Page { part: Some((prefix, part)), list, .. }) = self.at(cur) {
+            let start = ui.hits.len();
+            let (ux, uy) = (ui.x, ui.y);
+            (ui.x, ui.y) = (x + RIGHT - 58., mid);
+            part.corner(ui, s);
+            (ui.x, ui.y) = (ux, uy);
+            wrap(&mut ui.hits[start..], prefix);
+            let area = match cur {
+                "Sound" => Some((424., 424. + 3. * kit::STEP - 2.)),
+                "Wifi" if s.net.wifi_on => Some((LIST_Y, OVER_FOOT)),
+                "Bt" if s.bt.on => Some((LIST_Y, H - 20.)),
+                "Body" => Some((448., FOOT - 10.)),
+                _ => None,
+            };
+            if let Some((from, to)) = area {
+                // (While it opens, so does the room for it.)
+                if let Some((y, h)) = part.sight(s).filter(|_| part.animating(ui.now)) {
+                    list.show(y, h);
+                }
+                window(ui, (x, y + from, COL, to - from), list, &mut stops, focus.as_deref(), prefix, &mut |ui| part.list(ui, s));
             }
-            for (tx, k, v) in [
-                (24., "CPU", format!("{:.0}%", m.load * 100.)),
-                (128., "Temp", if m.temp < 0. { "—".into() } else { format!("{:.0}°C", m.temp) }),
-                (226., "Memory", format!("{:.1} / {:.0} GB", m.mem.apps / 1048576., m.mem.total / 1048576.)),
-            ] {
-                label(ui, x + tx, y + LIST_Y + 4., 152., k, 14., MUT, false);
-                label(ui, x + tx, y + LIST_Y + 24., 155., &v, 17., FG, true);
+        }
+        self.stops = stops;
+    }
+
+    /// The four power profiles, each pill its name's width, the same padding
+    /// in all and 8 between, across the page. Dim while one is being
+    /// switched to; the one that did not take flashes red.
+    fn profiles(&mut self, ui: &mut Ui, s: &State, x: f32, y: f32) {
+        let m = &s.machine;
+        let tw: Vec<f32> = Profile::ALL.iter().map(|p| ui.measure(p.label(), crate::ui::text::Style::new(14., FG), None).0).collect();
+        let pad = ((COL - 3. * 8. - tw.iter().sum::<f32>()) / 8.).max(10.);
+        let mut px = x;
+        for (i, p) in Profile::ALL.into_iter().enumerate() {
+            let w = (tw[i] + 2. * pad).round();
+            // (The last ends where the column does.)
+            let w = if i == 3 { x + COL - px } else { w };
+            kit::button(ui, px, y, w, p.label(), &format!("mode:{i}"), m.profile_want.or(m.profile) == Some(p));
+            if m.profile_want.is_some() {
+                ui.paint(|pm, _| rrect(pm, px, y, w, kit::PILL, kit::ROW_R, INK.a(0.45)));
             }
-            // Memory, as a share of a fixed row that fits under its column
-            // whatever the total (a dot a gigabyte ran into the page list
-            // past about 15 GB).
-            let total = m.mem.total / 1048576.;
-            if total > 0. {
-                let (n, used) = mem_dots(m.mem.apps / 1048576., total);
-                let (lit, dim): (Vec<_>, Vec<_>) = (0..n)
-                    .map(|i| (i, pt(x + 229. + i as f32 * 9., y + LIST_Y + 58., 2.6, LILAC)))
-                    .partition(|(i, _)| *i < used);
-                let lit: Vec<_> = lit.into_iter().map(|p| p.1).collect();
-                let dim: Vec<_> = dim.into_iter().map(|p| pt(p.1.x, p.1.y, 2., DIM)).collect();
+            if let Some((_, at)) = m.profile_failed.filter(|f| f.0 == p) {
+                let k = 1. - crate::ui::anim::t(at, ui.now, FAIL_MS);
                 ui.paint(|pm, _| {
-                    for p in &lit {
-                        crate::ui::draw::halo(pm, p.x, p.y, LILAC, 0.25, 3.5);
-                    }
-                    draw(pm, 0., 0., &dim);
-                    draw(pm, 0., 0., &lit);
+                    rrect(pm, px, y, w, kit::PILL, kit::ROW_R, RED.a(0.35 * k));
+                    crate::ui::rrect_border(pm, px, y, w, kit::PILL, kit::ROW_R, RED.a(k));
                 });
             }
-            control(ui, x + 15., bottom, 350., "History & services", "details", false);
+            px += w + 8.;
         }
-        "Body" => {
-            let (kcal, goal) = s.body.of("kcal");
-            for (dx, name, value) in [
-                (40., "Steps", format!("{:.0} / {:.0}", s.body.steps(), crate::body::STEP_GOAL)),
-                (
-                    214.,
-                    "Calories",
-                    if goal > 0. { format!("{kcal:.0} / {goal:.0}") } else { format!("{kcal:.0}") },
-                ),
-            ] {
-                label(ui, x + dx, y + LIST_Y + 4., 155., name, 14., MUT, false);
-                label(ui, x + dx, y + LIST_Y + 24., 158., &value, 17., FG, true);
-            }
-            control(ui, x + 15., bottom, 350., "Nutrition & history", "details", false);
+    }
+
+    /// The view behind a page: the way back and what the page's part has.
+    fn behind(&mut self, ui: &mut Ui, st: &State, cur: &str, x: f32, y: f32) {
+        let conversation = cur == "Phone" && st.phone.convo.is_some();
+        if !conversation {
+            let (_, k) = kit::hover(ui, "return", x, y + 8., 247., 38.);
+            ui.paint(|pm, _| kit::lit(pm, x, y + 8., 247., 38., kit::ROW_R, k));
+            icon(ui, x + LEFT + 5., y + 27., art::BACK, 2.9, GOLD, 1.);
+            let title = match cur {
+                "Wifi" if st.net.vpns.is_empty() => "Traffic",
+                "Wifi" => "VPN & traffic",
+                "Phone" => "Phone settings",
+                "Body" => "Body",
+                "Sys" => "System",
+                _ => "Microphone & apps",
+            };
+            label(ui, x + LEFT + 24., y + 17., 210., title, 16., GOLD, true);
+            ui.hit(x, y + 8., 247., 38., "return");
         }
-        "Phone" => {
-            let p = &s.phone;
-            control(ui, x + 259., y + 14., 105., "Settings", "details", false);
-            // Where messages come from, headed, only when not the phone itself.
-            if s.imsg.up || crate::imsg::on() {
-                label(ui, x + 16., y + LIST_Y - 6., 148., "Messages", 14., MUT, false);
-                right(ui, x + 363., y + LIST_Y - 6., if s.imsg.up { "BlueBubbles" } else { "Mac offline" }, if s.imsg.up { GOLD } else { MUT });
-            }
-            if p.threads.is_empty() {
-                centred(ui, x + MX, y + LIST_Y + 50., 340., "No recent conversations", 15., MUT, false)
-            }
-            for (i, t) in p.threads.iter().take(3).enumerate() {
-                let ty = y + LIST_Y + 18. + i as f32 * 48.;
-                let (_, k) = hover(ui, &format!("thread{i}"), x + 6., ty, 362., 46.);
-                if k > 0.01 {
-                    ui.paint(|pm, _| rrect(pm, x + 6., ty, 362., 46., 7., FG.a(0.07 * k)))
-                }
-                icon(ui, x + 28., ty + 23., art::BUBBLE, 3., if t.unread { GOLD } else { LILAC }, if t.unread { 2. } else { 0. });
-                label(ui, x + 54., ty + 3., 300., &t.name, 15., FG, true);
-                label(ui, x + 54., ty + 23., 300., &t.preview, 14., MUT, false);
-                ui.hit(x + 6., ty, 362., 46., format!("f/thread{i}"));
-            }
-            control(ui, x + 15., bottom, 350., "Open Messages", "f/allchats", false)
+        let head = if conversation { 16. } else { 56. };
+        let focus = self.focus.clone();
+        let mut stops = std::mem::take(&mut self.stops);
+        if let Some(Page { part: Some((prefix, part)), inside, .. }) = self.at(cur) {
+            let mut whole = Scroll::default();
+            let scroll = if conversation { &mut whole } else { inside };
+            window(ui, (x, y + head, COL, if conversation { CHAT_HEIGHT } else { H - head - 13. }), scroll, &mut stops, focus.as_deref(), prefix, &mut |ui| part.ui(ui, st));
         }
-        _ => {}
+        self.stops = stops;
+    }
+
+    /// Where the keyboard may go, from what was drawn: the scrolled things
+    /// already in `stops`, and the rest of the hits.
+    fn note_stops(&mut self, hits: &[Hit]) {
+        let cur = self.page_now;
+        let top = self.scrolled(cur).map_or(0., |s| s.window.0);
+        for h in hits {
+            if !self.stops.iter().any(|s| s.id == h.id) {
+                self.stops.push(Stop { id: h.id.clone(), x: h.x, y: h.y, w: h.w, h: h.h, zone: if h.y < top { 0 } else { 2 } });
+            }
+        }
+        self.stops.retain(|s| !s.id.starts_with("tab:") && !matches!(s.id.as_str(), "drag:level" | "f/msgs" | "f/draft" | "w/pw"));
+        // As a page is read: line by line.
+        let line = |s: &Stop| (s.zone, ((s.y + s.h / 2.) / 14.) as i32, s.x as i32);
+        self.stops.sort_by_key(line);
+        if self.focus.as_ref().is_some_and(|f| !self.stops.iter().any(|s| s.id == *f)) {
+            self.focus = None;
+        }
+    }
+
+    /// Which row of the page's list the pointer is on, by the number in
+    /// its id.
+    fn row_under(&mut self, pointer: Option<(f32, f32)>) -> Option<usize> {
+        let (px, py) = pointer?;
+        let cur = self.page_now;
+        let list = self.at(cur)?.list;
+        let inside = py >= list.window.0 && py < list.window.0 + list.window.1;
+        let y = py - list.window.0 + list.off;
+        let s = self.stops.iter().find(|s| inside && s.zone == 1 && px >= s.x && px < s.x + s.w && y >= s.y && y < s.y + s.h)?;
+        s.id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+    }
+
+    /// The keyboard on to something: it is brought into sight.
+    fn focus_on(&mut self, stop: &Stop) {
+        self.focus = Some(stop.id.clone());
+        let (y, h, cur) = (stop.y, stop.h, self.page_now);
+        if let Some(s) = self.scrolled(cur).filter(|_| stop.zone == 1) {
+            s.show(y, h);
+        }
+    }
+
+    /// The next stop up or down from the one the keyboard is on: on another
+    /// line, the nearest there; or along the line.
+    fn beside(&self, dx: i32, dy: i32) -> Option<Stop> {
+        let at = self.stops.iter().find(|s| Some(&s.id) == self.focus.as_ref())?;
+        let mid = |s: &Stop| (s.x + s.w / 2., s.zone as f32 * 1e5 + s.y + s.h / 2.);
+        let (ax, ay) = mid(at);
+        let far = |s: &&Stop| {
+            let (x, y) = mid(s);
+            if dy != 0 { (y - ay) * dy as f32 * 100. + (x - ax).abs() / 100. } else { (x - ax) * dx as f32 }
+        };
+        self.stops
+            .iter()
+            .filter(|s| {
+                let (x, y) = mid(s);
+                if dy != 0 { (y - ay) * dy as f32 > 8. } else { (y - ay).abs() <= 8. && (x - ax) * dx as f32 > 1. }
+            })
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .cloned()
+    }
+
+    /// A level a step up or down: the dial's, by the wheel or a key.
+    fn step(&mut self, cur: &str, dir: i32, cx: &mut Cx) {
+        if cur == "Sound" {
+            cx.out.push(Out::Audio(crate::audio::Ask::Step(dir as f32 * 0.03)));
+        } else if cx.st.bar.brightness >= 0. {
+            let v = cx.st.bar.brightness + dir as f32 * 0.03;
+            crate::machine::set_brightness(cx.st, cx.out, v)
+        }
     }
 }
 
@@ -926,19 +1140,19 @@ impl Settings {
                 let pulse = (s.media.playing && hush < 1.).then(|| (t / 1.6).fract());
                 glyph::rings(v, hush, pulse, t)
             }
-            "Wifi" => glyph::radar(&blips(s, pointer, x, y), s.net.wifi_on, t),
+            "Wifi" => {
+                let hot = self.row_under(pointer);
+                glyph::radar(&blips(s, hot), s.net.wifi_on, t)
+            }
             "Bt" => {
+                let hot = self.row_under(pointer);
                 let moons: Vec<_> = s
                     .bt
                     .devices
                     .iter()
                     .take(4)
                     .enumerate()
-                    .map(|(i, d)| {
-                        let ry = y + LIST_Y + 40. * i as f32;
-                        let hot = pointer.is_some_and(|(px, py)| px >= x && px < x + 368. && py >= ry && py < ry + 38.);
-                        glyph::Moon { connected: d.connected, battery: d.battery, hot }
-                    })
+                    .map(|(i, d)| glyph::Moon { connected: d.connected, battery: d.battery, hot: hot == Some(i) })
                     .collect();
                 glyph::orbit(&moons, s.bt.on, t)
             }
@@ -987,7 +1201,8 @@ impl Panel for Settings {
         let page = current(cx.st);
         if self.shown != page {
             self.details = false;
-            self.offset = 0.;
+            self.focus = None;
+            self.before = None;
             self.grab = None;
             self.shown = page;
         }
@@ -1004,12 +1219,47 @@ impl Panel for Settings {
         }
         let cur = current(st);
         let now = ui.now;
+        let behind = self.details || cur == "Phone" && st.phone.convo.is_some();
+        let to = if behind { 1. } else { 0. };
+        let first = self.boot.is_none();
         let boot = *self.boot.get_or_insert(now);
+        if first {
+            self.inside = Glide::still(to);
+            self.said = (cur, behind);
+            self.words.go(1., now, 0, REVEAL_MS as u64, Curve::Even);
+        }
+        // Each goes on from where it is: a shorter way takes less.
+        let head = |g: &mut Glide, to: f32, ms: f32| {
+            if g.end() != to {
+                let left = (to - g.get(now)).abs();
+                g.go(to, now, 0, (ms * left) as u64, Curve::Even);
+            }
+        };
+        head(&mut self.inside, to, INSIDE_MS);
         if cur != self.page_now {
-            if !self.page_now.is_empty() {
-                self.turn = Some((self.page_now, now, self.last.clone()));
+            if !first {
+                // (Out of sight behind something, the matrix starts dark.)
+                let from = if self.inside.get(now) >= GONE { Frame::default() } else { self.last.clone() };
+                self.turn = Some((now, from));
+                self.down.go(lower(cur), now, 0, TURN_MS as u64, Curve::Out);
             }
             self.page_now = cur;
+        }
+        let round = dial(cur) && !behind && (cur == "Sound" || st.bar.brightness >= 0.);
+        if self.sweep.end() != if round { 1. } else { 0. } {
+            self.sweep.go(if round { 1. } else { 0. }, now, 0, if round { COUNT_MS as u64 } else { 200 }, Curve::Out);
+        }
+        // The words up now are the ones to be, or go first.
+        let inward = self.said.0 == cur && self.said.1 != behind;
+        if self.said != (cur, behind) {
+            head(&mut self.words, 0., if inward { 0.4 * INSIDE_MS } else { OUT_MS });
+            if self.words.get(now) <= 0. {
+                self.said = (cur, behind);
+                self.picture = None;
+                self.words.go(1., now, 0, if inward { 0.6 * INSIDE_MS } else { IN_MS } as u64, Curve::Even);
+            }
+        } else {
+            head(&mut self.words, 1., IN_MS);
         }
         ui.paint(|pm, _| {
             rrect(pm, 0., y, 412., H, 13., INK);
@@ -1019,121 +1269,55 @@ impl Panel for Settings {
             fill(pm, 0., y + H, W, 17., Rgba::hex(0x191724));
             fill(pm, 0., y + H, W, 1., TEXT.a(0.12));
         });
-        // Opening, the rows come in top to bottom: the page list, then the page.
+        self.failing = cur == "Power" && st.machine.profile_failed.is_some_and(|f| crate::ui::anim::t(f.1, now, FAIL_MS) < 1.);
+        // Opening, the page list comes in top to bottom too.
         let rb = ms(boot, now) / REVEAL_MS;
-        let opening = move |yy: f32| smooth((rb - 0.45 * yy / H) / 0.5);
-        staged(ui, x + 401., y, 268., H, true, &opening, |sub, ox, oy| rack(sub, st, cur, ox + 12., oy));
-        let conversation = cur == "Phone" && st.phone.convo.is_some();
-        self.live_on = !(self.details || conversation);
-        if self.details || conversation {
-            self.turn = None;
-            let header = if conversation { 16. } else { 50. };
-            if header > 16. {
-                icon(ui, x + 13., y + 25., art::BACK, 2.9, GOLD, 1.);
-                label(
-                    ui,
-                    x + 32.,
-                    y + 15.,
-                    225.,
-                    match cur {
-                        "Bt" => "Bluetooth",
-                        "Wifi" => "Wi-Fi & VPN",
-                        "Phone" => "Phone settings",
-                        "Body" => "Body",
-                        "Power" => "Power",
-                        "Sys" => "System",
-                        _ => "Audio devices",
-                    },
-                    16.,
-                    GOLD,
-                    true,
-                );
-                ui.hit(x, y + 5., 247., 38., "return");
-            }
-            let h = if conversation {
-                self.offset = 0.;
-                CHAT_HEIGHT
+        staged(ui, x + 401., y, 268., H, &move |yy: f32| rows(rb, yy), |sub, ox, oy| rack(sub, st, cur, ox + 12., oy));
+        let tabs = ui.hits.len();
+        // The words, on a picture of their own.
+        let here = self.said == (cur, behind);
+        self.stops.clear();
+        if let Some(mut pane) = Canvas::new(412, H as u32) {
+            // (Those to come, while others go, only say where the keyboard
+            // can go.)
+            let pointer = ui.pointer.map(|(px, py)| (px - x + 16., py - y)).filter(|_| here);
+            let mut sub = Ui::new(Some(&mut pane), ui.text, 16., 0., COL, pointer);
+            sub.now = now;
+            sub.anim = ui.anim.as_deref_mut().filter(|_| here);
+            if behind {
+                self.behind(&mut sub, st, cur, 16., 0.);
             } else {
-                H - header - 13.
-            };
-            let mut canvas = Canvas::new(380, h as u32).unwrap();
-            let (off, hits) = loop {
-                let off = self.offset.min(self.limit).max(0.).round();
-                self.offset = off;
-                let mut sub = Ui::new(
-                    Some(&mut canvas),
-                    ui.text,
-                    0.,
-                    -off,
-                    380.,
-                    ui.pointer.map(|(px, py)| (px - x, py - y - header)),
-                );
-                sub.now = ui.now;
-                sub.anim = ui.anim.as_deref_mut();
-                if let Some(parts) = self.parts(cur) {
-                    for (prefix, p) in parts {
-                        part_ui(&mut sub, st, prefix, p.as_mut());
-                    }
-                }
-                self.limit = (sub.y + off - h).max(0.);
-                if off <= self.limit.round() {
-                    break (off, sub.hits);
-                }
-                // The list shrank. Repeat with the new bottom in the viewport.
-                drop(sub);
-                self.offset = self.limit.floor();
-                canvas.clear();
-            };
-            for mut hit in hits {
-                let end = (hit.y + hit.h).min(h);
-                hit.y = hit.y.max(0.);
-                hit.h = end - hit.y;
-                if hit.h <= 0. {
-                    continue;
-                }
-                hit.x += x;
-                hit.y += y + header;
+                self.page(&mut sub, st, cur, 16., 0.);
+            }
+            for mut hit in std::mem::take(&mut sub.hits) {
+                hit.x += x - 16.;
+                hit.y += y;
                 ui.hits.push(hit);
             }
-            ui.paint(|pm, _| {
-                pm.draw_canvas(
-                    x as i32,
-                    (y + header) as i32,
-                    &canvas,
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                );
-                if self.limit > 0. {
-                    let thumb = h * h / (h + self.limit);
-                    rrect(
-                        pm,
-                        x + 386.,
-                        y + header + off.min(self.limit) * h / (h + self.limit),
-                        3.,
-                        thumb,
-                        1.5,
-                        LILAC.a(0.55),
-                    );
-                }
-            });
-        } else {
-            self.limit = 0.;
-            self.offset = 0.;
-            // A page turn: the old page's words fade first, then the new
-            // ones come in, row by row, as the matrix dissolves between.
-            let tp = self.turn.as_ref().map_or(1., |t| ms(t.1, now) / TURN_MS);
-            if let Some((old, ..)) = self.turn.as_ref().filter(|_| tp < 1.) {
-                let old = *old;
-                let fade = move |_: f32| 1. - smooth(tp / 0.35);
-                staged(ui, x - 16., y, 392., H, false, &fade, |sub, ox, oy| page(sub, st, old, ox + 16., oy));
+            self.stops.iter_mut().for_each(|s| s.x += x - 16.);
+            if let Some(s) = self.scrolled(cur) {
+                s.window.0 += y;
             }
-            let reveal = move |yy: f32| opening(yy).min(smooth((tp - 0.3 - 0.35 * yy / H) / 0.35));
-            staged(ui, x - 16., y, 392., H, true, &reveal, |sub, ox, oy| page(sub, st, cur, ox + 16., oy));
+            if here {
+                self.picture = Some(pane);
+            }
         }
-        deck(ui, st, x + 9., y + H)
+        let w = self.words.get(now);
+        if let Some(p) = self.picture.as_ref() {
+            ui.paint(|pm, _| pm.lay_rows(p, (x - 16.) as i32, y as i32, &move |yy: f32| rows(w, yy), 0.));
+        }
+        deck(ui, st, x + 9., y + H);
+        let hits = std::mem::take(&mut ui.hits);
+        self.note_stops(&hits[tabs..]);
+        // (What scrolls has drawn its own.)
+        if let Some(s) = self.stops.iter().find(|s| s.zone != 1 && Some(&s.id) == self.focus.as_ref()).cloned() {
+            ui.paint(|pm, _| on(pm, s.x, s.y, s.w, s.h));
+        }
+        ui.hits = hits;
     }
-    fn alive(&self, _: Instant) -> bool {
-        self.live_on
+    fn alive(&self, now: Instant) -> bool {
+        // The toys and the deck, but not behind a page.
+        self.inside.end() < 1. || self.sweep.busy(now)
     }
     fn live(&mut self, ui: &mut Ui, st: &State) {
         let (x, y) = (ui.x, ui.y - 16.);
@@ -1144,41 +1328,49 @@ impl Panel for Settings {
         self.tick = Some(now);
         // The bloom breathes: slow, shallow.
         let breath = 1. + 0.16 * (t * std::f32::consts::TAU / 3.6).sin();
-                ui.paint(|pm, _| deck_live(pm, st, x + 9., y + H, t, breath));
-        if !self.live_on {
-            return;
-        }
+        ui.paint(|pm, _| deck_live(pm, st, x + 9., y + H, t, breath));
+        let ip = self.inside.get(now);
         let cur = self.page_now;
-        let tp = self.turn.as_ref().map_or(1., |t| ms(t.1, now) / TURN_MS);
+        let tp = self.turn.as_ref().map_or(1., |t| ms(t.0, now) / TURN_MS);
         // Numbers count up on opening, and again on a turn.
-        let since = self.turn.as_ref().map_or(boot, |t| t.1);
-        let count = out(ms(since, now) / COUNT_MS);
-        let mut frame = self.toy(st, cur, t, dt, count, ui.pointer, x, y);
-        if let Some((_, _, from)) = self.turn.as_ref() {
-            if tp < 1. {
+        let count = out(ms(self.turn.as_ref().map_or(boot, |t| t.0), now) / COUNT_MS);
+        let my = y + MY + self.down.get(now).round();
+        // Going behind, the matrix goes out from its rim in, as it came.
+        if ip < GONE {
+            let mut frame = self.toy(st, cur, t, dt, count, ui.pointer, x, y);
+            if let Some((_, from)) = self.turn.as_ref().filter(|_| tp < 1.) {
                 frame = glyph::dissolve(from, &frame, tp);
             }
+            let (pb, there) = (ms(boot, now) / BOOT_MS, if ip > 0. { 1. - ip / GONE } else { 1. });
+            ui.paint(|pm, _| glyph::paint(pm, x + MX, my, &frame, &|i, j| glyph::boot(pb, i, j).min(if there < 1. { glyph::boot(there, i, j).min(1.) } else { 2. }), breath));
+            self.last = frame;
         }
-        let pb = ms(boot, now) / BOOT_MS;
-        ui.paint(|pm, _| glyph::paint(pm, x + MX, y + MY, &frame, &|i, j| glyph::boot(pb, i, j), breath));
-        self.last = frame;
-        let dial = |p: &str| matches!(p, "Light" | "Sound") && (p == "Sound" || st.bar.brightness >= 0.);
-        let value = |me: &Self, p: &str| {
-            let key = if p == "Light" { "light" } else { "sound" };
-            me.eased.iter().find(|e| e.0 == key).map_or(level(st, p), |e| e.1)
-        };
+        // The dial sweeps in with the count and winds back; from one to the
+        // other its knob goes over.
+        let sweep = self.sweep.get(now);
         if dial(cur) {
-            let v = value(self, cur);
-            // The dial sweeps in with the count, on opening and on a turn.
-            ui.paint(|pm, _| rim(pm, x + MX, y + MY, RIM, v, count, breath));
-            number(ui, x + MX, y + NUM_Y, v * count, 1.);
-        } else if let Some((old, ..)) = self.turn.as_ref().filter(|t| tp < 1. && dial(t.0)) {
-            // Turning away from a dial: it winds back and its number fades.
-            let v = value(self, old);
-            let show = 1. - smooth(tp / 0.5);
-            ui.paint(|pm, _| rim(pm, x + MX, y + MY, RIM, v, show, breath));
-            number(ui, x + MX, y + NUM_Y, v, 1. - smooth(tp / 0.3));
+            let v = level(st, cur);
+            self.ease("rim", v, dt, 0.12);
         }
+        if sweep > 0. {
+            let v = self.eased.iter().find(|e| e.0 == "rim").map_or(0., |e| e.1);
+            ui.paint(|pm, _| rim(pm, x + MX, my, RIM, v, sweep, breath));
+        }
+        // The number is words: it comes and goes with them.
+        let (said, inside) = self.said;
+        if dial(said) && !inside && (said == "Sound" || st.bar.brightness >= 0.) {
+            let key = if said == "Light" { "light" } else { "sound" };
+            let v = self.eased.iter().find(|e| e.0 == key).map_or(level(st, said), |e| e.1);
+            number(ui, x + MX, my + NUM_Y - MY, v * if said == cur { count } else { 1. }, rows(self.words.get(now), NUM_Y));
+        }
+    }
+    fn pointer(&mut self, ev: &Pointer, _: Option<&str>, _: &mut Cx) -> bool {
+        // Whoever points no longer goes by the keyboard.
+        if let Pointer::Press { button: BTN_LEFT, .. } = ev {
+            self.focus = None;
+            self.before = None;
+        }
+        false
     }
     fn click(&mut self, id: &str, cx: &mut Cx) {
         use crate::media::Ask;
@@ -1191,17 +1383,15 @@ impl Panel for Settings {
                 }));
                 return;
             }
-            "details" | "return" => {
-                self.offset = 0.;
-                self.details = id == "details";
-                return;
-            }
-            "outputs" | "powerdetails" => {
-                let dest = if id == "outputs" { "Sound" } else { "Power" };
-                self.switch(dest, cx);
-                self.shown = dest;
-                self.details = true;
-                self.offset = 0.;
+            "details" | "failed" => return self.go(true),
+            "return" => return self.go(false),
+            // Where it plays.
+            "outputs" => {
+                if current(cx.st) == "Sound" {
+                    self.go(false);
+                } else {
+                    self.switch("Sound", cx);
+                }
                 return;
             }
             "tile:awake" => {
@@ -1223,29 +1413,15 @@ impl Panel for Settings {
         if let Some(p) = id.strip_prefix("tab:") {
             return self.switch(p, cx);
         }
-        if let Some(i) = id
-            .strip_prefix("w/net")
-            .and_then(|i| i.parse::<usize>().ok())
-        {
-            if cx
-                .st
-                .net
-                .networks
-                .get(i)
-                .is_some_and(|n| !n.active && n.secure && !n.known && !n.enterprise)
-            {
-                self.details = true;
-                self.offset = 0.;
-            }
-        }
-        if matches!(id, "f/link" | "f/back") || id.starts_with("f/thread") {
-            self.offset = 0.;
-        }
         let Some((prefix, rest)) = unwrap(id) else {
             return;
         };
-        if let Some(parts) = self.parts(current(cx.st)) {
-            if let Some((_, p)) = parts.iter_mut().find(|(q, _)| *q == prefix) {
+        if let Some(page) = self.at(current(cx.st)) {
+            // The phone's settings, its link page and back: each from the top.
+            if matches!(id, "f/link" | "f/power") {
+                page.inside.off = 0.;
+            }
+            if let Some((_, p)) = page.part.as_mut().filter(|p| p.0 == prefix) {
                 p.click(&rest, cx)
             }
         }
@@ -1253,16 +1429,10 @@ impl Panel for Settings {
     fn scroll(&mut self, id: &str, dir: i32, cx: &mut Cx) {
         let cur = current(cx.st);
         if id == "tab:Sound" || id == "drag:level" && cur == "Sound" {
-            cx.out
-                .push(Out::Audio(crate::audio::Ask::Step(dir as f32 * 0.03)));
-            return;
+            return self.step("Sound", dir, cx);
         }
         if id == "tab:Light" || id == "drag:level" && cur == "Light" {
-            if cx.st.bar.brightness >= 0. {
-                let v = cx.st.bar.brightness + dir as f32 * 0.03;
-                crate::machine::set_brightness(cx.st, cx.out, v)
-            }
-            return;
+            return self.step("Light", dir, cx);
         }
         if id == "drag:seek" {
             let m = &cx.st.media;
@@ -1276,20 +1446,14 @@ impl Panel for Settings {
         if id.starts_with("tab:") {
             return;
         }
-        if self.limit > 0. && !id.starts_with("drag:") && !matches!(id, "f/msgs" | "f/newest") {
-            self.offset = (self.offset - dir as f32 * 54.).clamp(0., self.limit);
-            return;
-        }
-        if let Some(parts) = self.parts(cur) {
-            for (prefix, p) in parts {
-                if let Some((pre, rest)) = unwrap(id) {
-                    if pre == *prefix {
-                        p.scroll(&rest, dir, cx)
-                    }
-                } else if id.is_empty() {
-                    p.scroll("", dir, cx)
-                }
+        // A level under the pointer, or the conversation, which scrolls
+        // itself; anything else scrolls what there is to scroll.
+        if let Some((prefix, rest)) = unwrap(id).filter(|_| id.starts_with("drag:") || matches!(id, "f/msgs" | "f/newest")) {
+            if let Some((_, p)) = self.at(cur).and_then(|p| p.part.as_mut()).filter(|p| p.0 == prefix) {
+                p.scroll(&rest, dir, cx);
             }
+        } else if let Some(s) = self.scrolled(cur) {
+            s.by(dir as f32 * -54.);
         }
     }
     fn drag_xy(&mut self, id: &str, x: f32, y: f32, start: bool, cx: &mut Cx) {
@@ -1339,94 +1503,414 @@ impl Panel for Settings {
         let Some((prefix, rest)) = unwrap(id) else {
             return;
         };
-        if let Some(parts) = self.parts(current(cx.st)) {
-            if let Some((_, p)) = parts.iter_mut().find(|(q, _)| *q == prefix) {
-                p.drag(&rest, frac, cx)
-            }
+        if let Some((_, p)) = self.at(current(cx.st)).and_then(|p| p.part.as_mut()).filter(|p| p.0 == prefix) {
+            p.drag(&rest, frac, cx)
         }
     }
     fn key(&mut self, k: &Key, cx: &mut Cx) -> bool {
-        if !self.details && cx.st.phone.convo.is_none() {
-            return false;
-        }
-        if let Some(parts) = self.parts(current(cx.st)) {
-            if parts.iter_mut().any(|(_, p)| p.key(k, cx)) {
-                return true;
-            }
-        }
-        if k.code == crate::view::keys::ESC && self.details {
-            self.details = false;
-            cx.out.push(Out::Changed);
+        let cur = current(cx.st);
+        // What is being typed has the keys first.
+        let typing = self.part(cur).is_some_and(|p| p.typing(cx.st));
+        if typing && self.part(cur).is_some_and(|p| p.key(k, cx)) {
             return true;
         }
-        false
-    }
-    fn paste(&mut self, t: &str, cx: &mut Cx) {
-        if self.details || cx.st.phone.convo.is_some() {
-            if let Some(parts) = self.parts(current(cx.st)) {
-                for (_, p) in parts {
-                    p.paste(t, cx)
+        if typing && cx.st.phone.convo.is_some() && cur == "Phone" {
+            return false;
+        }
+        let dial = !self.details && matches!(cur, "Light" | "Sound");
+        match k.code {
+            keys::ESC if self.focus.is_some() => self.focus = None,
+            keys::ESC if self.part(cur).is_some_and(|p| p.key(k, cx)) => {}
+            keys::ESC if self.details => self.go(false),
+            keys::TAB => {
+                let n = self.stops.len();
+                if n > 0 {
+                    let at = self.stops.iter().position(|s| Some(&s.id) == self.focus.as_ref());
+                    let i = match at {
+                        Some(i) => (i + if k.shift { n - 1 } else { 1 }) % n,
+                        None if k.shift => n - 1,
+                        // (The way back is known: Escape.)
+                        None => usize::from(n > 1 && self.stops[0].id == "return"),
+                    };
+                    self.focus_on(&self.stops[i].clone());
                 }
             }
+            keys::UP | keys::DOWN => {
+                let d = if k.code == keys::UP { -1 } else { 1 };
+                if self.focus.is_some() {
+                    match self.beside(0, d) {
+                        Some(s) => self.focus_on(&s),
+                        // Up off the first: back to turning pages.
+                        None if d < 0 => self.focus = None,
+                        None => {}
+                    }
+                } else if self.details {
+                    if let Some(s) = self.stops.iter().find(|s| s.zone == 1).cloned() {
+                        self.focus_on(&s);
+                    } else if let Some(s) = self.scrolled(cur) {
+                        s.by(54. * d as f32);
+                    }
+                } else {
+                    let i = PAGES.iter().position(|p| *p == cur).unwrap_or(0) as i32 + d;
+                    if let Some(p) = usize::try_from(i).ok().and_then(|i| PAGES.get(i)) {
+                        self.switch(p, cx);
+                    }
+                }
+            }
+            keys::LEFT | keys::RIGHT => {
+                let d = if k.code == keys::LEFT { -1 } else { 1 };
+                let on = self.focus.clone().unwrap_or_default();
+                if on.starts_with("drag:") {
+                    self.scroll(&on, d, cx);
+                } else if let Some(s) = self.beside(d, 0) {
+                    self.focus_on(&s);
+                } else if dial {
+                    self.step(cur, d, cx);
+                }
+            }
+            keys::ENTER | keys::KPENTER | keys::SPACE => {
+                let page = match cur {
+                    _ if self.details => None,
+                    _ if k.code != keys::SPACE => detailed(cur).then_some("details"),
+                    "Sound" => Some("s/mute"),
+                    "Wifi" => Some("w/wifi"),
+                    "Bt" => Some("b/power"),
+                    "Power" => Some("tile:awake"),
+                    _ => None,
+                };
+                if let Some(id) = self.focus.clone().or(page.map(String::from)).filter(|i| !i.starts_with("drag:")) {
+                    self.click(&id, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.out.push(Out::Changed);
+        true
+    }
+    fn paste(&mut self, t: &str, cx: &mut Cx) {
+        if let Some(p) = self.part(current(cx.st)) {
+            p.paste(t, cx)
         }
     }
     fn animating(&self, now: Instant) -> bool {
         let busy = |since: Option<Instant>, ms: f32| since.is_some_and(|s| now.saturating_duration_since(s).as_secs_f32() * 1000. < ms);
-        busy(self.boot, REVEAL_MS.max(COUNT_MS) + 30.)
-            || busy(self.turn.as_ref().map(|t| t.1), TURN_MS + 30.)
-            || self.details
-                && self
-                    .pages
-                    .iter()
-                    .find(|p| p.0 == self.shown)
-                    .is_some_and(|p| p.1.iter().any(|(_, q)| q.animating(now)))
+        busy(self.boot, REVEAL_MS)
+            || [&self.inside, &self.words, &self.down].iter().any(|g| g.busy(now))
+            || self.said != (self.page_now, self.inside.end() > 0.)
+            || self.failing
+            // (The phone rings only behind its page.)
+            || self.pages.iter().find(|p| p.name == self.shown && (self.details || p.name != "Phone")).and_then(|p| p.part.as_ref()).is_some_and(|p| p.1.animating(now))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Open;
+    use crate::ui::text::Text;
+    use crate::view::View;
+    use std::time::Duration;
+
+    /// The dropdown as the app runs it, a frame at a time.
+    struct Desk {
+        st: State,
+        text: Text,
+        view: Box<dyn View>,
+        now: Instant,
+        pm: Canvas,
+        told: Vec<Out>,
+    }
+
+    impl Desk {
+        fn new(page: &'static str) -> Desk {
+            let mut st = State::demo();
+            st.open = Some(Open { panel: page.into(), monitor: "DEMO".into(), x: 1700., fresh: true });
+            let view = crate::panels::make(page, &mut st, true).unwrap();
+            let mut d = Desk { st, text: Text::default(), view, now: Instant::now(), pm: Canvas::new(1, 1).unwrap(), told: vec![] };
+            d.run(70);
+            d
+        }
+        fn cx<R>(&mut self, f: impl FnOnce(&mut dyn View, &mut Cx) -> R) -> R {
+            f(self.view.as_mut(), &mut Cx { st: &mut self.st, text: &mut self.text, out: &mut self.told, now: self.now, screen_w: 1920., screen_h: 1080. })
+        }
+        fn frame(&mut self) {
+            self.now += Duration::from_millis(16);
+            let (w, h) = self.cx(|v, cx| v.size(cx));
+            let mut pm = Canvas::new(w, h).unwrap();
+            self.cx(|v, cx| v.draw(cx, &mut pm));
+            self.pm = pm;
+        }
+        fn run(&mut self, frames: u32) {
+            (0..frames).for_each(|_| self.frame());
+        }
+        /// Frames until nothing is on its way but the toys (at most 100).
+        fn settle(&mut self) {
+            self.run(60);
+        }
+        fn press(&mut self, id: &str) {
+            let (x, y, w, h) = crate::panels::find_hit(self.view.hits(), id).unwrap_or_else(|| panic!("no {id}"));
+            let (x, y, button) = (x + w / 2., y + h / 2., BTN_LEFT);
+            self.cx(|v, cx| {
+                v.pointer(cx, &Pointer::Motion(x, y));
+                v.pointer(cx, &Pointer::Press { x, y, button });
+                v.pointer(cx, &Pointer::Release { x, y, button });
+            });
+        }
+        fn key(&mut self, code: u32) {
+            self.cx(|v, cx| v.key(cx, &Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false }));
+            self.frame();
+        }
+        fn has(&self, id: &str) -> bool {
+            self.view.hits().iter().any(|h| h.id == id)
+        }
+        fn page(&self) -> &str {
+            &self.st.open.as_ref().unwrap().panel
+        }
+        /// What was asked for since the last look, as it prints.
+        fn asked(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.told).into_iter().filter(|o| !matches!(o, Out::Changed)).map(|o| format!("{o:?}")).collect()
+        }
+        /// How much gold line (the keyboard's) there is.
+        fn focus(&self) -> usize {
+            self.pm.pixmap().unwrap().pixels().chunks(680).filter(|r| r.windows(24).any(|w| w.iter().all(|p| p.red() > 200 && p.green() > 180 && p.blue() < 170))).count()
+        }
+    }
+
+    /// Everything that could be done on a page or behind it before the pages
+    /// were laid out anew, and where it is now (CONTROLS.md).
+    #[test]
+    fn nothing_that_could_be_done_is_out_of_reach() {
+        for (page, main, behind) in [
+            ("Light", &["drag:level"][..], &[][..]),
+            ("Sound", &["drag:level", "s/mute", "s/sink0", "s/sink1", "s/sink2", "details"], &["s/micmute", "drag:s/mic", "s/source0", "s/source1", "s/sink3", "s/sink4"]),
+            ("Wifi", &["w/wifi", "w/net0", "w/net3", "details"], &["w/vpn0", "w/vpn1"]),
+            ("Bt", &["b/power", "b/scan", "b/dev0", "b/dev3"], &[]),
+            ("Power", &["tile:awake", "mode:0", "mode:1", "mode:2", "mode:3"], &[]),
+            ("Sys", &["failed", "details"], &[]),
+            ("Phone", &["f/thread0", "f/thread2", "f/allchats", "details"], &["f/link", "f/dismiss0", "f/file0", "f/mirror", "f/share"]),
+            ("Body", &["details"], &[]),
+        ] {
+            let mut d = Desk::new(page);
+            for name in ["Dock", "Television"] {
+                d.st.sound.sinks.push(crate::audio::Device { name: name.into(), label: name.into(), active: false });
+            }
+            d.cx(|v, _| v.invalidate());
+            d.frame();
+            let common = PAGES.iter().map(|p| format!("tab:{p}")).chain(["prev", "play", "next", "drag:seek", "outputs"].map(String::from));
+            for id in common.chain(main.iter().map(|s| s.to_string())) {
+                assert!(d.has(&id), "{page}: no {id}");
+            }
+            assert_eq!(d.has("details"), detailed(page));
+            if detailed(page) {
+                d.press("details");
+                d.settle();
+                for id in behind.iter().chain(&["return", "play", "tab:Light"]) {
+                    assert!(d.has(id), "behind {page}: no {id}");
+                }
+                // Not a second list of what the page has.
+                assert!(!d.has("f/thread0") && !d.has("w/net0") && !d.has("s/sink0"));
+            }
+        }
+        // The phone's link page.
+        let mut d = Desk::new("Phone");
+        d.press("details");
+        d.settle();
+        d.press("f/link");
+        d.settle();
+        for id in ["f/link", "f/power", "f/ts0", "f/ts1", "f/forget0", "f/audio"] {
+            assert!(d.has(id), "no {id}");
+        }
+    }
 
     #[test]
-    fn fixed_panel_keeps_phone_and_media_through_page_turns() {
-        let mut st = State::demo();
-        st.phone.present = false;
-        st.open = Some(crate::state::Open {
-            panel: "Light".into(),
-            monitor: "DEMO".into(),
-            x: 1700.,
-            fresh: false,
-        });
-        let mut panel = Settings::new(&mut st, "Light");
-        let mut text = crate::ui::text::Text::default();
-        let mut pm = Canvas::new(680, (H + 95.) as u32).unwrap();
-        let mut out = vec![];
-        let mut cx = Cx {
-            st: &mut st,
-            text: &mut text,
-            out: &mut out,
-            now: Instant::now(),
-            screen_w: 1920.,
-            screen_h: 1080.,
-        };
+    fn the_keyboard_turns_pages_and_works_the_dials() {
+        let mut d = Desk::new("Light");
+        d.key(keys::UP);
+        assert_eq!(d.page(), "Light");
+        let was = d.st.bar.brightness;
+        d.key(keys::RIGHT);
+        assert!((d.st.bar.brightness - was - 0.03).abs() < 1e-4);
+        d.asked();
+        d.key(keys::DOWN);
+        assert_eq!(d.page(), "Sound");
+        d.key(keys::LEFT);
+        d.key(keys::SPACE);
+        assert_eq!(d.asked(), ["Audio(Step(-0.03))", "Audio(ToggleMute)"]);
+        // In and out again; the frame after says nothing of it.
+        d.key(keys::ENTER);
+        d.settle();
+        assert!(d.has("return") && !d.has("details"));
+        d.key(keys::ESC);
+        d.settle();
+        assert!(d.has("details") && d.asked().is_empty());
+        for (page, does) in [("Wifi", "Net(ToggleWifi)"), ("Bt", "Bt(TogglePower)"), ("Power", "Bus(Awake(true))")] {
+            d.key(keys::DOWN);
+            assert_eq!(d.page(), page);
+            d.key(keys::SPACE);
+            assert_eq!(d.asked(), [does]);
+        }
+        (0..5).for_each(|_| d.key(keys::DOWN));
+        assert_eq!(d.page(), "Body");
+        d.asked();
+        d.key(keys::ESC);
+        assert_eq!(d.asked(), ["ClosePanel"]);
+    }
+
+    #[test]
+    fn the_keyboard_goes_through_a_page_and_shows_where_it_is() {
+        let mut d = Desk::new("Wifi");
+        for i in 0..6 {
+            d.st.net.networks.push(crate::net::Network { ssid: format!("more {i}"), signal: 20, secure: true, enterprise: false, active: false, known: false });
+        }
+        d.cx(|v, _| v.invalidate());
+        d.settle();
+        // (A list longer than its window: only what shows can be clicked.)
+        assert!(d.has("w/net3") && !d.has("w/net4") && d.focus() == 0);
+        d.key(keys::TAB);
+        assert!(d.focus() > 0);
+        // Down past the end of the window brings the rest into it.
+        (0..10).for_each(|_| d.key(keys::DOWN));
+        assert!(d.has("w/net9") && !d.has("w/net4"));
+        d.asked();
+        d.key(keys::ENTER);
+        d.settle();
+        // It wants a password, right there; letters go to it.
+        assert!(d.has("w/pw"));
+        for c in ['h', 'i', ' '] {
+            d.cx(|v, cx| v.key(cx, &Key { code: 0, ch: Some(c), ctrl: false, shift: false, alt: false, logo: false }));
+        }
+        d.key(keys::ENTER);
+        assert_eq!(d.asked(), ["Net(Connect(\"more 5\", Some(\"hi \")))"]);
+        d.settle();
+        // Escape backs out a step at a time.
+        d.key(keys::DOWN);
+        d.key(keys::ENTER);
+        d.settle();
+        assert!(d.has("return") && d.focus() == 0);
+        d.key(keys::TAB);
+        d.key(keys::ENTER);
+        assert_eq!(d.asked(), ["Net(ToggleVpn(\"home\"))"]);
+        d.key(keys::ESC);
+        assert!(d.focus() == 0 && d.has("return"));
+        d.key(keys::ESC);
+        d.settle();
+        // Back on the button it went in by.
+        assert!(d.has("details") && d.focus() > 0);
+        d.key(keys::ESC);
+        assert!(d.focus() == 0 && d.asked().is_empty());
+        d.key(keys::ESC);
+        assert_eq!(d.asked(), ["ClosePanel"]);
+        // The pointer takes over.
+        d.key(keys::TAB);
+        d.press("w/net9");
+        d.frame();
+        assert_eq!(d.focus(), 0);
+    }
+
+    #[test]
+    fn details_turn_back_half_way_and_then_rest() {
+        let mut d = Desk::new("Sys");
+        assert!(d.view.animating(d.now), "the toys");
+        let page = d.pm.pixmap().unwrap().data().to_vec();
+        d.press("details");
+        d.run(6);
+        d.key(keys::ESC);
+        d.run(20);
+        assert!(d.has("details"));
+        assert_eq!(page.len(), d.pm.pixmap().unwrap().data().len());
+        // Behind it nothing moves by itself: no frames at all.
+        d.press("details");
+        d.run(17);
+        assert!(!d.view.animating(d.now));
+        // It keeps its place while the page is up.
+        d.st.phone.convo = None;
+        for i in 0..20 {
+            d.st.net.vpns.push(crate::net::Vpn { name: format!("vpn {i}"), kind: "vpn".into(), active: false });
+        }
+        d.press("tab:Wifi");
+        d.settle();
+        d.press("details");
+        d.settle();
+        let first = |d: &Desk| d.view.hits().iter().find(|h| h.id.starts_with("w/vpn")).map(|h| (h.id.clone(), h.y as i32));
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x: 200., y: 300., dir: -1 }));
+        d.settle();
+        let was = first(&d);
+        assert_ne!(was.as_ref().unwrap().0, "w/vpn0");
+        d.press("return");
+        d.settle();
+        d.press("details");
+        d.settle();
+        assert_eq!(first(&d), was);
+    }
+
+    #[test]
+    fn a_profile_that_did_not_take_flashes_once() {
+        let mut d = Desk::new("Power");
+        let red = |d: &Desk| d.pm.pixmap().unwrap().pixels()[680 * 560..680 * 600].iter().filter(|p| p.red() > 60 && p.red() > p.green() + 30 && p.red() > p.blue() + 10).count();
+        let none = red(&d);
+        d.st.machine.profile_failed = Some((Profile::Performance, d.now));
+        d.cx(|v, _| v.invalidate());
+        d.run(3);
+        assert!(red(&d) > none + 500);
+        d.run(70);
+        assert_eq!(red(&d), none);
+    }
+
+    /// Whatever cuts in: pages turned, details in and out, lists growing,
+    /// keys, the wheel, everything at any distance from the last.
+    #[test]
+    fn nothing_flickers_on_the_way_between_pages() {
+        use crate::shot::flicker::{lively, Guard};
+        for mut g in Guard::each() {
+            let mut d = Desk::new("Light");
+            let mut next = 0;
+            for f in 0..400 {
+                let asked = f >= next && f < 360;
+                if asked {
+                    next = f + 1 + g.dice(16);
+                    match g.dice(12) {
+                        0..=3 => d.press(&format!("tab:{}", PAGES[g.dice(8) as usize])),
+                        4..=6 => {
+                            if let Some(id) = ["details", "return"].into_iter().find(|i| d.has(i)) {
+                                d.press(id);
+                            }
+                        }
+                        7 | 8 => {
+                            let code = [keys::DOWN, keys::UP, keys::TAB, keys::ENTER, keys::ESC, keys::SPACE, keys::RIGHT][g.dice(7) as usize];
+                            d.cx(|v, cx| v.key(cx, &Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false }));
+                        }
+                        9 => {
+                            let dir = if g.dice(2) == 0 { 1 } else { -1 };
+                            d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x: 200., y: 500., dir }));
+                        }
+                        10 => {
+                            let n = 2 + g.dice(8) as usize;
+                            d.st.net.networks.resize(n, crate::net::Network { ssid: g.words(1), signal: 20, secure: true, enterprise: false, active: false, known: false });
+                        }
+                        _ => d.st.bar.volume = g.dice(100) as f32 / 100.,
+                    }
+                    d.cx(|v, _| v.invalidate());
+                }
+                d.frame();
+                let page = d.page().to_string();
+                g.look(&d.pm, "dotshell-panel", d.view.as_ref(), &lively(&page, 0, 0), asked);
+            }
+        }
+    }
+
+    /// The surface has its size and its place for good, on every page and
+    /// behind it.
+    #[test]
+    fn the_surface_never_changes() {
+        let mut d = Desk::new("Light");
+        let was = (d.cx(|v, cx| v.size(cx)), format!("{:?}", d.view.spec().margin), d.view.input());
         for page in PAGES {
-            panel.switch(page, &mut cx);
-            panel.prepare(&mut cx);
-            for details in [false, true] {
-                if details && page == "Light" {
-                    continue;
+            d.press(&format!("tab:{page}"));
+            for _ in 0..2 {
+                d.run(8);
+                if d.has("details") {
+                    d.press("details");
                 }
-                panel.details = details;
-                let mut ui = Ui::new(Some(&mut pm), cx.text, 16., 30., 648., None);
-                panel.ui(&mut ui, cx.st);
-                assert_eq!(ui.y, 30. - 16. + H + 64.);
-                let has = |id: &str| ui.hits.iter().any(|hit| hit.id == id);
-                assert!(has("tab:Phone") && has("play"), "{page}");
-                if details {
-                    assert!(has("return"));
-                }
-                if !details && page == "Phone" {
-                    assert!(has("f/allchats") && has("details"));
-                }
+                assert_eq!((d.cx(|v, cx| v.size(cx)), format!("{:?}", d.view.spec().margin), d.view.input()), was, "{page}");
             }
         }
     }
@@ -1437,7 +1921,7 @@ mod tests {
             let (n, lit) = mem_dots(total * 0.4, total);
             assert_eq!(n, MEM_DOTS);
             // The last dot (radius 2.6) stays inside the column.
-            assert!(229. + (n - 1) as f32 * 9. + 2.6 < 365.);
+            assert!(MEM_X + 3. + (n - 1) as f32 * 9. + 2.6 < RIGHT);
             assert_eq!(lit, 6, "{total}");
         }
         assert_eq!(mem_dots(0., 16.).1, 0);
