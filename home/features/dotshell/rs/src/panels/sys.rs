@@ -2,7 +2,7 @@
 // its history, the power profile (on the ThinkPad), backlight. System:
 // uptime, processor, memory and the wall of systemd services. 380px between
 // the margins: 32 dots of 8 + 4, or 63 of 4 + 2.
-use super::kit::{section, R};
+use super::kit::{section, section_gap, R};
 use super::Panel;
 use crate::machine::{self, Profile};
 use crate::state::State;
@@ -127,7 +127,8 @@ impl Sys {
                 items.push(R::text(span(m.battery_time), if charging { GREEN.a(0.7) } else { OVERLAY1 }));
             }
             items.push(R::text(format!("{}%", when::js_round(battery as f64 * 100.0)), if battery <= 0.2 && !charging { RED } else { GREEN }));
-            section(ui, top, "BATTERY", &[], TEXT, &items);
+            // The estimate and the percentage well apart (they are two readings).
+            section_gap(ui, top, "BATTERY", &[], TEXT, &items, 20.0);
             let series = if m.battery_history.is_empty() { vec![] } else { m.battery_series(60, when::now(st)) };
             dots_grid(ui, 60, bars(&series, 60, 7, GREEN), 4.0, 2.0, GLOW);
             top = 4.0;
@@ -164,7 +165,8 @@ impl Panel for Sys {
         let m = &st.machine;
         let failed: Vec<&machine::Unit> = m.units.iter().filter(|u| u.active == "failed").collect();
 
-        section(ui, 0.0, "SYSTEM", &[], TEXT, &[R::text(format!("UP {}", span(m.uptime)), OVERLAY1)]);
+        // The uptime under the page's own "System" heading (no second one).
+        section(ui, 0.0, "", &[], TEXT, &[R::text(format!("UP {}", span(m.uptime)), OVERLAY1)]);
 
         let mut cpu = vec![];
         if m.temp >= 0.0 {

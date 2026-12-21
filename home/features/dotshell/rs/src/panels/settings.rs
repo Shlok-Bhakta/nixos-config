@@ -655,7 +655,12 @@ fn row(ui: &mut Ui, x: f32, ry: f32, mark: Rgba, glow: bool, name: &str, sub: &s
     });
     let (nw, _) = ui.measure(name, crate::ui::text::Style::new(15., FG).phase(active), Some(190.));
     label(ui, x + 40., ry + 9., 190., name, 15., if active { GOLD } else { FG }, active);
-    if !sub.is_empty() {
+    if active {
+        // Connected: the details' check, not the word.
+        let (_, ch) = crate::ui::dots::icon_sized_size(art::CHECK, 2., 1.);
+        let (cx, cy) = ((x + 48. + nw).round(), (ry + 19. - ch / 2.).round());
+        ui.paint(|pm, _| crate::ui::dots::icon_sized(pm, cx, cy, art::CHECK, 2., 1., GREEN, GLOW));
+    } else if !sub.is_empty() {
         label(ui, x + 48. + nw, ry + 10., 120., sub, 14., MUT, false);
     }
     right(ui, x + 361., ry + 10., value, MUT);
@@ -702,18 +707,13 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                 centred(ui, x + MX, y + MY + 150., 260., "Backlight unavailable", 16., MUT, false);
             } else {
                 ui.hit(x + MX - 164., y + MY - 158., 328., 318., "drag:level");
-                // Under the dial's ends, clear of the knob when it rests there.
-                let (ex, ey) = (0.675 * RIM, 0.737 * RIM);
-                centred(ui, x + MX - ex, y + MY + ey + 10., 40., "0", 14., MUT, false);
-                centred(ui, x + MX + ex, y + MY + ey + 10., 40., "100", 14., MUT, false);
             }
-            let caption = if light {
-                "Built-in display".to_string()
-            } else {
+            // The output under the volume (muted shows in its icon and
+            // the column); the one display needs no name.
+            if !light {
                 let out = s.sound.sinks.iter().find(|d| d.active).map_or("No output", |d| d.label.as_str());
-                if b.muted { format!("{out} · muted") } else { out.to_string() }
-            };
-            centred(ui, x + MX, y + NUM_Y + 68., 300., &caption, 14., MUT, false);
+                centred(ui, x + MX, y + NUM_Y + 68., 300., out, 14., MUT, false);
+            }
             control(
                 ui,
                 x + 15.,
@@ -753,7 +753,7 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                             if d.connected { FG } else { LILAC.a(0.6) },
                             d.connected,
                             &d.name,
-                            if d.connected { "Connected" } else { "" },
+                            "",
                             &if d.battery >= 0. { format!("{:.0}%", 100. * d.battery) } else { String::new() },
                             d.connected,
                             &format!("b/dev{i}"),
@@ -767,7 +767,7 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                             if d.active { GOLD } else if d.known { FG } else { LILAC },
                             d.active,
                             &d.ssid,
-                            if d.active { "Connected" } else if !d.secure { "Open" } else { "" },
+                            if !d.secure { "Open" } else { "" },
                             &format!("{}%", d.signal),
                             d.active,
                             &format!("w/net{i}"),
@@ -790,22 +790,19 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             // Keep-awake, named for macOS's caffeinate (as the bar's cup is).
             control(ui, x + 257., y + 9., 108., "Caffeinate", "tile:awake", b.awake);
             centred(ui, x + MX, y + LIST_Y - 2., 300., &time_left(s), 17., FG, true);
-            if b.battery >= 0. {
+            // On battery or plugged in, only where no estimate ("left",
+            // "to full") says it already.
+            if b.battery >= 0. && (s.machine.battery_time / 60.).round() as i32 <= 0 {
                 centred(ui, x + MX, y + LIST_Y + 23., 300., if b.charging { "Plugged in" } else { "On battery" }, 14., MUT, false);
             }
             if s.machine.profiles {
                 for (i, p) in Profile::ALL.into_iter().enumerate() {
-                    let name = match p {
-                        Profile::Performance => "Turbo",
-                        Profile::TurboLite => "Turbo 2.9",
-                        _ => p.label(),
-                    };
                     control(
                         ui,
                         x + 8. + 92. * i as f32,
                         y + LIST_Y + 74.,
                         88.,
-                        name,
+                        p.label(),
                         &format!("mode:{i}"),
                         s.machine.profile_want.or(s.machine.profile) == Some(p),
                     )
@@ -814,13 +811,13 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             control(ui, x + 15., bottom, 350., "Power history & backlight", "details", false);
         }
         "Sys" => {
-            label(ui, x + 15., y + 13., 172., "Processor", 21., FG, true);
+            label(ui, x + 15., y + 13., 172., "System", 21., FG, true);
             let m = &s.machine;
+            // The thread under the pointer (the star shows how many).
             let pick = spoke_at(s, ui.pointer, x, y);
-            let hint = pick
-                .and_then(|i| m.threads.get(i).map(|l| format!("Thread {} · {:.0}%", i + 1, l * 100.)))
-                .unwrap_or_else(|| format!("{} threads", b.cores.len()));
-            right(ui, x + 363., y + 19., &hint, if pick.is_some() { GOLD } else { MUT });
+            if let Some(hint) = pick.and_then(|i| m.threads.get(i).map(|l| format!("Thread {} · {:.0}%", i + 1, l * 100.))) {
+                right(ui, x + 363., y + 19., &hint, GOLD);
+            }
             for (tx, k, v) in [
                 (24., "CPU", format!("{:.0}%", m.load * 100.)),
                 (128., "Temp", if m.temp < 0. { "—".into() } else { format!("{:.0}°C", m.temp) }),
@@ -851,7 +848,7 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             control(ui, x + 15., bottom, 350., "History & services", "details", false);
         }
         "Body" => {
-            label(ui, x + 15., y + 13., 180., "Activity", 21., FG, true);
+            label(ui, x + 15., y + 13., 180., "Body", 21., FG, true);
             right(ui, x + 364., y + 18., "Today", MUT);
             let (kcal, goal) = s.body.of("kcal");
             for (dx, name, value) in [
@@ -1070,7 +1067,7 @@ impl Panel for Settings {
                         "Bt" => "Bluetooth",
                         "Wifi" => "Wi-Fi & VPN",
                         "Phone" => "Phone settings",
-                        "Body" => "Activity",
+                        "Body" => "Body",
                         "Power" => "Power",
                         "Sys" => "System",
                         _ => "Audio devices",

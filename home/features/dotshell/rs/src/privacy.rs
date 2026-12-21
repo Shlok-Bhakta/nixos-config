@@ -40,13 +40,25 @@ impl Privacy {
 
     /// The bar's note on hover: who has what.
     pub fn tip(&self) -> String {
-        let mut parts = vec![];
+        // Each app with what it holds; apps holding the same things share
+        // a part ("screen + camera: Helium · mic: Firefox").
+        let mut apps: Vec<(String, Vec<&str>)> = vec![];
         for (what, who) in [("screen", self.screen().to_vec()), ("camera", self.camera()), ("mic", self.mic().to_vec())] {
-            if !who.is_empty() {
-                parts.push(format!("{what}: {}", who.join(", ")));
+            for app in who {
+                match apps.iter_mut().find(|a| a.0 == app) {
+                    Some(a) => a.1.push(what),
+                    None => apps.push((app, vec![what])),
+                }
             }
         }
-        parts.join(" · ")
+        let mut parts: Vec<(Vec<&str>, Vec<String>)> = vec![];
+        for (app, whats) in apps {
+            match parts.iter_mut().find(|p| p.0 == whats) {
+                Some(p) => p.1.push(app),
+                None => parts.push((whats, vec![app])),
+            }
+        }
+        parts.iter().map(|(whats, apps)| format!("{}: {}", whats.join(" + "), apps.join(", "))).collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -232,5 +244,20 @@ pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3]) {
     for (rows, c) in shown(on) {
         icon_sized(pm, x, y, rows, LED_DOT, LED_GAP, c, 5.0);
         x += icon_sized_size(rows, LED_DOT, LED_GAP).0 + APART;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tip_groups_an_app_holding_several() {
+        let mut p = Privacy::default();
+        p.pw = crate::pw::Capture { mic: vec!["Firefox".into()], camera: vec![], screen: vec!["Helium".into()] };
+        p.direct = vec!["Helium".into()];
+        assert_eq!(p.tip(), "screen + camera: Helium · mic: Firefox");
+        p.pw.mic.push("Discord".into());
+        assert_eq!(p.tip(), "screen + camera: Helium · mic: Firefox, Discord");
     }
 }

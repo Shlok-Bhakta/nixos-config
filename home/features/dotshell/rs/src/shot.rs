@@ -11,7 +11,7 @@
 // these happen 2.5 s in; "pull" is the hem held between notches, for
 // DOTSHELL_BENCH),
 // launcher:<mode>, launcher:<mode>:<typed text>, cheats, toasts, lock,
-// lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>[:<steps>],
+// lock:typed, lock:wrong, osd:<volume|muted|loud|mic|brightness|keyboard>[:<steps>],
 // idle, idle:<w>x<h> (see idle_match), tip:privacy. An OSD shot is the cone summoned by one change,
 // settled; <steps> are more changes after it, comma-separated up, down
 // (five points each) and mute (a toggle), the first a second after the
@@ -94,7 +94,7 @@ pub fn run(what: &str, out: &str) -> i32 {
         }
         crate::gfx::set_backend(crate::gfx::Backend::Gpu);
     }
-    if what == "lock" || what == "lock:typed" {
+    if what == "lock" || what == "lock:typed" || what == "lock:wrong" {
         return crate::lock::face::shot(what, out);
     }
     if let Some(size) = what.strip_prefix("idle:") {
@@ -605,7 +605,7 @@ fn idle_match(size: &str, out: &str) -> i32 {
     let mut text = Text::default();
     let mut outs = vec![];
     let now = Instant::now();
-    // Zero a second ago: the pulse is over.
+    // Zero a second ago: the ring is over.
     let long_ago = now.checked_sub(Duration::from_secs(6)).unwrap_or(now);
     st.idle.start(long_ago, 5, "4:22".into(), "Fri 4 Dec".into(), false);
     let mut view = crate::idle::IdleView::default();
@@ -626,11 +626,11 @@ fn idle_match(size: &str, out: &str) -> i32 {
     a.draw_canvas(m.3, m.0, &surf, &pp, Transform::identity());
     b.paint(&face, now);
     let s = spot("4:22", "Fri 4 Dec", w as f32, h as f32, false);
-    // The clock's rows (with its glow) and the padlock's; not the line
-    // between (the countdown says LOCKING where the lock has its date).
+    // The clock's rows (with its glow), the date's and the padlock's: at
+    // zero the countdown's last frame is the lock's face.
     let rows = |a: f32, b: f32| (a.floor().max(0.0) as u32)..(b.ceil() as u32).min(h);
     let glow = 2.0 * crate::theme::HOT * s.u;
-    let (clock, padlock) = (rows(s.y - glow, s.y + s.h + 15.0 * s.u), rows(s.lock.1 - 12.0 * s.u, s.lock.1 + 5.0 * (s.lock.2 + 1.0) + 12.0 * s.u));
+    let (clock, padlock) = (rows(s.y - glow, s.date_y + s.date_h + 6.0 * s.u), rows(s.lock.1 - 12.0 * s.u, s.lock.1 + 5.0 * (s.lock.2 + 1.0) + 12.0 * s.u));
     let (Some(pa), Some(pb)) = (a.pixmap(), b.pm.pixmap()) else { return 1 };
     let (mut worst, mut differ) = (0u8, 0usize);
     for y in clock.clone().chain(padlock.clone()) {

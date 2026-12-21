@@ -179,7 +179,9 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
             let t = if st.weather.ready(now.t) { st.weather.now_temp(now.t) } else { wx.hi };
             big(cv, 20.0 + iw + 12.0, 144.0, &deg(t), TEXT, 3.0);
             d2(cv, 20.0, 190.0, weather::word(wx.code), if wx.wet() { SKY } else { SUBTEXT1 }, 0.0);
-            d2(cv, 20.0, 216.0, &format!("HI {}  LO {}", deg(wx.hi), deg(wx.lo)), SUBTEXT0, 0.0);
+            // High and low as the week's rows have them.
+            let w1 = d2(cv, 20.0, 216.0, &deg(wx.hi), TEXT, 0.0);
+            d2(cv, 20.0 + w1 + 10.0, 216.0, &deg(wx.lo), SUBTEXT0, 0.0);
         }
         None => {
             d2(cv, 20.0, 150.0, "NO FORECAST", OVERLAY0, 0.0);
@@ -289,10 +291,14 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
 
 /// A pill: an outlined rounded button with a label in the small font.
 fn pill(cv: &mut Canvas, x: f32, y: f32, s: &str, c: Rgba, on: bool) -> f32 {
-    let w = d2w(s) + 24.0;
+    pill_w(cv, x, y, d2w(s) + 24.0, s, c, on)
+}
+
+/// A pill `w` wide, its label centred.
+fn pill_w(cv: &mut Canvas, x: f32, y: f32, w: f32, s: &str, c: Rgba, on: bool) -> f32 {
     rrect(cv, x, y, w, 32.0, 8.0, c.a(if on { 0.16 } else { 0.06 }));
     rrect_border(cv, x, y, w, 32.0, 8.0, c.a(if on { 0.8 } else { 0.45 }));
-    d2(cv, x + 12.0, y + 6.0, s, if on { TEXT } else { c }, if on { 2.0 } else { 0.0 });
+    d2(cv, (x + (w - d2w(s)) / 2.0).round(), y + 6.0, s, if on { TEXT } else { c }, if on { 2.0 } else { 0.0 });
     w
 }
 
@@ -305,20 +311,25 @@ fn timers(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
     match &st.timer.current {
         None => {
             d2(cv, x, 56.0, "TIMER", SUBTEXT0, 0.0);
-            // Their keys (from any notch), under the pills: the heading has
-            // no room for them at the screen's edge.
-            d2(cv, x, 206.0, "1–4 · P", SUBTEXT0, 0.0);
+            // Two equal columns of presets, POMO across both, and their
+            // keys (from any notch) centred under them: the heading has no
+            // room for them at the screen's edge.
             let rows: [&[(&str, Act)]; 3] = [&[("5", Act::Timer(300)), ("10", Act::Timer(600))], &[("25", Act::Timer(1500)), ("50", Act::Timer(3000))], &[("POMO", Act::Pomo)]];
+            let cw = ["5", "10", "25", "50"].iter().map(|s| d2w(s)).fold(0.0, f32::max) + 24.0;
+            let all = 2.0 * cw + 8.0;
             for (i, row) in rows.iter().enumerate() {
                 let y = 84.0 + i as f32 * 40.0;
+                let pw = if row.len() == 1 { all } else { cw };
                 let mut px = x;
                 for (s, act) in row.iter() {
                     let c = if *act == Act::Pomo { RED } else { PEACH };
-                    let pw = pill(cv, px, y, s, c, false);
+                    pill_w(cv, px, y, pw, s, c, false);
                     hit(px, y, pw, *act);
                     px += pw + 8.0;
                 }
             }
+            let keys = "1–4 · P";
+            d2(cv, (x + (all - d2w(keys)) / 2.0).round(), 206.0, keys, SUBTEXT0, 0.0);
         }
         Some(t) => {
             let c = t.color();
@@ -594,15 +605,14 @@ fn keys_y(floor: f32) -> f32 {
     MONTH_TOP + MAX_DAYS * fold_h(floor) + MAX_SEAMS * PIT + 18.0
 }
 
-/// The calendar's keys (on one line under the month, wrapped at the
-/// pocket's foot); Esc folds what is open ("back"), else closes; with a
-/// timer running, 0 stops it (1-4 and P start one otherwise).
-fn key_groups(b: &Blind, timing: bool) -> [&'static str; 8] {
-    let back = b.week || b.unfolded.is_some();
-    let enter = if b.unfolded.is_some() { "Enter  fold the day" } else { "Enter  open the day" };
-    let esc = if back { "Esc  back" } else { "Esc  close" };
+/// The calendar's keys the month doesn't show by itself (on one line under
+/// the month, or at the pocket's foot): with a timer running, 0 stops it
+/// (1-4 and P start one otherwise). Esc is left to the hem, which says
+/// ESC BACK wherever it folds something.
+fn key_groups(b: &Blind, timing: bool) -> Vec<&'static str> {
+    let enter = if b.unfolded.is_some() { "Enter  fold" } else { "Enter  open" };
     let timer = if timing { "0  stop timer" } else { "1–4 · P  timer" };
-    ["←  →  day", "↑  ↓  week", enter, "W  week big", "T  today", "[  ]  month", timer, esc]
+    vec![enter, "W  week big", "T  today", "[  ]  month", timer]
 }
 
 /// A timer running (its keys change).
@@ -958,7 +968,7 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
         hits.push(Hit { x: at + fx - 8.0, y: fy + 28.0, w: 70.0, h: 112.0, act: Act::Pick(n) });
     }
     if keys {
-        // Wrapped by hand at the groups (never inside one), on two lines.
+        // Wrapped by hand at the groups (never inside one), if it ever must.
         let style = Style::new(15.0, SUBTEXT0).phase(false);
         let room = POCKET_W - 2.0 * x;
         let mut lines: Vec<String> = vec![String::new()];

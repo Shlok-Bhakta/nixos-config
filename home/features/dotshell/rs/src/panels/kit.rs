@@ -60,19 +60,29 @@ pub fn right(ui: &mut Ui, y: f32, h: f32, spacing: f32, items: &[R]) -> f32 {
 /// Section.qml: a dot title (or a 3px dot icon) on the left, `items` on the
 /// right. `top` is its top margin. Returns the row's top and height.
 pub fn section(ui: &mut Ui, top: f32, title: &str, icon: &'static [&'static str], color: Rgba, items: &[R]) -> (f32, f32) {
+    section_gap(ui, top, title, icon, color, items, 12.0)
+}
+
+/// As section(), with `gap` px between the items on the right.
+pub fn section_gap(ui: &mut Ui, top: f32, title: &str, icon: &'static [&'static str], color: Rgba, items: &[R], gap: f32) -> (f32, f32) {
     let left = if icon.is_empty() { R::text(title, color) } else { R::Icon(icon, 3.0, 1.0, color, vec![]) };
     let lh = left.size().1;
     let h = items.iter().map(|i| i.size().1).fold(lh, f32::max);
     let y = ui.next(top);
     let x = ui.x;
     if icon.is_empty() {
+        // Sentence case, but an initialism stays one ("CPU", not "Cpu").
         let mut section = title.to_ascii_lowercase();
-        if let Some(first) = section.get_mut(..1) { first.make_ascii_uppercase(); }
+        if title == "CPU" {
+            section = title.to_string();
+        } else if let Some(first) = section.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
         ui.label(x, y + (h - 21.) / 2., &section, Style::new(16., color).phase(true), Some(ui.w));
     } else {
         left.draw(ui, x, y + ((h - lh) / 2.0).round());
     }
-    right(ui, y, h, 12.0, items);
+    right(ui, y, h, gap, items);
     ui.advance(h);
     (y, h)
 }

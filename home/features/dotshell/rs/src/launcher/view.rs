@@ -64,6 +64,8 @@ enum Act {
 struct Row {
     title: String,
     note: String,
+    /// In a fixed column at the right (a window's workspace).
+    value: String,
     lit: Vec<usize>,
     app: Option<usize>,
     glyph: &'static str,
@@ -77,9 +79,15 @@ struct Row {
 
 impl Row {
     fn new(title: String, note: String, act: Act) -> Row {
-        Row { title, note, lit: vec![], app: None, glyph: "", icon: &[], image: None, clip_id: String::new(), act }
+        Row { title, note, value: String::new(), lit: vec![], app: None, glyph: "", icon: &[], image: None, clip_id: String::new(), act }
     }
 }
+
+/// The right-hand column a row's value sits in.
+const VALUE_W: f32 = 120.0;
+
+/// Typed, and nothing matches: a lens struck through.
+const NO_MATCH: &[&str] = &[".####..", "#..##..", "#.#.#..", "##..#..", "#####..", ".....#.", "......#"];
 
 const POWER_ROWS: [(&str, &str, &[&str]); 6] = [
     ("Lock", "Super Ctrl Q", art::LOCK),
@@ -198,12 +206,11 @@ fn in_ghostty(cmd: &str) -> String {
 /// The input's placeholder, per list.
 fn hint(mode: Mode) -> &'static str {
     match mode {
-        Mode::Apps => "@ windows   > run   $ terminal   ? web   ~ folders   t 25m timer",
-        Mode::Windows => "an open window",
-        Mode::Run => "a command to run   ·   ctrl ⏎ in Ghostty",
-        Mode::Term => "a command to run in Ghostty",
-        Mode::Web => "search the web, or an address",
-        Mode::Dirs => "a folder   ·   ctrl ⏎ opens Ghostty there",
+        // The prefixes, named as their chips are.
+        Mode::Apps => "@ windows   > run   $ term   ? web   ~ dirs   t 25m timer",
+        // The chip names the list; only the hidden key needs saying.
+        Mode::Run => "ctrl ⏎ in Ghostty",
+        Mode::Dirs => "ctrl ⏎ Ghostty here",
         _ => "",
     }
 }
@@ -277,8 +284,9 @@ impl LauncherView {
                     let m = if qc.is_empty() { Some((0, vec![])) } else { apps::matches(&title, &qc).or_else(|| apps::matches(&w.class.to_lowercase().chars().collect::<Vec<_>>(), &qc).map(|(k, _)| (k + 4, vec![]))) };
                     let Some((kind, lit)) = m else { continue };
                     let short = w.class.rsplit('.').next().unwrap_or(&w.class).to_string();
-                    let space = if let Some(s) = w.workspace.strip_prefix("special:") { format!("scratchpad {s}") } else { format!("on {}", w.workspace.trim_start_matches("name:")) };
-                    let mut r = Row::new(if w.title.is_empty() { short.clone() } else { w.title.clone() }, format!("{short}  ·  {space}"), Act::Focus(w.address.clone()));
+                    let space = if let Some(s) = w.workspace.strip_prefix("special:") { format!("scratchpad {s}") } else { w.workspace.trim_start_matches("name:").to_string() };
+                    let mut r = Row::new(if w.title.is_empty() { short.clone() } else { w.title.clone() }, short, Act::Focus(w.address.clone()));
+                    r.value = space;
                     r.lit = lit;
                     r.app = app_of(&d.apps, &w.class);
                     if r.app.is_none() {
@@ -294,7 +302,7 @@ impl LauncherView {
                 let act = |c: &str| if term { Act::Term(c.to_string()) } else { Act::Shell(c.to_string()) };
                 let mut out = vec![];
                 if !needle.is_empty() {
-                    out.push(icon(Row::new(q.trim().to_string(), if term { "in Ghostty".into() } else { "run".into() }, act(q.trim())), if term { TERM } else { RUN }));
+                    out.push(icon(Row::new(q.trim().to_string(), String::new(), act(q.trim())), if term { TERM } else { RUN }));
                 }
                 for c in d.runs.iter().filter(|c| c.to_lowercase().contains(&needle) && c.as_str() != q.trim()) {
                     out.push(icon(Row::new(c.clone(), String::new(), act(c)), if term { TERM } else { RUN }));
@@ -310,7 +318,7 @@ impl LauncherView {
                 if is_url(q) {
                     out.push(icon(Row::new(format!("Open {q}"), "Helium".into(), Act::Web(q.to_string())), GLOBE));
                 }
-                out.push(icon(Row::new(format!("Search for “{q}”"), "Helium".into(), Act::Web(format!("?{q}"))), GLOBE));
+                out.push(icon(Row::new(format!("Search “{q}”"), "Helium".into(), Act::Web(format!("?{q}"))), GLOBE));
                 out
             }
             Mode::Dirs => {
@@ -371,7 +379,8 @@ impl LauncherView {
                         Some(i) => {
                             let dims = if i.w > 0 { format!("{}×{}", i.w, i.h) } else { String::new() };
                             let note = [i.kind.clone(), dims, i.size.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
-                            let mut r = Row::new("Picture".into(), note, Act::Clip(c.id.clone()));
+                            // What it is, as the row's text (the thumbnail shows it is a picture).
+                            let mut r = Row::new(note, String::new(), Act::Clip(c.id.clone()));
                             r.image = d.ready.contains(&c.id).then(|| c.id.clone());
                             r
                         }
@@ -655,19 +664,36 @@ impl LauncherView {
                 cx.text.draw(pm, rx + rw - hw, cy - hh / 2.0, "⏎ copy", st, None);
                 hint_w = hw;
             }
-            let (s, c) = match shown {
-                None => ("=".to_string(), SURFACE2),
-                Some(a) => (format!("{}{}", if a.approx { "≈ " } else { "= " }, a.text), GREEN),
+            // Nothing until there is an answer; input that makes none, a red
+            // "=" (the lock's red for a miss).
+            let said = match shown {
+                None if self.input.trim().is_empty() => None,
+                None => Some(("=".to_string(), RED)),
+                Some(a) => Some((format!("{}{}", if a.approx { "≈ " } else { "= " }, a.text), GREEN)),
             };
-            let st = Style::new(40.0, c);
-            let lh = (40.0f32 * 1.3).round();
-            cx.text.draw(pm, rx, cy - lh / 2.0, &s, st, Some(rw - hint_w - 16.0));
+            if let Some((s, c)) = said {
+                let st = Style::new(40.0, c);
+                let lh = (40.0f32 * 1.3).round();
+                cx.text.draw(pm, rx, cy - lh / 2.0, &s, st, Some(rw - hint_w - 16.0));
+            }
         }
 
         if mode == Mode::Emoji {
             self.draw_grid(cx, pm, &rows, at, mx, mw, accent);
         } else {
             self.draw_list(cx, pm, &rows, at, mx + 16.0, 88.0 + result_h, mw - 32.0, accent, mode);
+        }
+        // Typed, and nothing matches: a slashed lens where the first entry
+        // would be, dim and still. (The calculator answers in its own row.)
+        if rows.is_empty() && !self.input.trim().is_empty() && mode != Mode::Calc {
+            let (gw, gh) = dots::icon_sized_size(NO_MATCH, 2.0, 1.0);
+            let (gx, gy) = if mode == Mode::Emoji {
+                let cell = ((mw - 40.0) / GRID_COLS as f32).floor();
+                (mx + ((mw - GRID_COLS as f32 * cell) / 2.0).round() + ((cell - gw) / 2.0).round(), 92.0 + ((TILE_H - gh) / 2.0).round())
+            } else {
+                (mx + 16.0 + 22.0, 88.0 + result_h + ((ROW_H - gh) / 2.0).round())
+            };
+            dots::icon_sized(pm, gx, gy, NO_MATCH, 2.0, 1.0, OVERLAY0, 0.0);
         }
 
         // How far down the list the entries on show are.
@@ -761,13 +787,21 @@ impl LauncherView {
             }
             let spans: Vec<Span> = runs.iter().map(|r| Span { text: &r.0, color: r.1, bold: r.2 }).collect();
             let has_note = !item.note.is_empty();
-            let max_w = lw - tx - if spark { 190.0 } else { 24.0 } - if has_note { 120.0 } else { 0.0 };
+            // A value (a window's workspace) in a fixed column at the right,
+            // 16 px clear of the title and note, which are cut short first.
+            let end = if spark { 190.0 } else if !item.value.is_empty() || mode == Mode::Windows { 24.0 + VALUE_W + 16.0 } else { 24.0 };
+            if !item.value.is_empty() {
+                let st = Style::new(13.0, OVERLAY1);
+                let (vw, vh) = cx.text.measure(&item.value, st, Some(VALUE_W));
+                cx.text.draw(pm, lx + lw - 24.0 - vw, cy - vh / 2.0, &item.value, st, Some(VALUE_W));
+            }
+            let max_w = lw - tx - end - if has_note { 120.0 } else { 0.0 };
             let (nat, _) = cx.text.spans(None, 0.0, 0.0, &spans, size, None);
             let title_w = nat.min(max_w);
             cx.text.spans(Some(pm), lx + tx, cy - lh / 2.0, &spans, size, Some(title_w + 1.0));
             if has_note {
                 let nx = tx + title_w + 14.0;
-                let nw = lw - nx - if spark { 190.0 } else { 24.0 };
+                let nw = lw - nx - end;
                 let ns = if mode == Mode::Calc { 16.0 } else { 13.0 };
                 let st = Style::new(ns, if mode == Mode::Calc { GREEN } else { OVERLAY1 });
                 let nlh = (ns * 1.3f32).round();
@@ -872,10 +906,6 @@ impl LauncherView {
                         pm.draw_image(0, 0, p, &pp, t);
                     }
                 }
-                let note = hit.map_or("", |h| h.note.as_str());
-                let st = Style::new(12.0, OVERLAY1);
-                let (w, h) = cx.text.measure(note, st, Some(sw - 32.0));
-                cx.text.draw(pm, sx + 16.0 + ((sw - 32.0 - w) / 2.0).round(), sy + sh - 20.0 - h, note, st, Some(sw - 32.0));
             }
             if !full.is_empty() {
                 let s: String = full.chars().take(4000).collect();
@@ -887,17 +917,12 @@ impl LauncherView {
                 let (gw, gh) = cx.text.emoji(None, 0.0, 0.0, glyph, 112.0);
                 let ts = Style::new(16.0, TEXT);
                 let (_, th) = cx.text.block(None, 0.0, 0.0, &h.title, ts, cw, 0.0, 1.0, 20, true, false);
-                let ns = Style::new(12.0, OVERLAY1);
-                let (_, nh) = if h.note.is_empty() { (0.0, 0.0) } else { cx.text.block(None, 0.0, 0.0, &h.note, ns, cw, 0.0, 1.0, 3, true, false) };
-                let total = gh + 14.0 + th + 14.0 + nh;
+                // The emoji and its name (its keywords are for searching).
+                let total = gh + 14.0 + th;
                 let mut y = sy + ((sh - total) / 2.0).round();
                 cx.text.emoji(Some(pm), sx + ((sw - gw) / 2.0).round(), y, glyph, 112.0);
                 y += gh + 14.0;
                 cx.text.block(Some(pm), sx + 20.0, y, &h.title, ts, cw, 0.0, 1.0, 20, true, false);
-                y += th + 14.0;
-                if !h.note.is_empty() {
-                    cx.text.block(Some(pm), sx + 20.0, y, &h.note, ns, cw, 0.0, 1.0, 3, true, false);
-                }
             }
         }
         fill(pm, sx + sw - 1.0, sy, 1.0, sh, TEXT.a(0.08));

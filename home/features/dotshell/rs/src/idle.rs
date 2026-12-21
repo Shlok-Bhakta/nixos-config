@@ -5,18 +5,21 @@
 // screen's dot clock: the same glyphs, size and place lock/face.rs draws
 // them, so when the lock comes up its clock is already there. The digits
 // land on whole seconds, most by 60% and all by 80%; the colon's dots wait
-// unlit and light one a second, the last on zero, in the countdown's peach,
-// cooling as the whole clock pulses once. On the date's row the warning
-// counts down (LOCKING IN 4, and MOVE OR TYPE TO STAY under it); at zero it
-// reads LOCKING and the lock's padlock appears where the lock draws it, so
-// the lock arrives round a clock and a padlock already in place. Input sends
-// the dust back up the way it came and winks STILL HERE.
+// unlit and light one a second, the last on zero, in the countdown's peach.
+// On the date's row the warning counts down (LOCKING IN 4). At zero that row
+// becomes the lock's own date, and one ring runs out from the last colon dot
+// across the clock, each dot brightening as it passes and cooling to the
+// lock's look; the lock's padlock shuts in place as the ring reaches it. So
+// the last frame here is the lock face's clock, date and padlock. Input
+// sends the dust back up the way it came, the warning and plate fading
+// with it.
 //
 // Hyprland dims everything around the surface (the dotshell-idle layer
 // rule); a soft dark plate behind the clock, nearly opaque behind the
-// lines of text, keeps it readable over a white page. The surface is only the clock, the lines under it and room for the
-// dust. Frames come from a timer: 30 a second while dust moves, then on the
-// seconds; none once the clock is whole.
+// warning, keeps it readable over a white page; it fades out with the ring.
+// The surface is only the clock, the row under it, the padlock and room for
+// the dust. Frames come from a timer: 30 a second while dust moves, then on
+// the seconds, then the ring's; none once the ring is done.
 use crate::app::{App, Kind};
 use crate::gfx::Canvas;
 use crate::theme::*;
@@ -53,16 +56,18 @@ pub const FRAME_MS: u64 = 33;
 /// The dust drifts till here (of the countdown); then frames come only on
 /// the seconds (19/20 in next()).
 const STILL_AT: f32 = 0.95;
-/// The whole clock's pulse at zero: brighter, then less, then (by 120 ms,
-/// before the lock is up) as the lock has it. The last colon dot cools from
-/// peach over the same frames.
-const PULSE: [(u64, f32, f32); 2] = [(60, 1.9, 0.0), (120, 1.4, 0.5)];
+/// The hand-off ripple at zero, all of it: the ring's front reaches the
+/// farthest dot (or the padlock) by FRONT_MS, and each dot glows GLOW_MS
+/// either side of its moment, peaking at RIPPLE_K blooms (the lock's is 1).
+/// The plate fades out and the last colon dot cools from peach over it.
+pub const RIPPLE_MS: u64 = 200;
+const FRONT_MS: f32 = 150.0;
+const GLOW_MS: f32 = 50.0;
+const RIPPLE_K: f32 = 1.6;
 /// A dot that has just landed glows up this long.
 const EMBER_MS: f32 = 300.0;
-/// Input: the dust goes back up, STILL HERE holds and fades.
-pub const EXIT_MS: u64 = 280;
-const LIFT_MS: u64 = 240;
-const WINK_MS: f32 = 200.0;
+/// Input: the dust goes back up, the warning and plate fading with it.
+pub const LIFT_MS: u64 = 240;
 
 /// What the countdown wants from the shell next.
 #[derive(Debug, PartialEq)]
@@ -92,7 +97,7 @@ impl Idle {
 
     pub fn next(&self, now: Instant) -> Next {
         if let Some(g) = self.gone {
-            return if now >= g + Duration::from_millis(EXIT_MS) { Next::Close } else { Next::Frame(Duration::from_millis(FRAME_MS)) };
+            return if now >= g + Duration::from_millis(LIFT_MS) { Next::Close } else { Next::Frame(Duration::from_millis(FRAME_MS)) };
         }
         let Some((start, end)) = self.run else { return Next::Close };
         if now < end {
@@ -104,12 +109,12 @@ impl Idle {
             let tick = start + Duration::from_secs(now.duration_since(start).as_secs() + 1);
             return Next::Frame(tick.min(end) - now);
         }
-        // Zero, the pulse, the whole clock; then nothing until it gives up.
+        // Zero, the ring's frames, the lock's face; then nothing until it
+        // gives up.
         let after = now - end;
-        for (ms, _, _) in PULSE {
-            if after < Duration::from_millis(ms) {
-                return Next::Frame(Duration::from_millis(ms) - after);
-            }
+        let ripple = Duration::from_millis(RIPPLE_MS);
+        if after < ripple {
+            return Next::Frame(Duration::from_millis(FRAME_MS).min(ripple - after));
         }
         let quit = end + Duration::from_millis(GRACE);
         if now < quit { Next::Frame(quit - now) } else { Next::Close }
@@ -267,16 +272,19 @@ struct Plan {
     cells: Vec<(f32, f32)>,
     /// The colon's last dot (it lands on zero), in `cells`.
     last: usize,
-    /// The date's dot size and gap: the first line is in them.
+    /// The date's dot size and gap: the warning is in them.
     ddot: f32,
     dgap: f32,
-    /// The warning's first line (on the date's row) and second: left, top.
+    /// The warning (on the date's row) and, at zero, the lock's date: left, top.
     line1: (f32, f32),
-    line2: (f32, f32, f32),
+    date: (f32, f32),
     /// The padlock at zero (art::LOCK, as the lock draws it): left, top, dot.
     lock: (f32, f32, f32),
-    /// Behind the two lines: left, top, right, bottom.
+    /// Behind the warning: left, top, right, bottom.
     backing: (f32, f32, f32, f32),
+    /// When the ring passes each of `cells`, and the padlock (ms after zero).
+    pass: Vec<f32>,
+    lock_pass: f32,
 }
 
 fn hash(i: u32, salt: u32) -> f32 {
@@ -289,8 +297,6 @@ fn hash(i: u32, salt: u32) -> f32 {
     (h & 0xFF_FFFF) as f32 / 16_777_216.0
 }
 
-const LINE2: &str = "MOVE OR TYPE TO STAY";
-
 fn line1(n: u32) -> String {
     format!("LOCKING IN {n}")
 }
@@ -301,15 +307,13 @@ impl Plan {
         let u = s.u;
         let l1w = text_sized_w(&line1(5), s.ddot, s.dgap);
         let l1 = ((sw / 2.0 - l1w / 2.0).round(), s.date_y);
-        let ldot = js_round(2.0 * u).max(2.0);
-        let l2w = text_sized_w(LINE2, ldot, 1.0);
-        let l2 = ((sw / 2.0 - l2w / 2.0).round(), (s.date_y + s.date_h + js_round(14.0 * u)).round(), ldot);
+        let dw = text_sized_w(date, s.ddot, s.dgap);
         let (lx, ly, ld) = s.lock;
         let lock_h = 5.0 * (ld + 1.0) - 1.0;
         // Room for the dust: more above (it settles down into place).
         let (side, above, below) = (js_round(110.0 * u), js_round(130.0 * u), js_round(44.0 * u));
-        let x0 = (s.x.min(l1.0).min(l2.0) - side).floor().max(0.0);
-        let x1 = ((s.x + s.w).max(l1.0 + l1w).max(l2.0 + l2w) + side).ceil().min(sw);
+        let x0 = (s.x.min(l1.0).min(s.date_x) - side).floor().max(0.0);
+        let x1 = ((s.x + s.w).max(l1.0 + l1w).max(s.date_x + dw) + side).ceil().min(sw);
         let y0 = (s.y - above).floor().max(0.0);
         let y1 = (ly + lock_h + below).ceil().min(sh);
         let cells: Vec<(f32, f32)> = text_cells(s.x - x0, s.y - y0, time, s.dot, s.gap);
@@ -375,6 +379,16 @@ impl Plan {
             m.dx += cx - sx;
             m.dy += cy - sy;
         }
+        // The ring: out from the middle of the colon's last dot, reaching
+        // the farthest dot or the padlock's middle by FRONT_MS.
+        let last = colon.iter().copied().max_by(|&a, &b| lit[a].total_cmp(&lit[b])).unwrap_or(0);
+        let (ox, oy) = cells.get(last).map_or((0.0, 0.0), |c| (c.0 + s.dot / 2.0, c.1 + s.dot / 2.0));
+        let (lw, lh) = crate::ui::dots::icon_sized_size(crate::art::LOCK, ld, 1.0);
+        let lock_mid = (lx - x0 + lw / 2.0, ly - y0 + lh / 2.0);
+        let far = |x: f32, y: f32| ((x - ox).powi(2) + (y - oy).powi(2)).sqrt();
+        let dist: Vec<f32> = cells.iter().map(|c| far(c.0 + s.dot / 2.0, c.1 + s.dot / 2.0)).collect();
+        let lock_d = far(lock_mid.0, lock_mid.1);
+        let reach = dist.iter().copied().fold(lock_d, f32::max).max(1.0);
         Plan {
             screen: (sw, sh),
             key: format!("{time}|{date}|{secs}|{finger}"),
@@ -386,16 +400,18 @@ impl Plan {
             dot: s.dot,
             motes,
             cells,
-            last: colon.iter().copied().max_by(|&a, &b| lit[a].total_cmp(&lit[b])).unwrap_or(0),
+            last,
             ddot: s.ddot,
             dgap: s.dgap,
             line1: (l1.0 - x0, l1.1 - y0),
-            line2: (l2.0 - x0, l2.1 - y0, l2.2),
+            date: (s.date_x - x0, s.date_y - y0),
             lock: (lx - x0, ly - y0, ld),
             backing: {
                 let pad = js_round(14.0 * u);
-                (l1.0.min(l2.0) - x0 - pad, l1.1 - y0 - pad, (l1.0 + l1w).max(l2.0 + l2w) - x0 + pad, l2.1 + 8.0 * (l2.2 + 1.0) - 1.0 - y0 + pad)
+                (l1.0 - x0 - pad, l1.1 - y0 - pad, l1.0 + l1w - x0 + pad, l1.1 + s.date_h - y0 + pad)
             },
+            pass: dist.iter().map(|d| FRONT_MS * d / reach).collect(),
+            lock_pass: FRONT_MS * lock_d / reach,
         }
     }
 }
@@ -435,7 +451,7 @@ pub struct IdleView {
     plan: Option<Plan>,
     /// The soft dark plate behind it all, made once per countdown.
     plate: Option<Canvas>,
-    /// The warning's two lines and the open padlock, drawn once a second:
+    /// The warning, drawn once a second:
     /// (seconds, where the canvas sits, the canvas).
     lines: Option<(u32, i32, i32, Canvas)>,
     /// Dots by look, reused frame to frame.
@@ -467,7 +483,7 @@ impl IdleView {
     }
 
     /// Dark in the middle, fading out over its edge, and all but opaque
-    /// behind the lines of text: readable over a white page.
+    /// behind the warning: readable over a white page.
     fn plate(&mut self) -> Option<&Canvas> {
         if self.plate.is_none() {
             let p = self.plan.as_ref()?;
@@ -483,7 +499,7 @@ impl IdleView {
                 let d = 0.5 + fade * i as f32 / n as f32;
                 crate::ui::rrect(&mut small, d, d, w - 2.0 * d, h - 2.0 * d, 72.0 * u, shade.a(a));
             }
-            // The lines' backing: 0.98 with the plate, a soft edge.
+            // The warning's backing: 0.98 with the plate, a soft edge.
             let (bx0, by0, bx1, by1) = p.backing;
             let (n, step) = (6, 2.5 * u);
             let a = 1.0 - 0.2f32.powf(1.0 / n as f32);
@@ -503,21 +519,19 @@ impl IdleView {
     fn lines(&mut self, n: u32) -> Option<(i32, i32, &Canvas)> {
         let p = self.plan.as_ref()?;
         if self.lines.as_ref().map_or(true, |l| l.0 != n) {
-            // Just round the lines, with room for their glow.
-            let ox = (p.line1.0.min(p.line2.0) - 10.0).floor().max(0.0);
+            // Just round the line, with room for its glow.
+            let ox = (p.line1.0 - 10.0).floor().max(0.0);
             let oy = (p.line1.1 - 10.0).floor().max(0.0);
-            let right = (p.line1.0 + text_sized_w(&line1(n), p.ddot, p.dgap)).max(p.line2.0 + text_sized_w(LINE2, p.line2.2, 1.0)) + 10.0;
-            let right = right.ceil().min(p.w as f32) - ox;
-            let bottom = (p.line2.1 + 8.0 * (p.line2.2 + 1.0) + 10.0).ceil().min(p.h as f32) - oy;
+            let right = (p.line1.0 + text_sized_w(&line1(n), p.ddot, p.dgap) + 10.0).ceil().min(p.w as f32) - ox;
+            let bottom = (p.line1.1 + 8.0 * (p.ddot + p.dgap) + 10.0).ceil().min(p.h as f32) - oy;
             let mut cv = Canvas::new(right as u32, bottom as u32)?;
-            let ((x1, y1), (x2, y2, d2)) = ((p.line1.0 - ox, p.line1.1 - oy), (p.line2.0 - ox, p.line2.1 - oy, p.line2.2));
+            let (x1, y1) = (p.line1.0 - ox, p.line1.1 - oy);
             // The date's look, and the seconds in an accent the clock has not.
             let text = line1(n);
             let digit = text.chars().position(char::is_numeric).unwrap_or(0);
             let words: String = text.chars().enumerate().map(|(i, c)| if i >= digit { ' ' } else { c }).collect();
             text_sized(&mut cv, x1, y1, &words, p.ddot, p.dgap, SUBTEXT0, 2.0, 1);
             text_sized(&mut cv, x1 + digit as f32 * 7.0 * (p.ddot + p.dgap), y1, &n.to_string(), p.ddot, p.dgap, PEACH, GLOW, 1);
-            text_sized(&mut cv, x2, y2, LINE2, d2, 1.0, SUBTEXT1, 1.0, 1);
             self.lines = Some((n, ox as i32, oy as i32, cv));
         }
         self.lines.as_ref().map(|l| (l.1, l.2, &l.3))
@@ -591,10 +605,11 @@ impl View for IdleView {
         // Leaving: 0 until input, 1 when the dust is gone.
         let k = gone.map_or(0.0, |g| progress(g, now, LIFT_MS));
         let fade = (1.0 - k).powf(1.6);
-        // The plate comes in with the lines, and stays to the end (it goes
-        // with Hyprland's dim when the surface does: fading it out banded).
-        let plate_a = progress(start, now, 100);
-        if let Some(plate) = if self.bare { None } else { self.plate() } {
+        // The plate comes in with the warning, goes out with the dust or,
+        // at zero, under the ring, so the last frame is the lock's face.
+        let ring = progress(end, now, RIPPLE_MS);
+        let plate_a = progress(start, now, 100) * if gone.is_some() { fade } else { 1.0 - ring };
+        if let Some(plate) = if self.bare || plate_a <= 0.0 { None } else { self.plate() } {
             match (plate, pm.pixmap_mut()) {
                 // On the CPU the frame starts as a copy of it (the canvas is clear).
                 (Canvas::Cpu(src), Some(dst)) if plate_a >= 1.0 && src.data().len() == dst.data().len() => dst.data_mut().copy_from_slice(src.data()),
@@ -609,22 +624,38 @@ impl View for IdleView {
             g.1.clear();
         }
         if gone.is_none() && t >= 1.0 {
-            // Zero: the clock whole (a pulse, its last dot landing in the
-            // countdown's peach and cooling; then as the lock draws it),
-            // LOCKING in the warning's place, the lock's padlock.
-            let after = now.saturating_duration_since(end).as_millis() as u64;
-            match PULSE.iter().find(|q| after < q.0) {
-                Some(&(_, pulse, cool)) => {
-                    let rest: Vec<(f32, f32)> = p.cells.iter().enumerate().filter(|c| c.0 != p.last).map(|c| *c.1).collect();
-                    dots_k(pm, &rest, dot, TEXT, HOT * u, pulse);
-                    dots_k(pm, &p.cells[p.last..=p.last], dot, mix(PEACH, TEXT, cool), HOT * u, pulse);
+            // Zero: the clock whole, the ring running out from the last
+            // colon dot (landed in the countdown's peach, cooling as it
+            // goes), each dot brighter as it passes; then the clock as the
+            // lock draws it. The lock's date in the warning's place, and its
+            // padlock once the ring gets there.
+            let after = now.saturating_duration_since(end).as_secs_f32() * 1000.0;
+            if after >= RIPPLE_MS as f32 {
+                dots(pm, &p.cells, dot, TEXT, HOT * u, 1);
+            } else {
+                // Each dot's bloom in tenths, so a frame is a few draws.
+                let mut by: Vec<(u32, Vec<(f32, f32)>)> = vec![];
+                for (i, &c) in p.cells.iter().enumerate() {
+                    if i == p.last {
+                        continue;
+                    }
+                    let near = (1.0 - (after - p.pass[i]).abs() / GLOW_MS).max(0.0);
+                    let q = (10.0 * (1.0 + (RIPPLE_K - 1.0) * near)).round() as u32;
+                    match by.iter_mut().find(|b| b.0 == q) {
+                        Some(b) => b.1.push(c),
+                        None => by.push((q, vec![c])),
+                    }
                 }
-                None => dots(pm, &p.cells, dot, TEXT, HOT * u, 1),
+                for (q, cells) in &by {
+                    dots_k(pm, cells, dot, TEXT, HOT * u, *q as f32 / 10.0);
+                }
+                let near = (1.0 - after / GLOW_MS).max(0.0);
+                dots_k(pm, &p.cells[p.last..=p.last], dot, mix(PEACH, TEXT, ring), HOT * u, 1.0 + (RIPPLE_K - 1.0) * near);
             }
-            let s = "LOCKING";
-            let tw = text_sized_w(s, p.ddot, p.dgap);
-            text_sized(pm, ((p.w as f32 - tw) / 2.0).round(), p.line1.1, s, p.ddot, p.dgap, SUBTEXT0, 2.0, 1);
-            icon_sized(pm, p.lock.0, p.lock.1, crate::art::LOCK, p.lock.2, 1.0, OVERLAY1, GLOW);
+            text_sized(pm, p.date.0, p.date.1, &cx.st.idle.date, p.ddot, p.dgap, SUBTEXT0, 2.0, 1);
+            if after >= p.lock_pass {
+                icon_sized(pm, p.lock.0, p.lock.1, crate::art::LOCK, p.lock.2, 1.0, OVERLAY1, GLOW);
+            }
             self.plan = Some(p);
             return;
         }
@@ -693,20 +724,11 @@ impl View for IdleView {
                 dots(pm, cells, (dot * s).max(2.0), c.a(a), 0.0, 0);
             }
         }
-        let Some(p) = self.plan.as_ref() else { return };
-        if let Some(g) = gone {
-            // STILL HERE in the warning's place: solid, then fading.
-            let ms = now.saturating_duration_since(g).as_millis() as f32;
-            let a = 1.0 - ((ms - WINK_MS) / (EXIT_MS as f32 - WINK_MS)).clamp(0.0, 1.0);
-            if a > 0.0 {
-                let s = "STILL HERE";
-                let tw = text_sized_w(s, p.ddot, p.dgap);
-                text_sized(pm, ((p.w as f32 - tw) / 2.0).round(), p.line1.1, s, p.ddot, p.dgap, GREEN.a(a), GLOW, 1);
-            }
+        // The warning, at full strength almost at once; going with the dust.
+        let a = progress(start, now, 100) * fade;
+        if a <= 0.0 {
             return;
         }
-        // The warning (and the open padlock), at full strength almost at once.
-        let a = progress(start, now, 100);
         if let Some((x, y, cv)) = self.lines(left.ceil() as u32) {
             pm.draw_canvas(x, y, cv, &PixmapPaint { opacity: a, ..Default::default() }, Transform::identity());
         }
@@ -741,11 +763,14 @@ mod tests {
         // Dust drifts to 95%; then only the last second's tick.
         assert_eq!(i.next(t0 + ms(4740)), Next::Frame(ms(10)));
         assert_eq!(i.next(t0 + ms(4750)), Next::Frame(ms(250)));
-        // Zero: the pulse's frames, then nothing until it gives up.
+        // Zero: the ring's frames, a last one as it ends (well within 250
+        // ms), then nothing until it gives up.
+        assert!(RIPPLE_MS <= 250 && FRONT_MS + GLOW_MS <= RIPPLE_MS as f32);
         let end = t0 + ms(5000);
-        assert_eq!(i.next(end), Next::Frame(ms(60)));
-        assert_eq!(i.next(end + ms(60)), Next::Frame(ms(60)));
-        assert_eq!(i.next(end + ms(120)), Next::Frame(ms(GRACE - 120)));
+        assert_eq!(i.next(end), Next::Frame(ms(FRAME_MS)));
+        assert_eq!(i.next(end + ms(FRAME_MS)), Next::Frame(ms(FRAME_MS)));
+        assert_eq!(i.next(end + ms(RIPPLE_MS - 10)), Next::Frame(ms(10)));
+        assert_eq!(i.next(end + ms(RIPPLE_MS)), Next::Frame(ms(GRACE - RIPPLE_MS)));
         assert_eq!(i.next(end + ms(GRACE)), Next::Close);
         // A longer warning ticks on its seconds once the dust is still.
         let mut i = Idle::default();
@@ -758,7 +783,7 @@ mod tests {
         assert!(i.leave(t0 + ms(2000)));
         assert!(!i.leave(t0 + ms(2000)));
         assert_eq!(i.next(t0 + ms(2100)), Next::Frame(ms(FRAME_MS)));
-        assert_eq!(i.next(t0 + ms(2000 + EXIT_MS)), Next::Close);
+        assert_eq!(i.next(t0 + ms(2000 + LIFT_MS)), Next::Close);
     }
 
     #[test]
@@ -786,6 +811,13 @@ mod tests {
                 assert!(clock.iter().all(|m| ((m.lit * 5.0) - (m.lit * 5.0).round()).abs() < 1e-4));
                 // The colon a dot a second over the last four, the last on zero.
                 assert_eq!((lit(0.39, Of::Colon), lit(0.4, Of::Colon), lit(0.6, Of::Colon), lit(0.8, Of::Colon), lit(0.99, Of::Colon), lit(1.0, Of::Colon)), (0, 1, 2, 3, 3, 4));
+                // The ring starts at the last colon dot, reaches everything
+                // by FRONT_MS, and the padlock on the way.
+                assert_eq!(p.pass[p.last], 0.0);
+                assert!(p.pass.iter().all(|&m| (0.0..=FRONT_MS).contains(&m)));
+                assert!(p.lock_pass > 0.0 && p.lock_pass <= FRONT_MS);
+                // The lock's date where the lock draws it.
+                assert!((p.date.0 + p.x as f32 - s.date_x).abs() < 1e-3 && (p.date.1 + p.y as f32 - s.date_y).abs() < 1e-3);
                 // Everything inside the surface, the padlock too.
                 assert!(p.x >= 0 && p.y >= 0 && p.x as u32 + p.w <= w as u32 && p.y as u32 + p.h <= h as u32);
                 assert!(p.lock.1 - (p.lock.2 + 1.0) > 0.0 && p.lock.1 + 5.0 * (p.lock.2 + 1.0) < p.h as f32);

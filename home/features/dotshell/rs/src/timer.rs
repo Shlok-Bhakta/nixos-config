@@ -338,15 +338,15 @@ fn finish(app: &mut App, t: &Timer) {
             stop(st);
             st.timer.last = Some((t.total(), t.label.clone()));
             let what = if t.label.is_empty() { "Timer".to_string() } else { t.label.clone() };
-            (format!("{what} is done"), format!("{} timer, ended at {at}", spoken(t.total())), true, vec![("again".to_string(), "Again".to_string()), ("snooze".to_string(), "+5 min".to_string())])
+            (format!("{what} is done"), format!("{} · {at}", spoken(t.total())), true, vec![("again".to_string(), "Again".to_string()), ("snooze".to_string(), "+5 min".to_string())])
         }
         Kind::Focus(n) => {
             start(st, BREAK, "", Kind::Break(n));
-            ("Break time".to_string(), format!("Focus round {n} done. 5 minutes off."), false, vec![("stop".into(), "Stop".into())])
+            ("Break time".to_string(), format!("{} off", spoken(BREAK)), false, vec![("stop".into(), "Stop".into())])
         }
         Kind::Break(n) => {
             start(st, FOCUS, "", Kind::Focus(n + 1));
-            (format!("Focus round {}", n + 1), "Break's over. 25 minutes on.".to_string(), false, vec![("stop".into(), "Stop".into())])
+            (format!("Focus round {}", n + 1), format!("{} on", spoken(FOCUS)), false, vec![("stop".into(), "Stop".into())])
         }
     };
     st.timer.next_id = st.timer.next_id.wrapping_add(1);

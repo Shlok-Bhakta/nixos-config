@@ -59,15 +59,6 @@ fn day(st: &State) -> Day {
     d
 }
 
-fn hour_name(h: usize) -> String {
-    match h {
-        0 => "midnight".into(),
-        12 => "noon".into(),
-        h if h < 12 => format!("{h} AM"),
-        h => format!("{} PM", h - 12),
-    }
-}
-
 const RING_R: f32 = 38.0;
 
 /// The ring's centre for a header starting at (x, y).
@@ -137,15 +128,10 @@ impl Panel for NotifPanel {
         let today: u32 = d.count.iter().sum();
         let tx = x + 4. + 2. * (RING_R + 6.) + 18.;
         label(ui, tx, y + 14., 200., "Notifications", 21., FG, true);
-        let busiest = (0..24).max_by_key(|&h| (d.count[h], h)).filter(|&h| d.count[h] > 1);
-        let mut apps: Vec<&str> = st.notifs.log.iter().map(|e| e.app.as_str()).collect();
-        apps.sort_unstable();
-        apps.dedup();
-        let from = if apps.len() == 1 { "1 app".to_string() } else { format!("{} apps", apps.len()) };
-        let sub = match (today, busiest) {
-            (0, _) => "Nothing yet today".to_string(),
-            (n, Some(h)) => format!("{n} today · {from} · peak {}", hour_name(h)),
-            (n, None) => format!("{n} today · {from}"),
+        // The day's count (the ring shows its hours, the cards its apps).
+        let sub = match today {
+            0 => "Nothing yet today".to_string(),
+            n => format!("{n} today"),
         };
         label(ui, tx, y + 44., 230., &sub, 14., MUT, false);
         label(ui, right-91., y+16., 52., "Quiet", 14., if nf.quiet { GOLD } else { MUT }, false);

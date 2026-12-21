@@ -769,14 +769,13 @@ impl View for BarView {
                 // Over the cup: one of caffeinate's quips, under it. Over the
                 // privacy dots: who is capturing what. Over the battery: its
                 // percentage, which the bar no longer spells out.
-                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Panel("Power") | Act::RollUp)).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
+                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Panel("Power"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
                 match (over, self.tipping) {
                     (Some((a, c)), false) => {
                         self.tipping = true;
                         let b = &cx.st.bar;
                         let text = match a {
                             Act::Privacy => cx.st.privacy.tip(),
-                            Act::RollUp => "click to roll up · Esc".to_string(),
                             Act::Panel(_) => format!("{}%{}", js_round(b.battery * 100.0), if b.charging { " · charging" } else { "" }),
                             _ => crate::tip::quip(),
                         };

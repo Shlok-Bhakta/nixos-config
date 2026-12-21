@@ -698,12 +698,20 @@ impl Screen {
     }
 }
 
-/// `--shot lock` / `--shot lock:typed`.
+/// `--shot lock` / `--shot lock:typed` / `--shot lock:wrong` (a wrong
+/// password, 60 ms into its shake).
 pub fn shot(what: &str, out: &str) -> i32 {
-    let typed = if what == "lock:typed" { 3 } else { 0 };
-    let face = Face::demo(typed);
+    let typed = if what == "lock" { 0 } else { 3 };
+    let mut face = Face::demo(typed);
+    let now = Instant::now();
+    if what == "lock:wrong" {
+        let at = now.checked_sub(Duration::from_millis(60)).unwrap_or(now);
+        face.miss(at);
+        face.wrong = true;
+        face.retint(at);
+    }
     let wall = std::env::var("DOTSHELL_WALL").ok().and_then(|p| image::open(p).ok()).map(|i| i.to_rgba8());
-    let Some(mut cv) = Screen::new(1920, 1080, wall.as_ref(), Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now)) else { return 1 };
-    cv.paint(&face, Instant::now());
+    let Some(mut cv) = Screen::new(1920, 1080, wall.as_ref(), now.checked_sub(Duration::from_secs(5)).unwrap_or(now)) else { return 1 };
+    cv.paint(&face, now);
     crate::shot::save(&mut cv.pm, out)
 }

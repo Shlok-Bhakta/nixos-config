@@ -36,21 +36,6 @@ const NAMES: [(&str, usize); 4] = [("BAR", RULER), ("DAY", DAY), ("WEEK", WEEK),
 /// The room between two names (a dot in its middle).
 const NAME_GAP: f32 = 28.0;
 
-/// Keys in the small dot text, the arrows (two rows short) on the letters'
-/// middle.
-fn keys_text(cv: &mut Canvas, x: f32, y: f32, s: &str, c: Rgba) {
-    let short = |ch: char| matches!(ch, '←' | '→' | '↑' | '↓');
-    let (mut x, mut rest) = (x, s);
-    while let Some(ch) = rest.chars().next() {
-        let k = short(ch);
-        let end = rest.find(|q: char| short(q) != k).unwrap_or(rest.len());
-        d2(cv, x, if k { y + 3.0 } else { y }, &rest[..end], c, 0.0);
-        // The next run starts a column on (a dot and its gap).
-        x += d2w(&rest[..end]) + 4.0;
-        rest = &rest[end..];
-    }
-}
-
 /// Where the names sit on a hem `w` wide (their left edges and widths),
 /// centred under the cord.
 fn names_at(w: f32) -> [(f32, f32); 4] {
@@ -286,14 +271,14 @@ impl Face {
 }
 
 /// What the hem shows besides its weave: the notch lit, the name under the
-/// pointer, whether Esc folds something (back) or closes, and a running
-/// timer's minutes left. Its picture is drawn again only when this changes.
+/// pointer, whether Esc folds something (back) or closes, and whether a
+/// timer runs. Its picture is drawn again only when this changes.
 #[derive(Clone, Copy, PartialEq, Hash)]
 struct HemLook {
     lit: usize,
     hover: Option<usize>,
     back: bool,
-    timer: Option<i64>,
+    timer: bool,
     /// A timer key was ignored just now: "0 STOP" lit as the answer.
     nudge: bool,
 }
@@ -535,10 +520,10 @@ impl BlindView {
 
     /// The hem: its weave, a tab with the notches' names (the one it is at,
     /// or nearest while dragged, lit; those passed brighter than those to
-    /// come; the one under the pointer bright and underlined), the keys or
-    /// a running timer beside it, the shadow it casts. Drawn again only
-    /// when its look changes (a timer's minute, at most once a minute).
-    fn hem_pic(&mut self, st: &State, w: f32, look: HemLook) {
+    /// come; the one under the pointer bright and underlined), the keys the
+    /// face doesn't show beside it, the shadow it casts. Drawn again only
+    /// when its look changes.
+    fn hem_pic(&mut self, w: f32, look: HemLook) {
         self.hem.ensure(key_of(w.to_bits() as u64, look), w as u32, (HEM + 44.0) as u32, |cv| {
             // The shadow under the hem, fading over 44 px (in 2 px steps:
             // the GPU's list has no gradients).
@@ -568,30 +553,33 @@ impl BlindView {
                     d2(cv, (x + nw + NAME_GAP / 2.0 - 1.0).round(), ty, "·", OVERLAY0, 0.0);
                 }
             }
-            // The keys, or a running timer, on a slot of their own (the
-            // weave would eat them).
-            let esc = if look.back { "ESC BACK" } else { "ESC CLOSE" };
-            let timer = st.timer.current.as_ref().filter(|_| look.timer.is_some());
-            let hint = match timer {
-                Some(t) => format!("{} {} LEFT", t.name().to_uppercase(), crate::timer::minutes(look.timer.unwrap_or(0) * 60)),
-                None if lit == CAL => format!("{esc} · 1–4 · P TIMER"),
-                None => format!("↓ ↑ OR SWIPE · {esc} · 1–4 · P TIMER"),
-            };
-            // With a timer: its time, then " · 0 STOP · ESC ..." (0 STOP lit
-            // a moment when a timer key was ignored).
-            let tail = format!(" · {esc}");
-            let rest: [(&str, Rgba); 3] = [(" · ", SUBTEXT0), ("0 STOP", if look.nudge { TEXT } else { SUBTEXT0 }), (&tail, SUBTEXT0)];
-            let rest_w: f32 = rest.iter().map(|r| d2w(r.0) + 4.0).sum();
-            let (hx, hw) = (x1 + 20.0, d2w(&hint) + if timer.is_some() { rest_w } else { 0.0 });
+            // Only the keys the face doesn't show, on a slot of their own
+            // (the weave would eat them): a timer's on the ruler and week
+            // (the day and month list theirs), 0 STOP while one runs (lit a
+            // moment when a timer key was ignored), ESC BACK where Esc
+            // folds something rather than closing.
+            let mut parts: Vec<(&str, bool)> = vec![];
+            if look.timer {
+                parts.push(("0 STOP", look.nudge));
+            } else if lit == RULER || lit == WEEK {
+                parts.push(("1–4 · P TIMER", false));
+            }
+            if look.back {
+                parts.push(("ESC BACK", false));
+            }
+            if parts.is_empty() {
+                return vec![];
+            }
+            let sep = " · ";
+            let hw = parts.iter().map(|p| d2w(p.0) + 4.0).sum::<f32>() + (parts.len() - 1) as f32 * (d2w(sep) + 4.0) - 4.0;
+            let hx = x1 + 20.0;
             crate::ui::rrect(cv, hx, 0.0, hw + 24.0, HEM, 5.0, base);
-            match timer {
-                Some(t) => {
-                    let mut x = hx + 12.0 + d2(cv, hx + 12.0, ty, &hint, t.color(), 0.0) + 4.0;
-                    for (part, c) in rest {
-                        x += d2(cv, x, ty, part, c, if look.nudge && part == "0 STOP" { 2.0 } else { 0.0 }) + 4.0;
-                    }
+            let mut x = hx + 12.0;
+            for (i, (part, lit)) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    x += d2(cv, x, ty, sep, SUBTEXT0, 0.0) + 4.0;
                 }
-                None => keys_text(cv, hx + 12.0, ty, &hint, SUBTEXT0),
+                x += d2(cv, x, ty, part, if lit { TEXT } else { SUBTEXT0 }, if lit { 2.0 } else { 0.0 }) + 4.0;
             }
             vec![]
         });
@@ -794,13 +782,13 @@ impl View for BlindView {
         let b = &st.blind;
         let lit = if b.drag.is_some() { b.nearest(b.hem) } else { stage };
         let tnow = crate::when::now(st);
-        let timer = st.timer.current.as_ref().filter(|t| t.left(tnow) > 0).map(|t| (t.left(tnow) + 59) / 60);
+        let timer = st.timer.current.as_ref().is_some_and(|t| t.left(tnow) > 0);
         if (hem - self.hover_at).abs() > 0.5 {
             self.hover = None;
         }
-        let nudge = timer.is_some() && self.nudge.is_some_and(|t| now < t);
+        let nudge = timer && self.nudge.is_some_and(|t| now < t);
         let look = HemLook { lit, hover: self.hover, back: lit == CAL && (b.week || b.unfolded.is_some()), timer, nudge };
-        self.hem_pic(st, w, look);
+        self.hem_pic(w, look);
         self.hem.lay(pm, 0.0, hem, [0, 0, w as i32, pm.height() as i32], 1.0);
         if let Some(t) = st.blind.landed {
             let ms = now.saturating_duration_since(t).as_millis() as u64;

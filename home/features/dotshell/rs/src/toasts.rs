@@ -212,9 +212,9 @@ impl View for Toasts {
             let (shift, fold) = nf.exit(id, cx.now);
             self.until = self.until.max(nf.anim_end(id));
             let x = slide + shift;
-            let age = nf.age(id);
             let local = self.pointer.map(|(px, py)| (px - x, py - y));
-            let (img, hits) = card(cx.text, n, &age, WIDTH, fold, false, local);
+            // No age on a toast: it has only just come (the panel's cards keep theirs).
+            let (img, hits) = card(cx.text, n, "", WIDTH, fold, false, local);
             let Some(mut frame) = Canvas::new(WIDTH as u32, h.ceil().max(1.0) as u32) else { continue };
             rrect(&mut frame, 0.0, 0.0, WIDTH, h, 10.0, BASE.a(0.96));
             rrect_border(&mut frame, 0.0, 0.0, WIDTH, h, 10.0, TEXT.a(0.14));

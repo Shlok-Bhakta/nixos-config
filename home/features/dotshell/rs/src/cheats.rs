@@ -318,7 +318,7 @@ impl CheatsView {
         // Title, and the filter (or how to use it) on the right.
         let ty = PAD;
         dots::text(pm, PAD, ty, "KEYBINDS", MAUVE, GLOW, 1);
-        let (hint, c) = if self.filter.is_empty() { ("type to filter  ·  esc closes".to_string(), OVERLAY0) } else { (format!("{}▏", self.filter), TEXT) };
+        let (hint, c) = if self.filter.is_empty() { ("type to filter".to_string(), OVERLAY0) } else { (format!("{}▏", self.filter), TEXT) };
         let st = Style::new(14.0, c);
         let (hw, hh) = cx.text.measure(&hint, st, None);
         cx.text.draw(pm, w - PAD - hw, ty + (dots::TEXT_H - hh) / 2.0, &hint, st, None);

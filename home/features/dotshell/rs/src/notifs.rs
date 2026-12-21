@@ -26,7 +26,6 @@ pub const FOLD_MS: u64 = 150;
 pub struct Entry {
     /// Seconds since the epoch.
     pub t: i64,
-    pub app: String,
     pub critical: bool,
 }
 
@@ -201,7 +200,7 @@ impl Notifs {
 
     fn record(&mut self, n: &Notif) {
         let t = (now_ms() / 1000) as i64;
-        self.log.push(Entry { t, app: n.app.clone(), critical: n.critical });
+        self.log.push(Entry { t, critical: n.critical });
     }
 
     /// Something from the server: new, or an update in place (same id).
@@ -500,13 +499,12 @@ impl Notifs {
     pub fn demo() -> Notifs {
         let start = midnight((now_ms() / 1000) as i64);
         let now = start + 16 * 3600 + 21 * 60;
-        let apps = ["Slack", "Mail", "Signal", "Calendar"];
         let mut log = vec![];
         let mut s = 30i64;
         while s * 900 < now - start {
             let k = s * 37 % 100;
             if k < if (36..56).contains(&s) { 70 } else { 30 } {
-                log.push(Entry { t: start + s * 900, app: apps[k as usize % 4].into(), critical: s == 45 });
+                log.push(Entry { t: start + s * 900, critical: s == 45 });
             }
             s += 1;
         }
