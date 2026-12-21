@@ -17,26 +17,12 @@ pub const CLOSED: u32 = 3;
 /// Toast ids at or above this are ours (dotshell dialog), never the bus's.
 pub const DIALOG: u32 = 0x8000_0000;
 
-/// The click-to-dismiss exit: slide 48 px right, then fold away.
-pub const SLIDE_MS: u64 = 140;
-pub const FOLD_MS: u64 = 150;
-
 /// One arrival today, for the day ring.
 #[derive(Clone, Debug)]
 pub struct Entry {
     /// Seconds since the epoch.
     pub t: i64,
     pub critical: bool,
-}
-
-/// What a card does once it has slid off and folded.
-#[derive(Clone, Debug)]
-pub enum Then {
-    /// A click on the card: the default action (if any), then dismiss unless
-    /// invoking already closed it.
-    Click { act: Option<String>, stays: bool },
-    /// An action pill.
-    Action(String),
 }
 
 #[derive(Default)]
@@ -60,10 +46,6 @@ pub struct Notifs {
     watching: bool,
     /// Today's arrivals, for the ribbon.
     pub log: Vec<Entry>,
-    /// When each toast came on screen (its intro).
-    pub intro: HashMap<u32, Instant>,
-    /// Cards on their way out, and what to do after.
-    leaving: HashMap<u32, (Instant, Then)>,
     /// The toast under the pointer.
     held: Option<u32>,
     pub outbox: Vec<Ask>,
@@ -135,14 +117,6 @@ pub fn plain(s: &str) -> String {
     }
     let out = out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&");
     out.trim().to_string()
-}
-
-fn in_cubic(t: f32) -> f32 {
-    t * t * t
-}
-
-fn in_out_cubic(t: f32) -> f32 {
-    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
 }
 
 impl Notifs {
@@ -271,9 +245,6 @@ impl Notifs {
             }
         }
         next.truncate(4);
-        if !self.toasts.contains(&id) {
-            self.intro.insert(id, now);
-        }
         self.toasts = next;
         match life {
             Some(d) => {
@@ -292,12 +263,11 @@ impl Notifs {
         self.schedule();
     }
 
-    /// Only a toast on screen has a clock (or an intro, or a hold).
+    /// Only a toast on screen has a clock (or a hold).
     fn schedule(&mut self) {
         let shown = &self.toasts;
         self.due.retain(|id, _| shown.contains(id));
         self.paused.retain(|id, _| shown.contains(id));
-        self.intro.retain(|id, _| shown.contains(id));
         if self.held.map_or(false, |h| !shown.contains(&h)) {
             self.held = None;
         }
@@ -358,16 +328,9 @@ impl Notifs {
         changed
     }
 
-    /// Time passing: toasts whose clock ran out, cards done leaving, and
-    /// toast-only notifications whose toast has gone. True if anything changed.
+    /// Time passing: toasts whose clock ran out, and toast-only notifications whose toast has gone. True if anything changed.
     pub fn reap(&mut self, now: Instant) -> bool {
         let before = (self.toasts.len(), self.tracked.len());
-        let done: Vec<u32> = self.leaving.iter().filter(|(_, (since, _))| now >= *since + Duration::from_millis(SLIDE_MS + FOLD_MS)).map(|(id, _)| *id).collect();
-        for id in done {
-            if let Some((_, then)) = self.leaving.remove(&id) {
-                self.finish(id, then);
-            }
-        }
         if !self.covered {
             let out: Vec<u32> = self.toasts.iter().copied().filter(|t| self.due.get(t).map_or(false, |d| *d <= now)).collect();
             for id in out {
@@ -380,9 +343,7 @@ impl Notifs {
 
     /// When reap next has something to do.
     pub fn next_wake(&self) -> Option<Instant> {
-        let leaves = self.leaving.values().map(|(s, _)| *s + Duration::from_millis(SLIDE_MS + FOLD_MS));
-        let dues = self.due.values().copied().filter(|_| !self.covered);
-        leaves.chain(dues).min()
+        self.due.values().copied().filter(|_| !self.covered).min()
     }
 
     /// Transient notifications live only as long as their toast.
@@ -407,85 +368,44 @@ impl Notifs {
         self.toasts.retain(|t| *t != id);
         self.arrived.remove(&id);
         self.unread.remove(&id);
-        self.leaving.remove(&id);
         self.schedule();
     }
 
+    /// Whether Clear all has anything to do.
+    pub fn clearable(&self) -> bool {
+        self.tracked.iter().any(|n| !n.transient && n.id < DIALOG)
+    }
+
+    /// Everything in the panel goes, but for a question still waiting for
+    /// its answer (`dotshell dialog`): clearing is not answering.
     pub fn clear(&mut self) {
-        let ids: Vec<u32> = self.list().iter().map(|n| n.id).collect();
+        let ids: Vec<u32> = self.list().iter().map(|n| n.id).filter(|id| *id < DIALOG).collect();
         for id in ids {
             self.close(id, DISMISSED);
         }
     }
 
-    /// Runs an action; that closes the notification unless it is resident.
-    fn invoke(&mut self, id: u32, key: &str) {
+    /// The user is done with it.
+    pub fn dismiss(&mut self, id: u32) {
+        self.close(id, DISMISSED);
+    }
+
+    /// Runs an action, now: that closes the notification unless it is
+    /// resident. (What its card does on the way out is the view's business.)
+    pub fn act(&mut self, id: u32, key: &str) {
         let Some(n) = self.get(id) else { return };
-        let resident = n.resident;
+        let stays = n.resident;
         self.outbox.push(Ask::Action(id, key.to_string()));
-        if !resident {
+        if !stays {
             self.close(id, DISMISSED);
         }
     }
 
-    fn finish(&mut self, id: u32, then: Then) {
-        match then {
-            Then::Click { act, stays } => {
-                if let Some(a) = act {
-                    self.invoke(id, &a);
-                }
-                if stays {
-                    self.close(id, DISMISSED);
-                }
-            }
-            Then::Action(key) => self.invoke(id, &key),
+    /// One of a card's buttons (index into its non-default actions).
+    pub fn press(&mut self, id: u32, button: usize) {
+        if let Some(key) = self.get(id).and_then(|n| n.buttons().nth(button)).map(|a| a.0.clone()) {
+            self.act(id, &key);
         }
-    }
-
-    /// Dismiss without invoking an application's default action.
-    pub fn dismiss(&mut self, id: u32, now: Instant) {
-        self.leave(id, Then::Click { act: None, stays: true }, now);
-    }
-
-    /// A click on a card: the default action, if there is one, and dismiss.
-    pub fn click(&mut self, id: u32, now: Instant) {
-        let Some(n) = self.get(id) else { return };
-        let act = n.actions.iter().find(|a| a.0 == "default").map(|a| a.0.clone());
-        // Invoking closes the notification itself unless it is resident.
-        let stays = act.is_none() || n.resident;
-        self.leave(id, Then::Click { act, stays }, now);
-    }
-
-    /// A click on one of a card's buttons (index into its non-default actions).
-    pub fn press(&mut self, id: u32, button: usize, now: Instant) {
-        let Some(n) = self.get(id) else { return };
-        let Some(key) = n.buttons().nth(button).map(|a| a.0.clone()) else { return };
-        // A resident one stays put after its buttons.
-        if n.resident {
-            self.invoke(id, &key);
-        } else {
-            self.leave(id, Then::Action(key), now);
-        }
-    }
-
-    fn leave(&mut self, id: u32, then: Then, now: Instant) {
-        self.leaving.entry(id).or_insert((now, then));
-    }
-
-    /// A card's exit so far: (shift px, fold 1-0).
-    pub fn exit(&self, id: u32, now: Instant) -> (f32, f32) {
-        let Some((since, _)) = self.leaving.get(&id) else { return (0.0, 1.0) };
-        let ms = now.saturating_duration_since(*since).as_secs_f32() * 1000.0;
-        let shift = 48.0 * in_cubic((ms / SLIDE_MS as f32).clamp(0.0, 1.0));
-        let fold = 1.0 - in_out_cubic(((ms - SLIDE_MS as f32) / FOLD_MS as f32).clamp(0.0, 1.0));
-        (shift, fold)
-    }
-
-    /// Until when a card animates: its toast intro or its exit.
-    pub fn anim_end(&self, id: u32) -> Option<Instant> {
-        let a = self.leaving.get(&id).map(|(s, _)| *s + Duration::from_millis(SLIDE_MS + FOLD_MS));
-        let b = self.intro.get(&id).map(|s| *s + Duration::from_millis(200));
-        a.max(b)
     }
 
     /// The minute tick: the ribbon is today only.

@@ -410,7 +410,8 @@ local function borderRule(name, match, colors)
 end
 
 -- dotshell's bar, dropdowns and toasts are translucent; blur what is behind
--- them, but not behind their fully transparent margins.
+-- them, but not behind their fully transparent parts (a dropdown's surface
+-- and the toasts' keep all the room they may need, and grow inside it).
 hl.layer_rule({
   name = "dotshell-blur",
   -- Not the calendar blind: its cloth is opaque, and its surface is the

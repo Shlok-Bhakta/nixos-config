@@ -40,7 +40,7 @@
 // The dropdown and the toasts are layer surfaces as app.rs keeps them: a
 // new size is asked for and takes effect only when the compositor's
 // configure comes back, a frame later; until then the old buffer stays on
-// screen. Each view's draw is timed (DOTSHELL_TOUR_COST=<csv> writes every
+// screen, and a dropdown that replaces another covers it only then. Each view's draw is timed (DOTSHELL_TOUR_COST=<csv> writes every
 // one). DOTSHELL_TOUR_LOG=<file> gets every input with its time, what the
 // notification server was told and what the shell was asked for.
 use super::desktop;
@@ -569,7 +569,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 tell(ms, &format!("server told: {a:?}"));
             }
             let covered = st.open.is_some() || st.blind.covers("DEMO");
-            let show = !st.notifs.toasts.is_empty() && !covered;
+            let last = st.notifs.toasts.is_empty() && toasts.as_ref().is_some_and(|h| crate::toasts::lingering(h.view.as_ref(), now));
+            let show = (!st.notifs.toasts.is_empty() || last) && !covered;
             if show && toasts.is_none() {
                 let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
                 toasts = Some(Hung::open(Box::new(crate::toasts::Toasts::new()), &mut cx, f));
@@ -646,7 +647,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             screen.draw_canvas(0, strip as i32, pm, &pp, Transform::identity());
         }
         screen.draw_canvas(0, 0, &bar_pm, &pp, Transform::identity());
-        for h in panel.iter().chain(toasts.iter()) {
+        for h in panel.iter().flat_map(|p| p.under.as_deref().into_iter().chain([p])).chain(toasts.iter()) {
             if let Some(pm) = &h.pm {
                 let (x, y) = h.origin();
                 screen.draw_canvas(x, y, pm, &pp, Transform::identity());
@@ -702,13 +703,15 @@ struct Hung {
     dirty: bool,
     /// The buffer on screen.
     pm: Option<Canvas>,
+    /// The dropdown this one replaces, there until this one has shown.
+    under: Option<Box<Hung>>,
 }
 
 impl Hung {
     fn open(mut view: Box<dyn View>, cx: &mut Cx, f: u64) -> Hung {
         let asked = view.size(cx);
         let spec = view.spec();
-        Hung { view, spec, asked, size: (0, 0), configured: false, due: Some(f + 1), dirty: true, pm: None }
+        Hung { view, spec, asked, size: (0, 0), configured: false, due: Some(f + 1), dirty: true, pm: None, under: None }
     }
 
     fn origin(&self) -> (i32, i32) {
@@ -748,6 +751,9 @@ impl Hung {
     }
 
     fn render(&mut self, cx: &mut Cx, f: u64, ms: u64, cost: Option<&mut std::io::BufWriter<std::fs::File>>) {
+        if self.pm.is_some() {
+            self.under = None;
+        }
         if self.due.is_some_and(|d| f >= d) {
             self.due = None;
             self.size = self.asked;
@@ -807,7 +813,11 @@ fn toggle(st: &mut State, text: &mut Text, panel: &mut Option<Hung>, name: &str,
     let fresh = was.is_none();
     st.open = Some(crate::state::Open { panel: want.clone(), monitor: "DEMO".into(), x, fresh });
     let mut outs = vec![];
+    let old = panel.take().map(Box::new);
     *panel = make(&want, st, fresh).map(|v| Hung::open(v, &mut Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 }, f));
+    if let Some(p) = panel.as_mut() {
+        p.under = old;
+    }
 }
 
 /// The machine's own news, for the script's `set`.

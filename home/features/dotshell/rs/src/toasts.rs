@@ -1,177 +1,34 @@
-// Toasts.qml and NotifCard.qml. New notifications drop in under the
-// top-right corner of the focused monitor for a few seconds; critical ones
-// stay until clicked. notifs.rs owns the clocks; this draws the cards, takes
-// their clicks, and keeps the surface open only while there is something to
-// show.
+// Toasts.qml. New notifications drop in under the top-right corner of the
+// focused monitor for a few seconds; critical ones stay until clicked.
+// notifs.rs owns the clocks and cards.rs the cards; this keeps the surface
+// open only while there is something to show.
 use crate::app::{App, Kind};
-use crate::notify::Notif;
-use crate::theme::*;
-use crate::ui::dots::{icon_sized, icon_sized_size};
-use crate::art;
-use crate::ui::text::{Style, Text};
-use crate::ui::{fill, rrect, rrect_border, Hit};
-use crate::view::{out_cubic, progress, Cx, Pointer, Spec, View, BTN_LEFT};
+use crate::cards::{click, parse_hit, Deck, Face};
+use crate::gfx::Canvas;
+use crate::ui::Hit;
+use crate::view::{Cx, Pointer, Spec, View, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
-use crate::gfx::Canvas;
-use tiny_skia::{PixmapPaint, Transform};
-
-// Qt's line heights for the font at 14, 13 and 12 px (ascent + descent).
-const SUMMARY_H: f32 = 16.0;
-const BODY_H: f32 = 18.0;
-const SIDE: f32 = 47.;
-const INSET: f32 = SIDE + 29.;
-const PILL_H: f32 = 26.0;
-
-/// Where a card's pieces go at a width, before folding.
-struct Layout {
-    h: f32,
-    summary: Option<f32>,
-    body: Option<(f32, f32)>,
-    /// (x, y, w) of each button, in card coordinates.
-    pills: Vec<(f32, f32, f32)>,
-}
-
-fn layout(text: &mut Text, n: &Notif, w: f32) -> Layout {
-    let bw = w - INSET;
-    let mut y = 23.;
-    let mut summary = None;
-    if !n.summary.is_empty() {
-        y += 7.0;
-        summary = Some(y);
-        y += SUMMARY_H;
-    }
-    let mut body = None;
-    if !n.body.is_empty() {
-        y += 7.0;
-        let (_, h) = text.measure(&n.body, Style::new(14.0, SUBTEXT1).phase(false).lines(3).line(BODY_H), Some(bw));
-        let h = h.max(BODY_H);
-        body = Some((y, h));
-        y += h;
-    }
-    let mut pills = vec![];
-    let labels: Vec<&str> = n.buttons().map(|a| a.1.as_str()).collect();
-    if !labels.is_empty() {
-        // A Flow: left to right, wrapping, 8 apart.
-        y += 7.0 + 2.0;
-        let (mut px, mut py) = (0.0, y);
-        for l in labels {
-            let (lw, _) = text.measure(l, Style::new(13.0, MAUVE).phase(true), None);
-            let pw = (lw + 22.0).min(bw);
-            if px > 0.0 && px + pw > bw {
-                px = 0.0;
-                py += PILL_H + 8.0;
-            }
-            pills.push((SIDE + px, py, pw));
-            px += pw + 8.0;
-        }
-        y = py + PILL_H;
-    }
-    Layout { h: y + 11.0, summary, body, pills }
-}
-
-/// NotifCard.qml's height at width w, unfolded.
-pub fn card_height(text: &mut Text, n: &Notif, w: f32) -> f32 {
-    layout(text, n, w).h
-}
-
-/// Draws one card into its own pixmap (w x height x fold: it clips as it
-/// folds). `bg` is the card's own fill (none when a toast holds it);
-/// `pointer` is in card coordinates. Hits come back in card coordinates.
-pub fn card(text: &mut Text, n: &Notif, age: &str, w: f32, fold: f32, bg: bool, pointer: Option<(f32, f32)>) -> (Option<Canvas>, Vec<Hit>) {
-    let lay = layout(text, n, w);
-    let h = (lay.h * fold).ceil();
-    let mut hits = vec![Hit { x: 0.0, y: 0.0, w, h, id: format!("card:{}", n.id) }];
-    let Some(mut pm) = Canvas::new(w.ceil() as u32, h.max(1.0) as u32) else { return (None, hits) };
-    if bg {
-        fill(&mut pm, 0., h-1., w, 1., TEXT.a(0.1));
-    }
-    let bw = w - INSET;
-    let app = if n.app.is_empty() { "System" } else { n.app.as_str() };
-    let tint = if n.critical { RED } else { crate::notifs::tint(app) };
-    let glyph = match app.to_lowercase().as_str() {
-        "discord" | "messages" | "telegram" | "bluebubbles" | "signal" => art::BUBBLE,
-        "phone" | "kde connect" => art::PHONE,
-        "firefox" | "chromium" => art::INBOX,
-        _ => art::BELL,
-    };
-    let (iw,ih) = icon_sized_size(glyph, 2.5, 1.);
-    icon_sized(&mut pm, (40.-iw)*0.5, (lay.h-ih)*0.5, glyph, 2.5, 1., tint, 0.9);
-    let age_style=Style::new(13., SUBTEXT0).phase(false);
-    let aw=text.measure(age,age_style,Some(108.)).0;
-    text.draw(&mut pm,SIDE,6.,app,Style::new(13.,tint).phase(false),Some(bw-aw-10.));
-    text.draw(&mut pm,w-30.-aw,6.,age,age_style,Some(108.));
-    if bg {
-        let dx=w-27.;
-        let hot = pointer.is_some_and(|(x,y)| x>=dx && y>=0. && y<=h);
-        icon_sized(&mut pm,dx+7.,lay.h*0.5-7.,art::CLOSE,2.,1.,if hot { RED } else { SUBTEXT0 },0.);
-        hits.push(Hit { x:dx, y:0., w:27., h, id:format!("dismiss:{}",n.id) });
-    }
-    if let Some(y) = lay.summary {
-        // Qt puts the 14 px baseline a pixel lower than cosmic-text does.
-        text.draw(&mut pm, SIDE, y + 1.0, &n.summary, Style::new(15.0, TEXT).phase(true).line(SUMMARY_H), Some(bw));
-    }
-    if let Some((y, _)) = lay.body {
-        text.draw(&mut pm, SIDE, y, &n.body, Style::new(14.0, SUBTEXT1).phase(false).lines(3).line(BODY_H), Some(bw));
-    }
-    for (i, ((px, py, pw), (_, label))) in lay.pills.iter().zip(n.buttons()).enumerate() {
-        let hot = pointer.map_or(false, |(x, y)| x >= *px && x < px + pw && y >= *py && y < py + PILL_H);
-        rrect(&mut pm, *px, *py, *pw, PILL_H, 7.0, MAUVE.a(if hot { 0.22 } else { 0.12 }));
-        let st = Style::new(13.0, MAUVE).phase(true);
-        let (lw, lh) = text.measure(label, st, Some(pw - 22.0));
-        text.draw(&mut pm, px + (pw - lw) / 2.0, py + (PILL_H - lh) / 2.0, label, st, Some(pw - 22.0));
-        hits.push(Hit { x: *px, y: *py, w: *pw, h: PILL_H, id: format!("act:{}:{i}", n.id) });
-    }
-    hits.retain(|h| h.y < pm.height() as f32);
-    (Some(pm), hits)
-}
-
-/// Lays `src` on `dst` at (x, y) faded to `opacity`.
-pub fn lay(dst: &mut Canvas, src: &Canvas, x: f32, y: f32, opacity: f32) {
-    let pp = PixmapPaint { opacity: opacity.clamp(0.0, 1.0), ..Default::default() };
-    dst.draw_canvas(0, 0, src, &pp, Transform::from_translate(x.round(), y.round()));
-}
-
-/// "card:3" or "act:3:1" to (id, button).
-pub fn parse_hit(id: &str) -> Option<(u32, Option<usize>)> {
-    if let Some(n) = id.strip_prefix("card:") {
-        return Some((n.parse().ok()?, None));
-    }
-    let (n, b) = id.strip_prefix("act:")?.split_once(':')?;
-    Some((n.parse().ok()?, Some(b.parse().ok()?)))
-}
 
 const WIDTH: f32 = 400.0;
 const SPACING: f32 = 8.0;
+/// Under the bar, and in from the screen's edge.
+const MARGIN: (i32, i32) = (6, 8);
 
-#[derive(Default)]
 pub struct Toasts {
     pointer: Option<(f32, f32)>,
     pressed: Option<String>,
     hits: Vec<Hit>,
+    deck: Deck,
     /// Each toast's frame as drawn: (id, x, y, w, h).
     frames: Vec<(u32, f32, f32, f32, f32)>,
-    /// Until when a toast is still arriving or leaving.
-    until: Option<Instant>,
+    /// The last frame drawn was of a move: one more, at rest.
+    moving: bool,
 }
 
 impl Toasts {
     pub fn new() -> Toasts {
-        Toasts::default()
-    }
-
-    /// Each toast's (id, top, folded height).
-    fn column(cx: &mut Cx) -> Vec<(u32, f32, f32)> {
-        let mut out = vec![];
-        let mut y = 0.0;
-        for id in cx.st.notifs.toasts.clone() {
-            let Some(n) = cx.st.notifs.get(id) else { continue };
-            let (_, fold) = cx.st.notifs.exit(id, cx.now);
-            let h = card_height(cx.text, n, WIDTH) * fold;
-            out.push((id, y, h));
-            y += h + SPACING;
-        }
-        out
+        Toasts { pointer: None, pressed: None, hits: vec![], deck: Deck::new(WIDTH, SPACING, true), frames: vec![], moving: false }
     }
 
     fn hover(&self, cx: &mut Cx) {
@@ -188,47 +45,26 @@ impl View for Toasts {
             exclusive: 0,
             keyboard: KeyboardInteractivity::None,
             namespace: "dotshell-toasts",
-            margin: (6, 8, 0, 0),
+            margin: (MARGIN.0, MARGIN.1, 0, 0),
         }
     }
 
+    /// All the room they could want, once: the surface stays as it is while
+    /// the toasts move about in it. What they leave clear is clear, and
+    /// takes no clicks (input()).
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
-        let col = Self::column(cx);
-        let h = col.last().map_or(0.0, |c| c.1 + c.2);
-        (WIDTH as u32, h.ceil().max(1.0) as u32)
+        (WIDTH as u32, (cx.screen_h as i32 - crate::bar::STRIP as i32 - 2 * MARGIN.0).max(200) as u32)
     }
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
-        self.hits.clear();
-        self.frames.clear();
-        self.until = None;
-        for (id, y, h) in Self::column(cx) {
-            let nf = &cx.st.notifs;
-            let Some(n) = nf.get(id) else { continue };
-            let since = nf.intro.get(&id).copied().unwrap_or(cx.now - Duration::from_secs(1));
-            // Arriving: slides in from the screen edge as it fades up.
-            let appear = out_cubic(progress(since, cx.now, 160));
-            let slide = 24.0 * (1.0 - out_cubic(progress(since, cx.now, 200)));
-            let (shift, fold) = nf.exit(id, cx.now);
-            self.until = self.until.max(nf.anim_end(id));
-            let x = slide + shift;
-            let local = self.pointer.map(|(px, py)| (px - x, py - y));
-            // No age on a toast: it has only just come (the panel's cards keep theirs).
-            let (img, hits) = card(cx.text, n, "", WIDTH, fold, false, local);
-            let Some(mut frame) = Canvas::new(WIDTH as u32, h.ceil().max(1.0) as u32) else { continue };
-            rrect(&mut frame, 0.0, 0.0, WIDTH, h, 10.0, BASE.a(0.96));
-            rrect_border(&mut frame, 0.0, 0.0, WIDTH, h, 10.0, TEXT.a(0.14));
-            if let Some(img) = img {
-                lay(&mut frame, &img, 0.0, 0.0, 1.0);
-            }
-            lay(pm, &frame, x, y, appear * fold);
-            self.hits.extend(hits.into_iter().map(|mut ht| {
-                ht.x += x;
-                ht.y += y;
-                ht
-            }));
-            self.frames.push((id, x, y, WIDTH, h));
-        }
+        let nf = &cx.st.notifs;
+        // No age on a toast: it has only just come (the panel's cards keep theirs).
+        let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| Face { n: n.clone(), age: String::new() }).collect();
+        self.deck.sync(cx.text, faces, None, cx.now, None);
+        self.moving = self.deck.flow.busy(cx.now);
+        let view = pm.height() as f32;
+        self.hits = self.deck.draw(cx.text, pm, 0.0, 0.0, view, self.pointer, cx.now);
+        self.frames = self.deck.frames(cx.now);
         // Toasts move under a still pointer as others come and go.
         self.hover(cx);
     }
@@ -253,18 +89,17 @@ impl View for Toasts {
                 self.pressed = None;
                 self.hover(cx);
             }
-            Pointer::Press { x, y, button } if button == BTN_LEFT => self.pressed = at(self, x, y),
+            Pointer::Press { x, y, button } if button == BTN_LEFT => self.pressed = at(self, x, y).filter(|id| parse_hit(id).is_some_and(|(n, _)| !self.deck.unsettled(n, cx.now))),
             Pointer::Release { x, y, button } if button == BTN_LEFT => {
                 let (Some(id), Some(p)) = (at(self, x, y), self.pressed.take()) else { return };
                 if id != p {
                     return;
                 }
                 match parse_hit(&id) {
-                    Some((n, None)) => cx.st.notifs.click(n, cx.now),
-                    Some((n, Some(b))) => cx.st.notifs.press(n, b, cx.now),
+                    Some((n, None)) => click(&mut cx.st.notifs, n),
+                    Some((n, Some(b))) => cx.st.notifs.press(n, b),
                     None => return,
                 }
-                self.until = self.until.max(Some(cx.now + Duration::from_millis(crate::notifs::SLIDE_MS + crate::notifs::FOLD_MS)));
                 cx.out.push(crate::view::Out::Changed);
             }
             _ => {}
@@ -272,12 +107,18 @@ impl View for Toasts {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.until.map_or(false, |u| u > now)
+        self.deck.flow.busy(now) || self.moving
     }
 
     fn hit_rect(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
         crate::panels::find_hit(&self.hits, id)
     }
+}
+
+/// Whether there is still something to see once no toast is left: the last
+/// ones on their way out.
+pub fn lingering(view: &dyn View, now: Instant) -> bool {
+    view.animating(now)
 }
 
 /// Notifications after a turn of the event loop: they follow the open
@@ -338,8 +179,10 @@ pub fn tick(app: &mut App) -> Option<Duration> {
         }
     }
 
-    let show = !app.st.notifs.toasts.is_empty() && !covered;
     let have = app.wins.iter().position(|w| w.kind == Kind::Toasts);
+    // The last one out still has to be seen leaving.
+    let last = have.is_some_and(|i| app.st.notifs.toasts.is_empty() && lingering(app.wins[i].view.as_ref(), now));
+    let show = (!app.st.notifs.toasts.is_empty() || last) && !covered;
     let target = app.output_named(&focused).or_else(|| app.outputs.outputs().next());
     match (show, have, target) {
         (true, None, Some(out)) => app.open(Kind::Toasts, out, Box::new(Toasts::new())),
@@ -358,5 +201,7 @@ pub fn tick(app: &mut App) -> Option<Duration> {
         app.dirty_all();
     }
     let toast = app.st.notifs.next_wake().map(|t| t.saturating_duration_since(now));
-    [toast, next_dialog].into_iter().flatten().min()
+    // (Its last frame wakes nobody: look again until the surface can go.)
+    let last = last.then(|| Duration::from_millis(30));
+    [toast, next_dialog, last].into_iter().flatten().min()
 }

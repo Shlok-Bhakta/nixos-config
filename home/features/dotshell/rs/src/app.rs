@@ -47,6 +47,9 @@ use crate::gfx::Canvas;
 pub enum Kind {
     Bar,
     Panel,
+    /// The dropdown another one replaced, still on screen under it until
+    /// that one's first frame has shown: no gap between the two.
+    Gone,
     Toasts,
     Launcher,
     Tip,
@@ -220,6 +223,9 @@ impl App {
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
+        if kind == Kind::Panel {
+            self.wins.retain(|w| w.kind != Kind::Gone);
+        }
         let before = self.wins.len();
         self.wins.retain(|w| w.kind != kind);
         if self.wins.len() != before && kind == Kind::Launcher {
@@ -321,6 +327,9 @@ impl App {
         stats::tick(now);
         let mut outs = vec![];
         for i in 0..self.wins.len() {
+            if self.wins[i].kind == Kind::Gone {
+                continue;
+            }
             let animating = self.wins[i].view.animating(now) || blind_frames(&self.st, &self.wins[i], now);
             if !(self.wins[i].dirty || animating) || self.wins[i].frame_pending {
                 continue;
@@ -624,7 +633,16 @@ impl App {
         let x = if x >= 0.0 { x } else { crate::bar::icon_x(&self.wins, monitor, &name).unwrap_or(-1.0) };
         let fresh = was.as_ref().map_or(true, |o| o.monitor != monitor);
         let Some(output) = self.output_named(monitor) else { return };
-        self.wins.retain(|w| w.kind != Kind::Panel);
+        self.wins.retain(|w| w.kind != Kind::Gone);
+        for w in self.wins.iter_mut().filter(|w| w.kind == Kind::Panel) {
+            w.kind = Kind::Gone;
+        }
+        // (Its frame() takes the old one away; this is for a first frame
+        // that never comes.)
+        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(150)), |_, _, app: &mut App| {
+            app.wins.retain(|w| w.kind != Kind::Gone);
+            TimeoutAction::Drop
+        });
         self.st.open = Some(Open { panel: name.clone(), monitor: monitor.to_string(), x, fresh });
         let Some(view) = crate::panels::make(&name, &mut self.st, fresh) else { return };
         if name == "Phone" {
@@ -675,7 +693,7 @@ impl App {
             self.paste();
             return;
         }
-        if let Some(i) = self.win_of(&s) {
+        if let Some(i) = self.win_of(&s).filter(|&i| self.wins[i].kind != Kind::Gone) {
             self.to_view(i, |v, cx| v.key(cx, &k));
         }
     }
@@ -900,8 +918,13 @@ impl CompositorHandler for App {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+        let mut shown = None;
         if let Some(w) = self.wins.iter_mut().find(|w| w.layer.wl_surface() == surface) {
             w.frame_pending = false;
+            shown = Some(w.kind);
+        }
+        if shown == Some(Kind::Panel) {
+            self.wins.retain(|w| w.kind != Kind::Gone);
         }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -939,7 +962,7 @@ impl OutputHandler for App {
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for ev in events {
-            let Some(i) = self.win_of(&ev.surface) else { continue };
+            let Some(i) = self.win_of(&ev.surface).filter(|&i| self.wins[i].kind != Kind::Gone) else { continue };
             let (x, y) = (ev.position.0 as f32, ev.position.1 as f32);
             let p = match ev.kind {
                 PointerEventKind::Enter { serial } => {

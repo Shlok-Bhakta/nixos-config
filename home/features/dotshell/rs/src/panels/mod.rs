@@ -33,8 +33,18 @@ pub trait Panel {
     fn width(&self) -> f32 {
         412.0
     }
-    /// Lays out (and, when ui.pm is set, draws) the column. Register clickable
-    /// things with ui.hit(); ids starting with "drag:" report drags instead.
+    /// The tallest its card gets: the surface takes that much once and keeps
+    /// it, so growing and shrinking never waits for the compositor.
+    fn room(&self) -> f32 {
+        0.0
+    }
+    /// How tall the card is this frame (at most room()), worked out before
+    /// anything is drawn.
+    fn height(&mut self, _cx: &mut Cx) -> f32 {
+        self.room()
+    }
+    /// Draws the column. Register clickable things with ui.hit(); ids
+    /// starting with "drag:" report drags instead.
     fn ui(&mut self, ui: &mut Ui, st: &State);
     fn click(&mut self, _id: &str, _cx: &mut Cx) {}
     fn scroll(&mut self, _id: &str, _dir: i32, _cx: &mut Cx) {}
@@ -51,9 +61,9 @@ pub trait Panel {
     fn animating(&self, _now: Instant) -> bool {
         false
     }
-    /// Alive while open: frames keep coming, but only live() draws again,
-    /// over the card as last drawn.
-    fn alive(&self) -> bool {
+    /// Alive: frames keep coming, but only live() draws again, over the card
+    /// as last drawn.
+    fn alive(&self, _now: Instant) -> bool {
         false
     }
     /// What moves on its own, drawn every frame over the cached card, in the
@@ -178,12 +188,11 @@ impl View for PanelView {
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
         self.panel.prepare(cx);
         self.place(cx);
-        let w = self.panel.width();
-        let mut ui = Ui::new(None, cx.text, PAD, 0.0, w - 2.0 * PAD, None);
-        ui.now = cx.now;
-        self.panel.ui(&mut ui, cx.st);
-        self.height = ui.y + 2.0 * PAD;
-        (w as u32, (TOP + NECK + self.height + 1.0).ceil() as u32)
+        // The room it may need, whatever its height now: below the card the
+        // surface is clear (no blur: Hyprland's ignore_alpha) and takes no
+        // clicks (input()), so a click there goes to what is under it and
+        // closes the dropdown like any other outside.
+        (self.panel.width() as u32, (TOP + NECK + self.panel.room() + 1.0).ceil() as u32)
     }
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
@@ -204,6 +213,7 @@ impl View for PanelView {
         self.moving = moving;
         let card_y = TOP + NECK;
         if rebuild {
+            self.height = self.panel.height(cx).min(self.panel.room()).round();
             let mut layer = Canvas::new(pw, ph).unwrap();
             rrect(&mut layer, 0.0, card_y, w, self.height, 12.0, Rgba::hex(0x12111c).a(0.99));
             rrect_border(&mut layer, 0.0, card_y, w, self.height, 12.0, TEXT.a(0.14));
@@ -302,7 +312,7 @@ impl View for PanelView {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now) || self.panel.alive() || self.moving
+        (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now) || self.panel.alive(now) || self.moving
     }
 
     fn invalidate(&mut self) {

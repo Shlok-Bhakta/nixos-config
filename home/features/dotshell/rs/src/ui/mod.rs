@@ -5,6 +5,7 @@ pub mod anim;
 pub mod chip;
 pub mod dots;
 pub mod draw;
+pub mod flow;
 pub mod text;
 
 use crate::theme::*;

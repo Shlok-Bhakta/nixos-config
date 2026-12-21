@@ -1,36 +1,51 @@
-// NotifPanel.qml: Quiet, the day ribbon, every notification held, and the
-// count with a clear-all. Opening the panel is reading it (notifs.rs follows
-// the open dropdown).
+// The notification panel: today as a ring of hours round the count, Quiet,
+// and every notification held. Opening it is reading it (notifs.rs follows
+// the open dropdown). At rest nothing in it moves and it asks for no frames.
+use super::phase::{icon, label, FG, GOLD, LILAC, MUT};
 use super::Panel;
 use crate::art;
-use crate::notifs::{local_hm, now_ms, FOLD_MS, SLIDE_MS};
+use crate::cards::{click, parse_hit, Deck, Face};
+use crate::gfx::Canvas;
+use crate::notifs::{local_hm, now_ms};
 use crate::state::State;
 use crate::theme::*;
-use crate::toasts::{card, card_height, lay, parse_hit};
-use super::phase::{icon, label, FG, GOLD, MUT, LILAC};
+use crate::ui::flow::Glide;
+use crate::ui::text::Style;
 use crate::ui::{Hit, Ui};
 use crate::view::Cx;
-use std::time::{Duration, Instant};
-use crate::gfx::Canvas;
+use std::time::Instant;
 
 pub struct NotifPanel {
+    deck: Deck,
     /// How far the list is scrolled.
     scroll: f32,
-    /// Until when a card is leaving.
-    until: Option<Instant>,
-    /// The day ring's centre, and when it first showed.
-    ring: Option<(f32, f32)>,
+    /// When it first showed: the ring comes on from there.
     boot: Option<Instant>,
+    /// The number in the ring, on its way to what is so.
+    count: Glide,
+    /// The ring's swells, each from its moment on.
+    pulses: Vec<Instant>,
+    /// Arrivals counted so far, to swell for each.
+    seen: usize,
 }
 
 impl NotifPanel {
     pub fn new(_: &mut State) -> NotifPanel {
-        NotifPanel { scroll: 0.0, until: None, ring: None, boot: None }
+        NotifPanel { deck: Deck::new(W - 2.0 * PAD, GAP, false), scroll: 0.0, boot: None, count: Glide::still(0.0), pulses: vec![], seen: 0 }
     }
 }
 
+const W: f32 = 412.0;
+const PAD: f32 = 16.0;
 const LIST_MAX: f32 = 520.0;
 const GAP: f32 = 10.0;
+/// The ring's box, and from it to the list.
+const HEAD: f32 = 2.0 * (RING_R + 6.0);
+const UNDER: f32 = 14.0;
+/// "All caught up", where the list was.
+const EMPTY: f32 = 44.0;
+const BOOT_MS: u64 = 600;
+const PULSE_MS: u64 = 900;
 
 /// Today an hour at a time, as Life in Dots and Away Time count it: per
 /// hour of the day, how many arrived and whether any was critical; the
@@ -59,19 +74,19 @@ fn day(st: &State) -> Day {
     d
 }
 
-const RING_R: f32 = 38.0;
+const RING_R: f32 = 30.0;
 
 /// The ring's centre for a header starting at (x, y).
 fn ring_at(x: f32, y: f32) -> (f32, f32) {
-    (x + 4. + RING_R + 6., y + 4. + RING_R + 6.)
+    (x + HEAD / 2.0, y + HEAD / 2.0)
 }
 
 /// The ring: 24 dots round the unread count, midnight at the top. An hour
 /// that brought notifications is lit, bigger the more it brought (red if
 /// one was critical); quiet hours gone by are dim, hours to come hollow;
-/// the hour we are in is gold, and the newest arrival's hour pulses.
-/// `show` (0-1) brings the dots on clockwise and counts the number up.
-fn ring(pm: &mut Canvas, cx: f32, cy: f32, d: &Day, unread: usize, show: f32, pulse: f32) {
+/// the hour we are in is gold, and the newest arrival's hour swells with
+/// `pulse` (0-1). `show` (0-1) brings the dots on clockwise.
+fn ring(pm: &mut Canvas, cx: f32, cy: f32, d: &Day, unread: f32, show: f32, pulse: f32) {
     use super::phase::{draw, pt, DIM, INK};
     use crate::ui::draw::halo;
     let mut back = vec![];
@@ -86,152 +101,133 @@ fn ring(pm: &mut Canvas, cx: f32, cy: f32, d: &Day, unread: usize, show: f32, pu
         let newest = d.newest == Some(h);
         if n > 0 {
             let c = if d.critical[h] { RED } else if h == d.now { GOLD } else { LILAC };
-            let r = 2.4 + 0.55 * (n.min(4) as f32);
+            let r = (1.6 + 0.4 * (n.min(4) as f32)).min(3.2);
             let glow = if newest { 0.45 + 0.55 * pulse } else { 0.3 };
-            halo(pm, x, y, c, glow, 4.0 + if newest { 2.5 * pulse } else { 0.0 });
-            front.push(pt(x, y, r + if newest { 0.6 * pulse } else { 0.0 }, c));
+            halo(pm, x, y, c, glow, 3.4 + if newest { 2.2 * pulse } else { 0.0 });
+            front.push(pt(x, y, (r + if newest { 0.6 * pulse } else { 0.0 }).min(3.2), c));
         } else if h == d.now {
             halo(pm, x, y, GOLD, 0.35 + 0.3 * pulse, 4.0);
-            front.push(pt(x, y, 2.8, GOLD));
+            front.push(pt(x, y, 2.6, GOLD));
         } else if h < d.now {
-            back.push(pt(x, y, 1.9, DIM));
+            back.push(pt(x, y, 1.6, DIM));
         } else {
-            back.push(pt(x, y, 2.3, DIM.a(0.9)));
-            back.push(pt(x, y, 1.3, INK));
+            back.push(pt(x, y, 2.1, DIM.a(0.9)));
+            back.push(pt(x, y, 1.2, INK));
         }
     }
     draw(pm, 0.0, 0.0, &back);
     draw(pm, 0.0, 0.0, &front);
     // The count, in the dot face, in the middle.
-    let shown = ((unread as f32) * show.min(1.0)).round() as usize;
+    let shown = unread.round() as usize;
     let s = if shown > 99 { "99".to_string() } else { shown.to_string() };
-    let (dot, gap) = (3.2, 1.0);
+    let (dot, gap) = (2.6, 0.8);
     let w = crate::ui::dots::text_sized_w(&s, dot, gap);
-    let c = if unread > 0 { FG } else { DIM };
-    crate::ui::dots::text_sized(pm, cx - w / 2.0, cy - 7.0 * (dot + gap) / 2.0 + 0.5, &s, dot, gap, c, if unread > 0 { 2.0 } else { 0.0 }, 1);
+    let c = if shown > 0 { FG } else { DIM };
+    crate::ui::dots::text_sized(pm, cx - w / 2.0, cy - 7.0 * (dot + gap) / 2.0 + 0.5, &s, dot, gap, c, if shown > 0 { 2.0 } else { 0.0 }, 1);
+}
+
+/// A swell: up and back down once.
+fn swell(since: Instant, now: Instant) -> f32 {
+    let t = crate::ui::anim::t(since, now, PULSE_MS);
+    if now < since { 0.0 } else { 0.5 - 0.5 * (t * std::f32::consts::TAU).cos() }
+}
+
+impl NotifPanel {
+    fn pulsing(&self, now: Instant) -> bool {
+        self.pulses.iter().any(|p| now < *p + std::time::Duration::from_millis(PULSE_MS))
+    }
 }
 
 impl Panel for NotifPanel {
     fn width(&self) -> f32 {
-        412.0
+        W
+    }
+
+    fn room(&self) -> f32 {
+        2.0 * PAD + HEAD + UNDER + LIST_MAX
+    }
+
+    fn height(&mut self, cx: &mut Cx) -> f32 {
+        let (now, nf) = (cx.now, &cx.st.notifs);
+        let faces: Vec<Face> = nf.list().into_iter().map(|n| Face { n: n.clone(), age: nf.age(n.id) }).collect();
+        let held = faces.len();
+        self.deck.sync(cx.text, faces, Some(EMPTY + GAP), now, None);
+        if self.boot.is_none() {
+            // Two swells as it opens, then it rests.
+            self.boot = Some(now);
+            self.seen = nf.log.len();
+            self.pulses = [0, PULSE_MS].map(|m| now + std::time::Duration::from_millis(m)).to_vec();
+        } else if nf.log.len() > self.seen {
+            self.pulses = vec![now];
+        }
+        self.seen = nf.log.len();
+        self.count.toward(held as f32, now, if self.pulsing(now) && self.count.end() == 0.0 { BOOT_MS } else { 300 });
+        2.0 * PAD + HEAD + UNDER + self.deck.height(now).min(LIST_MAX)
     }
 
     fn ui(&mut self, ui: &mut Ui, st: &State) {
         let nf = &st.notifs;
-        let right = ui.x + ui.w;
-        let x = ui.x;
+        let (x, right, now) = (ui.x, ui.x + ui.w, ui.now);
+        // The ring itself is live()'s.
         let y = ui.next(0.);
-        // The header: today's ring with the unread count (drawn by live()),
-        // then the words.
-        self.ring = Some(ring_at(x, y));
-        let d = day(st);
-        let today: u32 = d.count.iter().sum();
-        let tx = x + 4. + 2. * (RING_R + 6.) + 18.;
-        label(ui, tx, y + 14., 200., "Notifications", 21., FG, true);
-        // The day's count (the ring shows its hours, the cards its apps);
-        // nothing over an empty list, where "All caught up" says it.
-        let list = nf.list();
-        if !list.is_empty() {
-            let sub = match today {
-                0 => "Nothing yet today".to_string(),
-                n => format!("{n} today"),
-            };
-            label(ui, tx, y + 44., 230., &sub, 14., MUT, false);
+        let mid = y + HEAD / 2.0;
+        let (_, k) = super::settings::hover(ui, "quiet", right - 86., mid - 18., 90., 36.);
+        ui.toggle("quiet", right - 34., mid - 9., nf.quiet, GOLD);
+        label(ui, right - 82., mid - 9.5, 44., "Quiet", 14., if nf.quiet { GOLD } else { super::phase::mix(MUT, FG, k) }, false);
+        ui.hit(right - 86., mid - 18., 90., 36., "quiet");
+        if nf.clearable() {
+            let (_, k) = super::settings::hover(ui, "clear", right - 180., mid - 18., 80., 36.);
+            ui.label(right - 172., mid - 9.5, "Clear all", Style::new(14., super::phase::mix(MUT, FG, k)).phase(false), None);
+            ui.hit(right - 180., mid - 18., 80., 36., "clear");
         }
-        label(ui, right-91., y+16., 52., "Quiet", 14., if nf.quiet { GOLD } else { MUT }, false);
-        ui.toggle("quiet", right-38., y+16., nf.quiet, GOLD);
-        ui.advance(2. * (RING_R + 6.) + 10.);
-        ui.divider(0.);
-        if list.is_empty() {
-            self.scroll = 0.0;
-            let y=ui.next(4.);
-            icon(ui,x+24.,y+19.,art::BELL,3.,LILAC,1.);
-            label(ui,x+54.,y+8.,280.,"All caught up",16.,FG,true);
-            ui.advance(39.);
-        }
-        // The cards, in a window at most 520 tall that scrolls.
-        let now = ui.now;
-        let y0 = ui.next(0.0);
-        let (x0, w) = (ui.x, ui.w);
-        let mut tops = vec![];
-        let mut total = 0.0;
-        for (i, n) in list.iter().enumerate() {
-            if i > 0 {
-                total += GAP;
-            }
-            let (_, fold) = nf.exit(n.id, now);
-            let h = card_height(ui.text, n, w) * fold;
-            tops.push((total, h));
-            total += h;
-        }
-        let vis = total.min(LIST_MAX);
+        ui.advance(HEAD + UNDER);
+        // The cards, through a window that scrolls once they outgrow it. It
+        // is as wide as the panel, so what slides off goes at its edge.
+        let y0 = ui.y;
+        let total = self.deck.height(now);
+        let vis = total.min(LIST_MAX).round();
         self.scroll = self.scroll.clamp(0.0, (total - vis).max(0.0));
-        ui.hit(x0, y0, w, vis, "list");
-        let mut until = None;
-        let mut view = if ui.pm.is_some() { Canvas::new(w.ceil() as u32, vis.ceil().max(1.0) as u32) } else { None };
-        for (n, (top, h)) in list.iter().zip(tops) {
-            let cy = top - self.scroll;
-            if cy + h < 0.0 || cy > vis {
-                continue;
-            }
-            let (shift, fold) = nf.exit(n.id, now);
-            until = until.max(nf.anim_end(n.id));
-            let pointer = ui.pointer.map(|(px, py)| (px - x0 - shift, py - y0 - cy));
-            if view.is_none() { continue; }
-            let age = nf.age(n.id);
-            let (img, hits) = card(ui.text, n, &age, w, fold, true, pointer);
-            if let (Some(v), Some(img)) = (view.as_mut(), img) {
-                lay(v, &img, shift, cy, fold);
-            }
+        ui.hit(x, y0, ui.w, vis, "list");
+        let ox = x - PAD;
+        let pointer = ui.pointer.map(|(px, py)| (px - ox, py - y0)).filter(|p| p.1 >= 0.0 && p.1 < vis);
+        if let (true, Some(mut v)) = (ui.pm.is_some(), Canvas::new(W as u32, vis.max(1.0) as u32)) {
+            let hits = self.deck.draw(ui.text, &mut v, PAD, -self.scroll, vis, pointer, now);
             // Hits only where the window shows them.
-            for mut ht in hits {
-                ht.x += x0 + shift;
-                ht.y += y0 + cy;
-                let (t, b) = (ht.y.max(y0), (ht.y + ht.h).min(y0 + vis));
-                let r = (ht.x + ht.w).min(x0 + w);
-                if b > t && r > ht.x {
-                    ui.hits.push(Hit { y: t, h: b - t, w: r - ht.x, ..ht });
+            for h in hits {
+                let (t, b) = (h.y.max(0.0), (h.y + h.h).min(vis));
+                if b > t {
+                    ui.hits.push(Hit { x: h.x + ox, y: t + y0, h: b - t, ..h });
                 }
             }
+            ui.paint(|pm, _| crate::cards::lay(pm, &v, ox, y0, 1.0));
         }
-        self.until = until.max(self.until.filter(|u| *u > now));
-        if let Some(v) = view {
-            ui.paint(|pm, _| lay(pm, &v, x0, y0, 1.0));
+        if let Some(a) = self.deck.empty(now) {
+            let y = y0;
+            icon(ui, x + 24., y + EMPTY / 2., art::BELL, 3., LILAC.a(a), a);
+            label(ui, x + 54., y + EMPTY / 2. - 11., 280., "All caught up", 16., FG.a(a), true);
         }
         ui.advance(vis);
-
-        // Clear all under a rule; nothing at all under "All caught up".
-        if !list.is_empty() {
-            let y = ui.footer();
-            let hot = ui.hovered(right-132., y-2., 132., 36.);
-            let style = crate::ui::text::Style::new(14., if hot { GOLD } else { MUT }).phase(false);
-            let text = format!("Clear all ({})", list.len());
-            let width = ui.measure(&text,style,None).0;
-            ui.label(right-width-4., y+6., &text, style,None);
-            ui.hit(right-132., y-2., 132., 36., "clear");
-            ui.advance(30.);
-        }
     }
 
     fn click(&mut self, id: &str, cx: &mut Cx) {
         let nf = &mut cx.st.notifs;
         match id {
             "quiet" => nf.quiet = !nf.quiet,
-            "clear" => nf.clear(),
+            "clear" => {
+                self.deck.sweep(self.scroll, LIST_MAX, cx.now, |n| n.id >= crate::notifs::DIALOG);
+                self.scroll = 0.0;
+                nf.clear();
+            }
             id if id.starts_with("dismiss:") => {
                 if let Ok(n) = id[8..].parse() {
-                    nf.dismiss(n, cx.now);
-                    self.until = Some(cx.now + Duration::from_millis(SLIDE_MS + FOLD_MS));
+                    nf.dismiss(n);
                 }
             }
-            _ => {
-                match parse_hit(id) {
-                    Some((n, None)) => nf.click(n, cx.now),
-                    Some((n, Some(b))) => nf.press(n, b, cx.now),
-                    None => return,
-                }
-                self.until = self.until.max(Some(cx.now + Duration::from_millis(SLIDE_MS + FOLD_MS)));
-            }
+            _ => match parse_hit(id) {
+                Some((n, None)) => click(nf, n),
+                Some((n, Some(b))) => nf.press(n, b),
+                None => {}
+            },
         }
     }
 
@@ -242,27 +238,174 @@ impl Panel for NotifPanel {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.until.map_or(false, |u| u > now) || self.boot.is_some_and(|b| now.saturating_duration_since(b).as_millis() < 700)
+        self.deck.flow.busy(now)
     }
 
-    fn alive(&self) -> bool {
-        true
+    fn alive(&self, now: Instant) -> bool {
+        self.pulsing(now) || self.count.busy(now)
     }
 
     fn live(&mut self, ui: &mut Ui, st: &State) {
-        // From this pass's own origin: ui() also runs to measure the panel
-        // from a different origin, so a remembered centre can be stale.
-        if self.ring.is_none() {
-            return;
-        }
         let (cx, cy) = ring_at(ui.x, ui.y);
         let now = ui.now;
-        let boot = *self.boot.get_or_insert(now);
-        let t = now.saturating_duration_since(boot).as_secs_f32();
-        let show = 1. - (1. - (t / 0.6).clamp(0., 1.)).powi(3);
-        let pulse = 0.5 - 0.5 * (t * std::f32::consts::TAU / 1.8).cos();
-        let d = day(st);
-        let unread = st.notifs.list().len();
-        ui.paint(|pm, _| ring(pm, cx, cy, &d, unread, show, pulse));
+        let show = crate::view::out_cubic(self.boot.map_or(0.0, |b| crate::ui::anim::t(b, now, BOOT_MS)));
+        let pulse = self.pulses.iter().map(|p| swell(*p, now)).fold(0.0, f32::max);
+        let (d, count) = (day(st), self.count.get(now));
+        ui.paint(|pm, _| ring(pm, cx, cy, &d, count, show, pulse));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notifs::{Notifs, DIALOG};
+    use crate::notify::{Ask, Notif};
+    use crate::panels::make;
+    use crate::state::Open;
+    use crate::ui::text::Text;
+    use crate::view::{Out, Pointer, View, BTN_LEFT};
+    use std::time::Duration;
+
+    /// The panel as the app runs it, a frame at a time.
+    struct Desk {
+        st: State,
+        text: Text,
+        view: Box<dyn View>,
+        now: Instant,
+        pm: Canvas,
+        told: Vec<Ask>,
+    }
+
+    fn note(id: u32, app: &str) -> Notif {
+        Notif { id, app: app.into(), summary: format!("note {id}"), body: "a line of it".into(), timeout: -1, ..Default::default() }
+    }
+
+    impl Desk {
+        fn new(notes: Vec<Notif>) -> Desk {
+            let mut st = State { notifs: Notifs::demo(), ..Default::default() };
+            let now = Instant::now();
+            for n in notes {
+                st.notifs.incoming(n, now);
+            }
+            st.open = Some(Open { panel: "Notif".into(), monitor: String::new(), x: 1700.0, fresh: true });
+            let view = make("Notif", &mut st, true).unwrap();
+            let mut d = Desk { st, text: Text::default(), view, now, pm: Canvas::new(1, 1).unwrap(), told: vec![] };
+            d.run(20);
+            d
+        }
+        fn cx<R>(&mut self, f: impl FnOnce(&mut dyn View, &mut Cx) -> R) -> R {
+            let mut out: Vec<Out> = vec![];
+            f(self.view.as_mut(), &mut Cx { st: &mut self.st, text: &mut self.text, out: &mut out, now: self.now, screen_w: 1920.0, screen_h: 1080.0 })
+        }
+        /// One turn of the loop and a frame.
+        fn frame(&mut self) {
+            self.now += Duration::from_millis(16);
+            self.told.extend(crate::toasts::pump(&mut self.st, self.now).1);
+            let (w, h) = self.cx(|v, cx| v.size(cx));
+            let mut pm = Canvas::new(w, h).unwrap();
+            self.cx(|v, cx| {
+                v.invalidate();
+                v.draw(cx, &mut pm)
+            });
+            self.pm = pm;
+        }
+        fn run(&mut self, frames: u32) {
+            (0..frames).for_each(|_| self.frame());
+        }
+        fn press(&mut self, id: &str) {
+            let (x, y, w, h) = self.view.hit_rect(id).unwrap_or_else(|| panic!("no {id}"));
+            let (x, y, button) = (x + w / 2.0, y + h / 2.0, BTN_LEFT);
+            self.cx(|v, cx| {
+                v.pointer(cx, &Pointer::Motion(x, y));
+                v.pointer(cx, &Pointer::Press { x, y, button });
+                v.pointer(cx, &Pointer::Release { x, y, button });
+            });
+        }
+        fn card(&self) -> (i32, i32, i32, i32) {
+            self.view.input().unwrap()[0]
+        }
+    }
+
+    #[test]
+    fn the_surface_stays_while_the_card_glides() {
+        let mut d = Desk::new((1..=3).map(|i| note(i, "Mail")).collect());
+        let size = (d.pm.width(), d.pm.height());
+        let mut h = d.card().3;
+        // First open fits at once.
+        let first = h;
+        d.run(1);
+        assert_eq!(d.card().3, first);
+        for k in 0..60 {
+            match k {
+                2 => d.st.notifs.incoming(note(9, "Chat"), d.now),
+                7 => d.st.notifs.dismiss(2),
+                12 => d.press("clear"),
+                _ => {}
+            }
+            d.frame();
+            assert_eq!((d.pm.width(), d.pm.height()), size);
+            let c = d.card();
+            assert!((c.3 - h).abs() < 110, "frame {k}: {h} to {}", c.3);
+            // The header does not move, and nothing at all shows below.
+            assert_eq!((c.0, c.1), (0, 14));
+            h = c.3;
+            let px = d.pm.pixmap().unwrap();
+            let below = ((c.1 + c.3 + 1) * size.0 as i32 * 4) as usize;
+            assert!(px.data()[below..].iter().all(|b| *b == 0), "frame {k}");
+        }
+        assert!(h < first);
+        // Clear all fits what it leaves without a bounce past it.
+        d.run(5);
+        assert_eq!(d.card().3, h);
+    }
+
+    #[test]
+    fn at_rest_it_asks_for_no_frames() {
+        let mut d = Desk::new(vec![note(1, "Mail")]);
+        d.run(200);
+        assert!(!d.view.animating(d.now));
+        d.st.notifs.incoming(note(2, "Mail"), d.now);
+        d.frame();
+        assert!(d.view.animating(d.now));
+        d.run(80);
+        assert!(!d.view.animating(d.now));
+    }
+
+    #[test]
+    fn every_close_and_action_is_told_once_even_if_the_panel_goes_midway() {
+        let mut act = note(1, "Chat");
+        act.actions = vec![("open".into(), "Open".into())];
+        let mut d = Desk::new(vec![act, note(2, "Mail"), note(3, "Mail")]);
+        d.run(20);
+        d.press("act:1:0");
+        // Nobody waits for the card to finish leaving.
+        d.frame();
+        assert_eq!(d.told, [Ask::Action(1, "open".into()), Ask::Closed(1, 2)]);
+        d.run(20);
+        d.press("dismiss:2");
+        d.run(3);
+        assert!(d.view.animating(d.now));
+        // Gone midway: a new panel, everything already said.
+        d.st.open = None;
+        d.told.extend(crate::toasts::pump(&mut d.st, d.now).1);
+        d.view = make("Notif", &mut d.st, false).unwrap();
+        d.run(30);
+        assert_eq!(d.told.len(), 3);
+        assert_eq!(d.told[2], Ask::Closed(2, 2));
+        assert!(d.st.notifs.get(3).is_some());
+    }
+
+    #[test]
+    fn clear_all_leaves_a_waiting_dialog_be() {
+        let ask = DIALOG | 1;
+        let mut d = Desk::new(vec![note(1, "Mail"), note(ask, "Tether"), note(2, "Mail")]);
+        d.run(20);
+        d.press("clear");
+        d.run(40);
+        assert!(d.told.iter().all(|a| !matches!(a, Ask::Closed(id, _) if *id == ask)));
+        assert_eq!(d.told.len(), 2);
+        assert_eq!(d.st.notifs.list().len(), 1);
+        // Nothing left that it would clear.
+        assert!(d.view.hit_rect("clear").is_none());
     }
 }

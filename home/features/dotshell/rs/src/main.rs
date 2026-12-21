@@ -16,6 +16,7 @@ mod bar;
 mod blind;
 mod bt;
 mod bus;
+mod cards;
 mod calendar;
 mod cheats;
 mod body;

@@ -52,7 +52,7 @@ impl Phone {
             let mut history = Canvas::new(w as u32, room as u32).unwrap();
             let mut body = Ui::new(Some(&mut history), ui.text, 0., 0., w, None);
             self.history(&mut body, c, st, room);
-            ui.paint(|pm, _| crate::toasts::lay(pm, &history, x, top, 1.));
+            ui.paint(|pm, _| crate::cards::lay(pm, &history, x, top, 1.));
             if self.back > 0. {
                 let (bx, by) = (x + w - 37., fy - GAP - 37.);
                 ui.paint(|pm, _| rrect(pm, bx, by, 32., 32., 16., LILAC));

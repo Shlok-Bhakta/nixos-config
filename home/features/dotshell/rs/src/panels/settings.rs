@@ -43,7 +43,6 @@ pub struct Settings {
     details: bool,
     offset: f32,
     limit: f32,
-    opened: Instant,
     grab: Option<(f32, f32, f32, bool)>,
 
     /// The page drawn last, for animating().
@@ -74,7 +73,6 @@ impl Settings {
             details: false,
             offset: 0.,
             limit: 0.,
-            opened: Instant::now(),
             grab: None,
             shown: page,
             boot: None,
@@ -159,6 +157,8 @@ fn part_ui(ui: &mut Ui, st: &State, prefix: &str, panel: &mut dyn Panel) {
 const W: f32 = 680.;
 /// The column's height, the same on every page (the music card is under it).
 const H: f32 = 600.;
+/// The whole card, music and all.
+const CARD: f32 = H + 80.;
 /// The glyph matrix's centre in the left column, and the dial around it.
 const MX: f32 = 190.;
 const MY: f32 = 224.;
@@ -406,7 +406,7 @@ fn number(ui: &mut Ui, x: f32, y: f32, v: f32, alpha: f32) {
     label(ui, left + tw + 5., y + 18., 24., "%", 18., MUT.a(alpha), false);
 }
 /// Under the pointer, and how far its hover has eased in (about 120 ms).
-fn hover(ui: &mut Ui, id: &str, x: f32, y: f32, w: f32, h: f32) -> (bool, f32) {
+pub(super) fn hover(ui: &mut Ui, id: &str, x: f32, y: f32, w: f32, h: f32) -> (bool, f32) {
     let hot = ui.hovered(x, y, w, h);
     let k = ui.ease(&format!("hover:{id}"), if hot { 1. } else { 0. }, 120);
     (hot, k.clamp(0., 1.))
@@ -992,6 +992,9 @@ impl Panel for Settings {
         }
         self.ensure(page, cx.st)
     }
+    fn room(&self) -> f32 {
+        CARD
+    }
     fn ui(&mut self, ui: &mut Ui, st: &State) {
         let (x, y) = (ui.x, ui.y - 16.);
         ui.y = y + H + 64.;
@@ -1128,20 +1131,19 @@ impl Panel for Settings {
         }
         deck(ui, st, x + 9., y + H)
     }
-    fn alive(&self) -> bool {
+    fn alive(&self, _: Instant) -> bool {
         self.live_on
     }
     fn live(&mut self, ui: &mut Ui, st: &State) {
         let (x, y) = (ui.x, ui.y - 16.);
         let now = ui.now;
         let boot = *self.boot.get_or_insert(now);
-        let t = ms(self.opened.min(boot), now) / 1000.;
+        let t = ms(boot, now) / 1000.;
         let dt = self.tick.map_or(0., |p| ms(p, now) / 1000.).min(0.1);
         self.tick = Some(now);
         // The bloom breathes: slow, shallow.
         let breath = 1. + 0.16 * (t * std::f32::consts::TAU / 3.6).sin();
-        let media_t = ms(self.opened, now) / 1000.;
-        ui.paint(|pm, _| deck_live(pm, st, x + 9., y + H, media_t, breath));
+                ui.paint(|pm, _| deck_live(pm, st, x + 9., y + H, t, breath));
         if !self.live_on {
             return;
         }
