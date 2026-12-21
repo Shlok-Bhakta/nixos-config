@@ -36,6 +36,10 @@ pub struct Face {
     pub media: Option<(String, String, bool)>,
     pub time: String,
     pub date: String,
+    /// It came up as the idle countdown ran out: that countdown's clock is
+    /// on the screen already, so the clock stays put (no fade, no rise)
+    /// while the rest comes in round it.
+    pub held: bool,
     leave_at: Option<Instant>,
     /// Start and starting offset (in u) of the wrong-password shake.
     shake: Option<(Instant, f32)>,
@@ -91,6 +95,7 @@ impl Face {
             media: None,
             time: String::new(),
             date: String::new(),
+            held: false,
             leave_at: None,
             shake: None,
             check_at: None,
@@ -309,6 +314,64 @@ fn geo(face: &Face, h: f32, now: Instant) -> Geo {
     let dots_y = col_y + clock_h + js_round(30.0 * u) + date_h + js_round(72.0 * u);
     let row_y = dots_y + pip + js_round(30.0 * u);
     Geo { u, col_y, dots_y, row_y, row_h, pip }
+}
+
+/// Where the clock, the date and the padlock sit on a screen of this size:
+/// what the idle countdown assembles its dust into, so the lock comes up
+/// round the same dots.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub u: f32,
+    /// The clock's left and top edges (as text_sized takes them).
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub dot: f32,
+    pub gap: f32,
+    /// The date: left, top, height, dot and gap.
+    pub date_x: f32,
+    pub date_y: f32,
+    pub date_h: f32,
+    pub ddot: f32,
+    pub dgap: f32,
+    /// The padlock under it all: left, top, dot (gap 1).
+    pub lock: (f32, f32, f32),
+}
+
+/// `finger`: the reader's icon is in the row under the dots (it is taller
+/// than the padlock, so the column sits a little higher, and the padlock
+/// moves left to make room).
+pub fn spot(time: &str, date: &str, w: f32, h: f32, finger: bool) -> Spot {
+    let now = Instant::now();
+    let mut f = Face::new(now);
+    f.has_finger = finger;
+    let g = geo(&f, h, now);
+    let u = g.u;
+    let (dot, gap) = (js_round(12.0 * u), js_round(4.0 * u));
+    let (ddot, dgap) = (js_round(3.0 * u), js_round(u).max(1.0));
+    let ch = 8.0 * (dot + gap) - gap;
+    let cw = text_sized_w(time, dot, gap);
+    // As band() lays the icon row out; the padlock is first.
+    let list = icons(&f, u, now);
+    let sizes: Vec<(f32, f32)> = list.iter().map(|i| icon_sized_size(i.rows, i.dot, i.gap)).collect();
+    let total = sizes.iter().map(|s| s.0).sum::<f32>() + js_round(18.0 * u) * (list.len() as f32 - 1.0);
+    let lock = (mid(w) - mid(total), g.row_y + mid(g.row_h) - mid(sizes[0].1), list[0].dot);
+    Spot {
+        u,
+        x: mid(w) - mid(cw),
+        y: g.col_y,
+        w: cw,
+        h: ch,
+        dot,
+        gap,
+        date_x: mid(w) - mid(text_sized_w(date, ddot, dgap)),
+        date_y: g.col_y + ch + js_round(30.0 * u),
+        date_h: 8.0 * (ddot + dgap) - dgap,
+        ddot,
+        dgap,
+        lock,
+    }
 }
 
 /// Clock and date, drawn once a minute (the clock's bloom is the costly part).
@@ -600,6 +663,13 @@ impl Screen {
             None => (1.0, 1.0),
         };
         let alpha = intro_a * leave_a;
+        // Held: clock, date and padlock as the countdown left them, straight
+        // on the screen from the very first frame; the rest comes in round them.
+        let hold = face.held && face.leave_at.is_none();
+        if hold {
+            pm.draw_canvas(0, *clock_top, clock_pm, &pp, Transform::identity());
+            band(pm, face, w, &g, 0.0, now);
+        }
         if alpha > 0.0 {
             let direct = alpha >= 1.0 && scale == 1.0;
             if !direct && layer.as_ref().map(|l| (l.width(), l.height())) != Some((pm.width(), pm.height())) {
@@ -609,8 +679,10 @@ impl Screen {
             if !direct {
                 target.clear();
             }
-            target.draw_canvas(0, *clock_top + rise.round() as i32, clock_pm, &pp, Transform::identity());
-            band(target, face, w, &g, rise, now);
+            if !hold {
+                target.draw_canvas(0, *clock_top + rise.round() as i32, clock_pm, &pp, Transform::identity());
+                band(target, face, w, &g, rise, now);
+            }
             battery(target, face, h, g.u, rise);
             playing(target, face, w, h, g.u, rise);
             if !direct {

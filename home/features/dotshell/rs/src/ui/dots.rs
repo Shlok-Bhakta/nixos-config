@@ -169,6 +169,11 @@ pub fn meter_w(total: usize, dot: f32, gap: f32) -> f32 {
 
 /// Dot text at any dot size (DotText.qml's dot/gap).
 pub fn text_sized(pm: &mut Canvas, ox: f32, oy: f32, s: &str, dot: f32, gap: f32, c: Rgba, glow: f32, passes: u32) {
+    dots(pm, &text_cells(ox, oy, s, dot, gap), dot, c, glow, passes);
+}
+
+/// Where text_sized puts its dots (each one's top left), glyph by glyph.
+pub fn text_cells(ox: f32, oy: f32, s: &str, dot: f32, gap: f32) -> Vec<(f32, f32)> {
     let pitch = dot + gap;
     let mut cells = vec![];
     for (i, ch) in s.to_uppercase().chars().enumerate() {
@@ -180,7 +185,7 @@ pub fn text_sized(pm: &mut Canvas, ox: f32, oy: f32, s: &str, dot: f32, gap: f32
             }
         }
     }
-    dots(pm, &cells, dot, c, glow, passes);
+    cells
 }
 
 pub fn text_sized_w(s: &str, dot: f32, gap: f32) -> f32 {

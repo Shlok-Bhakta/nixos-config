@@ -12,7 +12,7 @@
 // DOTSHELL_BENCH),
 // launcher:<mode>, launcher:<mode>:<typed text>, cheats, toasts, lock,
 // lock:typed, osd:<volume|muted|loud|mic|brightness|keyboard>[:<steps>],
-// idle, tip:privacy. An OSD shot is the cone summoned by one change,
+// idle, idle:<w>x<h> (see idle_match), tip:privacy. An OSD shot is the cone summoned by one change,
 // settled; <steps> are more changes after it, comma-separated up, down
 // (five points each) and mute (a toggle), the first a second after the
 // summon, then 0.22 s apart ("osd:volume:up,up,up"). With "+t<ms>" or
@@ -96,6 +96,9 @@ pub fn run(what: &str, out: &str) -> i32 {
     }
     if what == "lock" || what == "lock:typed" {
         return crate::lock::face::shot(what, out);
+    }
+    if let Some(size) = what.strip_prefix("idle:") {
+        return idle_match(size, out);
     }
     let mut st = State::demo();
     let mut text = Text::default();
@@ -582,4 +585,73 @@ fn desktop(cv: &mut Canvas) {
         crate::ui::rrect(cv, 90.0, y, 120.0 + ((k * 73) % 400) as f32, 8.0, 4.0, SURFACE2.a(0.45));
         crate::ui::rrect(cv, w * 0.46 + 30.0, y + 60.0, 160.0 + ((k * 131) % 520) as f32, 8.0, 4.0, SURFACE2.a(0.4));
     }
+}
+
+/// `--shot idle:<w>x<h>`: the idle countdown at zero on a screen of that
+/// size, left half, and the lock face on the same screen, right half (both
+/// over the stand-in desktop), so the clock can be seen to carry on across
+/// the seam. Also measures it: the countdown's last frame over plain crust
+/// against the lock face with no wallpaper, over the clock's rows and the
+/// padlock's, where they should not differ at all.
+fn idle_match(size: &str, out: &str) -> i32 {
+    use crate::lock::face::{spot, Face, Screen};
+    use crate::theme::CRUST;
+    use tiny_skia::{PixmapPaint, Transform};
+    let Some((w, h)) = size.split_once('x').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))) else {
+        eprintln!("idle:<w>x<h>");
+        return 1;
+    };
+    let mut st = State::demo();
+    let mut text = Text::default();
+    let mut outs = vec![];
+    let now = Instant::now();
+    // Zero a second ago: the pulse is over.
+    let long_ago = now.checked_sub(Duration::from_secs(6)).unwrap_or(now);
+    st.idle.start(long_ago, 5, "4:22".into(), "Fri 4 Dec".into(), false);
+    let mut view = crate::idle::IdleView::default();
+    let mut cx = Cx { st: &mut st, text: &mut text, out: &mut outs, now, screen_w: w as f32, screen_h: h as f32 };
+    let (sw, sh) = view.size(&mut cx);
+    let m = view.spec().margin;
+    // Measured without its plate (shade over shade rounds a little), shown with it.
+    view.bare = true;
+    let (Some(mut surf), Some(mut shown)) = (Canvas::new(sw, sh), Canvas::new(sw, sh)) else { return 1 };
+    view.draw(&mut cx, &mut surf);
+    view.bare = false;
+    view.draw(&mut cx, &mut shown);
+    let pp = PixmapPaint::default();
+    let face = Face::demo(0);
+    // Measured: over crust, as the lock with no wallpaper.
+    let (Some(mut a), Some(mut b)) = (Canvas::new(w, h), Screen::new(w, h, None, long_ago)) else { return 1 };
+    a.fill(CRUST);
+    a.draw_canvas(m.3, m.0, &surf, &pp, Transform::identity());
+    b.paint(&face, now);
+    let s = spot("4:22", "Fri 4 Dec", w as f32, h as f32, false);
+    // The clock's rows (with its glow) and the padlock's; not the line
+    // between (the countdown says LOCKING where the lock has its date).
+    let rows = |a: f32, b: f32| (a.floor().max(0.0) as u32)..(b.ceil() as u32).min(h);
+    let glow = 2.0 * crate::theme::HOT * s.u;
+    let (clock, padlock) = (rows(s.y - glow, s.y + s.h + 15.0 * s.u), rows(s.lock.1 - 12.0 * s.u, s.lock.1 + 5.0 * (s.lock.2 + 1.0) + 12.0 * s.u));
+    let (Some(pa), Some(pb)) = (a.pixmap(), b.pm.pixmap()) else { return 1 };
+    let (mut worst, mut differ) = (0u8, 0usize);
+    for y in clock.clone().chain(padlock.clone()) {
+        let r = (y * w * 4) as usize..((y + 1) * w * 4) as usize;
+        for (p, q) in pa.data()[r.clone()].iter().zip(&pb.data()[r]) {
+            let d = p.abs_diff(*q);
+            worst = worst.max(d);
+            differ += (d > 0) as usize;
+        }
+    }
+    eprintln!("idle:{size}: surface {sw}x{sh} at ({}, {}); clock rows {clock:?}, padlock rows {padlock:?}: {differ} channel values differ, by {worst} at most", m.3, m.0);
+    // Shown: over the desktop, dimmed as Hyprland does, and the lock over it as a wallpaper.
+    let Some(mut d) = Canvas::new(w, h) else { return 1 };
+    desktop(&mut d);
+    let wall = d.pixmap().and_then(|p| image::RgbaImage::from_raw(w, h, p.data().to_vec()));
+    let Some(mut lock) = Screen::new(w, h, wall.as_ref(), long_ago) else { return 1 };
+    lock.paint(&face, now);
+    crate::ui::draw::fill_rect(&mut d, 0.0, 0.0, w as f32, h as f32, crate::ui::draw::Rgba(0, 0, 0, 0.4));
+    d.draw_canvas(m.3, m.0, &shown, &pp, Transform::identity());
+    let half = (w / 2) as i32;
+    d.draw_canvas_clipped(&lock.pm, &pp, Transform::identity(), [half, 0, w as i32, h as i32]);
+    crate::ui::draw::fill_rect(&mut d, half as f32, 0.0, 1.0, h as f32, crate::theme::PEACH.a(0.6));
+    save(&mut d, out)
 }

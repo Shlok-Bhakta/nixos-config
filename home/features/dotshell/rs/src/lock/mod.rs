@@ -114,10 +114,15 @@ fn wallpaper() -> Option<image::RgbaImage> {
 
 /// "4:22" and "Fri 4 Dec", and seconds to the next minute.
 fn clock() -> (String, String, u64) {
+    clock_at(unsafe { libc::time(std::ptr::null_mut()) })
+}
+
+/// As clock(), at another time (the idle countdown shows the time it will
+/// lock at).
+pub fn clock_at(t: libc::time_t) -> (String, String, u64) {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     unsafe {
-        let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
         let time = if crate::theme::CLOCK24 {
@@ -170,6 +175,8 @@ pub fn run() -> i32 {
     });
     let now = Instant::now();
     let mut face = Face::new(now);
+    face.held = crate::idle::take_handoff();
+    face.has_finger = crate::idle::finger_hint();
     let (time, date, next) = clock();
     face.time = time;
     face.date = date;
@@ -265,7 +272,10 @@ impl Locker {
                 }
             }
             Msg::Bus(f) => match f {
-                finger::Fact::Has(on) => self.face.has_finger = on,
+                finger::Fact::Has(on) => {
+                    self.face.has_finger = on;
+                    crate::idle::note_finger(on);
+                }
                 finger::Fact::Finger(state) => {
                     if !self.face.leaving {
                         self.face.set_finger(state, now);

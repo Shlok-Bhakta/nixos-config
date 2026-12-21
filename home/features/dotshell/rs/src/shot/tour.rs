@@ -13,6 +13,12 @@
 //   <ms> swipe up|down [events] [gap ms]   two fingers on the touchpad
 //   <ms> key Right|Left|Up|Down|Return|Escape|w|t|[|]|0|1|2|3|4|p
 //   <ms> note <text>               a caption of its own
+//   <ms> idle warn <secs> | idle cancel   hypridle's messages: the countdown
+//                                  over the screen, dimmed round it as
+//                                  Hyprland's dim_around does (black at 0.4)
+//   <ms> lock                      the lock face comes up over everything
+//   <ms> page on|off               a bright window (a white page) in the
+//                                  middle of the desktop
 //   <ms> end
 use super::desktop;
 use crate::blind::{sky, view::BlindView};
@@ -42,6 +48,10 @@ enum Do {
     Swipe(i32, u32, u64),
     Key(u32, Option<char>, &'static str),
     Note(String),
+    IdleWarn(u64),
+    IdleCancel,
+    Lock,
+    Page(bool),
     End,
 }
 
@@ -99,6 +109,13 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                 v.push((at, Do::Key(k.0, k.1, k.2)));
             }
             "note" => v.push((at, Do::Note(it.collect::<Vec<_>>().join(" ")))),
+            "idle" => match it.next() {
+                Some("warn") => v.push((at, Do::IdleWarn(num(it.next()).unwrap_or(5.0) as u64))),
+                Some("cancel") => v.push((at, Do::IdleCancel)),
+                _ => return Err(bad()),
+            },
+            "lock" => v.push((at, Do::Lock)),
+            "page" => v.push((at, Do::Page(it.next() == Some("on")))),
             "end" => v.push((at, Do::End)),
             _ => return Err(bad()),
         }
@@ -165,6 +182,12 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut caption: Option<(String, u64)> = None;
     let mut next = 0usize;
     let mut dirty = true;
+    // The idle countdown's surface and the lock face, once they are up.
+    let mut idle: Option<IdleSurf> = None;
+    let mut lock: Option<(crate::lock::face::Face, crate::lock::face::Screen)> = None;
+    let mut page = false;
+    // The countdown and the lock show the bar's (demo) time.
+    let time = st.bar.time.trim_start_matches('0').to_string();
     let frames = end * 60 / 1000;
     for f in 0..=frames {
         let ms = f * 1000 / 60;
@@ -220,6 +243,24 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     keyed.push(Key { code: *code, ch: *ch, ctrl: false, shift: false, alt: false, logo: false });
                 }
                 Do::Note(s) => caption = Some((s.clone(), ms)),
+                Do::IdleWarn(secs) => idle = Some(IdleSurf::warn(st, now, ms, *secs, &time)),
+                Do::Page(on) => page = *on,
+                Do::IdleCancel => {
+                    if let Some(i) = idle.as_mut() {
+                        i.cancel(st, now, ms);
+                    }
+                }
+                Do::Lock => {
+                    // The wallpaper it blurs: the stand-in desktop.
+                    let mut d = Canvas::new(W, H).unwrap();
+                    desktop(&mut d);
+                    let wall = d.pixmap().and_then(|p| image::RgbaImage::from_raw(W, H, p.data().to_vec()));
+                    let mut face = crate::lock::face::Face::demo(0);
+                    face.time = time.clone();
+                    // As the lock finds it: a countdown just ran out.
+                    face.held = idle.is_some() && st.idle.gone.is_none() && st.idle.run.is_some_and(|r| r.1 <= now + Duration::from_millis(1500));
+                    lock = crate::lock::face::Screen::new(W, H, wall.as_ref(), now).map(|s| (face, s));
+                }
                 Do::End => {}
             }
         }
@@ -331,6 +372,15 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 v.draw(&mut cx, pm);
             }
         }
+        if let Some(i) = idle.as_mut() {
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            if !i.frame(&mut cx, ms) {
+                idle = None;
+            }
+        }
+        if let Some((face, cv)) = lock.as_mut() {
+            cv.paint(face, now);
+        }
         if st.blind.gone() {
             st.blind.reset();
             blind = None;
@@ -339,6 +389,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         // The screen: desktop, blind, bar, tip, then the pointer and caption.
         let Some(mut screen) = Canvas::new(W, H) else { return 1 };
         desktop(&mut screen);
+        if page {
+            white_page(&mut screen);
+        }
         let pp = PixmapPaint::default();
         if let Some((_, pm)) = &blind {
             screen.draw_canvas(0, strip as i32, pm, &pp, Transform::identity());
@@ -346,6 +399,15 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         screen.draw_canvas(0, 0, &bar_pm, &pp, Transform::identity());
         if let Some((_, pm, x)) = &tip {
             screen.draw_canvas(*x as i32, strip as i32 + 2, pm, &pp, Transform::identity());
+        }
+        if let Some(i) = &idle {
+            // dim_around: the whole screen under the surface, faded in with it.
+            let a = 0.4 * ((ms - i.opened) as f32 / 160.0).min(1.0);
+            crate::ui::draw::fill_rect(&mut screen, 0.0, 0.0, W as f32, H as f32, crate::ui::draw::Rgba(0, 0, 0, a));
+            screen.draw_canvas(i.x, i.y, &i.pm, &pp, Transform::identity());
+        }
+        if let Some((_, cv)) = &lock {
+            screen.draw_canvas(0, 0, &cv.pm, &pp, Transform::identity());
         }
         if let Some((s, at)) = &caption {
             let age = ms.saturating_sub(*at);
@@ -371,4 +433,95 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let _ = sink.flush();
     eprintln!("tour: {} frames", frames + 1);
     0
+}
+
+/// The idle countdown's surface as the shell shows it on this screen:
+/// placed by its spec, redrawn when the shell would redraw it.
+struct IdleSurf {
+    view: Box<dyn View>,
+    pm: Canvas,
+    x: i32,
+    y: i32,
+    /// When it opened (ms into the tour).
+    opened: u64,
+    /// The next redraw the countdown's timer asks for.
+    tick: u64,
+    closed: bool,
+}
+
+impl IdleSurf {
+    fn warn(st: &mut State, now: Instant, ms: u64, secs: u64, time: &str) -> IdleSurf {
+        // The demo lock face's date.
+        st.idle.start(now, secs, time.into(), "Fri 4 Dec".into(), false);
+        IdleSurf { view: Box::new(crate::idle::IdleView::default()), pm: Canvas::new(1, 1).unwrap(), x: 0, y: 0, opened: ms, tick: ms, closed: false }
+    }
+
+    fn cancel(&mut self, st: &mut State, now: Instant, ms: u64) {
+        if st.idle.leave(now) {
+            self.tick = ms;
+        } else if st.idle.gone.is_none() {
+            self.closed = true;
+        }
+    }
+
+    /// Draws it when the shell's timer would; false once it has closed.
+    fn frame(&mut self, cx: &mut Cx, ms: u64) -> bool {
+        if self.closed {
+            cx.st.idle.run = None;
+            cx.st.idle.gone = None;
+            return false;
+        }
+        if ms < self.tick {
+            return true;
+        }
+        match cx.st.idle.next(cx.now) {
+            crate::idle::Next::Close => {
+                cx.st.idle.run = None;
+                cx.st.idle.gone = None;
+                return false;
+            }
+            crate::idle::Next::Frame(d) => self.tick = ms + (d.as_millis() as u64).max(1),
+        }
+        let (w, h) = self.view.size(cx);
+        let spec = self.view.spec();
+        (self.x, self.y) = place(&spec, w, h);
+        if (self.pm.width(), self.pm.height()) != (w, h) {
+            self.pm = Canvas::new(w.max(1), h.max(1)).unwrap();
+        }
+        self.pm.clear();
+        self.view.draw(cx, &mut self.pm);
+        true
+    }
+}
+
+/// Where a layer surface of this size sits on the screen (layer-shell rules:
+/// anchored edges take their margin, an axis anchored on neither side or both
+/// is centred).
+fn place(spec: &crate::view::Spec, w: u32, h: u32) -> (i32, i32) {
+    use smithay_client_toolkit::shell::wlr_layer::Anchor;
+    let (a, (top, right, bottom, left)) = (spec.anchor, spec.margin);
+    let x = match (a.contains(Anchor::LEFT), a.contains(Anchor::RIGHT)) {
+        (true, false) => left,
+        (false, true) => W as i32 - w as i32 - right,
+        _ => (W as i32 - w as i32) / 2,
+    };
+    let y = match (a.contains(Anchor::TOP), a.contains(Anchor::BOTTOM)) {
+        (true, false) => top,
+        (false, true) => H as i32 - h as i32 - bottom,
+        _ => (H as i32 - h as i32) / 2,
+    };
+    (x, y)
+}
+
+/// A bright window over the middle of the desktop (a document, a web page):
+/// the countdown must read over it too.
+fn white_page(cv: &mut Canvas) {
+    let (x, y, w, h) = (420.0, 120.0, 1080.0, 820.0);
+    crate::ui::rrect(cv, x, y, w, h, 12.0, crate::ui::draw::Rgba(250, 250, 252, 1.0));
+    crate::ui::draw::fill_rect(cv, x, y, w, 40.0, crate::ui::draw::Rgba(228, 230, 236, 1.0));
+    for k in 0..24 {
+        let ly = y + 90.0 + k as f32 * 30.0;
+        let lw = 420.0 + ((k * 197) % 480) as f32;
+        crate::ui::rrect(cv, x + 80.0, ly, lw, 9.0, 4.0, crate::ui::draw::Rgba(60, 62, 72, if k % 7 == 0 { 0.9 } else { 0.55 }));
+    }
 }
