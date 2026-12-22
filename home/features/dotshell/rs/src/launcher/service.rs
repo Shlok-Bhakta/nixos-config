@@ -187,10 +187,11 @@ fn binary(body: &str) -> Option<Picture> {
     Some(Picture { size: format!("{} {}", t[0], t[1]), kind: t[2].to_uppercase(), w, h })
 }
 
-fn clips(report: &dyn Fn(Fact), held: &[String]) {
-    let Ok(o) = Command::new("cliphist").arg("list").stdin(Stdio::null()).stderr(Stdio::null()).output() else { return };
+/// The clipboard history, the newest first.
+pub fn list() -> Option<Vec<Clip>> {
+    let o = Command::new("cliphist").arg("list").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&o.stdout);
-    let list: Vec<Clip> = text
+    let list = text
         .split('\n')
         .filter(|l| !l.is_empty())
         .take(300)
@@ -199,6 +200,11 @@ fn clips(report: &dyn Fn(Fact), held: &[String]) {
             Clip { id: id.to_string(), text: body.to_string(), image: binary(body) }
         })
         .collect();
+    Some(list)
+}
+
+fn clips(report: &dyn Fn(Fact), held: &[String]) {
+    let Some(list) = list() else { return };
     let ids: Vec<String> = list.iter().filter(|c| c.image.is_some()).take(80).map(|c| c.id.clone()).collect();
     report(Fact::Clips(list));
 

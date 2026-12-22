@@ -42,6 +42,10 @@
 //                                  a letter (11 and up)
 //   <ms> go <id>                   to that workspace
 //   <ms> super down|up             Super held long enough on its own, and let go
+//   <ms> clip older|newer|paste|off   V, Shift+V with Super held (the strip
+//                                  comes with the first), Super let go of,
+//                                  Escape
+//   <ms> clips <ms>                a clip is read that long after it is wanted
 //   <ms> send <id>                 the window you are in goes to that
 //                                  workspace, and you with it (Super+Shift+key)
 //   <ms> window open <n> <id> | window close   one opens on workspace id, or
@@ -125,6 +129,8 @@ enum Do {
     Spaces(Vec<i64>),
     Go(i64),
     Super(bool),
+    Clip(String),
+    Clips(u64),
     Send(i64),
     Opens(u32, i64),
     Closes,
@@ -270,6 +276,8 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
             "spaces" => v.push((at, Do::Spaces(it.map(|s| s.parse().map_err(|_| bad())).collect::<Result<_, _>>()?))),
             "go" => v.push((at, Do::Go(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
             "super" => v.push((at, Do::Super(it.next() == Some("down")))),
+            "clip" => v.push((at, Do::Clip(it.next().ok_or_else(bad)?.to_string()))),
+            "clips" => v.push((at, Do::Clips(num(it.next()).ok_or_else(bad)? as u64))),
             "send" => v.push((at, Do::Send(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
             "window" => match it.next() {
                 Some("open") => v.push((at, Do::Opens(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?, it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
@@ -406,6 +414,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     st.bed.map = crate::keybed::demo();
     let mut bed: Option<Hung> = None;
     let mut on_bed = watch.is_some().then(|| Small::new("the keyboard", (520, 820, 880, 236), 2));
+    // The strip of old clips.
+    let mut reeler = super::clip::Reeler::default();
+    let mut film: Option<Hung> = None;
+    let mut on_film = watch.is_some().then(|| Small::new("the clip strip", (400, 780, 1120, 290), 2));
     // Screenshots. (The corner the print stands in, and a part of the
     // screen boxes are drawn over.)
     let mut shoot = super::contact::Shoot::default();
@@ -612,6 +624,19 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     st.bed.held = *down;
                     dirty = true;
                 }
+                Do::Clip(word) => {
+                    let said = match word.as_str() {
+                        "older" => "V",
+                        "newer" => "Shift+V",
+                        "paste" => "Super let go: paste",
+                        _ => "Escape",
+                    };
+                    caption = Some((said.into(), ms));
+                    tell(ms, &format!("clip {word}"));
+                    reeler.say(st, word, ms);
+                    dirty = true;
+                }
+                Do::Clips(n) => reeler.slow = *n,
                 Do::Send(id) => {
                     caption = Some((format!("Super+Shift+{}: the window goes there", space_name(*id)), ms));
                     tell(ms, &format!("the window goes to {}", space_name(*id)));
@@ -958,6 +983,30 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             }
             w.look(&desk, &shown, asked, finger);
         }
+        let up = st.reel.phase == crate::clip::Phase::Up;
+        dirty |= reeler.tick(st, ms);
+        if up && film.is_none() {
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            film = Some(Hung::open(Box::new(crate::clip::FilmView::default()), &mut cx, f, (gpu, late)));
+        }
+        if let Some(h) = film.as_mut() {
+            h.dirty |= dirty;
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            h.render(&mut cx, f, ms, cost.as_mut());
+        }
+        // (As clip::leave and clip::sweep.)
+        if film.as_ref().is_some_and(|h| h.view.done() || !up && !h.sent) {
+            film = None;
+            st.reel.clear();
+        }
+        if let Some(w) = on_film.as_mut() {
+            let at = film.as_ref().map(Hung::origin).unwrap_or_default();
+            let shown: Vec<_> = film.iter().filter_map(|h| Some((h.pm.as_ref()?, at.0, at.1))).collect();
+            if let Some(h) = film.as_ref().filter(|h| h.pm.is_some()) {
+                super::flicker::flying(h.view.as_ref()).for_each(|r| w.flies((r.0 + at.0 as usize, r.1 + at.1 as usize, r.2, r.3)));
+            }
+            w.look(&desk, &shown, asked, finger);
+        }
         if toasts.as_ref().is_some_and(|h| h.view.done()) {
             toasts = None;
             st.notifs.hover(None, now);
@@ -1049,7 +1098,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         for (pm, x, y) in shoot.low() {
             screen.draw_canvas(x, y, pm, &pp, Transform::identity());
         }
-        for h in stacked(&gone, &panel, &toasts).into_iter().chain(&bed) {
+        for h in stacked(&gone, &panel, &toasts).into_iter().chain(&bed).chain(&film) {
             if let Some(pm) = &h.pm {
                 let (x, y) = h.origin();
                 screen.draw_canvas(x, y, pm, &pp, Transform::identity());
@@ -1082,7 +1131,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 let style = Style::new(22.0, TEXT.a(a));
                 let (tw, th) = text.measure(s, style, None);
                 // (Above the keyboard, where that is in it.)
-                let by = if script.iter().any(|s| matches!(s.1, Do::Super(_))) { 740.0 } else { H as f32 - 96.0 };
+                let by = if script.iter().any(|s| matches!(s.1, Do::Super(_) | Do::Clip(_))) { 740.0 } else { H as f32 - 96.0 };
                 let bx = (W as f32 - tw) / 2.0 - 18.0;
                 crate::ui::rrect(&mut screen, bx, by, tw + 36.0, th + 18.0, 12.0, CRUST.a(0.85 * a));
                 text.draw(&mut screen, bx + 18.0, by + 9.0, s, style, None);
@@ -1110,7 +1159,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 s.done(&format!("{file}.{end}"));
             }
         }
-        for (s, end) in [(on_bed, "bed"), (on_print, "print"), (on_lattice, "frozen")] {
+        for (s, end) in [(on_bed, "bed"), (on_film, "film"), (on_print, "print"), (on_lattice, "frozen")] {
             if let Some(s) = s {
                 s.done(&format!("{file}.{end}"));
             }

@@ -52,6 +52,8 @@ pub struct State {
     pub pilot: crate::pilot::Pilot,
     /// The keyboard that shows while Super is held.
     pub bed: crate::keybed::Bed,
+    /// The film of old clips, while Super is held with V.
+    pub reel: crate::clip::Reel,
     /// The screenshot being taken, and the print of the last one.
     pub contact: crate::contact::Contact,
     /// The pre-lock countdown while it runs.

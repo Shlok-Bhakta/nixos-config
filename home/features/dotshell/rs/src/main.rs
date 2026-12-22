@@ -19,6 +19,7 @@ mod bus;
 mod cards;
 mod calendar;
 mod cheats;
+mod clip;
 mod coffee;
 mod contact;
 mod body;
@@ -320,6 +321,7 @@ fn main() {
                     }
                     // So does a screenshot: once the screens are frozen.
                     if line == "shot" {
+                        clip::off(app);
                         contact::capture::ask(app, stream);
                         continue;
                     }
@@ -355,7 +357,10 @@ fn main() {
                     stirred |= keybed::stirs(ev);
                     looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow");
                     match ev {
-                        "custom" => keybed::event(app, ev, arg),
+                        "custom" => {
+                            keybed::event(app, ev, arg);
+                            clip::event(app, arg);
+                        }
                         "urgent" => {
                             if let Some(id) = sources::window_space(arg) {
                                 if !app.st.bar.urgent.contains(&id) {
@@ -372,6 +377,8 @@ fn main() {
                         "configreloaded" => {
                             app.st.gaps_out = sources::gaps_out().unwrap_or(app.st.gaps_out);
                             changed = true;
+                            // (It knows of no key held any more.)
+                            clip::leave(app);
                         }
                         // A dropdown would stay over it, and the bar does not.
                         "fullscreen" => filled |= arg == "1",
@@ -397,6 +404,7 @@ fn main() {
                     app.close_kind(app::Kind::Panel);
                 }
                 if moved {
+                    clip::leave(app);
                     app.roll_up();
                 }
                 Ok(PostAction::Continue)
@@ -451,6 +459,9 @@ fn main() {
         // A lock nobody told us of (no lock-notify): no print outlives it.
         if contact::hand::any(app) && idle::locked() {
             contact::purge(app);
+        }
+        if clip::any(app) && idle::locked() {
+            clip::off(app);
         }
         // So do calendar fetches (every 15 minutes) and the bar's soon dot.
         calendar::tick(app);

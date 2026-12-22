@@ -136,7 +136,9 @@ pub fn rows(json: &str) -> Vec<Row> {
         let desc = s("description");
         // Binds that only help another along (a key's release, or one more
         // on a key that something else has) are not for a person to press.
-        if desc.is_empty() && (b["release"].as_bool() == Some(true) || b["non_consuming"].as_bool() == Some(true)) {
+        // (Nor is one that runs a function and does not say what for.)
+        let helps = ["release", "non_consuming"].iter().any(|k| b[k].as_bool() == Some(true)) || s("dispatcher").starts_with("function: ");
+        if desc.is_empty() && helps {
             continue;
         }
         let (group, label) = match desc.split_once(": ") {
@@ -572,6 +574,7 @@ mod tests {
         let json = r#"[
             {"modmask":64,"key":"SUPER_L","keycode":0,"release":false,"longPress":true,"non_consuming":true,"description":"Workspaces: Keyboard map","dispatcher":"HL.Dispatcher(event)","arg":"3","submap":""},
             {"modmask":64,"key":"SUPER_L","keycode":0,"release":true,"longPress":false,"non_consuming":true,"description":"","dispatcher":"HL.Dispatcher(event)","arg":"4","submap":""},
+            {"modmask":65,"key":"V","keycode":0,"release":false,"longPress":false,"non_consuming":false,"description":"","dispatcher":"function: 0x5581","arg":"7","submap":""},
             {"modmask":64,"key":"mouse:272","keycode":0,"release":false,"longPress":false,"non_consuming":true,"description":"","dispatcher":"HL.Dispatcher(event)","arg":"5","submap":""},
             {"modmask":64,"key":"mouse:272","keycode":0,"release":false,"longPress":false,"non_consuming":false,"description":"Windows: Drag","dispatcher":"HL.Dispatcher(drag)","arg":"6","submap":""}
         ]"#;
