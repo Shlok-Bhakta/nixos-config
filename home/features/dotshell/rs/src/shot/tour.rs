@@ -930,7 +930,9 @@ impl Watch {
                 self.spoiled.push(self.n);
             }
             // Whole surfaces that come or go do so at once.
-            let up: Vec<_> = shown.iter().filter(|s| s.pm.is_some()).map(|s| s.spec.namespace).collect();
+            // (The toasts too, where a dropdown now is.)
+            let cover = matches!(st.notifs.cover, crate::toasts::Cover::Card { .. });
+            let up: Vec<_> = shown.iter().filter(|s| s.pm.is_some()).map(|s| s.spec.namespace).chain(cover.then_some("cover")).collect();
             if up != self.up {
                 self.pixels.swap();
             }

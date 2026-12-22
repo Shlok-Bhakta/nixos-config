@@ -249,10 +249,9 @@ impl Checker {
     }
 
     /// Holds a light that swells and fades to not dropping: call it after
-    /// each frame, for the ring it runs round (not for what is written in
-    /// its middle).
-    pub fn glows(&mut self, r: Rect) {
-        let [.., a, b] = &self.past[..] else { return };
+    /// each frame, for where that is (not for what is written in `but`).
+    pub fn glows(&mut self, (r, but): (Rect, Rect)) {
+        let [.., w4, w3, z, a, b] = &self.past[..] else { return };
         if self.swaps.iter().any(|s| *s + 1 == self.n) {
             return;
         }
@@ -263,15 +262,27 @@ impl Checker {
             }
             s as f32 / 192.0
         };
-        let written = |v: usize, from: usize, size: usize| v + 8 > from + size / 4 && v < from + size * 3 / 4;
-        let fall = |x: usize, y: usize| if written(x, r.0, r.2) && written(y, r.1, r.3) { 0.0 } else { mean(a, x, y) - mean(b, x, y) };
+        let written = |x: usize, y: usize| x + 8 > but.0 && x < but.0 + but.2 && y + 8 > but.1 && y < but.1 + but.3;
+        let fall = |x: usize, y: usize| if written(x, y) { 0.0 } else { mean(a, x, y) - mean(b, x, y) };
         let (w, h) = (self.w.min(r.0 + r.2).saturating_sub(8), self.h.min(r.1 + r.3).saturating_sub(8));
         let mut hit = vec![];
         for y in (r.1..h).step_by(8) {
             for x in (r.0..w).step_by(8) {
-                // (Light that only moved on is there next to it.)
+                // (What was on its way down already only fades.)
+                if fall(x, y) <= FALL || fall(x, y) < 2.5 * (mean(z, x, y) - mean(a, x, y)) {
+                    continue;
+                }
+                // (Light that only moved on is there next to it, or some of
+                // it, if it moved onto something as bright.)
                 let round = |v: usize, from: usize, to: usize| (v.saturating_sub(24).max(from)..(v + 25).min(to)).step_by(8);
-                if fall(x, y) > FALL && round(y, r.1, h).flat_map(|yy| round(x, r.0, w).map(move |xx| (xx, yy))).map(|(xx, yy)| fall(xx, yy)).sum::<f32>() > FALL {
+                let (mut up, mut down) = (0.0, 0.0);
+                for f in round(y, r.1, h).flat_map(|yy| round(x, r.0, w).map(move |xx| (xx, yy))).map(|(xx, yy)| fall(xx, yy)) {
+                    if f > 0.0 { down += f } else { up -= f }
+                }
+                // (And what was not there four frames ago came by: into
+                // something as bright, next to nothing of it shows.)
+                let came = [w4, w3, z].iter().any(|f| mean(f, x, y) - mean(b, x, y) <= FALL);
+                if up < if came { 0.001 } else { 0.02 } * down {
                     hit.push((x, y));
                 }
             }
@@ -417,7 +428,7 @@ impl Checker {
             let whole = (0, 0, self.w, self.h);
             let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
             let held = if called { (0.3, 3.0) } else if k == 1 { (0.94, 1.06) } else { (0.8, 1.25) };
-            for (r, (low, high)) in lively.iter().map(|r| (r, (0.75, 1.3))).chain([(&whole, held)]) {
+            for (r, (low, high)) in lively.iter().map(|r| (r, if called { held } else { (0.75, 1.3) })).chain([(&whole, held)]) {
                 let light = |f: &[u8]| {
                     let mut s = 0u64;
                     for y in r.1..(r.1 + r.3).min(self.h) {
@@ -498,10 +509,12 @@ fn jitters(at: &[f32]) -> bool {
     twice || back
 }
 
-/// The notifications' ring but for the number in it, in a panel whose corner
-/// is at (x, y): its dots' light swells and fades, and never drops.
-pub fn ring(x: i32, y: i32) -> Rect {
-    ((x + 16).max(0) as usize, (y + 30).max(0) as usize, 72, 72)
+/// The notifications' ring and the margin beside it, in a panel whose corner
+/// is at (x, y): its dots' light swells and fades, and never drops. And the
+/// number in it, that counts.
+pub fn ring(x: i32, y: i32) -> (Rect, Rect) {
+    let at = |dx: i32, dy: i32, w: usize, h: usize| ((x + dx).max(0) as usize, (y + dy).max(0) as usize, w, h);
+    (at(0, 22, 96, 96), at(34, 50, 36, 32))
 }
 
 /// What glows and turns by design in a dropdown whose corner is at (x, y),
@@ -526,9 +539,13 @@ pub fn edges(name: &str, view: &dyn crate::view::View) -> Vec<(String, f32)> {
     }
     let mut cards: Vec<_> = view.hits().iter().filter(|h| h.id.starts_with("card:")).collect();
     cards.sort_by(|a, b| a.y.total_cmp(&b.y));
+    // (Where the list's window cuts a card, that is not the card's edge.)
+    let cut = view.hits().iter().find(|h| h.id == "list").map_or(f32::MAX, |h| h.y + h.h);
     for (i, h) in cards.iter().enumerate() {
         edges.push((format!("{name} {} top", h.id), h.y));
-        edges.push((format!("{name} {} bottom", h.id), h.y + h.h));
+        if h.y + h.h < cut {
+            edges.push((format!("{name} {} bottom", h.id), h.y + h.h));
+        }
         if let Some(o) = cards.get(i + 1) {
             edges.push((format!("{name} {} to {}", h.id, o.id), o.y - h.y - h.h));
         }
@@ -568,6 +585,11 @@ impl Guard {
             self.pixels.strip(&format!("{dir}/{name}.png"));
         }
         assert!(self.pixels.found.is_empty() && self.edges.found.is_empty(), "{:?} {:?}", self.pixels.found, self.edges.found);
+    }
+    /// Holds the ring there to not dropping its light, as of this frame.
+    pub fn ring(&mut self, at: (Rect, Rect)) {
+        self.pixels.glows(at);
+        assert!(self.pixels.found.is_empty(), "{:?}", self.pixels.found);
     }
     /// The next of a fixed run of random numbers, below `n`.
     pub fn dice(&mut self, n: u32) -> u32 {
@@ -763,7 +785,7 @@ mod tests {
                     px[(y * 160 + 40) * 4..(y * 160 + 50) * 4].fill(v as u8);
                 }
                 c.push(&px, 160, 200, &[]);
-                c.glows((32, 32, 72, 72));
+                c.glows(((32, 32, 72, 72), (60, 60, 8, 8)));
             }
             assert_eq!(c.found.iter().filter(|f| f.what.starts_with("a glow")).map(|f| f.frame).collect::<Vec<_>>(), cut.into_iter().collect::<Vec<u64>>());
         }

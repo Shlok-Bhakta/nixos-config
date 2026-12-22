@@ -49,6 +49,23 @@ pub fn hover(ui: &mut Ui, id: &str, x: f32, y: f32, w: f32, h: f32) -> (bool, f3
     (hot, k.clamp(0.0, 1.0))
 }
 
+/// Something that is on or off, drawn at (x, y) for either: one goes over
+/// into the other in place. (What both have stays as it is meanwhile.)
+pub fn cross(ui: &mut Ui, key: &str, on: bool, (x, y, w, h): (f32, f32, f32, f32), f: &mut dyn FnMut(&mut Ui, f32, f32, bool)) {
+    let k = ui.ease(&format!("on:{key}"), if on { 1.0 } else { 0.0 }, HOVER_MS).clamp(0.0, 1.0);
+    if ui.pm.is_none() || k <= 0.0 || k >= 1.0 {
+        return f(ui, x, y, on);
+    }
+    let (x0, y0) = (x.floor(), y.floor());
+    for (on, a) in [(false, 2.0 - 2.0 * k), (true, 2.0 * k)] {
+        let Some(mut c) = Canvas::new(w.ceil() as u32 + 1, h.ceil() as u32 + 1) else { return };
+        let mut sub = Ui::new(Some(&mut c), ui.text, 0.0, 0.0, w, None);
+        sub.now = ui.now;
+        f(&mut sub, x - x0, y - y0, on);
+        ui.paint(|pm, _| crate::cards::lay(pm, &c, x0, y0, a));
+    }
+}
+
 /// A button: its word on a faint fill; gold while on.
 #[allow(clippy::too_many_arguments)]
 pub fn pill(pm: &mut Canvas, text: &mut Text, x: f32, y: f32, w: f32, h: f32, s: &str, k: f32, on: bool) {
@@ -62,11 +79,24 @@ pub fn pill(pm: &mut Canvas, text: &mut Text, x: f32, y: f32, w: f32, h: f32, s:
     text.draw(pm, x, y + ((h - lh) / 2.0).round(), s, st, Some(w));
 }
 
+/// What was asked of it did not work: it flashes red, and that fades.
+pub const FAIL_MS: u64 = 900;
+pub fn failed(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, at: std::time::Instant) {
+    let t = crate::ui::anim::t(at, ui.now, FAIL_MS);
+    let k = (1.0 - t).min(15.0 * t);
+    ui.paint(|pm, _| {
+        rrect(pm, x, y, w, h, ROW_R, RED.a(0.35 * k));
+        rrect_border(pm, x, y, w, h, ROW_R, RED.a(k));
+    });
+}
+
 /// A pill on a page, 34 high.
 pub const PILL: f32 = 34.0;
 pub fn button(ui: &mut Ui, x: f32, y: f32, w: f32, s: &str, id: &str, on: bool) {
     let (_, k) = hover(ui, id, x, y, w, PILL);
-    ui.paint(|pm, text| pill(pm, text, x, y, w, PILL, s, k, on));
+    cross(ui, id, on, (x, y, w, PILL), &mut |ui, x, y, on| {
+        ui.paint(|pm, text| pill(pm, text, x, y, w, PILL, s, k, on));
+    });
     ui.hit(x, y, w, PILL, id);
 }
 
@@ -109,6 +139,15 @@ pub fn row_at(ui: &mut Ui, x: f32, y: f32, w: f32, r: &Row) {
         ui.paint(|pm, _| lit(pm, x, y, w, ROW, ROW_R, k));
         ui.hit(x, y, w, ROW, r.id);
     }
+    let mut said = |ui: &mut Ui, x: f32, y: f32, on: bool| words(ui, x, y, w, &Row { on, ..*r });
+    if r.id.is_empty() {
+        return said(ui, x, y, r.on);
+    }
+    cross(ui, r.id, r.on, (x, y, w, ROW), &mut said);
+}
+
+/// What a row says.
+fn words(ui: &mut Ui, x: f32, y: f32, w: f32, r: &Row) {
     let mut nx = x + INSET;
     if let Some((c, glow)) = r.mark {
         ui.paint(|pm, _| {

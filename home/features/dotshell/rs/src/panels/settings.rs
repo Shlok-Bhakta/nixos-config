@@ -147,6 +147,8 @@ pub struct Settings {
     eased: Vec<(&'static str, f32)>,
     loads: Vec<f32>,
     tick: Option<Instant>,
+    /// The number on the dial counts up from here.
+    counted: Option<Instant>,
     /// A profile that did not take is still showing it.
     failing: bool,
 }
@@ -176,6 +178,7 @@ impl Settings {
             eased: vec![],
             loads: vec![],
             tick: None,
+            counted: None,
             failing: false,
         };
         s.ensure(page, st);
@@ -346,7 +349,6 @@ const COL: f32 = 380.;
 const LEFT: f32 = kit::INSET;
 const RIGHT: f32 = COL - kit::INSET;
 /// How long a profile that did not take shows it.
-const FAIL_MS: u64 = 900;
 
 /// How far down a page has its matrix: with nothing under it, in the middle.
 fn lower(page: &str) -> f32 {
@@ -477,100 +479,104 @@ fn rack(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
     for (i, (name, ic, pitch, sub, value)) in modes.into_iter().enumerate() {
         let page = PAGES[i];
         let top = y + 6. + step * i as f32;
-        let cy = top + step * 0.5;
         let on = page == cur;
         let (hot, k) = kit::hover(ui, page, x - 7., top, 249., step);
-        let c = if on { GOLD } else { mix(FG, LILAC, k) };
-        ui.paint(|pm, _| {
-            if k > 0.01 {
-                rrect(pm, x + 15., top + 1., 227., step - 2., 7., FG.a(0.055 * k))
-            }
-            crate::ui::draw::dots(pm, &[(x - 2., cy - 7.5)], 15., Rgba::hex(0x12111c), 0., 0);
-            if on {
-                crate::ui::rrect_border(pm, x - 2., cy - 7.5, 15., 15., 7.5, GOLD.a(0.5))
-            }
-            crate::ui::draw::dots(
-                pm,
-                &[(x + 2., cy - 3.5)],
-                7.,
-                if on || hot { c } else { SURFACE2 },
-                if on { 3. } else { 0. },
-                1,
-            );
-        });
-        if page == "Power" && b.battery >= 0. {
+        let (x0, top0) = (x, top);
+        kit::cross(ui, page, on, (x - 12., top - 4., 262., step + 8.), &mut |ui, x, top, on| {
+            let (x, top) = (x + 12., top + 4.);
+            let cy = top + step * 0.5;
+            let c = if on { GOLD } else { mix(FG, LILAC, k) };
             ui.paint(|pm, _| {
-                crate::bar::battery(
+                if k > 0.01 {
+                    rrect(pm, x + 15., top + 1., 227., step - 2., 7., FG.a(0.055 * k))
+                }
+                crate::ui::draw::dots(pm, &[(x - 2., cy - 7.5)], 15., Rgba::hex(0x12111c), 0., 0);
+                if on {
+                    crate::ui::rrect_border(pm, x - 2., cy - 7.5, 15., 15., 7.5, GOLD.a(0.5))
+                }
+                crate::ui::draw::dots(
                     pm,
-                    x + 23.,
-                    cy - 10.,
-                    (100. * b.battery).round() as u32,
-                    b.charging,
-                    if b.battery < 0.2 && !b.charging {
-                        RED
-                    } else {
-                        c
-                    },
-                )
+                    &[(x + 2., cy - 3.5)],
+                    7.,
+                    if on || hot { c } else { SURFACE2 },
+                    if on { 3. } else { 0. },
+                    1,
+                );
             });
-        } else {
-            icon(
-                ui,
-                x + 38.,
-                cy,
-                if page == "Power" { art::BOLT } else { ic },
-                pitch,
-                c,
-                if on { 1.65 } else { 0. },
-            )
-        }
-        label(
-            ui,
-            x + 64.,
-            cy - if sub.is_empty() { 10. } else { 19. },
-            122.,
-            name,
-            16.,
-            c,
-            true,
-        );
-        let small = if on { GOLD } else { MUT };
-        if !sub.is_empty() {
+            if page == "Power" && b.battery >= 0. {
+                ui.paint(|pm, _| {
+                    crate::bar::battery(
+                        pm,
+                        x + 23.,
+                        cy - 10.,
+                        (100. * b.battery).round() as u32,
+                        b.charging,
+                        if b.battery < 0.2 && !b.charging {
+                            RED
+                        } else {
+                            c
+                        },
+                    )
+                });
+            } else {
+                icon(
+                    ui,
+                    x + 38.,
+                    cy,
+                    if page == "Power" { art::BOLT } else { ic },
+                    pitch,
+                    c,
+                    if on { 1.65 } else { 0. },
+                )
+            }
             label(
                 ui,
                 x + 64.,
-                cy + 1.,
-                if value.is_empty() && page != "Wifi" {
-                    176.
-                } else {
-                    120.
-                },
-                &sub,
-                14.,
-                MUT,
-                false,
-            )
-        }
-        if page == "Wifi" {
-            if let Some(net) = wifi {
-                for k in 0..5 {
-                    let lit = k * 20 < net.signal;
-                    ui.paint(|pm, _| {
-                        crate::ui::draw::dots(
-                            pm,
-                            &[(x + 198. + k as f32 * 9., cy - 2.5)],
-                            5.,
-                            if lit { small } else { DIM },
-                            0.,
-                            0,
-                        )
-                    })
-                }
+                cy - if sub.is_empty() { 10. } else { 19. },
+                122.,
+                name,
+                16.,
+                c,
+                true,
+            );
+            let small = if on { GOLD } else { MUT };
+            if !sub.is_empty() {
+                label(
+                    ui,
+                    x + 64.,
+                    cy + 1.,
+                    if value.is_empty() && page != "Wifi" {
+                        176.
+                    } else {
+                        120.
+                    },
+                    &sub,
+                    14.,
+                    MUT,
+                    false,
+                )
             }
-        } else {
-            right(ui, x + 238., cy - 9., &value, small)
-        }
-        ui.hit(x - 7., top, 249., step, format!("tab:{page}"));
+            if page == "Wifi" {
+                if let Some(net) = wifi {
+                    for k in 0..5 {
+                        let lit = k * 20 < net.signal;
+                        ui.paint(|pm, _| {
+                            crate::ui::draw::dots(
+                                pm,
+                                &[(x + 198. + k as f32 * 9., cy - 2.5)],
+                                5.,
+                                if lit { small } else { DIM },
+                                0.,
+                                0,
+                            )
+                        })
+                    }
+                }
+            } else {
+                right(ui, x + 238., cy - 9., &value, small)
+            }
+        });
+        ui.hit(x0 - 7., top0, 249., step, format!("tab:{page}"));
     }
 }
 fn number(ui: &mut Ui, x: f32, y: f32, v: f32, alpha: f32) {
@@ -988,20 +994,17 @@ impl Settings {
         let tw: Vec<f32> = Profile::ALL.iter().map(|p| ui.measure(p.label(), crate::ui::text::Style::new(14., FG), None).0).collect();
         let pad = ((COL - 3. * 8. - tw.iter().sum::<f32>()) / 8.).max(10.);
         let mut px = x;
+        let dim = ui.ease("switching", if m.profile_want.is_some() { 1. } else { 0. }, kit::HOVER_MS).clamp(0., 1.);
         for (i, p) in Profile::ALL.into_iter().enumerate() {
             let w = (tw[i] + 2. * pad).round();
             // (The last ends where the column does.)
             let w = if i == 3 { x + COL - px } else { w };
             kit::button(ui, px, y, w, p.label(), &format!("mode:{i}"), m.profile_want.or(m.profile) == Some(p));
-            if m.profile_want.is_some() {
-                ui.paint(|pm, _| rrect(pm, px, y, w, kit::PILL, kit::ROW_R, INK.a(0.45)));
+            if dim > 0. {
+                ui.paint(|pm, _| rrect(pm, px, y, w, kit::PILL, kit::ROW_R, INK.a(0.45 * dim)));
             }
             if let Some((_, at)) = m.profile_failed.filter(|f| f.0 == p) {
-                let k = 1. - crate::ui::anim::t(at, ui.now, FAIL_MS);
-                ui.paint(|pm, _| {
-                    rrect(pm, px, y, w, kit::PILL, kit::ROW_R, RED.a(0.35 * k));
-                    crate::ui::rrect_border(pm, px, y, w, kit::PILL, kit::ROW_R, RED.a(k));
-                });
+                kit::failed(ui, px, y, w, kit::PILL, at);
             }
             px += w + 8.;
         }
@@ -1263,6 +1266,11 @@ impl Panel for Settings {
         if self.said != (cur, behind) {
             head(&mut self.words, 0., if inward { 0.4 * INSIDE_MS } else { OUT_MS });
             if self.words.get(now) <= 0. {
+                // (While the last page's number is still there, that keeps
+                // the count it has.)
+                if self.said.0 != cur {
+                    self.counted = self.turn.as_ref().map(|t| t.0);
+                }
                 self.said = (cur, behind);
                 self.picture = None;
                 self.words.go(1., now, 0, if inward { 0.6 * INSIDE_MS } else { IN_MS } as u64, Curve::Even);
@@ -1278,14 +1286,14 @@ impl Panel for Settings {
             fill(pm, 0., y + H, W, 17., Rgba::hex(0x191724));
             fill(pm, 0., y + H, W, 1., TEXT.a(0.12));
         });
-        self.failing = cur == "Power" && st.machine.profile_failed.is_some_and(|f| crate::ui::anim::t(f.1, now, FAIL_MS) < 1.);
+        self.failing = cur == "Power" && st.machine.profile_failed.is_some_and(|f| crate::ui::anim::t(f.1, now, kit::FAIL_MS) < 1.);
         // Opening, the page list comes in top to bottom too.
         let rb = ms(boot, now) / REVEAL_MS;
         staged(ui, x + 401., y, 268., H, &move |yy: f32| rows(rb, yy), |sub, ox, oy| rack(sub, st, cur, ox + 12., oy));
-        let tabs = ui.hits.len();
         // The words, on a picture of their own.
         let here = self.said == (cur, behind);
         self.stops.clear();
+        let mut coming: Vec<Hit> = vec![];
         if let Some(mut pane) = Canvas::new(412, H as u32) {
             // (Those to come, while others go, only say where the keyboard
             // can go.)
@@ -1298,11 +1306,22 @@ impl Panel for Settings {
             } else {
                 self.page(&mut sub, st, cur, 16., 0.);
             }
-            for mut hit in std::mem::take(&mut sub.hits) {
+            let mut hits = std::mem::take(&mut sub.hits);
+            // Where the keyboard is goes with the words. (What scrolls has
+            // drawn its own.)
+            if let Some(h) = hits.iter().find(|h| Some(&h.id) == self.focus.as_ref() && !self.stops.iter().any(|s| s.id == h.id)) {
+                sub.paint(|pm, _| on(pm, h.x, h.y, h.w, h.h));
+            }
+            for hit in hits.iter_mut() {
                 hit.x += x - 16.;
                 hit.y += y;
-                ui.hits.push(hit);
             }
+            // The pointer has only what is to be seen; the keyboard need not
+            // wait.
+            if here {
+                ui.hits.extend(hits.iter().cloned());
+            }
+            coming = hits;
             self.stops.iter_mut().for_each(|s| s.x += x - 16.);
             if let Some(s) = self.scrolled(cur) {
                 s.window.0 += y;
@@ -1315,14 +1334,13 @@ impl Panel for Settings {
         if let Some(p) = self.picture.as_ref() {
             ui.paint(|pm, _| pm.lay_rows(p, (x - 16.) as i32, y as i32, &move |yy: f32| rows(w, yy), 0.));
         }
+        let below = ui.hits.len();
         deck(ui, st, x + 9., y + H);
-        let hits = std::mem::take(&mut ui.hits);
-        self.note_stops(&hits[tabs..]);
-        // (What scrolls has drawn its own.)
-        if let Some(s) = self.stops.iter().find(|s| s.zone != 1 && Some(&s.id) == self.focus.as_ref()).cloned() {
-            ui.paint(|pm, _| on(pm, s.x, s.y, s.w, s.h));
+        self.note_stops(&[&coming, &ui.hits[below..]].concat());
+        // (Not one of the words.)
+        if let Some(h) = ui.hits[below..].iter().find(|h| Some(&h.id) == self.focus.as_ref()).cloned() {
+            ui.paint(|pm, _| on(pm, h.x, h.y, h.w, h.h));
         }
-        ui.hits = hits;
     }
     fn alive(&self, now: Instant) -> bool {
         // The toys and the deck, but not behind a page.
@@ -1351,7 +1369,10 @@ impl Panel for Settings {
                 frame = glyph::dissolve(from, &frame, tp);
             }
             let (pb, there) = (ms(boot, now) / BOOT_MS, if ip > 0. { 1. - ip / GONE } else { 1. });
-            ui.paint(|pm, _| glyph::paint(pm, x + MX, my, &frame, &|i, j| glyph::boot(pb, i, j).min(if there < 1. { glyph::boot(there, i, j).min(1.) } else { 2. }), breath));
+            // (The last dots shrink away, the first come out of nothing:
+            // turned back just then, none is there for a frame.)
+            let few = (there * 2.).min(1.).powi(2);
+            ui.paint(|pm, _| glyph::paint(pm, x + MX, my, &frame, &|i, j| glyph::boot(pb, i, j).min(if there < 1. { few * glyph::boot(there, i, j).min(1.) } else { 2. }), breath));
             self.last = frame;
         }
         // The dial sweeps in with the count and winds back; from one to the
@@ -1370,7 +1391,7 @@ impl Panel for Settings {
         if dial(said) && !inside && (said == "Sound" || st.bar.brightness >= 0.) {
             let key = if said == "Light" { "light" } else { "sound" };
             let v = self.eased.iter().find(|e| e.0 == key).map_or(level(st, said), |e| e.1);
-            number(ui, x + MX, my + NUM_Y - MY, v * if said == cur { count } else { 1. }, rows(self.words.get(now), NUM_Y));
+            number(ui, x + MX, my + NUM_Y - MY, v * out(ms(self.counted.unwrap_or(boot), now) / COUNT_MS), rows(self.words.get(now), NUM_Y));
         }
     }
     fn pointer(&mut self, ev: &Pointer, _: Option<&str>, _: &mut Cx) -> bool {
@@ -1674,6 +1695,13 @@ mod tests {
         fn has(&self, id: &str) -> bool {
             self.view.hits().iter().any(|h| h.id == id)
         }
+        /// The keyboard is on this: it is lit there, and Enter would press it.
+        fn focus_is(&mut self, id: &str) -> bool {
+            let Some((x, y, w, _)) = crate::panels::find_hit(self.view.hits(), id) else { return false };
+            let px = self.pm.pixmap().unwrap();
+            let p = px.pixel((x + w / 2.) as u32, y as u32).unwrap();
+            p.red() > 200 && p.blue() < 170
+        }
         fn page(&self) -> &str {
             &self.st.open.as_ref().unwrap().panel
         }
@@ -1685,6 +1713,129 @@ mod tests {
         fn focus(&self) -> usize {
             self.pm.pixmap().unwrap().pixels().chunks(680).filter(|r| r.windows(24).any(|w| w.iter().all(|p| p.red() > 200 && p.green() > 180 && p.blue() < 170))).count()
         }
+    }
+
+    impl Desk {
+        /// The mean light (0-255) of a part of the dropdown.
+        fn light(&self, x: u32, y: u32, w: u32, h: u32) -> f32 {
+            let px = self.pm.pixmap().unwrap();
+            let sum: u32 = (y..y + h).flat_map(|y| (x..x + w).map(move |x| (x, y))).map(|(x, y)| px.pixel(x, y).unwrap()).map(|p| p.red() as u32 + p.green() as u32 + p.blue() as u32).sum();
+            sum as f32 / (3 * w * h) as f32
+        }
+    }
+
+    /// The line round what the keyboard is on is of that page: it waits for
+    /// its words, and goes with them.
+    #[test]
+    fn the_keyboards_place_comes_and_goes_with_the_words() {
+        let mut d = Desk::new("Sound");
+        d.key(keys::TAB);
+        while !d.focus_is("details") {
+            d.key(keys::TAB);
+        }
+        d.settle();
+        let whole = d.focus();
+        assert!(whole > 0);
+        d.key(keys::ENTER);
+        d.settle();
+        // Back: at first only the words from behind the page are there.
+        d.key(keys::ESC);
+        let mut n = 0;
+        while !d.has("details") {
+            assert_eq!(d.focus(), 0, "frame {n}");
+            d.frame();
+            n += 1;
+        }
+        assert!(n >= 3);
+        d.settle();
+        assert_eq!(d.focus(), whole);
+    }
+
+    #[test]
+    fn a_number_still_there_does_not_start_again() {
+        let mut d = Desk::new("Light");
+        d.settle();
+        let number = |d: &Desk| d.light(150, 380 + lower("Light") as u32, 90, 34);
+        let whole = number(&d);
+        d.press("tab:Sound");
+        d.run(2);
+        d.press("tab:Light");
+        for k in 0..40 {
+            d.frame();
+            // (The words had begun to go, and the dial to go up a little.)
+            assert!(number(&d) > 0.6 * whole, "frame {k}: {whole} to {}", number(&d));
+        }
+    }
+
+    /// Turned back when only its middle would be there, the matrix is not.
+    #[test]
+    fn no_dot_is_there_for_a_frame() {
+        let mut d = Desk::new("Sys");
+        d.press("details");
+        d.settle();
+        let middle = |d: &Desk| d.light(MX as u32 - 6, MY as u32 + 8, 12, 12);
+        let dark = middle(&d);
+        for frames in 1..9 {
+            d.key(keys::ESC);
+            d.run(frames);
+            let up = middle(&d) - dark;
+            d.key(keys::ENTER);
+            let on = middle(&d) - dark;
+            d.settle();
+            // The first frame that has any of it has next to nothing.
+            if up > 0.5 && on < 0.5 * up {
+                assert!(up < 6., "{frames}: {up} for a frame");
+            }
+        }
+    }
+
+    #[test]
+    fn the_profiles_dim_and_light_up_without_a_jump() {
+        let mut d = Desk::new("Power");
+        d.settle();
+        let pills = |d: &Desk| d.light(20, FOOT as u32 + 15, 360, 32);
+        let whole = pills(&d);
+        d.st.machine.profile_want = Some(Profile::Performance);
+        d.cx(|v, _| v.invalidate());
+        let mut seen = vec![whole];
+        for _ in 0..12 {
+            d.frame();
+            seen.push(pills(&d));
+        }
+        let all = whole - seen[12];
+        assert!(all > 1., "{seen:?}");
+        let most = seen.windows(2).map(|w| w[0] - w[1]).fold(0., f32::max);
+        assert!(most < 0.75 * all, "{seen:?}");
+    }
+
+    /// While the last page's words go, the next one's controls are not to be
+    /// clicked unseen; the keyboard may go to them already.
+    #[test]
+    fn a_page_to_come_takes_no_clicks() {
+        let mut d = Desk::new("Sound");
+        d.settle();
+        let mute = crate::panels::find_hit(d.view.hits(), "s/mute").unwrap();
+        d.press("tab:Wifi");
+        d.asked();
+        let mut n = 0;
+        loop {
+            d.frame();
+            if d.has("w/wifi") {
+                break;
+            }
+            assert!(!d.has("s/mute") && !d.has("w/net0"));
+            let (x, y, button) = (mute.0 + mute.2 / 2., mute.1 + mute.3 / 2., BTN_LEFT);
+            d.cx(|v, cx| {
+                v.pointer(cx, &Pointer::Press { x, y, button });
+                v.pointer(cx, &Pointer::Release { x, y, button });
+            });
+            n += 1;
+        }
+        assert!(n >= 4 && d.asked().is_empty());
+        // Space, right after the turn, is this page's switch.
+        d.press("tab:Bt");
+        d.key(keys::SPACE);
+        assert_eq!(d.asked(), ["Bt(TogglePower)"]);
     }
 
     /// Everything that could be done on a page or behind it before the pages

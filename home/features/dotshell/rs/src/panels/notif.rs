@@ -40,8 +40,14 @@ pub struct NotifPanel {
     boot: Option<Instant>,
     /// The number in the ring, on its way to what is so.
     count: Glide,
-    /// The ring's swells, each from its moment on.
-    pulses: Vec<Instant>,
+    /// The ring's swells: each from its moment on, in its hour. They run
+    /// to their end whatever comes meanwhile.
+    pulses: Vec<(Instant, usize)>,
+    /// The hours' dots as they are on their way to what the day is now.
+    hours: Option<([Hour; 24], [Hour; 24], Glide)>,
+    /// How far `Clear all` is there, and how far Quiet is on.
+    clear: Option<Glide>,
+    quiet: Option<Glide>,
     /// Arrivals counted so far, to swell for each, and what flies to the
     /// ring: a dot of this colour from this place in the list, since then.
     seen: usize,
@@ -65,6 +71,9 @@ impl NotifPanel {
             boot: None,
             count: Glide::still(0.0),
             pulses: vec![],
+            hours: None,
+            clear: None,
+            quiet: None,
             seen: 0,
             flies: vec![],
             swing: None,
@@ -87,6 +96,8 @@ const PULSE_MS: u64 = 900;
 /// An arrival's dot is this long on its way to the ring; the bell swings
 /// this long.
 const FLY_MS: u64 = 300;
+/// Landed it goes as the hour it landed on swells.
+const LAND_MS: u64 = 200;
 const SWING_MS: u64 = 700;
 /// What the keyboard finds in the header.
 const HEADER: [&str; 2] = ["clear", "quiet"];
@@ -120,43 +131,79 @@ fn day(st: &State) -> Day {
 
 const RING_R: f32 = 30.0;
 
+/// How an hour's dot looks at rest: its size and colour, its glow and how
+/// far that goes. (A hollow one is dark in the middle and does not glow.)
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Hour {
+    r: f32,
+    c: Rgba,
+    glow: f32,
+    far: f32,
+    /// How much of a swell it takes part in.
+    swells: f32,
+    hollow: bool,
+}
+
+impl Hour {
+    /// Midnight's first: an hour that brought notifications is lit, bigger
+    /// the more it brought (red if one was critical), and the newest
+    /// arrival's a little brighter; quiet hours gone by are dim, hours to
+    /// come hollow; the hour we are in is gold.
+    fn all(d: &Day) -> [Hour; 24] {
+        use super::phase::DIM;
+        std::array::from_fn(|h| {
+            let n = d.count[h];
+            let dot = |r, c, glow, far| Hour { r, c, glow, far, swells: 1.0, hollow: false };
+            if n > 0 {
+                let c = if d.critical[h] { RED } else if h == d.now { GOLD } else { LILAC };
+                dot((1.6 + 0.4 * (n.min(4) as f32)).min(3.2), c, if d.newest == Some(h) { 0.45 } else { 0.3 }, 3.4)
+            } else if h == d.now {
+                Hour { swells: 0.45, ..dot(2.6, GOLD, 0.35, 4.0) }
+            } else if h < d.now {
+                dot(1.6, DIM, 0.0, 3.4)
+            } else {
+                Hour { r: 2.1, c: DIM.a(0.9), glow: 0.0, far: 3.4, swells: 0.0, hollow: true }
+            }
+        })
+    }
+
+    /// This far on the way to another.
+    fn to(self, o: Hour, k: f32) -> Hour {
+        if self.hollow != o.hollow || k >= 1.0 {
+            return o;
+        }
+        let v = |a: f32, b: f32| a + (b - a) * k;
+        Hour { r: v(self.r, o.r), c: kit::mix(self.c, o.c, k), glow: v(self.glow, o.glow), far: v(self.far, o.far), swells: v(self.swells, o.swells), hollow: o.hollow }
+    }
+}
+
 /// The ring's centre for a header starting at (x, y).
 fn ring_at(x: f32, y: f32) -> (f32, f32) {
     (x + HEAD / 2.0, y + HEAD / 2.0)
 }
 
-/// The ring: 24 dots round the unread count, midnight at the top. An hour
-/// that brought notifications is lit, bigger the more it brought (red if
-/// one was critical); quiet hours gone by are dim, hours to come hollow;
-/// the hour we are in is gold, and the newest arrival's hour swells with
-/// `pulse` (0-1). `show` (0-1) brings the dots on clockwise.
-fn ring(pm: &mut Canvas, cx: f32, cy: f32, d: &Day, unread: f32, show: f32, pulse: f32) {
+/// The ring: 24 dots round the unread count, midnight at the top. Each hour
+/// swells with its own `pulse` (0-1). `show` (0-1) brings the dots on
+/// clockwise.
+fn ring(pm: &mut Canvas, cx: f32, cy: f32, hours: &[Hour; 24], unread: f32, show: f32, pulse: impl Fn(usize) -> f32) {
     use super::phase::{draw, pt, DIM, INK};
     use crate::ui::draw::halo;
     let mut back = vec![];
     let mut front = vec![];
-    for h in 0..24 {
+    for (h, o) in hours.iter().enumerate() {
         if h as f32 / 24.0 > show * 1.05 {
             continue;
         }
         let a = h as f32 / 24.0 * std::f32::consts::TAU;
         let (x, y) = (cx + a.sin() * RING_R, cy - a.cos() * RING_R);
-        let n = d.count[h];
-        let newest = d.newest == Some(h);
-        if n > 0 {
-            let c = if d.critical[h] { RED } else if h == d.now { GOLD } else { LILAC };
-            let r = (1.6 + 0.4 * (n.min(4) as f32)).min(3.2);
-            let glow = if newest { 0.45 + 0.55 * pulse } else { 0.3 };
-            halo(pm, x, y, c, glow, 3.4 + if newest { 2.2 * pulse } else { 0.0 });
-            front.push(pt(x, y, (r + if newest { 0.6 * pulse } else { 0.0 }).min(3.2), c));
-        } else if h == d.now {
-            halo(pm, x, y, GOLD, 0.35 + 0.3 * pulse, 4.0);
-            front.push(pt(x, y, 2.6, GOLD));
-        } else if h < d.now {
-            back.push(pt(x, y, 1.6, DIM));
+        if o.hollow {
+            back.extend([pt(x, y, o.r, o.c), pt(x, y, 1.2, INK)]);
+        } else if o.glow <= 0.0 {
+            back.push(pt(x, y, o.r, o.c));
         } else {
-            back.push(pt(x, y, 2.1, DIM.a(0.9)));
-            back.push(pt(x, y, 1.2, INK));
+            let p = o.swells * pulse(h);
+            halo(pm, x, y, o.c, o.glow + (1.0 - o.glow) * p, o.far + 2.2 * p);
+            front.push(pt(x, y, (o.r + 0.6 * p).min(3.2), o.c));
         }
     }
     draw(pm, 0.0, 0.0, &back);
@@ -178,7 +225,11 @@ fn swell(since: Instant, now: Instant) -> f32 {
 
 impl NotifPanel {
     fn pulsing(&self, now: Instant) -> bool {
-        self.pulses.iter().any(|p| now < *p + Duration::from_millis(PULSE_MS))
+        self.pulses.iter().any(|p| now < p.0 + Duration::from_millis(PULSE_MS))
+    }
+
+    fn flying(&self, now: Instant) -> bool {
+        self.flies.iter().any(|f| now < f.2 + Duration::from_millis(FLY_MS + LAND_MS))
     }
 
     /// How much of the list shows.
@@ -276,18 +327,24 @@ impl Panel for NotifPanel {
             // Two swells as it opens, then it rests.
             self.boot = Some(now);
             self.seen = nf.log.len();
-            self.pulses = [0, PULSE_MS].map(|m| now + Duration::from_millis(m)).to_vec();
+            let d = day(cx.st);
+            let hours = d.newest.into_iter().chain((d.newest != Some(d.now)).then_some(d.now));
+            self.pulses = hours.flat_map(|h| [0, PULSE_MS].map(|m| (now + Duration::from_millis(m), h))).collect();
             self.count.toward(nf.fresh.len() as f32, now, BOOT_MS);
         } else if nf.log.len() > self.seen {
             // A dot of its colour goes from the new card to the hour it is,
             // which swells as it lands.
-            self.pulses = vec![now + Duration::from_millis(FLY_MS - 60)];
+            // (What swells goes on: this one takes over from it.)
+            self.pulses.retain(|p| now < p.0 + Duration::from_millis(PULSE_MS));
+            if let Some(h) = day(cx.st).newest {
+                self.pulses.push((now + Duration::from_millis(FLY_MS - 60), h));
+            }
             if let Some((k, (dx, dy, c))) = newest {
                 let y = self.deck.flow.rest(&k).map_or(0.0, |r| r.0) - self.scroll;
                 self.flies.push((c, (dx, (y + dy).clamp(0.0, LIST_MAX)), now));
             }
         }
-        self.flies.retain(|f| now < f.2 + Duration::from_millis(FLY_MS));
+        self.flies.retain(|f| now < f.2 + Duration::from_millis(FLY_MS + LAND_MS));
         self.seen = nf.log.len();
         self.count.toward(nf.fresh.len() as f32, now, COUNT_MS);
         2.0 * PAD + HEAD + UNDER + self.view(now)
@@ -302,18 +359,30 @@ impl Panel for NotifPanel {
         let on = |id: &str| self.head.is_some_and(|h| HEADER[h] == id);
         let (_, k) = kit::hover(ui, "quiet", right - 90., mid - 17., 90., 34.);
         ui.toggle("quiet", right - 40., mid - 9., nf.quiet);
-        label(ui, right - 82., mid - 9.5, 44., "Quiet", 14., if nf.quiet { GOLD } else { kit::mix(MUT, FG, k) }, false);
+        // (With its knob.)
+        let q = self.quiet.get_or_insert(Glide::still(if nf.quiet { 1.0 } else { 0.0 }));
+        q.toward(if nf.quiet { 1.0 } else { 0.0 }, now, 160);
+        label(ui, right - 82., mid - 9.5, 44., "Quiet", 14., kit::mix(kit::mix(MUT, FG, k), GOLD, q.get(now)), false);
         ui.hit(right - 90., mid - 17., 90., 34., "quiet");
         if on("quiet") {
             ui.paint(|pm, _| kit::focus(pm, right - 90., mid - 17., 90., 34., kit::ROW_R));
         }
-        if nf.clearable() {
+        let clear = self.clear.get_or_insert(Glide::still(if nf.clearable() { 1.0 } else { 0.0 }));
+        clear.toward(if nf.clearable() { 1.0 } else { 0.0 }, now, 120);
+        let there = clear.get(now);
+        if there > 0.0 {
             let (_, k) = kit::hover(ui, "clear", right - 178., mid - 17., 76., 34.);
-            ui.label(right - 178., mid - 9.5, "Clear all", Style::new(14., kit::mix(MUT, FG, k)).phase(false).center(), Some(76.));
+            ui.paint(|pm, text| {
+                let Some(mut c) = Canvas::new(76, 34) else { return };
+                text.draw(&mut c, 0.0, 7.5, "Clear all", Style::new(14., kit::mix(MUT, FG, k)).phase(false).center(), Some(76.));
+                if on("clear") {
+                    kit::focus(&mut c, 0.0, 0.0, 76., 34., kit::ROW_R);
+                }
+                cards::lay(pm, &c, right - 178., mid - 17., there);
+            });
+        }
+        if nf.clearable() {
             ui.hit(right - 178., mid - 17., 76., 34., "clear");
-            if on("clear") {
-                ui.paint(|pm, _| kit::focus(pm, right - 178., mid - 17., 76., 34., kit::ROW_R));
-            }
         }
         ui.advance(HEAD + UNDER);
         // The cards, through a window that scrolls once they outgrow it. It
@@ -429,36 +498,51 @@ impl Panel for NotifPanel {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.deck.busy(now) || self.push.busy(now) || self.thumb.busy(now)
+        let label = |g: &Option<Glide>| g.is_some_and(|g| g.busy(now));
+        self.deck.busy(now) || self.push.busy(now) || self.thumb.busy(now) || label(&self.clear) || label(&self.quiet)
     }
 
     fn alive(&self, now: Instant) -> bool {
-        self.pulsing(now) || self.count.busy(now) || self.swing.is_some_and(|s| now < s + Duration::from_millis(SWING_MS))
+        self.pulsing(now) || self.count.busy(now) || self.flying(now) || self.hours.as_ref().is_some_and(|h| h.2.busy(now)) || self.swing.is_some_and(|s| now < s + Duration::from_millis(SWING_MS))
     }
 
     fn live(&mut self, ui: &mut Ui, st: &State) {
         let (cx, cy) = ring_at(ui.x, ui.y);
         let now = ui.now;
         let show = crate::view::out_cubic(self.boot.map_or(0.0, |b| crate::ui::anim::t(b, now, BOOT_MS)));
-        let pulse = self.pulses.iter().map(|p| swell(*p, now)).fold(0.0, f32::max);
+        let pulse = |h: usize| self.pulses.iter().filter(|p| p.1 == h).map(|p| swell(p.0, now)).fold(0.0, f32::max);
         let (d, count) = (day(st), self.count.get(now));
+        // An hour that brought something new is so once that has landed.
+        let is = Hour::all(&d);
+        let (from, to, way) = self.hours.get_or_insert((is, is, Glide::still(1.0)));
+        if *to != is {
+            let k = way.get(now);
+            *from = std::array::from_fn(|h| from[h].to(to[h], k));
+            *to = is;
+            *way = Glide::still(0.0);
+            way.go(1.0, now, if self.flies.is_empty() { 0 } else { FLY_MS - 60 }, 160, Curve::Out);
+        }
+        let k = way.get(now);
+        let hours: [Hour; 24] = std::array::from_fn(|h| from[h].to(to[h], k));
         let list = ui.y + HEAD + UNDER;
         let a = d.now as f32 / 24.0 * std::f32::consts::TAU;
         let hour = (cx + a.sin() * RING_R, cy - a.cos() * RING_R);
         let x0 = ui.x;
         ui.paint(|pm, _| {
-            ring(pm, cx, cy, &d, count, show, pulse);
+            ring(pm, cx, cy, &hours, count, show, pulse);
             for (c, (fx, fy), since) in &self.flies {
                 let t = crate::ui::anim::t(*since, now, FLY_MS);
-                if t >= 1.0 {
+                // Out of its card, and into the hour.
+                let a = crate::ui::anim::t(*since, now, 60).min(1.0 - crate::ui::anim::t(*since + Duration::from_millis(FLY_MS), now, LAND_MS));
+                if a <= 0.0 {
                     continue;
                 }
                 // Off slowly, up and over, and in.
                 let e = t * t * (3.0 - 2.0 * t);
                 let (x1, y1) = (x0 + fx, list + fy);
                 let (x, y) = (x1 + (hour.0 - x1) * e - 22.0 * (e * std::f32::consts::PI).sin(), y1 + (hour.1 - y1) * e);
-                crate::ui::draw::halo(pm, x, y, *c, 0.5, 4.0);
-                super::phase::draw(pm, 0.0, 0.0, &[super::phase::pt(x, y, 2.6, *c)]);
+                crate::ui::draw::halo(pm, x, y, *c, 0.5 * a, 4.0);
+                super::phase::draw(pm, 0.0, 0.0, &[super::phase::pt(x, y, 2.6, c.a(a))]);
             }
             if let Some(a) = self.deck.empty(now) {
                 let t = self.swing.filter(|s| now >= *s).map_or(1.0, |s| crate::ui::anim::t(s, now, SWING_MS));
@@ -617,7 +701,7 @@ mod tests {
                     let all: Vec<String> = d.view.hits().iter().filter(|h| h.id.starts_with(what)).map(|h| h.id.clone()).collect();
                     (!all.is_empty()).then(|| all[g.dice(all.len() as u32) as usize].clone())
                 };
-                let what = ["in", "in", "in", "in", "stack:", "stack:", "more:", "dismiss:", "dismiss:", "key", "key", "wheel", "clear"][g.dice(13) as usize];
+                let what = ["in", "in", "in", "in", "stack:", "stack:", "more:", "dismiss:", "dismiss:", "key", "key", "wheel", "clear", "again", "again"][g.dice(15) as usize];
                 match what {
                     "in" => {
                         id += 1;
@@ -625,6 +709,13 @@ mod tests {
                         let long = [1, 6, 40][g.dice(3) as usize];
                         let n = Notif { summary: g.words(2), body: g.words(long), critical: g.dice(9) == 0, ..note(id, app) };
                         d.st.notifs.incoming(n, d.now);
+                    }
+                    // One that is there says something else.
+                    "again" => {
+                        if let Some(n) = d.st.notifs.list().first().map(|n| (*n).clone()) {
+                            let long = [1, 6, 40][g.dice(3) as usize];
+                            d.st.notifs.incoming(Notif { body: g.words(long), ..n }, d.now);
+                        }
                     }
                     "key" => {
                         glides = 12;
@@ -644,9 +735,115 @@ mod tests {
             }
             d.frame();
             g.look(&d.pm, "dotshell-panel", d.view.as_ref(), &lively("Notif", 0, 0), asked || glides > 0);
+            g.ring(crate::shot::flicker::ring(0, 0));
         }
         assert!(id > 8);
         }
+    }
+
+    impl Desk {
+        /// The mean light (0-255) of a part of the panel.
+        fn light(&self, x: u32, y: u32, w: u32, h: u32) -> f32 {
+            let px = self.pm.pixmap().unwrap();
+            let sum: u32 = (y..y + h).flat_map(|y| (x..x + w).map(move |x| (x, y))).map(|(x, y)| px.pixel(x, y).unwrap()).map(|p| p.red() as u32 + p.green() as u32 + p.blue() as u32).sum();
+            sum as f32 / (3 * w * h) as f32
+        }
+    }
+
+    /// Where the hour of the demo's now has its dot (16:21).
+    const HOUR: (u32, u32, u32, u32) = (14, 69, 24, 24);
+
+    #[test]
+    fn an_arrival_does_not_cut_a_swell_off() {
+        // Whatever moment of the one before it comes at.
+        for wait in (4..60).step_by(7) {
+            let mut d = Desk::new(vec![]);
+            d.st.notifs.incoming(note(1, "Mail"), d.now);
+            d.run(120);
+            d.st.notifs.incoming(note(2, "Mail"), d.now);
+            d.run(wait);
+            d.st.notifs.incoming(note(3, "Chat"), d.now);
+            let mut last = d.light(HOUR.0, HOUR.1, HOUR.2, HOUR.3);
+            let (first, mut most) = (last, last);
+            for k in 0..100 {
+                d.frame();
+                let l = d.light(HOUR.0, HOUR.1, HOUR.2, HOUR.3);
+                assert!(l > last - 7.0, "{wait}, frame {k}: {last} to {l}");
+                (last, most) = (l, most.max(l));
+            }
+            assert!(most > 1.15 * last, "{first} {most} {last}");
+        }
+    }
+
+    #[test]
+    fn clear_all_goes_with_its_words_and_leaves_no_two_things_in_one_place() {
+        let mut d = Desk::new((1..=3).map(|i| note(i, &format!("App {i}"))).collect());
+        d.run(200);
+        let label = |d: &Desk| d.light(224, 54, 66, 24);
+        let (whole, y) = (label(&d), d.at("card:3").unwrap().1 as u32);
+        d.press("clear");
+        let mut fades = vec![];
+        for _ in 0..12 {
+            d.frame();
+            fades.push(label(&d));
+        }
+        // (It lights up under the pointer first.)
+        let none = *fades.last().unwrap();
+        let steps = fades.iter().filter(|l| **l > none + 0.05 * (whole - none)).count();
+        assert!((4..=8).contains(&steps) && fades.windows(2).skip(1).all(|w| w[1] <= w[0] + 0.01), "{fades:?}");
+        // The top card's own words and "All caught up", by when each is seen.
+        let mut d = Desk::new(vec![note(1, "Mail")]);
+        d.run(200);
+        d.press("clear");
+        let mut seen = vec![];
+        for _ in 0..30 {
+            d.frame();
+            seen.push((d.light(300, y + 4, 90, 30) > 21.2, d.light(70, y + 12, 100, 22) > 24.0));
+        }
+        let bare = d.light(300, y + 4, 90, 30);
+        assert!(bare < 21.2, "{bare}");
+        let gone = seen.iter().rposition(|s| s.0).unwrap();
+        let there = seen[gone..].iter().position(|s| s.1).unwrap();
+        assert!(seen[gone + 1..].iter().any(|s| s.1) && there <= 4, "{seen:?}");
+    }
+
+    /// What a card says anew covers what it said, within the time it takes
+    /// to be as tall as that; its buttons come up from under its edge.
+    #[test]
+    fn a_card_goes_over_into_what_it_says_now() {
+        let with = |n: u32| {
+            let mut d = Desk::new(vec![note(1, "Mail")]);
+            d.run(200);
+            let mut n1 = long(1, "Mail");
+            n1.actions = vec![("a".into(), "Answer".into())];
+            d.st.notifs.incoming(n1, d.now);
+            d.run(n);
+            d
+        };
+        let row = |d: &Desk, y: u32| (64..370).map(|x| d.pm.pixmap().unwrap().pixel(x, y).unwrap().red()).collect::<Vec<_>>();
+        let (was, is) = (with(0), with(60));
+        let y = was.at("card:1").unwrap().1 as u32;
+        // The line of its first words, frame by frame: this much of the new
+        // from the right, the rest is the old, and no pixel is a mix. (Bar
+        // the faintest: words drawn over nothing first are a hair thinner.)
+        let words: Vec<u32> = (y + 50..y + 68).collect();
+        let mut from = 306;
+        for n in 1..=13 {
+            let d = with(n);
+            let new = |x: usize| words.iter().all(|y| row(&d, *y)[x].abs_diff(row(&is, *y)[x]) < 40);
+            let old = |x: usize| words.iter().all(|y| row(&d, *y)[x].abs_diff(row(&was, *y)[x]) < 40);
+            let at = (0..306).rev().take_while(|x| new(*x)).last().unwrap_or(306);
+            assert!((0..at).all(old), "frame {n}: mixed left of {at}");
+            assert!(at <= from, "frame {n}: {from} to {at}");
+            if n == 1 {
+                assert!(at > 250, "at once: {at}");
+            }
+            from = at;
+            // A button only where it will be, or not yet.
+            let (b, end) = (d.at("act:1:0"), is.at("act:1:0").unwrap());
+            assert!(b.is_none_or(|b| b.1 == end.1), "{b:?} {end:?}");
+        }
+        assert_eq!(from, 0);
     }
 
     #[test]

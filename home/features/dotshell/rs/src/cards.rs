@@ -11,7 +11,7 @@ use crate::panels::kit::{self, FG, GLASS, HOVER_MS, MUT, PANEL_R, ROW_R};
 use crate::theme::*;
 use crate::ui::dots::{icon_sized, icon_sized_size};
 use crate::ui::draw::Rgba;
-use crate::ui::flow::{Enter, Flow, Glide, Leave, Want, FOLD, FOLD_ALL, GAP, RESIZE, TUCK};
+use crate::ui::flow::{Curve, Enter, Flow, Glide, Leave, Want, FOLD, FOLD_ALL, GAP, RESIZE, TUCK};
 use crate::ui::text::{Style, Text};
 use crate::ui::{rrect, rrect_border, Hit};
 use crate::view::{keys, Key as Press, Pointer, BTN_LEFT, BTN_MIDDLE};
@@ -92,6 +92,14 @@ pub struct Face {
     ids: Vec<u32>,
     /// Its body is longer than it shows folded.
     cut: bool,
+}
+
+impl Face {
+    /// It has the same to say, whoever it is and however old.
+    fn same(&self, o: &Face) -> bool {
+        let (a, b) = (&self.c.n, &o.c.n);
+        (&a.app, &a.summary, &a.body, a.critical) == (&b.app, &b.summary, &b.body, b.critical) && a.buttons().map(|b| &b.1).eq(b.buttons().map(|b| &b.1))
+    }
 }
 
 /// What can be pressed on a card.
@@ -235,6 +243,10 @@ struct Look {
     hot: f32,
     /// How much of the edges behind it shows.
     edge: f32,
+    /// It has just come to say something else: what it says is laid out for
+    /// the height it will have, and cut off at the one it has. (Else a body
+    /// makes do with the room above the buttons.)
+    turned: bool,
     /// A toast: its own glass, no fill of a row, its X only under the pointer.
     loose: bool,
     /// Where the keyboard is on it.
@@ -326,29 +338,37 @@ fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit
     if let Some(y) = lay.summary {
         text.draw(&mut pm, SIDE, y, &n.summary, Style::new(15.0, FG).phase(true).line(SUMMARY_H), Some(bw));
     }
-    if let Some((y, bh)) = lay.body {
-        // While the card is not as tall as its words want, they show as far
-        // as there is room above the buttons.
-        let room = (h - (lay.h - y - bh) - y).round();
-        if room + 0.5 >= bh {
-            words(text, &mut pm, SIDE, y, &n.body, l.lines, bw);
-        } else if let Some(mut c) = Canvas::new(bw.ceil() as u32 + 2, room.max(1.0) as u32) {
-            words(text, &mut c, 0.0, 0.0, &n.body, l.lines, bw);
-            self::lay(&mut pm, &c, SIDE, y, 1.0);
+    let full = if l.turned { lay.h } else { h };
+    let mut under = if full > h { Canvas::new(w.ceil() as u32, (h - 1.0).max(1.0) as u32) } else { None };
+    {
+        let pm = under.as_mut().unwrap_or(&mut pm);
+        if let Some((y, bh)) = lay.body {
+            // While the card is not as tall as its words want, they show as
+            // far as there is room above the buttons.
+            let room = (full - (lay.h - y - bh) - y).round();
+            if room + 0.5 >= bh {
+                words(text, pm, SIDE, y, &n.body, l.lines, bw);
+            } else if let Some(mut c) = Canvas::new(bw.ceil() as u32 + 2, room.max(1.0) as u32) {
+                words(text, &mut c, 0.0, 0.0, &n.body, l.lines, bw);
+                self::lay(pm, &c, SIDE, y, 1.0);
+            }
+            if f.cut {
+                let cy = y + room - BODY_H / 2.0;
+                chevron(pm, w - 16.0, cy, l.long, over(Part::More));
+                hits.push(Hit { x: w - 31.0, y: cy - 14.0, w: 31.0, h: 28.0, id: format!("more:{}", n.id) });
+            }
         }
-        if f.cut {
-            let cy = y + room - BODY_H / 2.0;
-            chevron(&mut pm, w - 16.0, cy, l.long, over(Part::More));
-            hits.push(Hit { x: w - 31.0, y: cy - 14.0, w: 31.0, h: 28.0, id: format!("more:{}", n.id) });
+        for (i, ((px, up, pw), (_, label))) in lay.pills.iter().zip(n.buttons()).enumerate() {
+            let py = full - up;
+            kit::pill(pm, text, *px, py, *pw, PILL_H, label, over(Part::Button(i)), false);
+            if l.focus == Some(Part::Button(i)) {
+                kit::focus(pm, *px, py, *pw, PILL_H, ROW_R);
+            }
+            hits.push(Hit { x: *px, y: py, w: *pw, h: PILL_H, id: format!("act:{}:{i}", n.id) });
         }
     }
-    for (i, ((px, up, pw), (_, label))) in lay.pills.iter().zip(n.buttons()).enumerate() {
-        let py = h - up;
-        kit::pill(&mut pm, text, *px, py, *pw, PILL_H, label, over(Part::Button(i)), false);
-        if l.focus == Some(Part::Button(i)) {
-            kit::focus(&mut pm, *px, py, *pw, PILL_H, ROW_R);
-        }
-        hits.push(Hit { x: *px, y: py, w: *pw, h: PILL_H, id: format!("act:{}:{i}", n.id) });
+    if let Some(u) = under {
+        self::lay(&mut pm, &u, 0.0, 0.0, 1.0);
     }
     if l.focus == Some(Part::Card) {
         kit::focus(&mut pm, 0.0, 0.0, w, h, r);
@@ -369,6 +389,42 @@ struct Body {
     /// What the pointer is on, or was: each comes on and goes off by itself,
     /// so a pointer passing over leaves no flash.
     over: Vec<(Part, Glide)>,
+    /// What it is seen saying; and what it said before, while that goes: the
+    /// new covers it from the right on, as a new card on a stack covers the
+    /// one before, so that the two never mix. (What comes meanwhile waits
+    /// for that.)
+    says: Option<Face>,
+    said: Option<Face>,
+    turn: Glide,
+    /// It is not back to rest since.
+    turned: bool,
+}
+
+impl Body {
+    fn new() -> Body {
+        Body { hot: Glide::still(0.0), over: vec![], says: None, said: None, turn: Glide::still(1.0), turned: false }
+    }
+
+    /// The card says this now; `seen`: and is in sight.
+    fn say(&mut self, f: &Face, seen: bool, growing: bool, now: Instant) {
+        if !self.turn.busy(now) {
+            self.said = None;
+            if let Some(old) = self.says.take().filter(|s| seen && !s.same(f)) {
+                self.said = Some(old);
+                self.turn = Glide::still(0.0);
+                self.turn.go(1.0, now, 0, RESIZE.1, Curve::Out);
+                self.turned = true;
+            }
+        }
+        if self.said.is_none() || self.says.is_none() || self.says.as_ref().is_some_and(|s| s.same(f)) {
+            self.says = Some(f.clone());
+        }
+        self.turned &= growing || self.said.is_some();
+    }
+
+    fn busy(&self, now: Instant) -> bool {
+        self.hot.busy(now) || self.turn.busy(now) || self.over.iter().any(|o| o.1.busy(now))
+    }
 }
 
 /// A press on its way to being a click, a drag or a scroll.
@@ -508,7 +564,7 @@ impl Deck {
                 let tall = layout(text, &c.n, self.w, self.lines(&k)).h;
                 let edge = if count > 1 && !open { EDGES } else { 0.0 };
                 let gap = if open && i + 1 < count { TIGHT } else { self.gap };
-                self.bodies.entry(k.clone()).or_insert_with(|| Body { hot: Glide::still(0.0), over: vec![] });
+                self.bodies.entry(k.clone()).or_insert_with(Body::new);
                 let val = Some(Face { c, stack: if i == 0 { count } else { 1 }, open, inner: i > 0, ids, cut });
                 want.push(Want { key: k, val, tall, edge, gap });
             }
@@ -547,9 +603,9 @@ impl Deck {
                     let old = was_top[k].clone();
                     if known.contains(k) { Enter::Under(old) } else { Enter::Over(old) }
                 }
-                // (After a clear all, as soon as the top card is gone: the
-                // list is never bare.)
-                None => Enter::Appear(if swept { 70 } else { settle.0 }),
+                // (After a clear all, once the top card is gone and no
+                // later: the list is hardly ever bare.)
+                None => Enter::Appear(if swept { 110 } else { settle.0 }),
                 Some(n) if known.contains(k) && *n > 0 => Enter::Fan(n - 1),
                 Some(_) if known.contains(k) => Enter::Appear(settle.0),
                 Some(_) => Enter::Arrive,
@@ -580,7 +636,7 @@ impl Deck {
     }
 
     pub fn busy(&self, now: Instant) -> bool {
-        self.flow.busy(now) || self.bodies.values().any(|b| b.hot.busy(now) || b.over.iter().any(|o| o.1.busy(now)))
+        self.flow.busy(now) || self.bodies.values().any(|b| b.busy(now))
     }
 
     /// Everything goes at once, but what `keep` keeps: the ones in sight
@@ -610,14 +666,29 @@ impl Deck {
             let hot = !it.going() && at.is_some_and(|(px, py)| px >= 0.0 && px < self.w && py >= 0.0 && py < room);
             let focus = self.focus.as_ref().filter(|f| self.keyed && !it.going() && f.0 == it.key).map(|f| f.1);
             b.hot.toward(if hot || focus.is_some() { 1.0 } else { 0.0 }, now, HOVER_MS);
-            if room < 1.0 || y + room <= 0.0 || y >= view {
+            let seen = room >= 1.0 && y + room > 0.0 && y < view;
+            b.say(f, seen, s.growing, now);
+            if !seen {
                 continue;
             }
+            let f = b.says.as_ref().unwrap_or(f);
             let long = self.long.contains(&it.key);
             // Folding, the words it is losing are still there to be covered.
-            let lines = if long || f.cut && s.growing { LONG } else { SHORT };
-            let look = Look { tall, lines, long, hot: b.hot.get(now), edge: whole - tall, loose: self.loose, focus, over: b.over.iter().map(|o| (o.0, o.1.get(now))).collect() };
-            let (img, hits) = card(text, f, self.w, &look);
+            let lines = if long || f.cut && s.growing && !b.turned { LONG } else { SHORT };
+            let look = Look { tall, lines, long, hot: b.hot.get(now), edge: whole - tall, turned: b.turned, loose: self.loose, focus, over: b.over.iter().map(|o| (o.0, o.1.get(now))).collect() };
+            let (mut img, hits) = card(text, f, self.w, &look);
+            if let Some(old) = &b.said {
+                let from = ((1.0 - b.turn.get(now)) * self.w).round();
+                if let (Some(new), Some(old), Some(mut both)) = (img.take(), card(text, old, self.w, &look).0, Canvas::new(self.w.ceil() as u32, whole.max(1.0) as u32)) {
+                    for (img, x, w) in [(&old, 0.0, from), (&new, from, self.w - from)] {
+                        if let Some(mut part) = (w >= 1.0).then(|| Canvas::new(w as u32, whole.max(1.0) as u32)).flatten() {
+                            lay(&mut part, img, -x, 0.0, 1.0);
+                            lay(&mut both, &part, x, 0.0, 1.0);
+                        }
+                    }
+                    img = Some(both);
+                }
+            }
             // What the pointer is on by now shows from the next frame.
             let on = at.filter(|_| hot).and_then(|(px, py)| hits.iter().rev().find(|h| h.contains(px, py))).and_then(|h| part(&h.id)).map(|p| p.1);
             for p in on.iter().filter(|p| **p != Part::Card) {
@@ -755,7 +826,9 @@ impl Deck {
                     return Some(vec![]);
                 }
                 self.keyed = false;
-                let dead = on.as_ref().is_some_and(|o| self.flow.items.iter().any(|i| i.key == o.0 && i.unsettled(now)));
+                // (So had what it says.)
+                let turning = |k: &Key| self.bodies.get(k).is_some_and(|b| b.said.is_some());
+                let dead = on.as_ref().is_some_and(|o| turning(&o.0) || self.flow.items.iter().any(|i| i.key == o.0 && i.unsettled(now)));
                 if button == BTN_MIDDLE {
                     return Some(match on.and_then(|o| self.face(&o.0)) {
                         Some(f) if !dead => vec![Act::Dismiss(f.ids.clone())],
