@@ -457,7 +457,7 @@ fn main() {
         // A running timer rides on this check rather than waking on its own.
         timer::tick(app);
         // A lock nobody told us of (no lock-notify): no print outlives it.
-        if contact::hand::any(app) && idle::locked() {
+        if (contact::hand::any(app) || app.shot.is_some()) && idle::locked() {
             contact::purge(app);
         }
         if clip::any(app) && idle::locked() {

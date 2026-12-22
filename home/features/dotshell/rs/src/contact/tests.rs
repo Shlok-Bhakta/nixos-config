@@ -76,6 +76,27 @@ fn the_topmost_window_is_the_one_clicked() {
     assert_eq!(at(&list, "", 0, 100.0, 300.0), ([0, 36, 960, 1164], false));
 }
 
+#[test]
+fn escape_is_heard_on_one_screen_whichever_goes() {
+    let on = |m: &str| Field { monitor: m.into(), ..field((400.0, 300.0), (400, 300), vec![]) };
+    let mut st = State::default();
+    st.contact.sel = Some(Sel::new(vec![on("A"), on("B"), on("C")], "B".into()));
+    let mut views = ["A", "B", "C"].map(|m| SelectView::new(m.into()));
+    let mut text = Text::default();
+    let mut heard = |st: &mut State| {
+        views.each_mut().map(|v| {
+            v.size(&mut Cx { st, text: &mut text, out: &mut vec![], now: Instant::now(), screen_w: 400.0, screen_h: 300.0 });
+            v.spec().keyboard == smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::Exclusive
+        })
+    };
+    assert_eq!(heard(&mut st), [false, true, false]);
+    // Unplugged: it is not left dead.
+    st.contact.sel.as_mut().unwrap().fields.retain(|f| f.monitor != "B");
+    assert_eq!(heard(&mut st), [true, false, false]);
+    st.contact.sel.as_mut().unwrap().fields.retain(|f| f.monitor != "A");
+    assert_eq!(heard(&mut st), [false, false, true]);
+}
+
 struct Desk {
     st: State,
     text: Text,
@@ -85,8 +106,8 @@ struct Desk {
 impl Desk {
     fn new(aims: Vec<Rect>) -> (Desk, SelectView) {
         let mut st = State::default();
-        st.contact.sel = Some(Sel::new(vec![field((400.0, 300.0), (400, 300), aims)]));
-        (Desk { st, text: Text::default(), now: Instant::now() }, SelectView::new("A".into(), true))
+        st.contact.sel = Some(Sel::new(vec![field((400.0, 300.0), (400, 300), aims)], "A".into()));
+        (Desk { st, text: Text::default(), now: Instant::now() }, SelectView::new("A".into()))
     }
     fn with(&mut self, f: impl FnOnce(&mut Cx)) -> Vec<Ask> {
         let mut out = vec![];
@@ -146,6 +167,48 @@ fn escape_and_other_buttons_call_it_off() {
     d.now += ms(90);
     assert!(d.draw(&mut v, 400, 300).data().iter().all(|b| *b == 0));
     assert!(v.done() && !v.animating(d.now));
+}
+
+#[test]
+fn print_once_more_takes_the_screen_the_pointer_is_on() {
+    let on = |m: &str, px| Field { monitor: m.into(), ..field((400.0, 300.0), px, vec![]) };
+    let mut sel = Sel::new(vec![on("A", (400, 300)), on("B", (800, 600))], "A".into());
+    assert_eq!(sel.whole(), Some(("A".into(), [0, 0, 400, 300])));
+    sel = Sel::new(vec![on("B", (800, 600))], "A".into());
+    assert_eq!(sel.whole(), Some(("B".into(), [0, 0, 800, 600])));
+    let (mut d, mut v) = Desk::new(vec![]);
+    d.st.contact.sel = Some(Sel::new(vec![on("B", (800, 600)), on("A", (400, 300))], "B".into()));
+    d.with(|cx| v.pointer(cx, &Pointer::Motion(5.0, 5.0)));
+    assert_eq!(d.st.contact.sel.as_ref().unwrap().whole().unwrap().0, "A");
+    // Not from under a box that is being drawn, nor once it is over.
+    d.with(|cx| v.pointer(cx, &Pointer::Press { x: 5.0, y: 5.0, button: LEFT }));
+    assert_eq!(d.st.contact.sel.as_ref().unwrap().whole(), None);
+    sel.leave(None, d.now);
+    assert_eq!(sel.whole(), None);
+}
+
+#[test]
+fn where_no_print_can_come_it_says_that_it_is_taken() {
+    let green = |p: &tiny_skia::Pixmap| p.pixels().iter().filter(|c| c.alpha() > 200 && c.green() > c.red().max(c.blue()).saturating_add(20)).count();
+    let (mut d, mut v) = Desk::new(vec![[0.0, 0.0, 400.0, 300.0]]);
+    d.st.contact.sel.as_mut().unwrap().fields[0].full = true;
+    d.with(|cx| v.pointer(cx, &Pointer::Motion(200.0, 150.0)));
+    d.draw(&mut v, 400, 300);
+    d.now += ms(200);
+    assert_eq!(green(&d.draw(&mut v, 400, 300)), 0);
+    let now = d.now;
+    d.st.contact.take("A", [0, 0, 400, 300], now, |_, _| unreachable!("no print"));
+    assert!(d.st.contact.print.is_none());
+    let said = d.draw(&mut v, 400, 300);
+    assert!(green(&said) > 100 && v.animating(d.now));
+    // It stands long enough to be seen, then goes evenly.
+    d.now += ms(150);
+    assert!(d.draw(&mut v, 400, 300).data() == said.data() && !v.done());
+    d.now += ms(40);
+    let going = d.draw(&mut v, 400, 300);
+    assert!(going.data() != said.data() && !v.done());
+    d.now += ms(60);
+    assert!(d.draw(&mut v, 400, 300).data().iter().all(|b| *b == 0) && v.done());
 }
 
 #[test]

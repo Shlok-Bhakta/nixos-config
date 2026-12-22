@@ -26,7 +26,10 @@ use smithay_client_toolkit::{
 };
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+    Arc, Condvar, Mutex,
+};
 use std::time::{Duration, Instant};
 
 pub const PNG: &str = "image/png";
@@ -43,7 +46,18 @@ pub struct Png {
     there: Condvar,
     /// The name a file of it gets.
     name: String,
+    /// The one its drops share, and when it was last asked for.
+    file: Arc<Mutex<Option<(PathBuf, Instant)>>>,
 }
+
+/// Locks so far. A thread that makes a file for a drop looks at it after:
+/// what was made across a lock goes again.
+static LOCKS: AtomicU64 = AtomicU64::new(0);
+/// There may be files of drops.
+static MADE: AtomicBool = AtomicBool::new(false);
+/// Each picture's file has a folder of its own, so that the name can be the
+/// one you will read and still be nobody else's.
+static FILES: AtomicU64 = AtomicU64::new(0);
 
 enum Is {
     Coming,
@@ -69,6 +83,36 @@ impl Png {
         *self.is.lock().unwrap_or_else(|e| e.into_inner()) = data.map_or(Is::Gone, |d| Is::There(Arc::new(d)));
         self.there.notify_all();
     }
+
+    /// A file of it under `dir`, the same each time, for a program that wants
+    /// one; `locks` is what LOCKS was when it asked. None: the session has
+    /// been locked since, and there is no file.
+    fn drop_file(&self, dir: &std::path::Path, locks: u64) -> Option<PathBuf> {
+        let data = self.get()?;
+        // (Two may ask at once: the second waits until it is whole.)
+        let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let path = match file.take().filter(|f| f.0.exists()) {
+            Some((p, _)) => p,
+            None => {
+                MADE.store(true, SeqCst);
+                write(&dir.join(FILES.fetch_add(1, SeqCst).to_string()), &self.name, &data, 0o600).ok()?
+            }
+        };
+        if LOCKS.load(SeqCst) != locks {
+            unmake(&path);
+            return None;
+        }
+        *file = Some((path.clone(), Instant::now()));
+        Some(path)
+    }
+}
+
+/// A drop's file and its folder.
+fn unmake(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(d) = path.parent() {
+        let _ = std::fs::remove_dir(d);
+    }
 }
 
 /// RGBA, solid, to PNG.
@@ -82,7 +126,7 @@ fn png(rgba: &[u8], (w, h): (u32, u32)) -> Option<Vec<u8>> {
 }
 
 pub fn encode(rgba: Arc<Vec<u8>>, size: (u32, u32)) -> Arc<Png> {
-    let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: name() });
+    let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: name(), file: Default::default() });
     let q = p.clone();
     let made = std::thread::Builder::new().name("png".into()).spawn(move || q.put(png(&rgba, size)));
     if made.is_err() {
@@ -190,22 +234,13 @@ fn pour(fd: WritePipe, data: &[u8]) {
 
 /// Somebody reads the picture, as `mime`.
 fn serve(png: Arc<Png>, mime: String, fd: WritePipe) {
+    let locks = LOCKS.load(SeqCst);
     let _ = std::thread::Builder::new().name("give".into()).spawn(move || {
-        let Some(data) = png.get() else { return };
         if mime == URIS {
-            let dir = drops();
-            // The same file each time it is asked for.
-            let path = dir.join(&png.name);
-            let path = if path.exists() { Ok(path) } else { write(&dir, &png.name, &data, 0o600) };
-            if let Ok(p) = path {
-                // (The session locked in the meantime.)
-                if png.get().is_none() {
-                    let _ = std::fs::remove_file(&p);
-                    return;
-                }
+            if let Some(p) = png.drop_file(&drops(), locks) {
                 pour(fd, format!("{}\r\n", uri(&p)).as_bytes());
             }
-        } else {
+        } else if let Some(data) = png.get() {
             pour(fd, &data);
         }
     });
@@ -223,6 +258,8 @@ pub struct Lift {
     /// Kept for as long as it is shown.
     _icon: Surface,
     png: Arc<Png>,
+    /// Let go of over a program that takes it.
+    pub dropped: bool,
 }
 
 impl App {
@@ -248,11 +285,31 @@ pub fn send(app: &mut App, source: &WlDataSource, mime: String, mut fd: WritePip
         }
         Some((s, Copied::Picture(p))) if s.inner() == source => serve(p.clone(), mime, fd),
         _ => {
-            if let Some(l) = app.lift.as_ref().filter(|l| l.source.inner() == source) {
-                serve(l.png.clone(), mime, fd);
+            let Some(png) = app.lift.iter().chain(&app.given).find(|l| l.source.inner() == source).map(|l| l.png.clone()) else { return };
+            if mime == URIS {
+                // Whether it then takes the file or not.
+                expire(app, png.file.clone());
             }
+            serve(png, mime, fd);
         }
     }
+}
+
+/// A drop's file goes KEEP after it was last asked for: programs read it when
+/// they get to it.
+fn expire(app: &App, file: Arc<Mutex<Option<(PathBuf, Instant)>>>) {
+    let _ = app.lp.insert_source(Timer::from_duration(KEEP), move |_, _, _: &mut App| {
+        let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
+        match f.as_ref().map(|f| KEEP.saturating_sub(f.1.elapsed())) {
+            Some(left) if !left.is_zero() => TimeoutAction::ToDuration(left),
+            _ => {
+                if let Some((p, _)) = f.take() {
+                    unmake(&p);
+                }
+                TimeoutAction::Drop
+            }
+        }
+    });
 }
 
 /// Picked up, by this point of its card.
@@ -281,7 +338,7 @@ pub fn lift(app: &mut App, grip: (f32, f32)) {
         s.commit();
     }
     p.lift(true, now);
-    app.lift = Some(Lift { source, _icon: icon, png });
+    app.lift = Some(Lift { source, _icon: icon, png, dropped: false });
     app.dirty_kind(crate::app::Kind::Print);
 }
 
@@ -295,6 +352,7 @@ pub fn cancelled(app: &mut App, source: &WlDataSource) {
     if app.copied.as_ref().is_some_and(|(s, _)| s.inner() == source) {
         app.copied = None;
     }
+    app.given.retain(|l| l.source.inner() != source);
     if !holds(app, source) {
         return;
     }
@@ -317,8 +375,12 @@ pub fn dropped(app: &mut App, source: &WlDataSource) {
     if !holds(app, source) {
         return;
     }
+    if let Some(l) = app.lift.as_mut() {
+        l.dropped = true;
+    }
     let id = source.id();
     let _ = app.lp.insert_source(Timer::from_duration(MUTE), move |_, _, app: &mut App| {
+        app.given.retain(|l| l.source.inner().id() != id);
         if app.lift.as_ref().is_some_and(|l| l.source.inner().id() == id) {
             finished(app, None);
         }
@@ -326,20 +388,24 @@ pub fn dropped(app: &mut App, source: &WlDataSource) {
     });
 }
 
+/// Another shot is wanted while a program still takes its time with what was
+/// dropped on it: the print is no more, the program gets it all the same.
+pub fn set_aside(app: &mut App) {
+    app.given.extend(app.lift.take());
+    super::end(app);
+}
+
 /// The program has it: the print is where it was going.
 pub fn finished(app: &mut App, source: Option<&WlDataSource>) {
+    if let Some(s) = source {
+        app.given.retain(|l| l.source.inner() != s);
+    }
     if source.is_some_and(|s| !holds(app, s)) {
         return;
     }
-    let Some(l) = app.lift.take() else { return };
-    let file = drops().join(&l.png.name);
-    drop(l);
-    super::end(app);
-    // A file made for it goes later: programs read it when they get to it.
-    let _ = app.lp.insert_source(Timer::from_duration(KEEP), move |_, _, _: &mut App| {
-        let _ = std::fs::remove_file(&file);
-        TimeoutAction::Drop
-    });
+    if app.lift.take().is_some() {
+        super::end(app);
+    }
 }
 
 /// Clicked: a file, where today's tool puts them.
@@ -368,9 +434,9 @@ pub fn save(app: &mut App) {
     });
 }
 
-/// Whether there is still a print to be had.
+/// Whether there is still a print to be had, or a file of one.
 pub fn any(app: &App) -> bool {
-    app.png.is_some() || app.lift.is_some()
+    app.png.is_some() || app.lift.is_some() || !app.given.is_empty() || MADE.load(SeqCst)
 }
 
 /// The lock: the print is no more, nor are the files of its drops. (What was
@@ -380,6 +446,11 @@ pub fn purge(app: &mut App) {
     // (The clipboard has the same picture: only let go of here.)
     app.png = None;
     app.lift = None;
+    app.given.clear();
+    // (Before the files go: a thread that makes one now sees it, or its file
+    // is among them.)
+    LOCKS.fetch_add(1, SeqCst);
+    MADE.store(false, SeqCst);
     if drops().exists() {
         wipe();
     }
@@ -420,6 +491,26 @@ mod tests {
     }
 
     #[test]
+    fn a_drops_file_is_its_own_and_none_outlives_a_lock() {
+        let dir = std::env::temp_dir().join(format!("dotshell-drops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = |v: u8| Png { is: Mutex::new(Is::There(Arc::new(vec![v; 9]))), there: Condvar::new(), name: "same.png".into(), file: Default::default() };
+        let (a, b, locks) = (made(1), made(2), LOCKS.load(SeqCst));
+        // Two of the same second.
+        let (pa, pb) = (a.drop_file(&dir, locks).unwrap(), b.drop_file(&dir, locks).unwrap());
+        assert!(pa != pb && pa.ends_with("same.png") && pb.ends_with("same.png"));
+        assert_eq!((std::fs::read(&pa).unwrap()[0], std::fs::read(&pb).unwrap()[0]), (1, 2));
+        // Asked again, it is the one it was.
+        assert_eq!(a.drop_file(&dir, locks).unwrap(), pa);
+        // The lock, and then a thread that was still at it: nothing is left.
+        LOCKS.fetch_add(1, SeqCst);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(a.drop_file(&dir, locks).is_none() && b.drop_file(&dir, locks).is_none());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_png_is_the_picture_and_whoever_waits_hears() {
         let rgba: Vec<u8> = (0..31 * 17u32).flat_map(|i| [i as u8, (i / 3) as u8, (i * 7) as u8, 255]).collect();
         let p = encode(Arc::new(rgba.clone()), (31, 17));
@@ -429,7 +520,7 @@ mod tests {
         let n = &p.name;
         assert!(n.len() == "2026-12-04-162100_dotshell.png".len() && n.ends_with("_dotshell.png"), "{n}");
         // It could not be made: whoever waits is told.
-        let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: String::new() });
+        let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: String::new(), file: Default::default() });
         let q = p.clone();
         let waits = std::thread::spawn(move || q.get().is_none());
         p.put(None);
