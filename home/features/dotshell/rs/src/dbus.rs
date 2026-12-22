@@ -156,8 +156,9 @@ fn awake_marker() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("dotshell-awake"))
 }
 
-/// On mains power? Unplugged only counts after five seconds, so a charger
-/// that drops out for a moment doesn't end super caffeinate.
+/// On mains power? Unplugged only counts after fifteen seconds, so a charger
+/// that drops out for a moment (one with a hub does when something is plugged
+/// into it) doesn't end super caffeinate.
 async fn plugged(c: Connection, tell: impl Fn(Fact)) -> Option<Fact> {
     const UP: &str = "org.freedesktop.UPower";
     let read = || get::<bool>(&c, UP, "/org/freedesktop/UPower", UP, "OnBattery");
@@ -165,7 +166,7 @@ async fn plugged(c: Connection, tell: impl Fn(Fact)) -> Option<Fact> {
     if battery {
         // (The bar hears at once: no hold begins, or goes on, without it.)
         tell(Fact::Plugged(false));
-        async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+        async_io::Timer::after(std::time::Duration::from_secs(15)).await;
         battery = read().await?;
     }
     Some(Fact::Plugged(!battery))
