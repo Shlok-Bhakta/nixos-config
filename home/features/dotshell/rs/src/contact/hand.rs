@@ -319,6 +319,11 @@ impl App {
 pub fn send(app: &mut App, source: &WlDataSource, mime: String, mut fd: WritePipe) {
     match &app.copied {
         // Small text; a blocking write to the reader's pipe is fine.
+        Some((s, Copied::Text(t))) if s.inner() == source && t.len() > 32 * 1024 => {
+            // (A whole screen's words are not.)
+            let t = t.clone();
+            let _ = std::thread::Builder::new().name("give".into()).spawn(move || pour(fd.into(), t.as_bytes()));
+        }
         Some((s, Copied::Text(t))) if s.inner() == source => {
             let _ = fd.write_all(t.as_bytes());
         }
@@ -493,6 +498,7 @@ pub fn any(app: &App) -> bool {
 pub fn purge(app: &mut App) {
     // (The clipboard has the same picture: only let go of here.)
     app.png = None;
+    app.negative = None;
     app.lift = None;
     app.given.clear();
     // (Before the files go: a thread that makes one now sees it, or its file

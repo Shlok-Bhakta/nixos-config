@@ -129,6 +129,11 @@ pub trait View {
     /// The size wanted; 0 width means "stretch between left and right anchors".
     fn size(&mut self, cx: &mut Cx) -> (u32, u32);
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas);
+    /// So many pixels of its own to one of the shell's: it is drawn as large
+    /// as the screen really is, where the compositor scales that.
+    fn density(&self) -> f32 {
+        1.0
+    }
     /// Rectangles that take the pointer; None means all of it.
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
         None

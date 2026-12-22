@@ -801,7 +801,7 @@ hl.layer_rule({
 -- fade, a short one, for the dimming round them to come and go with.
 hl.layer_rule({
   name = "dotshell-no-anim",
-  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|cut|frozen|shot|print|take)$" },
+  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|cut|frozen|shot|print|take|bench)$" },
   no_anim = true,
 })
 

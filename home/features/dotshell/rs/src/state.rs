@@ -60,6 +60,8 @@ pub struct State {
     pub contact: crate::contact::Contact,
     /// What is being filmed.
     pub take: crate::take::Take,
+    /// The print that is being marked (pencil/).
+    pub pencil: Option<crate::pencil::table::Table>,
     /// The pre-lock countdown while it runs.
     pub idle: crate::idle::Idle,
 }

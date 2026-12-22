@@ -121,6 +121,7 @@ pub fn ask(app: &mut App, asker: UnixStream, film: bool) {
             // The other's key: what is chosen is for that, now.
             Some(s) if s.film != film => {
                 s.film = film;
+                s.to = Default::default();
                 app.close_kind(Kind::Flight);
                 app.dirty_kind(Kind::Select);
             }
@@ -177,7 +178,7 @@ pub fn call_off(app: &mut App) {
 
 /// Asks for the screens' pictures as soon as nothing of ours is in the way.
 pub fn go(app: &mut App) {
-    if app.asked.is_none() || app.wins.iter().any(|w| matches!(w.kind, Kind::Print | Kind::Flight)) || !hushes(app).is_zero() {
+    if app.asked.is_none() || app.wins.iter().any(|w| matches!(w.kind, Kind::Print | Kind::Flight | Kind::Table)) || !hushes(app).is_zero() {
         return;
     }
     // Locked while it waited: no picture of that, and no other tool's either.

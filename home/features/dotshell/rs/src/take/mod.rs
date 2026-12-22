@@ -439,7 +439,7 @@ pub fn hush(app: &mut App) {
 }
 
 /// Something is wrong, or `well`: there is just no print to say it.
-fn say(app: &mut App, well: bool, what: &str, more: &str) {
+pub fn say(app: &mut App, well: bool, what: &str, more: &str) {
     app.st.take.ids += 1;
     let n = crate::notify::Notif {
         id: crate::notifs::TAKE | app.st.take.ids,

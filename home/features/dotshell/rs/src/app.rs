@@ -75,6 +75,8 @@ pub enum Kind {
     Select,
     Flight,
     Print,
+    /// The table a print is marked on (pencil/).
+    Table,
     /// The dots round what is being filmed, a surface for each side (take/).
     Marks,
 }
@@ -91,6 +93,15 @@ const FADE_MS: u64 = 120;
 impl Drop for Fade {
     fn drop(&mut self) {
         self.alpha.destroy();
+    }
+}
+
+/// Shows a surface's buffer in another size.
+struct Port(smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport);
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        self.0.destroy();
     }
 }
 
@@ -113,6 +124,8 @@ pub struct Win {
     #[cfg(feature = "gpu")]
     gpu_fails: u8,
     fade: Option<Fade>,
+    /// For one that has more pixels than the shell counts (View::density).
+    port: Option<Port>,
     pub layer: LayerSurface,
     pub output: wl_output::WlOutput,
     pub monitor: String,
@@ -176,6 +189,10 @@ pub struct App {
     pub hushed: Option<Instant>,
     /// The print's picture, and the print while the pointer has it.
     pub png: Option<crate::contact::hand::Goods>,
+    /// The screenshot under a marked one, and who reads the words in it.
+    pub negative: Option<std::sync::Arc<crate::contact::hand::Png>>,
+    pub reader: Option<crate::pencil::words::Reader>,
+    pub reads: u32,
     pub lift: Option<crate::contact::hand::Lift>,
     /// Dropped, on programs that are not done with it.
     pub given: Vec<crate::contact::hand::Lift>,
@@ -259,6 +276,9 @@ impl App {
             hushed: None,
             child: None,
             png: None,
+            negative: None,
+            reader: None,
+            reads: 0,
             lift: None,
             given: vec![],
             _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
@@ -307,6 +327,10 @@ impl App {
             crate::contact::send_off(self, true);
             crate::contact::cancel(self);
         }
+        // (What is only looked at in between puts a table away, not its print.)
+        if matches!(kind, Kind::Panel | Kind::Blind | Kind::Cut | Kind::Strip | Kind::Select) {
+            crate::pencil::back(self);
+        }
         let monitor = self.monitor_of(&output);
         let size = self.outputs.info(&output).and_then(|i| i.logical_size);
         let screen_w = size.map_or(1920.0, |s| s.0 as f32);
@@ -325,7 +349,9 @@ impl App {
         layer.commit();
         #[cfg(feature = "gpu")]
         let swap = self.swapchain(layer.wl_surface());
+        let port = self.viewporter.as_ref().filter(|_| view.density() != 1.0).map(|v| Port(v.get_viewport(layer.wl_surface(), &self.qh, ())));
         self.wins.push(Win {
+            port,
             view,
             kind,
             #[cfg(feature = "gpu")]
@@ -435,7 +461,7 @@ impl App {
             self.st.blind.reset();
             self.dirty_all();
         }
-        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Strip | Kind::Cut) {
+        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Table | Kind::Strip | Kind::Cut) {
             self.shrink();
         }
     }
@@ -489,7 +515,7 @@ impl App {
     /// After a big surface goes: give back its buffers, its glyphs and the
     /// heap it used. The bar's next frame comes from a fresh, small pool.
     pub fn shrink(&mut self) {
-        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Select | Kind::Flight)) {
+        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Select | Kind::Flight | Kind::Table)) {
             return;
         }
         if let Ok(p) = SlotPool::new(1920 * 64 * 4, &self.shm) {
@@ -503,6 +529,24 @@ impl App {
         #[cfg(target_env = "gnu")]
         unsafe {
             libc::malloc_trim(0);
+        }
+    }
+
+    /// These hear and take nothing any more, from this moment: not when they
+    /// are drawn next, which waits for the screen.
+    pub fn deafen(&mut self, kind: Kind) {
+        for w in self.wins.iter().filter(|w| w.kind == kind) {
+            set_input(w.layer.wl_surface(), &self.compositor, Some(vec![]));
+            w.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            w.layer.commit();
+        }
+        self.flush();
+    }
+
+    /// The next frame of these counts as their first.
+    pub fn renew(&mut self, kind: Kind) {
+        for w in self.wins.iter_mut().filter(|w| w.kind == kind) {
+            (w.seen, w.sent, w.shown, w.dirty) = (false, false, None, true);
         }
     }
 
@@ -558,9 +602,14 @@ impl App {
             if !w.configured {
                 continue;
             }
-            let (pw, ph) = w.size;
+            let (mut pw, mut ph) = w.size;
             if pw == 0 || ph == 0 {
                 continue;
+            }
+            if let Some(p) = &w.port {
+                p.0.set_destination(pw as i32, ph as i32);
+                let k = w.view.density();
+                (pw, ph) = ((pw as f32 * k).round() as u32, (ph as f32 * k).round() as u32);
             }
             if w.canvas.as_ref().map(|p| (p.width(), p.height())) != Some((pw, ph)) {
                 w.canvas = Canvas::new(pw, ph);
@@ -1206,7 +1255,11 @@ impl CompositorHandler for App {
         match kind {
             Some(Kind::Flight) => crate::contact::set_off(self),
             // The print is in its corner: the surface it flew on goes.
-            Some(Kind::Print) => self.close_kind(Kind::Flight),
+            Some(Kind::Print) => {
+                self.close_kind(Kind::Flight);
+                crate::pencil::landed(self);
+            }
+            Some(Kind::Table) => crate::pencil::seen(self),
             None => crate::contact::capture::seen(self, surface),
             _ => {}
         }
@@ -1455,7 +1508,7 @@ impl App {
 
 impl App {
     /// Offers `text` as the clipboard, from this process (no wl-copy).
-    fn copy(&mut self, text: String) {
+    pub fn copy(&mut self, text: String) {
         let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
         let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]);
         source.set_selection(dd, self.serial);

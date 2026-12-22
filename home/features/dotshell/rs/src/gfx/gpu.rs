@@ -456,6 +456,10 @@ impl Gpu {
         Some((tex, [x, y]))
     }
 
+    pub fn forget(&mut self, key: u64) {
+        self.images.remove(&key);
+    }
+
     /// Lets go of what has not been drawn from lately (layers, kept for
     /// reuse a little while); `all` also drops what is only kept for speed
     /// (after a big surface closes).

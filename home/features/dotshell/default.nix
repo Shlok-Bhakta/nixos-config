@@ -32,6 +32,9 @@ in
     wl-screenrec # films the screen, on the GPU's encoder (src/take)
     wf-recorder # the same without one
     ffmpeg # makes what they leave an mp4
+    # Reads the words in a screenshot (src/pencil). English alone: 39 MB more
+    # for the system, where every language there is would be 1.1 GB.
+    (tesseract.override { enableLanguages = [ "eng" ]; })
   ];
 
   # iMessage in a window (dotshell messages), from the launcher too.

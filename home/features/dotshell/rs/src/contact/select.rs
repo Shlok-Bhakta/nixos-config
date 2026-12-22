@@ -7,6 +7,7 @@
 // half dark and half light, so they show on any picture, and between them
 // the screen is what it was.
 use super::{put, Ask};
+use crate::pencil::signs;
 use crate::take::marks;
 use crate::gfx::Canvas;
 use crate::osd::paint::Masks;
@@ -130,12 +131,34 @@ pub fn way(from: f32, to: f32, back: bool, first: bool) -> bool {
     to - from < if first { 0.0 } else if back { TURNS } else { -TURNS }
 }
 
+/// Where a screenshot goes first: its corner; to the table to be marked; or
+/// its words are read on the way.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum To {
+    #[default]
+    Print,
+    Mark,
+    Words,
+}
+
+impl To {
+    /// The sign that says so, and its colour.
+    fn sign(self) -> Option<(&'static [&'static str], Rgba)> {
+        match self {
+            To::Print => None,
+            To::Mark => Some((signs::PENCIL, RED)),
+            To::Words => Some((signs::LETTER, YELLOW)),
+        }
+    }
+}
+
 /// What is being chosen, over all screens.
 #[derive(Default)]
 pub struct Sel {
     pub fields: Vec<Field>,
     /// It will be filmed (take/), not photographed.
     pub film: bool,
+    pub to: To,
     /// Where you were.
     home: String,
     pointer: Option<(String, f32, f32)>,
@@ -215,6 +238,10 @@ pub struct Scrim {
     pub label: String,
     /// What is taken is filmed: the box is a piece of film, and red.
     pub film: bool,
+    /// It is to be marked, or read; and until there is a box the sign that
+    /// says so goes with the pointer.
+    pub to: To,
+    pub sign: Option<(f32, f32)>,
     /// Windows' corners, and how lit they are.
     pub marks: Vec<(Rect, f32)>,
     /// Taken: what says so is green.
@@ -242,11 +269,16 @@ pub fn lattice(w: u32, h: u32) -> Option<Rc<Canvas>> {
 impl Scrim {
     /// All of it at strength `k`.
     pub fn draw(&self, cv: &mut Canvas, mask: &Masks, k: f32) {
-        if k <= 0.0 {
+        self.draw_to(cv, mask, k, k);
+    }
+
+    /// The dots at strength `d`, and all else at `k`.
+    pub fn draw_to(&self, cv: &mut Canvas, mask: &Masks, d: f32, k: f32) {
+        if k <= 0.0 && d <= 0.0 {
             return;
         }
         let (w, h) = (cv.width() as i32, cv.height() as i32);
-        let paint = PixmapPaint { opacity: k, ..Default::default() };
+        let paint = PixmapPaint { opacity: d, ..Default::default() };
         let hole = self.hole.map(|r| [r[0].floor() as i32, r[1].floor() as i32, r[2].ceil() as i32, r[3].ceil() as i32]);
         if let Some(d) = &self.dots {
             let parts = match hole {
@@ -257,10 +289,22 @@ impl Scrim {
                 cv.draw_canvas_clipped(d, &paint, Transform::identity(), p);
             }
         }
-        for (r, on) in self.marks.iter().filter(|m| m.1 > 0.0) {
-            corners(cv, mask, *r, if self.took { GREEN } else if self.film { RED } else { MAUVE }, on * k);
+        if k <= 0.0 {
+            return;
         }
-        let ink = if self.took { GREEN } else { TEXT };
+        let to = self.to.sign().filter(|_| !self.film);
+        for (r, on) in self.marks.iter().filter(|m| m.1 > 0.0) {
+            corners(cv, mask, *r, if self.took { GREEN } else if self.film { RED } else { to.map_or(MAUVE, |t| t.1) }, on * k);
+        }
+        let ink = if self.took { GREEN } else { to.map_or(TEXT, |t| t.1) };
+        if let (Some((rows, c)), Some((x, y)), true) = (to, self.sign, self.label.is_empty()) {
+            // Under the pointer's hand, or over it where the screen ends.
+            let (sw, sh) = (signs::wide(rows) + 16.0, LED_H + 12.0);
+            let x = if x + 16.0 + sw > w as f32 { x - 16.0 - sw } else { x + 16.0 };
+            let y = if y + 16.0 + sh > h as f32 { y - 16.0 - sh } else { y + 16.0 };
+            rrect(cv, x.floor(), y.floor(), sw, sh, 8.0, CRUST.a(0.94 * k));
+            signs::draw(cv, rows, (x.floor(), y.floor(), sw, sh), c.a(k));
+        }
         // (With no box, the size is all of the screen's.)
         let ([l, t, r, b], line) = (hole.unwrap_or([0, 0, w, h]), hole.is_some() && !self.film);
         if self.film {
@@ -283,12 +327,16 @@ impl Scrim {
             let lw = if self.label.is_empty() { 0.0 } else { led_text_w(&self.label) };
             // Before it, or alone, the red light of a camera.
             let light = if self.film { icon_sized_size(LIGHT, LED_DOT, LED_GAP).0 + if lw > 0.0 { 10.0 } else { 0.0 } } else { 0.0 };
+            let light = to.map_or(light, |t| signs::wide(t.0) + 10.0);
             let (pw, ph) = (light + lw + 20.0, LED_H + 16.0);
             let x = (r as f32 - pw).max(8.0).min(w as f32 - pw - 8.0);
             let y = (b as f32 + 10.0).min(h as f32 - ph - 8.0).max(8.0);
             rrect(cv, x, y, pw, ph, 8.0, CRUST.a(0.94 * k));
             if self.film {
                 icon_sized(cv, x + 10.0, y + 8.0, LIGHT, LED_DOT, LED_GAP, RED.a(k), 0.0);
+            }
+            if let Some((rows, c)) = to {
+                signs::draw(cv, rows, (x + 10.0, y + 8.0, signs::wide(rows), LED_H), c.a(k));
             }
             led_text(cv, x + 10.0 + light, y + 8.0, &self.label, ink.a(k), 0.0, 0);
         }
@@ -393,7 +441,9 @@ impl View for SelectView {
         let place = hole.and_then(shown).map(|p| p.0);
         let took = sel.and_then(|s| s.took.as_ref()).filter(|t| t.0 == self.monitor).map(|t| t.1);
         let label = hole.or(took).and_then(shown).map_or(String::new(), |(_, (w, h))| format!("{w}X{h}"));
-        let scrim = Scrim { dots, hole: place, label, film, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
+        let to = sel.map_or(To::Print, |s| s.to);
+        let sign = sel.and_then(|s| s.pointer.as_ref()).filter(|p| p.0 == self.monitor && to != To::Print).map(|p| (p.1, p.2));
+        let scrim = Scrim { dots, hole: place, label, film, to, sign, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
         scrim.draw(cv, &self.mask, k);
         let lattice = sel.and_then(|s| s.field(&self.monitor)).map(|f| f.lattice);
         self.busy = lattice.is_some_and(|l| l.busy(now)) || self.marks.iter().any(|m| m.1.busy(now));
@@ -459,6 +509,18 @@ impl View for SelectView {
     fn key(&mut self, cx: &mut Cx, k: &Key) {
         if k.code == keys::ESC {
             cx.out.push(Out::Contact(Ask::Cancel));
+        }
+        // E and T, before the box or while it is drawn; once more, and it is
+        // a plain one again.
+        const E: u32 = 18;
+        const T: u32 = 20;
+        let to = match k.code {
+            E => To::Mark,
+            T => To::Words,
+            _ => return,
+        };
+        if let Some(s) = cx.st.contact.sel.as_mut().filter(|s| !s.over && !s.film) {
+            s.to = if s.to == to { To::Print } else { to };
         }
     }
 }

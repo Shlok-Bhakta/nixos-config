@@ -2,13 +2,15 @@
 // compositor. The screen as it is drawn is what is frozen; the surfaces are
 // configured, seen and closed as app.rs has them.
 use super::tour::Hung;
-use crate::contact::{shrink, Ask, Field, FlightView, Print, PrintView, Rect, Saved, Sel, SelectView};
+use crate::contact::{shrink, Ask, Field, FlightView, Print, PrintView, Rect, Saved, Sel, SelectView, To};
 use crate::gfx::Canvas;
+use crate::pencil::{self, table::{Raw, Table, TableView}, words::Reading, lay};
 use crate::state::State;
 use crate::ui::flow::Glide;
 use crate::ui::text::Text;
 use crate::view::{Cx, Out, Pointer};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tiny_skia::{PixmapPaint, Transform};
 
 type With = (crate::gfx::Backend, u64);
@@ -22,6 +24,14 @@ pub struct Shoot {
     pub select: Option<Hung>,
     pub flight: Option<Hung>,
     pub print: Option<Hung>,
+    pub table: Option<Hung>,
+    /// The screenshot, and as it is with its marks.
+    raw: Option<Raw>,
+    marked: Option<Raw>,
+    /// It takes so many ms to read (DOTSHELL_TOUR_READ: as long as it does),
+    /// and what it will have read by when.
+    pub reads: u64,
+    reading: Option<(Instant, Vec<lay::Word>)>,
     /// In the pointer's hand, and where it is held.
     icon: Option<(Canvas, (i32, i32))>,
     /// What the print is dropped on takes it.
@@ -78,6 +88,58 @@ impl Shoot {
         if let Some(p) = st.contact.print.as_mut() {
             p.leave(now, true);
         }
+        if let Some(t) = st.pencil.as_mut().filter(|t| t.open) {
+            t.shut(now);
+        }
+        self.reading = None;
+        self.table.iter_mut().for_each(|h| h.dirty = true);
+    }
+
+    fn lay(&mut self, st: &mut State, text: &mut Text, now: Instant, f: u64, with: With, from: Option<Rect>) {
+        let Some(p) = st.contact.print.as_ref() else { return };
+        let mut t = Table::new((1920.0, 1080.0), p.px, p.k, false, p.roll.clone(), from);
+        if let Some(r) = &self.raw {
+            t.lay(r.clone());
+        }
+        let v = TableView::new(&t);
+        st.pencil = Some(t);
+        self.table = Some(Hung::open(Box::new(v), &mut cx(st, text, &mut vec![], now), f, with));
+    }
+
+    /// pencil::done and back.
+    pub fn goes_back(&mut self, st: &mut State, keep: bool, now: Instant) {
+        self.sets_off(st, now);
+        match pencil::goes_back(st, keep, now) {
+            Some(pencil::Back::Marked(px, size)) => self.marked = Some((Arc::new(px), size)),
+            Some(pencil::Back::Bare) => self.marked = self.raw.clone(),
+            _ => {}
+        }
+        if let Some(h) = self.print.as_mut() {
+            (h.sent, h.dirty) = (false, true);
+        }
+        self.table.iter_mut().for_each(|h| h.dirty = true);
+    }
+
+    fn sets_off(&mut self, st: &mut State, now: Instant) {
+        if pencil::sets_off(st, now) {
+            self.uncover(st);
+            self.table.iter_mut().chain(&mut self.print).for_each(|h| h.dirty = true);
+        }
+    }
+
+    fn read(&mut self, st: &mut State, now: Instant) {
+        let (Some(p), Some((px, size))) = (st.contact.print.as_mut().filter(|p| !p.leaving() && !p.away()), self.marked.clone()) else { return };
+        p.read = Some(Reading::new(now));
+        let began = Instant::now();
+        let (words, ms) = if std::env::var_os("DOTSHELL_TOUR_READ").is_some() {
+            let words = pencil::words::at_once(&px, size, p.k);
+            (words, began.elapsed().as_millis() as u64)
+        } else {
+            // (Lines of words where there may be none.)
+            let (w, h) = (size.0 as f32, size.1 as f32);
+            (lay::words(&(0..30).map(|i| format!("5\t1\t1\t1\t{}\t1\t{}\t{}\t{}\t{}\t90\tx\n", i / 6, w * (0.06 + 0.15 * (i % 6) as f32), h * (0.1 + 0.17 * (i / 6) as f32), w * 0.11, h * 0.06)).collect::<String>(), 1.0, 0.0), self.reads)
+        };
+        self.reading = Some((now + Duration::from_millis(ms), words));
     }
 
     pub fn cancel(&mut self, st: &mut State, now: Instant) {
@@ -89,8 +151,9 @@ impl Shoot {
 
     pub fn purge(&mut self, st: &mut State) {
         st.contact = Default::default();
+        st.pencil = None;
         self.filmer.purge(st);
-        *self = Shoot { aims: std::mem::take(&mut self.aims), takes: self.takes, ..Default::default() };
+        *self = Shoot { aims: std::mem::take(&mut self.aims), takes: self.takes, reads: self.reads, ..Default::default() };
     }
 
     /// The pointer over one of them. While it has the print, the surfaces
@@ -107,7 +170,8 @@ impl Shoot {
             }
             return;
         }
-        if let Some(h) = if select { self.select.as_mut() } else { self.print.as_mut() } {
+        // (The table has the whole screen, and the lattice before that.)
+        if let Some(h) = if select && self.table.is_some() { self.table.as_mut() } else if select { self.select.as_mut() } else { self.print.as_mut() } {
             h.pointer(c, e);
         }
     }
@@ -115,7 +179,8 @@ impl Shoot {
     pub fn handle(&mut self, st: &mut State, text: &mut Text, now: Instant, f: u64, with: With, ask: Ask) {
         let mut outs = vec![];
         match ask {
-            Ask::Ready(_) => self.flight = Some(Hung::open(Box::new(FlightView::new()), &mut cx(st, text, &mut outs, now), f, with)),
+            Ask::Ready(_) if st.contact.sel.as_ref().is_some_and(|s| s.to == To::Mark) => {}
+            Ask::Ready(_) => self.flight = Some(Hung::open(Box::new(FlightView::new(false)), &mut cx(st, text, &mut outs, now), f, with)),
             Ask::Cancel => self.cancel(st, now),
             Ask::Take { cut, .. } if self.film => {
                 if let Some(c) = &self.frozen {
@@ -127,12 +192,35 @@ impl Shoot {
                 let (x, y, w, h) = (cut[0] as usize, cut[1] as usize, cut[2] as usize, cut[3] as usize);
                 let row = pic.width() as usize * 4;
                 let rgba: Vec<u8> = (y..y + h).flat_map(|v| pic.data()[v * row + x * 4..][..w * 4].iter().copied()).collect();
+                let to = st.contact.sel.as_ref().map_or(To::Print, |s| s.to);
+                let from = st.contact.sel.as_ref().and_then(|s| s.field(&monitor)).map(|f| f.place(cut));
                 st.contact.take(&monitor, cut, now, |pw, ph| shrink(&rgba, (cut[2], cut[3]), (pw, ph)));
                 if let Some(p) = st.contact.print.as_ref() {
                     let v = PrintView::new(p);
                     self.print = Some(Hung::open(Box::new(v), &mut cx(st, text, &mut outs, now), f, with));
                 }
+                self.raw = Some((Arc::new(rgba), (cut[2], cut[3])));
+                self.marked = self.raw.clone();
+                match to {
+                    To::Print => {}
+                    To::Mark => {
+                        self.flight = None;
+                        st.contact.print.as_mut().map(|p| p.start_out(now));
+                        self.lay(st, text, now, f, with, from);
+                    }
+                    To::Words => self.read(st, now),
+                }
             }
+            Ask::Mark => {
+                if st.contact.print.as_ref().is_some_and(|p| !p.leaving() && !p.away()) {
+                    self.reading = None;
+                    st.contact.print.as_mut().map(|p| p.read = None);
+                    self.lay(st, text, now, f, with, None);
+                }
+            }
+            Ask::Words => self.read(st, now),
+            Ask::Done => self.goes_back(st, true, now),
+            Ask::Back => self.goes_back(st, false, now),
             Ask::Drag(x, y) => {
                 let Some(p) = st.contact.print.as_mut() else { return };
                 self.icon = p.icon((x, y)).map(|(pm, at)| (Canvas::Cpu(pm), at));
@@ -150,7 +238,9 @@ impl Shoot {
     fn end(&mut self, st: &mut State) {
         st.contact.print = None;
         st.contact.scrims.clear();
-        (self.flight, self.print) = (None, None);
+        st.pencil = None;
+        (self.flight, self.print, self.table) = (None, None, None);
+        (self.raw, self.marked, self.reading) = (None, None, None);
         self.swapped = true;
     }
 
@@ -168,8 +258,22 @@ impl Shoot {
                 self.flight.iter_mut().for_each(|h| h.dirty = true);
             }
         }
+        if self.table.as_ref().is_some_and(|h| h.sent) {
+            self.sets_off(st, now);
+        }
         if self.print.as_ref().is_some_and(|h| h.sent) {
             self.flight = None;
+            if st.pencil.as_ref().is_some_and(|t| !t.open) && st.contact.print.as_ref().is_some_and(|p| !p.away() && p.landed(now)) {
+                (self.table, st.pencil) = (None, None);
+                self.swapped = true;
+            }
+        }
+        if self.reading.as_ref().is_some_and(|r| r.0 <= now) {
+            if let (Some((_, words)), Some(p)) = (self.reading.take(), st.contact.print.as_mut()) {
+                let (at, size) = (p.sharp(now), p.px);
+                p.read.iter_mut().for_each(|r| r.found(&words, size, at));
+                self.print.iter_mut().for_each(|h| h.dirty = true);
+            }
         }
     }
 
@@ -180,11 +284,11 @@ impl Shoot {
         if let Some((p, v)) = self.filmer.turn(st, now, ms, self.select.is_some()) {
             st.contact.print = Some(p);
             let with = (crate::gfx::backend(), 1);
-            self.flight = Some(Hung::open(Box::new(FlightView::new()), &mut cx(st, text, outs, now), f, with));
+            self.flight = Some(Hung::open(Box::new(FlightView::new(false)), &mut cx(st, text, outs, now), f, with));
             self.print = Some(Hung::open(Box::new(v), &mut cx(st, text, outs, now), f, with));
         }
         self.filmer.render(st, text, outs, now, f, ms, cost.as_deref_mut());
-        for (h, kind) in [(self.select.as_mut(), Kind::Select), (self.flight.as_mut(), Kind::Flight), (self.print.as_mut(), Kind::Print)] {
+        for (h, kind) in [(self.select.as_mut(), Kind::Select), (self.flight.as_mut(), Kind::Flight), (self.print.as_mut(), Kind::Print), (self.table.as_mut(), Kind::Table)] {
             let Some(h) = h else { continue };
             h.dirty |= dirty;
             if !st.contact.waits(kind, now) {
@@ -202,7 +306,7 @@ impl Shoot {
     /// Under the toasts: the flight and the print. Over everything: the
     /// frozen picture with its lattice, and what the pointer holds.
     pub fn low(&self) -> Vec<(&Canvas, i32, i32)> {
-        [&self.flight, &self.print].into_iter().flatten().filter_map(|h| Some((h.pm.as_ref()?, h.origin().0, h.origin().1))).collect()
+        [&self.flight, &self.print, &self.table].into_iter().flatten().filter_map(|h| Some((h.pm.as_ref()?, h.origin().0, h.origin().1))).collect()
     }
     pub fn high(&self) -> Vec<(&Canvas, i32, i32)> {
         let lattice = self.select.as_ref().and_then(|h| h.pm.as_ref());
@@ -215,6 +319,6 @@ impl Shoot {
     }
 
     pub fn flying(&self, st: &State, now: Instant) -> bool {
-        st.contact.print.as_ref().is_some_and(|p: &Print| p.born.is_some() && !p.landed(now))
+        st.contact.print.as_ref().is_some_and(|p: &Print| p.born.is_some() && !p.landed(now)) || st.pencil.is_some()
     }
 }

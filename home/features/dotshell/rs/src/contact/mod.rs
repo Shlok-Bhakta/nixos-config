@@ -15,7 +15,7 @@
 // paste when you are back.
 pub mod capture;
 pub mod hand;
-mod print;
+pub mod print;
 pub mod select;
 #[cfg(test)]
 mod tests;
@@ -23,10 +23,11 @@ mod tests;
 use crate::app::{App, Kind};
 use crate::gfx::Canvas;
 use crate::osd::paint::{stamp, Masks};
+use crate::pencil;
 use crate::ui::draw::Rgba;
 pub use print::{shrink, FlightView, Print, PrintView, Saved};
 #[allow(unused_imports)] // (the tour's)
-pub use select::{lattice, Field, Rect, Scrim, Sel, SelectView};
+pub use select::{lattice, Field, Rect, Scrim, Sel, SelectView, To};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -52,6 +53,12 @@ pub enum Ask {
     Save,
     /// Film (take/): the file goes to the trash.
     Toss,
+    /// The pencil and the letter (pencil/); and from the table, done or as
+    /// before.
+    Mark,
+    Words,
+    Done,
+    Back,
 }
 
 /// The shell's 3 px dots, centred on (x, y).
@@ -72,7 +79,7 @@ impl Contact {
     pub fn waits(&self, kind: Kind, now: Instant) -> bool {
         match kind {
             Kind::Flight => self.print.is_none(),
-            Kind::Print => !self.print.as_ref().is_some_and(|p| p.landed(now)),
+            Kind::Print => !self.print.as_ref().is_some_and(|p| p.landed(now) || p.away()),
             _ => false,
         }
     }
@@ -80,24 +87,27 @@ impl Contact {
     /// The picture is taken: the lattices go, but for that screen's, which
     /// the print takes along. `full`: a fullscreen window has that screen,
     /// and no print comes in front of it: its
-    /// lattice says that the picture is taken.
+    /// lattice says that the picture is taken. (Unless it is to be marked or
+    /// read, which you asked for.)
     pub fn take(&mut self, monitor: &str, cut: [u32; 4], now: Instant, photo: impl FnOnce(u32, u32) -> tiny_skia::Pixmap) {
         let Some(sel) = self.sel.as_mut() else { return };
         let Some(f) = sel.field(monitor) else { return };
-        let (size, place, full) = (f.size, f.place(cut), f.full);
-        if full {
+        let (size, place, full, k) = (f.size, f.place(cut), f.full, f.px.0 as f32 / f.size.0.max(1.0));
+        if full && sel.to == To::Print {
             return sel.took(monitor, cut, now);
         }
         sel.leave(Some(monitor), now);
         let scrim = self.scrims.get(monitor).cloned().unwrap_or_default();
-        self.print = Some(Print::new(monitor, size, place, scrim, photo));
+        let mut p = Print::new(monitor, size, place, scrim, photo);
+        (p.px, p.k, p.above) = ((cut[2], cut[3]), k, full);
+        self.print = Some(p);
     }
 }
 
 pub fn handle(app: &mut App, ask: Ask) {
     match ask {
         Ask::Ready(monitor) => {
-            if app.st.contact.sel.as_ref().and_then(|s| s.field(&monitor)).is_some_and(|f| !f.full) {
+            if app.st.contact.sel.as_ref().and_then(|s| s.field(&monitor)).is_some_and(|f| !f.full) && app.st.contact.sel.as_ref().is_some_and(|s| s.to != To::Mark) {
                 open_flight(app, &monitor);
             }
         }
@@ -106,6 +116,10 @@ pub fn handle(app: &mut App, ask: Ask) {
         Ask::Drag(x, y) => hand::lift(app, (x, y)),
         Ask::Save => hand::save(app),
         Ask::Toss => crate::take::toss(app),
+        Ask::Mark => pencil::mark(app),
+        Ask::Words => pencil::words::ask(app),
+        Ask::Done => pencil::done(app),
+        Ask::Back => pencil::back(app),
     }
 }
 
@@ -117,7 +131,8 @@ fn open_flight(app: &mut App, monitor: &str) {
     }
     app.close_kind(Kind::Flight);
     if let Some(out) = app.output_named(monitor) {
-        app.open(Kind::Flight, out, Box::new(FlightView::new()));
+        let above = app.st.contact.print.as_ref().is_some_and(|p| p.above);
+        app.open(Kind::Flight, out, Box::new(FlightView::new(above)));
     }
 }
 
@@ -133,17 +148,36 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
         return crate::take::begin(app, monitor, cut);
     }
     let Some(rgba) = app.shot.as_mut().and_then(|s| s.cut(monitor, cut)) else { return cancel(app) };
-    // On the clipboard before anything else happens.
+    let to = app.st.contact.sel.as_ref().map_or(To::Print, |s| s.to);
+    // On the clipboard before anything else happens. (One that is to be
+    // marked is not there until it is, nor in the clipboard's history: there
+    // may be something on it to hide. One that is read: its words are.)
     let size = (cut[2], cut[3]);
     let rgba = std::sync::Arc::new(rgba);
     let png = hand::encode(rgba.clone(), size);
-    app.copy_picture(png.clone());
-    app.flush();
+    if to == To::Print {
+        app.copy_picture(png.clone());
+        app.flush();
+    }
     app.st.contact.take(monitor, cut, now, |w, h| shrink(&rgba, size, (w, h)));
-    drop(rgba);
-    app.png = None;
-    if app.st.contact.print.is_some() {
-        send(app, hand::Goods::Picture(png), monitor);
+    (app.png, app.negative) = (None, None);
+    let place = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| f.place(cut));
+    match place.filter(|_| app.st.contact.print.is_some()) {
+        Some(from) if to == To::Mark => {
+            app.png = Some(hand::Goods::Picture(png.clone()));
+            app.negative = Some(png);
+            app.close_kind(Kind::Flight);
+            pencil::begin(app, from, (rgba, size));
+            corner(app, monitor);
+        }
+        Some(_) => {
+            drop(rgba);
+            send(app, hand::Goods::Picture(png), monitor);
+            if to == To::Words {
+                pencil::words::ask(app);
+            }
+        }
+        None => {}
     }
     app.dirty_all();
 }
@@ -152,12 +186,17 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
 pub fn send(app: &mut App, goods: hand::Goods, monitor: &str) {
     app.png = Some(goods);
     open_flight(app, monitor);
+    corner(app, monitor);
+    capture::covers_wait(app);
+}
+
+/// The surface it has in its corner.
+fn corner(app: &mut App, monitor: &str) {
     if let (Some(out), Some(p)) = (app.output_named(monitor), app.st.contact.print.as_ref()) {
         let view = PrintView::new(p);
         app.close_kind(Kind::Print);
         app.open(Kind::Print, out, Box::new(view));
     }
-    capture::covers_wait(app);
 }
 
 /// Escape, another button, or something else that wants the screen.
@@ -183,12 +222,15 @@ pub fn set_off(app: &mut App) {
 pub fn send_off(app: &mut App, quick: bool) {
     let Some(p) = app.st.contact.print.as_mut() else { return };
     p.leave(Instant::now(), quick);
+    pencil::shut(app);
+    let Some(p) = app.st.contact.print.as_ref() else { return };
     if p.born.is_none() {
         // Nobody has seen it.
         end(app);
     }
     app.dirty_kind(Kind::Flight);
     app.dirty_kind(Kind::Print);
+    app.dirty_kind(Kind::Table);
 }
 
 /// The print is no more.
@@ -198,6 +240,7 @@ pub fn end(app: &mut App) {
         capture::uncover(app, &p.monitor);
     }
     app.png = None;
+    pencil::end(app);
     app.close_kind(Kind::Flight);
     app.close_kind(Kind::Print);
     app.st.contact.scrims.clear();
@@ -212,6 +255,7 @@ pub fn sweep(app: &mut App) {
     if app.st.contact.print.as_ref().is_some_and(|p| p.over(now) && !p.lifted) {
         end(app);
     }
+    pencil::sweep(app);
     crate::take::late(app);
     capture::go(app);
 }
@@ -219,7 +263,7 @@ pub fn sweep(app: &mut App) {
 /// A window went fullscreen, or you are somewhere else: no print in front of
 /// a fullscreen window.
 pub fn look(app: &mut App) {
-    let Some(monitor) = app.st.contact.print.as_ref().filter(|p| !p.leaving()).map(|p| p.monitor.clone()) else { return };
+    let Some(monitor) = app.st.contact.print.as_ref().filter(|p| !p.leaving() && !p.above).map(|p| p.monitor.clone()) else { return };
     if capture::windows().iter().any(|w| w.0 == monitor && w.2) {
         send_off(app, true);
     }
@@ -228,6 +272,7 @@ pub fn look(app: &mut App) {
 /// The session locks: the frozen screens go, and the print.
 pub fn purge(app: &mut App) {
     capture::call_off(app);
+    pencil::end(app);
     app.st.contact = Contact::default();
     for k in [Kind::Select, Kind::Flight, Kind::Print] {
         app.close_kind(k);

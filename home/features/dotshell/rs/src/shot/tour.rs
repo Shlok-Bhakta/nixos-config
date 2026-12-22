@@ -70,6 +70,8 @@
 //   <ms> takes on|off              whether what the print is dropped on takes it
 //   <ms> launcher                  it opens (it is not drawn): the print and
 //                                  a screenshot half taken go
+//   <ms> reads <ms>                how long the reader takes from now on
+//   <ms> elsewhere                 another workspace: the table is left
 //   <ms> still <name>              the dropdown (or the toasts) as it is then,
 //                                  to DOTSHELL_TOUR_STILLS/<name>.png
 //   <ms> end
@@ -96,7 +98,7 @@ use crate::ui::text::{Style, Text};
 use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT, BTN_MIDDLE};
 use std::io::Write;
 use std::time::{Duration, Instant};
-use tiny_skia::{PathBuilder, PixmapPaint, Transform};
+use tiny_skia::{PathBuilder, Pixmap, PixmapPaint, Transform};
 
 const W: u32 = 1920;
 const H: u32 = 1080;
@@ -155,6 +157,8 @@ enum Do {
     Take,
     Takes(bool),
     Launcher,
+    Reads(u64),
+    Elsewhere,
     End,
 }
 
@@ -212,6 +216,14 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                     "2" => (3, Some('2'), "2"),
                     "3" => (4, Some('3'), "3"),
                     "4" => (5, Some('4'), "4"),
+                    "e" => (18, Some('e'), "E"),
+                    "a" => (30, Some('a'), "A"),
+                    "b" => (48, Some('b'), "B"),
+                    "h" => (35, Some('h'), "H"),
+                    "c" => (46, Some('c'), "C"),
+                    "ctrl+c" => (46, Some('c'), "CTRL C"),
+                    "ctrl+z" => (44, Some('z'), "CTRL Z"),
+                    "ctrl+shift+z" => (44, Some('Z'), "CTRL SHIFT Z"),
                     "p" => (25, Some('p'), "P"),
                     "Tab" => (keys::TAB, None, "TAB"),
                     "Delete" => (keys::DELETE, None, "DELETE"),
@@ -323,6 +335,8 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
             "take" => v.push((at, Do::Take)),
             "takes" => v.push((at, Do::Takes(it.next() == Some("on")))),
             "launcher" => v.push((at, Do::Launcher)),
+            "reads" => v.push((at, Do::Reads(num(it.next()).ok_or_else(bad)? as u64))),
+            "elsewhere" => v.push((at, Do::Elsewhere)),
             "end" => v.push((at, Do::End)),
             _ => return Err(bad()),
         }
@@ -449,6 +463,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut typing: Vec<(u64, char)> = vec![];
     let mut desk = Canvas::new(W, H).unwrap();
     desktop(&mut desk);
+    // (DOTSHELL_TOUR_DESK: a picture with words on it, for a screenshot.)
+    if let Some(p) = std::env::var_os("DOTSHELL_TOUR_DESK").and_then(|p| Pixmap::load_png(p).ok()) {
+        desk.draw_canvas(0, 0, &Canvas::Cpu(p), &PixmapPaint::default(), Transform::identity());
+    }
     // (With the bright window; a frozen screen has it too.)
     let mut lit = desk.snapshot();
     white_page(&mut lit);
@@ -473,7 +491,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         let mut keyed: Vec<Key> = vec![];
         let blind_input = blind.as_ref().map(|b| b.0.input());
         let (panel_at, toasts_at) = (panel.as_ref().map(Hung::reach), toasts.as_ref().map(Hung::reach));
-        let shooting = [&shoot.select, &shoot.print].map(|h| h.as_ref().map(Hung::reach));
+        let shooting = [if shoot.table.is_some() { &shoot.table } else { &shoot.select }, &shoot.print].map(|h| h.as_ref().map(Hung::reach));
         let under = |x: f32, y: f32| -> Surf {
             if shooting[0].as_ref().is_some_and(|r| in_rects(r, x, y, W as f32, H as f32)) {
                 return Surf::Select;
@@ -521,6 +539,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     let spot = match what.as_str() {
                         "panel" => panel.as_ref().and_then(|h| h.spot(id)),
                         "toasts" => toasts.as_ref().and_then(|h| h.spot(id)),
+                        "table" => shoot.table.as_ref().and_then(|h| h.spot(id)),
                         _ => bar.icon_of(id).map(|x| (x, strip / 2.0)),
                     };
                     match spot {
@@ -601,7 +620,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 Do::Key(code, ch, name) => {
                     caption = Some((format!("key {name}"), ms));
                     tell(ms, &format!("key {name}"));
-                    keyed.push(Key { code: *code, ch: *ch, ctrl: false, shift: false, alt: false, logo: false });
+                    keyed.push(Key { code: *code, ch: *ch, ctrl: name.contains("CTRL"), shift: name.contains("SHIFT"), alt: false, logo: false });
                 }
                 Do::Note(s) => {
                     caption = Some((s.clone(), ms));
@@ -762,6 +781,12 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     shoot.cancel(st, now);
                     dirty = true;
                 }
+                Do::Reads(ms) => shoot.reads = *ms,
+                Do::Elsewhere => {
+                    tell(ms, "another workspace");
+                    shoot.goes_back(st, false, now);
+                    dirty = true;
+                }
                 Do::End => {}
             }
         }
@@ -865,7 +890,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             dirty = true;
         }
         for k in keyed {
-            if let Some(h) = shoot.select.as_mut() {
+            if let Some(h) = shoot.table.as_mut().or(shoot.select.as_mut()) {
                 h.view.key(&mut Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 }, &k);
                 dirty = true;
             } else if st.blind.stage > 0 {
@@ -996,12 +1021,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         let sign = st.bar.film.clone();
         shoot.render(st, text, &mut outs, now, f, ms, dirty, cost.as_mut());
         dirty |= sign != st.bar.film;
-        if let Some(w) = on_lattice.as_mut().filter(|_| shoot.select.is_some()) {
-            // The box's size goes along with the pointer, and is not a part
-            // of what it passes over.
+        for w in on_lattice.iter_mut().chain(&mut on_print).filter(|_| shoot.select.is_some()) {
+            // The box's size goes along with the pointer (and the sign that
+            // it is to be marked or read), and is not a part of what it
+            // passes over.
             let (l, t, r, b) = (w.part.0, w.part.1, w.part.0 + w.part.2 as i32, w.part.1 + w.part.3 as i32);
-            let (x0, x1) = ((px as i32 - 150).clamp(l, r), (px as i32 + 150).clamp(l, r));
-            let (y0, y1) = ((py as i32 - 50).clamp(t, b), (py as i32 + 50).clamp(t, b));
+            let (x0, x1) = ((px as i32 - 230).clamp(l, r), (px as i32 + 150).clamp(l, r));
+            let (y0, y1) = ((py as i32 - 60).clamp(t, b), (py as i32 + 60).clamp(t, b));
             if x0 < x1 && y0 < y1 {
                 w.flies((x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize));
             }
@@ -1320,7 +1346,7 @@ impl Hung {
         Some(r.into_iter().map(|(a, b, w, h)| (a + x, b + y, w, h)).collect())
     }
 
-    fn spot(&self, id: &str) -> Option<(f32, f32)> {
+    pub fn spot(&self, id: &str) -> Option<(f32, f32)> {
         let (ox, oy) = self.origin();
         let (x, y, w, h) = crate::panels::find_hit(self.view.hits(), id)?;
         Some((ox as f32 + x + w / 2.0, oy as f32 + y + h / 2.0))

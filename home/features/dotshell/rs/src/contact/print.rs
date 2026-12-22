@@ -15,10 +15,16 @@
 // plays. It has its file already: clicked, that is on the clipboard; held
 // down, the holes turn red one after the other, and with the last it is dust
 // and its file in the trash.
+//
+// With the pointer on it, that of a screenshot has two signs at its left
+// edge: a pencil, and it flies back out to be marked (pencil/); a letter, and
+// the words in it are read. While they are, a row of dots goes over it; then
+// they light up where they are.
 use super::select::{Rect, Scrim};
 use super::{put, Ask};
 use crate::gfx::{Canvas, Pic};
 use crate::osd::paint::Masks;
+use crate::pencil::{ink::Roll, signs, words::Reading};
 use crate::theme::*;
 use crate::ui::draw::Rgba;
 use crate::ui::flow::{Curve, Glide};
@@ -64,6 +70,13 @@ const HEM: f32 = 5.0;
 const FRAME: Duration = Duration::from_millis(1000 / crate::take::RATE as u64);
 const REST: Duration = Duration::from_millis(600);
 const FEW: usize = 4;
+/// A sign at its edge, and how it comes out from under the card.
+const TAB: (f32, f32) = (31.0, 35.0);
+const PEEK: u64 = 120;
+/// Going back out it is so much quicker than coming in.
+const HASTE: f32 = 1.4;
+/// The picture itself is there, or gone, this early in the flight.
+pub const TAKES: f32 = 100.0;
 /// Held down: a click until then, and thrown away after this much more.
 const CLICK: u64 = 350;
 const TOSS: u64 = 450;
@@ -124,7 +137,7 @@ pub struct Print {
     photo: Pic,
     grains: Vec<Grain>,
     /// The lattice as it was let go of, which fades while the print flies.
-    scrim: Scrim,
+    pub scrim: Scrim,
     /// It set off. None: it lies ready under the frozen picture.
     pub born: Option<Instant>,
     /// The small surface has it.
@@ -142,6 +155,23 @@ pub struct Print {
     pub saved: Saved,
     pressed: Option<(f32, f32)>,
     pub film: Option<Film>,
+    /// The screenshot's own pixels: how many, and how many to one of the
+    /// shell's.
+    pub px: (u32, u32),
+    pub k: f32,
+    /// Over a fullscreen window: you asked for it.
+    pub above: bool,
+    /// What is drawn on it.
+    pub roll: Roll,
+    /// On its way back out of its corner since then, from so far in its
+    /// flight; or out.
+    out: Option<(Instant, f32)>,
+    /// The table is not ready for the picture.
+    pub held: bool,
+    /// 1: its two signs are out; and the one under the pointer.
+    peek: Glide,
+    sign: Option<usize>,
+    pub read: Option<Reading>,
 }
 
 /// A number for a grain, 0-1, the same every time.
@@ -244,11 +274,104 @@ impl Print {
             saved: Saved::No,
             pressed: None,
             film: None,
+            px: (w as u32, h as u32),
+            k: 1.0,
+            above: false,
+            roll: Roll::default(),
+            out: None,
+            held: false,
+            peek: Glide::still(0.0),
+            sign: None,
+            read: None,
         }
     }
 
+    /// It goes to the table before it has ever been in its corner.
+    pub fn start_out(&mut self, now: Instant) {
+        self.out = Some((now, 0.0));
+    }
+
+    /// When all of it is there to be looked at.
+    pub fn sharp(&self, now: Instant) -> Instant {
+        now + Duration::from_secs_f32((SHARP - self.t(now)).max(0.0) / 1000.0)
+    }
+
+    pub fn photo_size(&self) -> (u32, u32) {
+        (self.photo.width(), self.photo.height())
+    }
+
+    /// In its corner, without having flown there.
+    pub fn settle(&mut self) {
+        self.settled = true;
+        self.born = self.born.and_then(|b| b.checked_sub(Duration::from_millis(SHARP as u64)));
+    }
+
+    /// Off to the table, whose place for it is `at`.
+    pub fn go_out(&mut self, at: Rect, now: Instant) {
+        let t = self.t(now).min(SHARP);
+        self.spread(at);
+        self.out = Some((now, t));
+        self.hover = false;
+        self.pressed = None;
+        self.peek.toward(0.0, now, PEEK);
+    }
+
+    /// It is out, or on its way there.
+    pub fn away(&self) -> bool {
+        self.out.is_some()
+    }
+
+    /// The table has the picture now: it goes on from where it waited.
+    pub fn go_on(&mut self, now: Instant) {
+        let t = self.t(now);
+        self.held = false;
+        self.out = self.out.map(|_| (now, t));
+    }
+
+    /// Back to its corner from `at` (or from where it is, if it was not all
+    /// the way out), with another photo if it has changed.
+    pub fn come_back(&mut self, at: Rect, photo: Option<Pixmap>, now: Instant) {
+        let t = self.t(now);
+        if let Some(p) = photo {
+            self.photo = Pic::new(p);
+        }
+        self.spread(at);
+        self.out = None;
+        self.born = now.checked_sub(Duration::from_secs_f32(t / 1000.0)).or(Some(now));
+        self.settled = false;
+        self.used = Duration::ZERO;
+        self.since = None;
+        self.saved = Saved::No;
+        self.hover = false;
+    }
+
+    /// Its grains, between that place on the screen and its corner.
+    fn spread(&mut self, from: Rect) {
+        let (pw, ph) = (self.photo.width() as f32, self.photo.height() as f32);
+        let (cols, rows) = ((((pw + 1.0) / P) as u32).max(1), (((ph + 1.0) / P) as u32).max(1));
+        for (n, g) in self.grains.iter_mut().enumerate() {
+            let f = (((n as u32 % cols) as f32 + 0.5) / cols as f32, ((n as u32 / cols) as f32 + 0.5) / rows as f32);
+            g.from = (from[0] + f.0 * (from[2] - from[0]), from[1] + f.1 * (from[3] - from[1]));
+            g.c = average(&self.photo, (g.to.0 - self.photo_at.0 - 1.5, g.to.1 - self.photo_at.1 - 1.5));
+        }
+    }
+
+    pub fn dust(&self, now: Instant) -> f32 {
+        self.dust.get(now)
+    }
+
+    /// How much of the picture has left where it flies from.
+    pub fn gone(&self, now: Instant) -> f32 {
+        let t = (self.t(now) / TAKES).min(1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
     /// Since it set off, in ms.
-    fn t(&self, now: Instant) -> f32 {
+    pub fn t(&self, now: Instant) -> f32 {
+        if let Some((at, from)) = self.out {
+            let least = if self.held { TAKES.min(from) } else { 0.0 };
+            return (from - now.saturating_duration_since(at).as_secs_f32() * 1000.0 * HASTE).max(least);
+        }
         self.born.map_or(0.0, |b| now.saturating_duration_since(b).as_secs_f32() * 1000.0)
     }
 
@@ -256,7 +379,7 @@ impl Print {
     /// has it keeps to the last grain. (One that goes in mid-flight does so
     /// where it flies.)
     pub fn landed(&self, now: Instant) -> bool {
-        self.settled || self.t(now) >= LAND && self.dust.end() == 0.0
+        self.out.is_none() && (self.settled || self.t(now) >= LAND && self.dust.end() == 0.0)
     }
 
     pub fn leaving(&self) -> bool {
@@ -285,6 +408,7 @@ impl Print {
     /// The pointer has it, or it is back.
     pub fn lift(&mut self, up: bool, now: Instant) {
         self.lifted = up;
+        self.peek.toward(0.0, now, PEEK);
         // (Nothing is under the pointer while it carries it.)
         if let Some(f) = self.film.as_mut() {
             f.played = f.at(now);
@@ -299,13 +423,14 @@ impl Print {
 
     /// Runs its clock: which dots are lit, and that it goes with the last.
     fn tick(&mut self, now: Instant) {
+        let reads = self.read.as_ref().is_some_and(|r| r.busy(now));
         if let Saved::Yes(at) = self.saved {
-            if now >= at + SAID && self.dust.end() == 0.0 {
+            if !reads && now >= at + SAID && self.dust.end() == 0.0 {
                 self.leave(now, false);
             }
             return;
         }
-        let run = self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
+        let run = !reads && !self.away() && self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
         match (run, self.since) {
             (true, None) => self.since = Some(now),
             (false, Some(s)) => {
@@ -330,6 +455,9 @@ impl Print {
 
     /// When it looks another way next, if nothing happens.
     fn next(&self, now: Instant) -> Option<Duration> {
+        if let Some(d) = self.read.as_ref().and_then(|r| r.next(now)) {
+            return Some(d);
+        }
         if let Saved::Yes(at) = self.saved {
             return Some((at + SAID).saturating_duration_since(now));
         }
@@ -343,6 +471,10 @@ impl Print {
 
     fn enter(&mut self, on: bool, now: Instant) {
         self.hover = on;
+        self.sign = self.sign.filter(|_| on);
+        if self.signs() {
+            self.peek.toward(if on && !self.ended { 1.0 } else { 0.0 }, now, PEEK);
+        }
         if let Some(f) = self.film.as_mut() {
             f.played = f.at(now);
             f.plays = on.then_some(now);
@@ -355,8 +487,30 @@ impl Print {
         }
     }
 
+    /// It can be marked and read.
+    fn signs(&self) -> bool {
+        self.film.is_none()
+    }
+
+    /// Where its signs are when they are out, from the card's corner.
+    fn tabs(&self) -> [(f32, f32); 2] {
+        let y = ((self.card[3] - self.card[1]) / 2.0).floor();
+        [(-TAB.0, y - TAB.1 - 1.0), (-TAB.0, y + 1.0)]
+    }
+
+    /// The sign at this place, from the card's corner.
+    fn tab_at(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.signs() || self.peek.end() < 1.0 {
+            return None;
+        }
+        self.tabs().iter().position(|t| x >= t.0 && x < t.0 + TAB.0 && y >= t.1 - 1.0 && y < t.1 + TAB.1 + 1.0)
+    }
+
     pub fn busy(&self, now: Instant) -> bool {
-        self.born.is_some() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now) || self.film.as_ref().is_some_and(|f| f.toss.busy(now))
+        self.peek.busy(now)
+            || self.read.as_ref().is_some_and(|r| r.moves(now))
+            || self.away() && self.t(now) > 0.0
+            || self.born.is_some() && !self.away() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now) || self.film.as_ref().is_some_and(|f| f.toss.busy(now))
     }
 
     /// The button is down on it, or no longer. True: that was a click.
@@ -388,7 +542,7 @@ impl Print {
 
     /// All of it but the lattice, with the screen's (dx, dy) at the canvas's
     /// top left.
-    fn draw(&self, cv: &mut Canvas, mask: &Masks, now: Instant, (dx, dy): (f32, f32)) {
+    pub fn draw(&self, cv: &mut Canvas, mask: &Masks, now: Instant, (dx, dy): (f32, f32)) {
         let (t, dust) = (self.t(now), self.dust.get(now));
         let there = self.there.get(now);
         if there <= 0.0 || dust >= 1.0 {
@@ -399,6 +553,18 @@ impl Print {
         let plate = come * come * (3.0 - 2.0 * come) * (1.0 - dust) * there;
         let [x, y, r, b] = self.card;
         let (x, y, w, h) = (x - dx, y - dy, r - x, b - y);
+        let peek = self.peek.get(now);
+        if plate > 0.0 && peek > 0.0 {
+            for (i, (tx, ty)) in self.tabs().into_iter().enumerate() {
+                // (Out from under the card, and as wide as there is of it.)
+                let (tx, ty) = (x + tx + ((1.0 - peek) * TAB.0).round(), y + ty);
+                let lit = self.sign == Some(i);
+                rrect(cv, tx, ty, TAB.0 + 12.0, TAB.1, 8.0, if lit { SURFACE0 } else { CRUST }.a(plate));
+                rrect_border(cv, tx, ty, TAB.0 + 12.0, TAB.1, 8.0, SURFACE0.a(plate));
+                let (rows, c) = if i == 0 { (signs::PENCIL, RED) } else { (signs::LETTER, YELLOW) };
+                signs::draw(cv, rows, (tx + 1.0, ty, TAB.0, TAB.1), c.a(plate * if lit { 1.0 } else { 0.8 }));
+            }
+        }
         if plate > 0.0 {
             rrect(cv, x, y, w, h, self.round(), CRUST.a(plate));
             rrect_border(cv, x, y, w, h, self.round(), SURFACE0.a(plate));
@@ -423,6 +589,10 @@ impl Print {
         }
         if photo > 0.0 {
             cv.draw_image((self.photo_at.0 - dx) as i32, (self.photo_at.1 - dy) as i32, self.picture(now), &PixmapPaint { opacity: photo, ..Default::default() }, Transform::identity());
+        }
+        if let Some(r) = self.read.as_ref().filter(|_| photo > 0.0) {
+            let at = [self.photo_at.0 - dx, self.photo_at.1 - dy, self.photo.width() as f32, self.photo.height() as f32];
+            r.draw(cv, mask, now, at, (x, y, w, h), photo);
         }
         if plate > 0.0 {
             let lit = self.lit(now);
@@ -552,17 +722,18 @@ pub fn shrink(rgba: &[u8], (w, h): (u32, u32), (pw, ph): (u32, u32)) -> Pixmap {
 pub struct FlightView {
     mask: Masks,
     busy: bool,
+    above: bool,
 }
 
 impl FlightView {
-    pub fn new() -> FlightView {
-        FlightView { mask: Masks::new(6), busy: false }
+    pub fn new(above: bool) -> FlightView {
+        FlightView { mask: Masks::new(6), busy: false, above }
     }
 }
 
 impl View for FlightView {
     fn spec(&self) -> Spec {
-        Spec { layer: Layer::Top, anchor: Anchor::all(), exclusive: -1, keyboard: KeyboardInteractivity::None, namespace: "dotshell-print", margin: (0, 0, 0, 0) }
+        Spec { layer: if self.above { Layer::Overlay } else { Layer::Top }, anchor: Anchor::all(), exclusive: -1, keyboard: KeyboardInteractivity::None, namespace: "dotshell-print", margin: (0, 0, 0, 0) }
     }
 
     fn size(&mut self, _: &mut Cx) -> (u32, u32) {
@@ -595,14 +766,20 @@ impl View for FlightView {
 pub struct PrintView {
     mask: Masks,
     size: (f32, f32),
+    above: bool,
+    /// Its signs, as they take the pointer; nothing does while it is away.
+    tabs: Vec<(i32, i32, i32, i32)>,
+    away: bool,
     busy: bool,
     /// The next look that has been asked for.
     woken: Option<Instant>,
+    /// The button went down on this sign.
+    tapped: Option<usize>,
 }
 
 impl PrintView {
     pub fn new(p: &Print) -> PrintView {
-        PrintView { mask: Masks::new(6), size: (p.card[2] - p.card[0], p.card[3] - p.card[1]), busy: true, woken: None }
+        PrintView { mask: Masks::new(6), size: (p.card[2] - p.card[0], p.card[3] - p.card[1]), above: p.above, tabs: vec![], away: p.away(), busy: true, woken: None, tapped: None }
     }
 
     fn on(&self, x: f32, y: f32) -> bool {
@@ -614,7 +791,7 @@ impl View for PrintView {
     fn spec(&self) -> Spec {
         // (Under the toasts and the volume, which are in the overlay layer,
         // and under a fullscreen window.)
-        Spec { layer: Layer::Top, anchor: Anchor::BOTTOM | Anchor::RIGHT, exclusive: -1, keyboard: KeyboardInteractivity::None, namespace: "dotshell-print", margin: (0, 0, 0, 0) }
+        Spec { layer: if self.above { Layer::Overlay } else { Layer::Top }, anchor: Anchor::BOTTOM | Anchor::RIGHT, exclusive: -1, keyboard: KeyboardInteractivity::None, namespace: "dotshell-print", margin: (0, 0, 0, 0) }
     }
 
     fn size(&mut self, _: &mut Cx) -> (u32, u32) {
@@ -624,12 +801,20 @@ impl View for PrintView {
     fn draw(&mut self, cx: &mut Cx, cv: &mut Canvas) {
         let now = cx.now;
         let Some(p) = cx.st.contact.print.as_mut() else { return };
+        self.away = p.away();
+        if self.away {
+            // The table has it.
+            self.busy = false;
+            return;
+        }
         p.settled = true;
         p.tick(now);
         if p.tossed(now) {
             cx.out.push(Out::Contact(Ask::Toss));
         }
         p.draw(cv, &self.mask, now, (p.card[0] - AIR, p.card[1] - AIR));
+        let tabs = if p.signs() && p.peek.end() > 0.0 { p.tabs().to_vec() } else { vec![] };
+        self.tabs = tabs.into_iter().map(|t| ((AIR + t.0) as i32, (AIR + t.1) as i32 - 1, TAB.0 as i32, TAB.1 as i32 + 2)).collect();
         self.busy = p.busy(now);
         // Still but for the next of its eight dots: one redraw, then.
         // (Asked for before, it comes; unless something is due sooner.)
@@ -647,18 +832,41 @@ impl View for PrintView {
     }
 
     fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
-        Some(vec![(AIR as i32, AIR as i32, self.size.0 as i32, self.size.1 as i32)])
+        if self.away {
+            return Some(vec![]);
+        }
+        let mut all = vec![(AIR as i32, AIR as i32, self.size.0 as i32, self.size.1 as i32)];
+        all.extend(&self.tabs);
+        Some(all)
     }
 
     fn clickable(&self, x: f32, y: f32) -> bool {
-        self.on(x, y)
+        self.on(x, y) || self.tabs.iter().any(|t| x >= t.0 as f32 && y >= t.1 as f32 && x < (t.0 + t.2) as f32 && y < (t.1 + t.3) as f32)
     }
 
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
         let now = cx.now;
-        let Some(p) = cx.st.contact.print.as_mut().filter(|p| !p.lifted) else { return };
+        let Some(p) = cx.st.contact.print.as_mut().filter(|p| !p.lifted && !p.away()) else { return };
+        if let Pointer::Enter(x, y) | Pointer::Motion(x, y) = *ev {
+            p.sign = p.tab_at(x - AIR, y - AIR).filter(|_| p.pressed.is_none());
+        }
         match *ev {
-            Pointer::Enter(x, y) => p.enter(self.on(x, y), now),
+            Pointer::Enter(x, y) => p.enter(self.on(x, y) || p.sign.is_some(), now),
+            // On a sign, or pulled off one: that moves nothing.
+            Pointer::Motion(..) if p.sign.is_some() => {
+                if !p.hover {
+                    p.enter(true, now);
+                }
+            }
+            Pointer::Press { button: BTN_LEFT, .. } if p.sign.is_some() => {
+                self.tapped = p.sign.filter(|_| !p.ended);
+            }
+            Pointer::Release { button: BTN_LEFT, .. } if self.tapped.is_some() => {
+                let sign = self.tapped.take();
+                if sign == p.sign && !p.ended {
+                    cx.out.push(Out::Contact(if sign == Some(0) { Ask::Mark } else { Ask::Words }));
+                }
+            }
             Pointer::Motion(x, y) => {
                 if self.on(x, y) != p.hover {
                     p.enter(self.on(x, y), now);
@@ -672,6 +880,7 @@ impl View for PrintView {
                 }
             }
             Pointer::Leave => {
+                self.tapped = None;
                 p.pressed = None;
                 p.hold(false, now);
                 p.enter(false, now);

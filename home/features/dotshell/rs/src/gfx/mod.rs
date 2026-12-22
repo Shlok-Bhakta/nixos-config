@@ -76,6 +76,14 @@ impl Pic {
         }
     }
 
+    /// It will not be drawn again: the GPU's copy of it goes. (They are kept
+    /// until a large surface closes, which is long for a picture that is new
+    /// with every frame.)
+    pub fn forget(self) {
+        #[cfg(feature = "gpu")]
+        gpu::with(|g| g.forget(self.key));
+    }
+
     #[cfg(all(test, feature = "gpu"))]
     pub fn into_inner(self) -> Pixmap {
         self.px

@@ -47,6 +47,7 @@ mod lock;
 mod lock_notify;
 mod messages;
 mod panels;
+mod pencil;
 mod phone;
 mod pilot;
 mod privacy;
@@ -131,6 +132,7 @@ fn main() {
         Some("--bench") => return bar::bench(),
         Some("--capture") => return privacy::watch(),
         Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
+        Some("--read") if args.len() > 2 => std::process::exit(pencil::words::run(&args[2], args.get(3).and_then(|k| k.parse().ok()).unwrap_or(1.0))),
         #[cfg(feature = "gpu")]
         Some("--gpu-probe") => std::process::exit(gfx::probe::run()),
         _ => {}
@@ -387,6 +389,9 @@ fn main() {
                     let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
                     stirred |= keybed::stirs(ev);
                     looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow" | "moveworkspacev2");
+                    if matches!(ev, "workspacev2" | "activespecialv2") {
+                        pencil::back(app);
+                    }
                     match ev {
                         "custom" => {
                             keybed::event(app, ev, arg);
