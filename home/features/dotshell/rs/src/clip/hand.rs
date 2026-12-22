@@ -103,6 +103,11 @@ impl Hand {
         true
     }
 
+    /// Whether the clip is still what is on the clipboard.
+    pub fn holds(&self) -> bool {
+        self.given.is_some()
+    }
+
     /// Calls clip::landed once the compositor has done all it was asked.
     pub fn tell(&self, shm: &Shm, qh: &QueueHandle<App>, what: Landed) {
         if let Some(b) = shm.wl_shm().backend().upgrade() {

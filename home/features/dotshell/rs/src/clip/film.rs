@@ -45,6 +45,8 @@ const HOLES: i32 = 12;
 const TAP: u64 = 120;
 const COME: u32 = 90;
 const GO: u32 = 110;
+/// The holes are alight for this long before, if it was only copied.
+const KEPT: u32 = 160;
 /// The gate's frame is grains after this; and those are gone after that.
 const BREAK: f32 = 50.0;
 const GRAINS: f32 = 160.0;
@@ -55,10 +57,14 @@ const DOWN: i32 = 5;
 const NUDGE: f32 = 9.0;
 /// A clip that was read late comes in.
 const SOFT: u64 = 100;
+/// The light a frame has less, beside the gate.
+const DIM: f32 = 0.58;
 
 /// What is on a frame, drawn once.
 struct Cel {
     pic: Pic,
+    /// How much of its light it loses beside the gate: a picture has more.
+    dim: f32,
     /// It was not there when its frame came into sight.
     since: Option<Instant>,
 }
@@ -77,6 +83,9 @@ pub struct FilmView {
     phase: Phase,
     /// The frame in the middle, on its way to the gate's.
     pos: Glide,
+    /// Where the light is: it goes with the film, but for the coming, when it is
+    /// on the frame in the middle from the first.
+    lit: Glide,
     gate: usize,
     bumps: u32,
     nudge: Glide,
@@ -88,6 +97,7 @@ pub struct FilmView {
     /// Those that have been seen with nothing on them yet.
     bare: HashSet<String>,
     burst: Option<Instant>,
+    kept: Option<Instant>,
     grains: Vec<Grain>,
     busy: bool,
     gone: bool,
@@ -103,6 +113,7 @@ impl Default for FilmView {
             round: None,
             phase: Phase::Off,
             pos: Glide::still(0.0),
+            lit: Glide::still(0.0),
             gate: 0,
             bumps: 0,
             nudge: Glide::still(0.0),
@@ -112,6 +123,7 @@ impl Default for FilmView {
             cels: HashMap::new(),
             bare: HashSet::new(),
             burst: None,
+            kept: None,
             grains: vec![],
             busy: false,
             gone: false,
@@ -238,6 +250,12 @@ fn bare() -> Option<Pic> {
     done(pm)
 }
 
+/// Text on the film's own ground, or a picture, which would outshine the text
+/// in the gate.
+fn dim(f: &Frame) -> f32 {
+    if f.pic.is_some() { 0.74 } else { DIM }
+}
+
 /// What a clip looks like, once there is something to see of it.
 fn cel(text: &mut Text, preview: &str, f: &Frame) -> Option<Pic> {
     if f.mime.is_some() && f.pic.is_none() && !f.blind {
@@ -311,15 +329,18 @@ impl FilmView {
             self.cels.clear();
             self.bare.clear();
             self.grains.clear();
-            (self.burst, self.gone) = (None, false);
+            (self.burst, self.kept, self.gone) = (None, None, false);
             self.nudge = Glide::still(0.0);
             // In from the frame before, as the tap would have moved it.
             self.pos = Glide::still(reel.gate as f32 - 1.0);
             self.pos.go(reel.gate as f32, now, 0, TAP + 40, Curve::Out);
+            self.lit = Glide::still(reel.gate as f32);
         }
         if self.gate != reel.gate {
             self.gate = reel.gate;
             self.pos.go(reel.gate as f32, now, 0, TAP, Curve::Out);
+            // (The light is there first, and says what letting go would paste.)
+            self.lit.go(reel.gate as f32, now, 0, TAP / 2, Curve::Out);
         }
         if self.bumps != reel.bumps.0 {
             self.bumps = reel.bumps.0;
@@ -329,8 +350,13 @@ impl FilmView {
         }
         if self.phase != reel.phase {
             self.phase = reel.phase;
-            let (to, ms) = if reel.phase == Phase::Up { (1.0, COME) } else { (0.0, GO) };
-            self.level.send([to], now, 0, ms);
+            let (to, wait, ms) = match reel.phase {
+                Phase::Up => (1.0, 0, COME),
+                Phase::Kept => (0.0, KEPT, GO),
+                _ => (0.0, 0, GO),
+            };
+            self.level.send([to], now, wait, ms);
+            self.kept = (reel.phase == Phase::Kept).then_some(now);
             if reel.phase == Phase::Given {
                 self.burst = Some(now);
                 let x = self.left(self.gate, now);
@@ -354,6 +380,11 @@ impl FilmView {
 impl FilmView {
     pub fn at(&self, now: Instant) -> f32 {
         self.pos.get(now)
+    }
+    /// Every frame in sight has its picture.
+    pub fn whole(&self, reel: &super::Reel, now: Instant) -> bool {
+        let seen = |i: &usize| (1 - FW..W).contains(&self.left(*i, now));
+        (0..reel.clips.len()).filter(seen).all(|i| self.cels.contains_key(&reel.clips[i].id))
     }
     /// Where the grains end up.
     pub fn ends(&self) -> Vec<(f32, f32)> {
@@ -404,12 +435,14 @@ impl View for FilmView {
         let (y0, y1) = (AIR + EDGE, AIR + EDGE + FH);
         lay(pm, film, 0, AIR, [0, AIR, W, y0], level);
         lay(pm, film, 0, AIR, [0, y1, W, H], level);
-        let at = self.pos.get(now);
-        self.cels.retain(|id, _| reel.frames.contains_key(id));
+        let (at, lit) = (self.pos.get(now), self.lit.get(now));
+        // (The film runs behind the taps: what it still shows stays, too.)
+        let sight = (at - 3.0).floor().max(0.0) as usize..=(at + 3.0).ceil().max(0.0) as usize;
+        self.cels.retain(|id, _| reel.frames.contains_key(id) || sight.clone().any(|i| reel.clips.get(i).is_some_and(|c| c.id == *id)));
         // From the right on.
         let mut free = W;
         let mut wrote = false;
-        for i in (at - 3.0).floor().max(0.0) as usize..=(at + 3.0).ceil().max(0.0) as usize {
+        for i in sight {
             let x = self.left(i, now);
             let Some(clip) = reel.clips.get(i).filter(|_| x < W && x + FW > 0) else { continue };
             lay(pm, film, 0, AIR, [x + FW, y0, free, y1], level);
@@ -419,7 +452,7 @@ impl View for FilmView {
                     Some(pic) => {
                         wrote = true;
                         let since = self.bare.remove(&clip.id).then_some(now);
-                        self.cels.insert(clip.id.clone(), Cel { pic, since });
+                        self.cels.insert(clip.id.clone(), Cel { pic, dim: dim(&reel.frames[&clip.id]), since });
                     }
                     None => {
                         self.bare.insert(clip.id.clone());
@@ -427,7 +460,10 @@ impl View for FilmView {
                 }
             }
             // Darker away from the gate; the one in it goes first, to grains.
-            let mut light = 1.0 - 0.58 * smooth((i as f32 - at).abs());
+            let cel = self.cels.get(&clip.id);
+            let k = cel.map_or(0.0, |c| c.since.map_or(1.0, |t| crate::view::progress(t, now, SOFT)));
+            let dim = DIM + cel.map_or(0.0, |c| (c.dim - DIM) * k);
+            let mut light = 1.0 - dim * smooth((i as f32 - lit).abs());
             if i == self.gate {
                 light *= burst.map_or(1.0, |ms| 1.0 - smooth(ms / BREAK));
             }
@@ -437,8 +473,6 @@ impl View for FilmView {
                 let c = CRUST.a(1.0 - (1.0 - level) / (1.0 - over));
                 crate::ui::fill(pm, x.max(0) as f32, y0 as f32, ((x + FW).min(W) - x.max(0)) as f32, FH as f32, c);
             }
-            let cel = self.cels.get(&clip.id);
-            let k = cel.map_or(0.0, |c| c.since.map_or(1.0, |t| crate::view::progress(t, now, SOFT)));
             if k < 1.0 {
                 lay(pm, ground, x, y0, part, over);
                 self.busy |= cel.is_some();
@@ -454,7 +488,7 @@ impl View for FilmView {
             let next = [self.gate + 3, self.gate.wrapping_sub(3), self.gate + 4];
             let next = next.iter().filter_map(|i| reel.clips.get(*i)).find(|c| !self.cels.contains_key(&c.id) && !self.bare.contains(&c.id) && reel.frames.contains_key(&c.id));
             if let Some((c, pic)) = next.and_then(|c| Some((c, cel(cx.text, &c.text, &reel.frames[&c.id])?))) {
-                self.cels.insert(c.id.clone(), Cel { pic, since: None });
+                self.cels.insert(c.id.clone(), Cel { pic, dim: dim(&reel.frames[&c.id]), since: None });
             }
         }
 
@@ -462,10 +496,11 @@ impl View for FilmView {
         let mut out = std::mem::take(&mut self.out);
         out.clear();
         let first = self.run(now).rem_euclid(HOLES);
+        let kept = self.kept.map_or(0.0, |t| smooth(crate::view::progress(t, now, 80)));
         for k in 0..=W / HOLES {
             let x = (first + k * HOLES - HOLES / 2) as f32;
             let d = (x - W as f32 / 2.0).abs() - FW as f32 / 2.0;
-            let lit = 1.0 - smooth((d + 8.0) / 12.0);
+            let lit = (1.0 - smooth((d + 8.0) / 12.0)).max(kept);
             // (Not into the card's round corners.)
             if !(9.0..=W as f32 - 9.0).contains(&x) {
                 continue;

@@ -329,7 +329,7 @@ hl.bind("SUPER_L", hl.dsp.event("keybed up"), { release = true, non_consuming = 
 -- whatever dotshell does or does not do, with the first of these:
 --   * SUPER goes up (told here before any bind, submap or inhibitor, and under
 --     the lock too)
---   * a key that is not V or SHIFT, or a click or scroll with SUPER
+--   * a key that is not V or SHIFT, or a click or scroll
 --   * a look every second finds SUPER up (another VT or an unplugged keyboard
 --     took the key up with it)
 --   * nothing pressed for 30 s
@@ -440,7 +440,7 @@ end
 
 bind(mod("V"), function()
   clipTap(false)
-end, "Launch: Clipboard")
+end, "Launch: Clipboard, V V for older")
 
 holdBinds = {
   -- (After the first V this is nobody's yet, and before it never seen here.)
@@ -454,15 +454,18 @@ holdBinds = {
     return { pass_event = not hold }
   end, { ignore_mods = true }),
 }
+-- Any button, whatever else is held, and the window or bind still gets it.
+for _, key in ipairs({ "mouse:272", "mouse:273", "mouse:274", "mouse:275", "mouse:276", "mouse_down", "mouse_up", "mouse_left", "mouse_right" }) do
+  table.insert(holdBinds, hl.bind(key, callOff, { ignore_mods = true, non_consuming = true }))
+end
 for _, b in ipairs(holdBinds) do
   b:set_enabled(false)
 end
 
--- Dragging or scrolling with SUPER puts either of them away.
-for _, key in ipairs({ "mouse:272", "mouse:273", "mouse_down", "mouse_up" }) do
+-- Clicking or scrolling with SUPER puts the keyboard map away too.
+for _, key in ipairs({ "mouse:272", "mouse:273", "mouse:274", "mouse_down", "mouse_up" }) do
   hl.bind(mod(key), function()
     hl.dispatch(hl.dsp.event("keybed up"))
-    callOff()
   end, { non_consuming = true })
 end
 

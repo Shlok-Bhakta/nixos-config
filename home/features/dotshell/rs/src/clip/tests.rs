@@ -52,9 +52,9 @@ impl Desk {
 fn goes_back_and_forth_and_never_round() {
     let (clips, frames) = demo();
     let mut r = Reel::default();
-    assert!(!r.show(vec![], Default::default(), 1) && !r.show(clips[..1].to_vec(), Default::default(), 1));
+    assert!(!r.show(vec![], Default::default(), &[1]) && !r.show(clips[..1].to_vec(), Default::default(), &[1]));
     assert_eq!(r.phase, Phase::Off);
-    assert!(r.show(clips.clone(), frames, 1));
+    assert!(r.show(clips.clone(), frames, &[1]));
     // The one before the newest.
     assert_eq!(r.in_gate(), Some("899"));
     r.step(-1);
@@ -68,8 +68,16 @@ fn goes_back_and_forth_and_never_round() {
     r.leave(Phase::Left);
     assert_eq!((r.gate, r.phase), (clips.len() - 1, Phase::Given));
     // Taps that came before the history did count.
-    assert!(r.show(clips.clone(), Default::default(), 3) && r.gate == 3);
-    assert!(r.show(clips[..2].to_vec(), Default::default(), 9) && r.gate == 1);
+    assert!(r.show(clips.clone(), Default::default(), &[1; 3]) && r.gate == 3);
+    assert!(r.show(clips[..2].to_vec(), Default::default(), &[1; 9]) && r.gate == 1);
+    // And lead where they would have, had it been there.
+    for taps in [vec![1, 1, 1, -1], vec![1, -1, -1, 1], vec![1, 1, -1, -1, -1], vec![1, -1]] {
+        let mut late = Reel::default();
+        assert!(late.show(clips[..2].to_vec(), Default::default(), &taps));
+        assert!(r.show(clips[..2].to_vec(), Default::default(), &taps[..1]));
+        taps[1..].iter().for_each(|by| r.step(*by));
+        assert_eq!(late.gate, r.gate, "{taps:?}");
+    }
 }
 
 #[test]
@@ -96,6 +104,23 @@ fn terminals_get_their_own_chord() {
     for c in ["firefox", "helium", "code", "org.gnome.Nautilus", "football-manager", "steam", "", "obsidian"] {
         assert_eq!(chord(c), "CTRL", "{c}");
     }
+}
+
+/// Asked for once more after its bytes were told, a clip is read once more;
+/// asked for while they are read, it is not.
+#[test]
+fn a_clip_let_go_of_is_read_again() {
+    use super::load::Loader;
+    let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let l = Loader::idle();
+    l.want(ids(&["a", "b"]));
+    assert_eq!(l.next().as_deref(), Some("a"));
+    l.want(ids(&["a", "b"]));
+    l.told();
+    assert_eq!(l.next().as_deref(), Some("b"));
+    l.told();
+    l.want(ids(&["b"]));
+    assert_eq!(l.next().as_deref(), Some("b"));
 }
 
 #[test]
@@ -134,7 +159,7 @@ fn comes_goes_and_rests() {
     d.rest();
     assert!(d.px() == still, "there and back is the same picture");
     // Pasted or not: nothing left after its time.
-    for (word, most) in [("off", 7), ("paste", 10)] {
+    for (word, most) in [("off", 7), ("paste", 10), ("kept", 17)] {
         let mut d = Desk::new();
         d.frame("older");
         d.rest();
@@ -164,6 +189,20 @@ fn fast_taps_never_queue() {
     assert_eq!(d.st.reel.gate, 10);
 }
 
+/// The clips to come are read by where the taps lead. The film is still
+/// behind then, and keeps what it shows until that is out of sight.
+#[test]
+fn what_is_in_sight_keeps_its_picture() {
+    let mut d = Desk::new();
+    for word in ["older", "newer"] {
+        for k in 0..14 {
+            d.frame(if k < 8 { word } else { "" });
+            assert!(d.film.whole(&d.st.reel, d.now), "{word}, frame {k}");
+        }
+        d.rest();
+    }
+}
+
 /// The grains stay on the surface wherever the window is.
 #[test]
 fn grains_stay_on_the_surface() {
@@ -191,7 +230,7 @@ fn nothing_flickers() {
             for _ in 0..260 {
                 let word = if wait == 0 {
                     wait = if g.dice(6) == 0 { 30 } else { g.dice(9) };
-                    ["older", "older", "older", "newer", "newer", "off", "paste"][g.dice(7) as usize]
+                    ["older", "older", "older", "newer", "newer", "off", "paste", "kept"][g.dice(8) as usize]
                 } else {
                     wait -= 1;
                     ""

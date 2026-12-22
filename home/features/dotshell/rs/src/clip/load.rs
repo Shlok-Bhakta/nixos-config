@@ -40,6 +40,7 @@ impl Loader {
                 // The bytes first: they may be pasted before the picture is
                 // there to see.
                 let more = tell(Got::Data(id.clone(), Frame { data: data.clone(), mime, pic: None, blind: false }));
+                told(&mine);
                 if more && mime.is_some() {
                     tell(Got::Pic(id, small(&data).map(Arc::new)));
                 }
@@ -56,6 +57,19 @@ impl Loader {
     }
 }
 
+#[cfg(test)]
+impl Loader {
+    pub fn idle() -> Loader {
+        Loader(Default::default())
+    }
+    pub fn next(&self) -> Option<String> {
+        next(&self.0)
+    }
+    pub fn told(&self) {
+        told(&self.0)
+    }
+}
+
 impl Drop for Loader {
     fn drop(&mut self) {
         self.0 .0.lock().unwrap_or_else(|e| e.into_inner()).over = true;
@@ -63,9 +77,18 @@ impl Drop for Loader {
     }
 }
 
+/// Asked for again while it was read: that has been answered. From here on
+/// it has not, though its picture may still be in the making: it was let go of.
+fn told(want: &(Mutex<Want>, Condvar)) {
+    let mut w = want.0.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(had) = w.busy.take() {
+        w.ids.retain(|id| *id != had);
+    }
+}
+
 fn next(want: &(Mutex<Want>, Condvar)) -> Option<String> {
     let mut w = want.0.lock().unwrap_or_else(|e| e.into_inner());
-    // (Asked for again while it was read: it has been told of since.)
+    // (It could not be read.)
     if let Some(had) = w.busy.take() {
         w.ids.retain(|id| *id != had);
     }

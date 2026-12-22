@@ -54,6 +54,8 @@ const LOST: Duration = Duration::from_secs(3);
 const STALE: u32 = 1000;
 /// A clip that is not read by then after Super is up is not pasted.
 const OWED: Duration = Duration::from_millis(600);
+/// Later than this after the key, nobody expects it any more (ms).
+const LATE: u32 = 1200;
 /// Frames read on either side of the gate: the two in sight, and one.
 const NEAR: usize = 3;
 
@@ -67,6 +69,8 @@ pub enum Phase {
     Left,
     /// Pasted: the frame in the gate falls to grains.
     Given,
+    /// Copied, but there is nowhere to paste it: all of the holes light up.
+    Kept,
 }
 
 /// A clip that has been read.
@@ -100,13 +104,14 @@ pub struct Reel {
 }
 
 impl Reel {
-    /// Comes up on the clip before the newest, or further back for taps that
+    /// Comes up on the clip before the newest, or where the taps lead that
     /// came before the history did. False if there is nothing to go back to.
-    pub fn show(&mut self, clips: Vec<Clip>, frames: HashMap<String, Frame>, taps: usize) -> bool {
+    pub fn show(&mut self, clips: Vec<Clip>, frames: HashMap<String, Frame>, taps: &[i32]) -> bool {
         if clips.len() < 2 {
             return false;
         }
-        self.gate = taps.min(clips.len() - 1);
+        // (One by one: at an end a tap is a nudge, and not owed.)
+        self.gate = taps.iter().fold(0, |g, by| (g + *by as isize).clamp(0, clips.len() as isize - 1)) as usize;
         self.clips = clips;
         self.frames = frames;
         self.bumps = (0, 0);
@@ -167,7 +172,7 @@ pub struct Hold {
     n: u32,
     on: bool,
     /// The taps after the first, until the strip is there.
-    taps: i32,
+    taps: Vec<i32>,
     /// The history and the clips read, until then.
     clips: Option<Vec<Clip>>,
     early: HashMap<String, Frame>,
@@ -258,7 +263,7 @@ fn tap(app: &mut App, by: i32, key: u32) {
         want(app);
         return app.dirty_kind(Kind::Strip);
     }
-    app.hold.taps = (app.hold.taps + by).max(0);
+    app.hold.taps.push(by);
     come(app);
 }
 
@@ -309,7 +314,7 @@ fn want(app: &mut App) {
 /// The strip comes up, if a second V asks for it and there is something to
 /// go back to. (If not, letting go is the list.)
 fn come(app: &mut App) {
-    if app.hold.taps == 0 || !app.strip.can() || !app.hold.clips.as_ref().is_some_and(|c| c.len() > 1) || barred(app) {
+    if app.hold.taps.is_empty() || !app.strip.can() || !app.hold.clips.as_ref().is_some_and(|c| c.len() > 1) || barred(app) {
         return;
     }
     let focused = app.st.bar.focused.clone();
@@ -317,7 +322,7 @@ fn come(app: &mut App) {
     let at = app.outputs.info(&out).and_then(|i| Some((i.logical_position?, i.logical_size?)));
     app.hold.target = target();
     let (clips, frames) = (app.hold.clips.take().unwrap_or_default(), std::mem::take(&mut app.hold.early));
-    app.st.reel.show(clips, frames, app.hold.taps as usize);
+    app.st.reel.show(clips, frames, &std::mem::take(&mut app.hold.taps));
     app.st.reel.toward = match (&app.hold.target, at) {
         (Some(t), Some(((x, y), (w, h)))) => (t.middle.0 - (x + w / 2) as f32, t.middle.1 - (y + h) as f32 + film::MIDDLE),
         _ => (0.0, -1.0),
@@ -357,7 +362,7 @@ fn paste(app: &mut App, key: u32) {
         return;
     }
     // It lay in the socket while this program hung.
-    if since(key).is_some_and(|ms| ms > STALE) {
+    if since(key).is_none_or(|ms| ms > STALE) {
         return leave(app);
     }
     if app.st.reel.phase != Phase::Up {
@@ -404,9 +409,13 @@ pub fn landed(app: &mut App, l: &hand::Landed) {
     if app.hold.n != l.n || !app.hold.on {
         return;
     }
+    // Somebody else has copied something since: that is not what was meant.
+    if !app.strip.holds() || crate::idle::locked() {
+        return leave(app);
+    }
     // Only into the window it was meant for, and only if that one still has
     // the keyboard. Otherwise it is on the clipboard, and that is all.
-    let there = app.hold.target.take().filter(|t| !barred(app) && !app.has_keys() && target().is_some_and(|now| now.address == t.address));
+    let there = app.hold.target.take().filter(|t| since(l.key).is_some_and(|ms| ms < LATE) && !barred(app) && !app.has_keys() && target().is_some_and(|now| now.address == t.address));
     if let Some(t) = there {
         // (Its own modifiers, not the ones that are down: Super was a moment
         // ago, Shift may still be.)
@@ -414,6 +423,7 @@ pub fn landed(app: &mut App, l: &hand::Landed) {
         trace("pasted", l.key);
         app.st.reel.leave(Phase::Given);
     }
+    app.st.reel.leave(Phase::Kept);
     leave(app);
 }
 

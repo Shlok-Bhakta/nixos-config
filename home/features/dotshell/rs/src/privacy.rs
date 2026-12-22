@@ -86,8 +86,8 @@ pub fn start(h: &LoopHandle<'static, App>) {
     .ok();
     if let Some((fd, cams)) = Cameras::watch() {
         let cams = Rc::new(RefCell::new(cams));
-        look_when_due(h, cams.clone(), Rc::default());
         let (lp, timer) = (h.clone(), Rc::default());
+        look_when_due(h, cams.clone(), Rc::clone(&timer));
         h.insert_source(Generic::new(fd, Interest::READ, Mode::Level), move |_, fd, _: &mut App| {
             cams.borrow_mut().hear(fd.as_raw_fd());
             look_when_due(&lp, cams.clone(), Rc::clone(&timer));
@@ -186,6 +186,8 @@ pub fn watch() {
 
 /// Opened and closed again within this is nobody's.
 const SETTLE: Duration = Duration::from_millis(250);
+/// That long at most.
+const MOST: Duration = Duration::from_secs(1);
 /// Two events alike in a row can reach us as one, so the count may miss
 /// somebody: for as long as cameras are opened, this often it is made sure.
 const SURE: Duration = Duration::from_secs(30);
@@ -200,6 +202,8 @@ struct Cameras {
     net: HashMap<i32, i32>,
     /// The last of them, if there was one since the last look.
     heard: Option<Instant>,
+    /// The first since then.
+    first: Option<Instant>,
     looked: Option<Instant>,
 }
 
@@ -214,7 +218,7 @@ impl Cameras {
         unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c"/dev".as_ptr(), libc::IN_CREATE) };
         watch_videos(fd.as_raw_fd());
         // (Someone may have a camera open already: the first look is due.)
-        Some((fd, Cameras { net: HashMap::new(), heard: None, looked: None }))
+        Some((fd, Cameras { net: HashMap::new(), heard: None, first: None, looked: None }))
     }
 
     fn hear(&mut self, fd: i32) {
@@ -255,6 +259,7 @@ impl Cameras {
                 *self.net.entry(wd).or_default() -= 1;
             }
             self.heard = Some(now);
+            self.first.get_or_insert(now);
         }
         new
     }
@@ -262,7 +267,8 @@ impl Cameras {
     /// How long until it has to be looked, if at all.
     fn due(&self, now: Instant) -> Option<Duration> {
         let left = |since: Instant, all: Duration| all.saturating_sub(now.saturating_duration_since(since));
-        let settled = self.heard.map_or(Duration::ZERO, |t| left(t, SETTLE));
+        // (Somebody may never leave off trying another one.)
+        let settled = self.heard.map_or(Duration::ZERO, |t| left(t, SETTLE)).min(self.first.map_or(Duration::ZERO, |t| left(t, MOST)));
         match self.looked {
             None => Some(settled),
             Some(_) if self.net.values().any(|n| *n != 0) => Some(settled),
@@ -272,7 +278,7 @@ impl Cameras {
 
     fn looked(&mut self, now: Instant) {
         self.net.clear();
-        self.heard = None;
+        (self.heard, self.first) = (None, None);
         self.looked = Some(now);
     }
 }
@@ -367,7 +373,7 @@ mod tests {
         };
         let (open, close) = (libc::IN_OPEN, libc::IN_CLOSE_NOWRITE);
         let t0 = Instant::now();
-        let mut c = Cameras { net: HashMap::new(), heard: None, looked: None };
+        let mut c = Cameras { net: HashMap::new(), heard: None, first: None, looked: None };
         assert_eq!(c.due(t0), Some(ms(0)), "one may be open already");
         c.looked(t0);
         assert_eq!(c.due(t0), None);
@@ -395,6 +401,16 @@ mod tests {
             c.looked(t);
             assert_eq!(c.due(t), None);
         }
+        // Kept open while another one is tried without end: seen all the same.
+        c.note(&ev(3, open, ""), t);
+        let mut waited = 0;
+        while c.due(t) != Some(ms(0)) {
+            t += ms(200);
+            waited += 200;
+            c.note(&[ev(4, open, ""), ev(4, close, "")].concat(), t);
+            assert!(waited <= 1000);
+        }
+        c.looked(t);
         // Something else in /dev is none of it; a new camera is.
         assert!(!c.note(&ev(1, libc::IN_CREATE, "nvme0n1p9"), t) && c.due(t).is_none());
         assert!(c.note(&ev(1, libc::IN_CREATE, "video7"), t));

@@ -88,7 +88,7 @@ fn present(cv: &mut Canvas, buf: &mut Vec<u8>) {
 
 fn clip_view(st: &mut State, n: &str) -> Box<dyn View> {
     let (clips, frames) = clip::demo();
-    st.reel.show(clips, frames, n.parse().unwrap_or(1));
+    st.reel.show(clips, frames, &vec![1; n.parse().unwrap_or(1)]);
     st.reel.toward = (-300.0, -500.0);
     Box::new(crate::clip::FilmView::default())
 }

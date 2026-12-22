@@ -86,12 +86,13 @@ impl Reeler {
         match word {
             "older" | "newer" if st.reel.phase != Phase::Up => {
                 self.due.clear();
-                st.reel.show(self.clips.clone(), HashMap::new(), 1);
+                st.reel.show(self.clips.clone(), HashMap::new(), &[1]);
                 st.reel.toward = (-300.0, -500.0);
             }
             "older" => st.reel.step(1),
             "newer" => st.reel.step(-1),
             "paste" => st.reel.leave(Phase::Given),
+            "kept" => st.reel.leave(Phase::Kept),
             _ => st.reel.leave(Phase::Left),
         }
         let ids = near(&st.reel.clips, st.reel.gate);
