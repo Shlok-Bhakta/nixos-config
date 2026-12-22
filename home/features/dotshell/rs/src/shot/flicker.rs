@@ -235,10 +235,13 @@ impl Checker {
                     // Over plain ground something may just be passing.
                     let plain = self.busy(&self.past[a], x, y) < 40.0;
                     let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
-                    if (plain || called) && (self.passing(&self.past[a + 1], &self.past[a], &self.past[a], x, y) || self.passing(&self.past[z - 1], &self.past[z], &self.past[z], x, y)) {
+                    // (Only what was on its way can be called back: what
+                    // stood still and jumped, just then too, flashed.)
+                    let back = called && (self.stirs(a, x, y) || self.there_and_back(a, z));
+                    if (plain || back) && (self.passing(&self.past[a + 1], &self.past[a], &self.past[a], x, y) || self.passing(&self.past[z - 1], &self.past[z], &self.past[z], x, y)) {
                         continue;
                     }
-                    if self.moving(a, z, x, y, called) {
+                    if self.moving(a, z, x, y, back) {
                         continue;
                     }
                     // On its way already when it was called back: what it had
@@ -450,8 +453,15 @@ impl Guard {
 
 /// `--shot flicker <raw>`: checks raw RGBA frames (a file or a fifo).
 /// DOTSHELL_FLICKER=<w>x<h>[:<x>,<y>,<w>,<h>] is the frames' size and the
-/// part looked at; DOTSHELL_FLICKER_BREAK=blank|jump spoils frame 100 on the
-/// way in, to see it caught.
+/// part looked at; DOTSHELL_FLICKER_LIVELY=<x>,<y>,<w>,<h>[;...] what glows by
+/// design, in the frames' coordinates. DOTSHELL_FLICKER_SEEN=<dir> gets the
+/// frames round each find, and DOTSHELL_FLICKER_BREAK=blank|jump:<frame>[,...]
+/// spoils some on the way in, to see them caught.
+///
+/// A screen recording does too, at the rate the screen has and without loss
+/// (what is asked for is not known then: what turns round for it is a find):
+///
+///   ffmpeg -i rec.mkv -f rawvideo -pix_fmt rgba - | DOTSHELL_FLICKER=... dotshell --shot flicker /dev/stdin
 pub fn run(raw: &str) -> i32 {
     use std::io::Read;
     let size = std::env::var("DOTSHELL_FLICKER").unwrap_or_else(|_| "1920x1080".into());
@@ -461,7 +471,12 @@ pub fn run(raw: &str) -> i32 {
     let &[w, h] = wh.as_slice() else { return 1 };
     let p = nums(part, ',');
     let &[cx, cy, cw, ch] = (if p.len() == 4 { p.as_slice() } else { &[0, 0, w, h] }) else { return 1 };
-    let spoil = std::env::var("DOTSHELL_FLICKER_BREAK").unwrap_or_default();
+    let lively: Vec<Rect> = std::env::var("DOTSHELL_FLICKER_LIVELY").unwrap_or_default().split(';').filter_map(|r| match nums(r, ',')[..] {
+        [x, y, w, h] => Some((x.saturating_sub(cx), y.saturating_sub(cy), w, h)),
+        _ => None,
+    }).collect();
+    let spoil = spoilt();
+    let seen = std::env::var("DOTSHELL_FLICKER_SEEN");
     let Ok(mut f) = std::fs::File::open(raw) else { return 1 };
     let mut c = Checker::default();
     let mut frame = vec![0u8; w * h * 4];
@@ -471,10 +486,14 @@ pub fn run(raw: &str) -> i32 {
         for y in cy..(cy + ch).min(h) {
             crop.extend_from_slice(&frame[(y * w + cx) * 4..(y * w + cx + cw) * 4]);
         }
-        if c.n == 100 {
-            broken(&mut crop, cw, &spoil);
+        if spoil.1.contains(&c.n) {
+            broken(&mut crop, cw, &spoil.0);
         }
-        c.push(&crop, cw, ch, &[]);
+        let had = c.found.len();
+        c.push(&crop, cw, ch, &lively);
+        if let (true, Ok(dir)) = (c.found.len() > had, &seen) {
+            c.strip(&format!("{dir}/{:05}.png", c.n - 1));
+        }
     }
     println!("{} frames, {} flashes", c.n, c.found.len());
     for f in &c.found {
@@ -486,6 +505,12 @@ pub fn run(raw: &str) -> i32 {
 pub fn line(f: &Flash) -> String {
     let (x, y, w, h) = f.at;
     format!("frame {} ({} ms), {} frames, at {x},{y} {w}x{h}, {} tiles: {}", f.frame, f.frame * 1000 / 60, f.frames, f.tiles, f.what)
+}
+
+/// DOTSHELL_FLICKER_BREAK=blank|jump:<n>[,<n>...]: how, and when.
+pub fn spoilt() -> (String, Vec<u64>) {
+    let s = std::env::var("DOTSHELL_FLICKER_BREAK").unwrap_or_default();
+    s.split_once(':').map_or_else(Default::default, |(how, at)| (how.into(), at.split(',').filter_map(|n| n.parse().ok()).collect()))
 }
 
 /// A frame spoiled on purpose: gone, or all of it 6 px lower.
@@ -557,6 +582,23 @@ mod tests {
                 }));
                 assert!(found.iter().any(|f| f.frame == 12 && f.frames == 1), "{how}: {found:?}");
             }
+        }
+    }
+
+    /// A click is no excuse for what stood still.
+    #[test]
+    fn a_frame_spoiled_as_something_is_asked_for_is_found_too() {
+        for how in ["blank", "jump"] {
+            let mut c = Checker::default();
+            for k in 0..20 {
+                let mut f = frame(60);
+                if k == 12 {
+                    c.asked();
+                    broken(&mut f, 160, how);
+                }
+                c.push(&f, 160, 200, &[]);
+            }
+            assert!(c.found.iter().any(|f| f.frame == 12 && f.tiles > 0), "{how}: {:?}", c.found);
         }
     }
 }

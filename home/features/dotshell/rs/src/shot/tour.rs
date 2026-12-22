@@ -50,7 +50,8 @@
 // configure. DOTSHELL_RENDER=gpu draws the dropdown and the toasts with the
 // GPU renderer (read back). DOTSHELL_TOUR_FLICKER=<file> checks every frame of
 // them, without the pointer and the captions, for flicker (flicker.rs);
-// DOTSHELL_FLICKER_BREAK=blank|jump:<ms> spoils one frame first.
+// DOTSHELL_FLICKER_BREAK=blank|jump:<ms>[,<ms>...] spoils a frame at each of
+// those times first, and counts those found.
 // DOTSHELL_TOUR_LOG=<file> gets every input with its time, what the
 // notification server was told and what the shell was asked for.
 use super::desktop;
@@ -342,7 +343,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             Surf::Outside
         };
         let mut moved = false;
-        let mut asked = !typing.is_empty() || !wheel.is_empty() || !pans.is_empty() || held.is_some() || glide.is_some();
+        // Something was asked for that may turn round what is on its way.
+        // (Where the pointer goes, with a card or without, and what is typed
+        // do not.)
+        let mut asked = false;
         if let Some((x0, y0, x1, y1, s, d)) = glide {
             let k = ((ms.saturating_sub(s)) as f32 / d.max(1) as f32).min(1.0);
             let e = k * k * (3.0 - 2.0 * k);
@@ -355,7 +359,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         while next < script.len() && script[next].0 <= ms {
             let (at, d) = &script[next];
             next += 1;
-            asked = true;
+            asked |= !matches!(d, Do::Move(..) | Do::Point(..) | Do::Note(..) | Do::Type(..));
             match d {
                 Do::Move(x, y, dur) => glide = Some((px, py, *x, *y, *at, *dur)),
                 Do::Point(what, id, dur) => {
@@ -482,6 +486,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 return true;
             }
             evs.push((under(px, py), Pointer::Scroll { x: px, y: py, dir }));
+            asked = true;
             false
         });
         pans.retain(|&(at, dx, lift)| {
@@ -867,7 +872,9 @@ struct Watch {
     edges: super::flicker::Edges,
     /// Whether a dropdown and toasts were there the frame before.
     up: (bool, bool),
-    spoil: Option<(String, u64)>,
+    /// How to spoil frames, and which; those that were.
+    spoil: (String, Vec<u64>),
+    spoiled: Vec<u64>,
     n: u64,
 }
 
@@ -876,8 +883,9 @@ const PART: (usize, usize, usize, usize) = (1184, 32, 736, 800);
 
 impl Watch {
     fn new(file: String) -> Watch {
-        let spoil = std::env::var("DOTSHELL_FLICKER_BREAK").ok().and_then(|s| s.split_once(':').and_then(|(h, at)| Some((h.to_string(), at.parse::<u64>().ok()? * 60 / 1000))));
-        Watch { file, pixels: Default::default(), edges: Default::default(), up: (false, false), spoil, n: 0 }
+        let (how, at) = super::flicker::spoilt();
+        let spoil = (how, at.iter().map(|ms| ms * 60 / 1000).collect());
+        Watch { file, pixels: Default::default(), edges: Default::default(), up: (false, false), spoil, spoiled: vec![], n: 0 }
     }
 
     fn look(&mut self, desk: &Canvas, shown: &[&Hung], st: &State, asked: bool) {
@@ -898,8 +906,9 @@ impl Watch {
             edges.extend(super::flicker::edges(s.spec.namespace, s.view.as_ref()));
         }
         if let Some(p) = c.pixmap_mut() {
-            if let Some((how, _)) = self.spoil.as_ref().filter(|s| s.1 == self.n) {
-                super::flicker::broken(p.data_mut(), w, how);
+            if !shown.is_empty() && self.spoil.1.contains(&self.n) {
+                super::flicker::broken(p.data_mut(), w, &self.spoil.0);
+                self.spoiled.push(self.n);
             }
             // (Closed by hand, not replaced.)
             let up = shown.iter().any(|s| s.spec.namespace == "dotshell-panel");
@@ -927,6 +936,10 @@ impl Watch {
         let mut all = [self.pixels.found, self.edges.found].concat();
         all.sort_by_key(|f| f.frame);
         let mut s = format!("{} frames, {} flashes ({} more were asked for: called back half-way, two requests within a few frames, or something going by between others)\n", self.n, all.len(), excused);
+        if !self.spoiled.is_empty() {
+            let missed: Vec<_> = self.spoiled.iter().filter(|n| !all.iter().any(|f| (f.frame..f.frame + f.frames as u64).contains(n))).map(|n| n * 1000 / 60).collect();
+            s += &format!("{} frames spoiled ({}), {} found; not at {missed:?} ms\n", self.spoiled.len(), self.spoil.0, self.spoiled.len() - missed.len());
+        }
         for f in &all {
             s += &super::flicker::line(f);
             s.push('\n');
