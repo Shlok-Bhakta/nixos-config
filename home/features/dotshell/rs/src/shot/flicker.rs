@@ -223,8 +223,10 @@ impl Checker {
 
     /// What stood still before and is there again after, and is a few pixels
     /// off for one frame between: the same picture in all of these places,
-    /// moved alike. Nothing that was asked for looks like that, so nothing
-    /// excuses it.
+    /// moved alike, and most of what changed at all. (A strip between two
+    /// cards that pass may look like it, among much else that moves.) Nothing
+    /// that was asked for looks like that, so nothing excuses it; only a
+    /// finger that goes against what moves by itself may be a pixel or two out.
     fn jumps(&mut self, lively: &[Rect]) {
         let [.., w, a, m, z] = &self.past[..] else { return };
         let n = self.past.len();
@@ -233,24 +235,28 @@ impl Checker {
             return;
         }
         let inside = |x: usize, y: usize| lively.iter().any(|r| x + T > r.0 && x < r.0 + r.2 && y + T > r.1 && y < r.1 + r.3);
-        let mut off = vec![];
+        let (mut off, mut all) = (vec![], 0);
         for y in (0..self.h).step_by(T) {
             for x in (0..self.w).step_by(T) {
-                if !inside(x, y) && self.diff(a, z, x, y) <= SAME && self.diff(a, m, x, y) > OTHER {
-                    off.push((x, y));
+                if !inside(x, y) && self.diff(a, m, x, y) > OTHER {
+                    all += 1;
+                    if self.diff(a, z, x, y) <= SAME {
+                        off.push((x, y));
+                    }
                 }
             }
         }
         if off.len() < JUMP {
             return;
         }
-        let ways = (1..=12).flat_map(|d| [(0, d), (0, -d), (d, 0), (-d, 0)]);
+        let finger = self.fingers.iter().any(|f| *f + 3 > self.n);
+        let ways = (if finger { 3 } else { 1 }..=12).flat_map(|d| [(0, d), (0, -d), (d, 0), (-d, 0)]);
         let of = |(dx, dy): (i32, i32)| off.iter().copied().filter(|t| self.moved(a, m, t.0, t.1, dx, dy)).collect::<Vec<_>>();
         let most = ways.map(of).max_by_key(|hit| hit.len()).unwrap_or_default();
         // (Called back on its way it was on that way before. And a row of dots
         // that goes by looks the same again soon.)
         let stood = most.iter().filter(|t| self.diff(w, a, t.0, t.1) <= SAME && !self.moving(n - 3, n - 1, t.0, t.1, false)).count();
-        if stood >= JUMP && 2 * stood > most.len() {
+        if stood >= JUMP && 2 * stood > most.len() && 2 * most.len() > all {
             let f = self.find(&most, frame, 1, "it jumps");
             self.found.extend(f);
         }
