@@ -6,6 +6,12 @@
 // (DOTSHELL_TOUR_FLICKER), by the views' tests, and on any raw recording
 // (`--shot flicker <raw>`, see run()).
 //
+// Two more kinds: what is under everything (the `ground`) shows through for
+// a moment between two things, even if they are not the same (a hand-over
+// with a hole in it); and something in calm surroundings that is another
+// picture from one frame to the next (`pops`), or a light that swells and
+// fades and drops in one frame.
+//
 // Regions that glow or turn by design (`lively`) are only held to not
 // blinking: their light as a whole may not drop or leap for a frame or two.
 
@@ -19,6 +25,12 @@ const OTHER: f32 = 3.5;
 const REACH: i32 = 96;
 /// How many frames a flash may last.
 const LAST: usize = 3;
+/// And a hole between two things: longer, it is two separate things.
+const HOLE: u8 = 8;
+/// How much light (an 8 px spot's mean, 0-255) a place may lose in a frame
+/// where it swells and fades: a swell of 0.9 s loses about 4 at its fastest,
+/// cut off it loses 14 to 70.
+const FALL: f32 = 10.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flash {
@@ -48,6 +60,15 @@ pub struct Checker {
     /// or two requests that close together; or as something that went by
     /// between others.
     pub excused: usize,
+    /// What is there when nothing else is, as RGB, for the holes.
+    pub ground: Option<Vec<u8>>,
+    /// For how many frames each tile has shown just that, and whether there
+    /// was something before.
+    bare: Vec<(u8, bool)>,
+    /// What was another picture at once: not a flash, but nothing should
+    /// (a surface that comes or goes does, see `swap`).
+    pub pops: Vec<Flash>,
+    swaps: Vec<u64>,
 }
 
 fn luma(p: &[u8]) -> f32 {
@@ -61,10 +82,9 @@ impl Checker {
         self.asked.push(self.n);
     }
 
-    /// What there was is gone because it was closed: opened again at once,
-    /// it did not blink.
-    pub fn cut(&mut self) {
-        self.past.clear();
+    /// A whole surface comes or goes with the next frame.
+    pub fn swap(&mut self) {
+        self.swaps.push(self.n);
     }
 
     /// Something was asked for on the frame that is `i` in `past`, or up
@@ -148,7 +168,117 @@ impl Checker {
         }
         self.past.push(rgb);
         self.look(lively);
+        self.holes();
+        self.at_once(lively);
         self.n += 1;
+    }
+
+    /// Several tiles as one find, if they are enough.
+    fn find(&self, hit: &[(usize, usize)], frame: u64, frames: usize, what: &'static str) -> Option<Flash> {
+        // One tile alone is the tip of something moving, not a flash.
+        if hit.len() < 3 {
+            return None;
+        }
+        let x0 = hit.iter().map(|t| t.0).min()?;
+        let y0 = hit.iter().map(|t| t.1).min()?;
+        let x1 = hit.iter().map(|t| t.0 + T).max()?.min(self.w);
+        let y1 = hit.iter().map(|t| t.1 + T).max()?.min(self.h);
+        Some(Flash { frame, frames, what, at: (x0, y0, x1 - x0, y1 - y0), tiles: hit.len() })
+    }
+
+    /// Where something was, then the bare ground, and now something again.
+    /// (Asked for twice in between, it was closed and opened.)
+    fn holes(&mut self) {
+        let Some(ground) = self.ground.take().filter(|g| g.len() == self.w * self.h * 3) else { return };
+        let mut bare = std::mem::take(&mut self.bare);
+        bare.resize(self.w.div_ceil(T) * self.h.div_ceil(T), (u8::MAX, false));
+        let mut hit: std::collections::BTreeMap<u8, Vec<(usize, usize)>> = Default::default();
+        let mut tiles = bare.iter_mut();
+        for y in (0..self.h).step_by(T) {
+            for x in (0..self.w).step_by(T) {
+                let Some(b) = tiles.next() else { continue };
+                if self.diff(&self.past[self.past.len() - 1], &ground, x, y) <= 2.0 * SAME {
+                    b.0 = b.0.saturating_add(1);
+                    continue;
+                }
+                if b.1 && (1..=HOLE).contains(&b.0) {
+                    hit.entry(b.0).or_default().push((x, y));
+                }
+                *b = (0, true);
+            }
+        }
+        self.bare = bare;
+        self.ground = Some(ground);
+        for (k, tiles) in hit {
+            let from = self.n - k as u64;
+            // (All of a card; less is a gap going by.)
+            let Some(f) = self.find(&tiles, from, k as usize, "a hole between two things").filter(|f| f.tiles >= 90) else { continue };
+            if self.asked.iter().filter(|a| **a + 1 >= from && **a <= self.n).count() > 1 {
+                self.excused += 1;
+            } else {
+                self.found.push(f);
+            }
+        }
+    }
+
+    /// The frame before the last, against the one before that: another
+    /// picture at once where nothing moves.
+    fn at_once(&mut self, lively: &[Rect]) {
+        let n = self.past.len();
+        if n < 4 || self.swaps.iter().any(|s| *s + 1 == self.n) {
+            return;
+        }
+        let f = |i: usize| &self.past[n - 4 + i];
+        let inside = |x: usize, y: usize| lively.iter().any(|r| x + T > r.0 && x < r.0 + r.2 && y + T > r.1 && y < r.1 + r.3);
+        let calm = |x: usize, y: usize| {
+            let (x0, y0) = (x.saturating_sub(2 * T), y.saturating_sub(2 * T));
+            (y0..(y + 3 * T).min(self.h)).step_by(T).all(|yy| (x0..(x + 3 * T).min(self.w)).step_by(T).all(|xx| self.diff(f(0), f(1), xx, yy) <= SAME && self.diff(f(2), f(3), xx, yy) <= SAME))
+        };
+        let near = |x: usize, y: usize| (1..=6).any(|d| [(0, d), (0, -d), (d, 0), (-d, 0)].iter().any(|(dx, dy)| self.moved(f(1), f(2), x, y, *dx, *dy)));
+        let mut hit = vec![];
+        for y in (0..self.h).step_by(T) {
+            for x in (0..self.w).step_by(T) {
+                if !inside(x, y) && self.diff(f(1), f(2), x, y) > OTHER && calm(x, y) && !near(x, y) {
+                    hit.push((x, y));
+                }
+            }
+        }
+        if let Some(f) = self.find(&hit, self.n - 1, 0, "another picture at once") {
+            self.pops.push(f);
+        }
+    }
+
+    /// Holds a light that swells and fades to not dropping: call it after
+    /// each frame, for the ring it runs round (not for what is written in
+    /// its middle).
+    pub fn glows(&mut self, r: Rect) {
+        let [.., a, b] = &self.past[..] else { return };
+        if self.swaps.iter().any(|s| *s + 1 == self.n) {
+            return;
+        }
+        let mean = |f: &[u8], x: usize, y: usize| {
+            let mut s = 0u32;
+            for yy in y..y + 8 {
+                s += f[(yy * self.w + x) * 3..(yy * self.w + x + 8) * 3].iter().map(|v| *v as u32).sum::<u32>();
+            }
+            s as f32 / 192.0
+        };
+        let written = |v: usize, from: usize, size: usize| v + 8 > from + size / 4 && v < from + size * 3 / 4;
+        let fall = |x: usize, y: usize| if written(x, r.0, r.2) && written(y, r.1, r.3) { 0.0 } else { mean(a, x, y) - mean(b, x, y) };
+        let (w, h) = (self.w.min(r.0 + r.2).saturating_sub(8), self.h.min(r.1 + r.3).saturating_sub(8));
+        let mut hit = vec![];
+        for y in (r.1..h).step_by(8) {
+            for x in (r.0..w).step_by(8) {
+                // (Light that only moved on is there next to it.)
+                let round = |v: usize, from: usize, to: usize| (v.saturating_sub(24).max(from)..(v + 25).min(to)).step_by(8);
+                if fall(x, y) > FALL && round(y, r.1, h).flat_map(|yy| round(x, r.0, w).map(move |xx| (xx, yy))).map(|(xx, yy)| fall(xx, yy)).sum::<f32>() > FALL {
+                    hit.push((x, y));
+                }
+            }
+        }
+        if let Some(h) = hit.first() {
+            self.found.push(Flash { frame: self.n - 1, frames: 1, what: "a glow drops at once", at: (h.0, h.1, 8, 8), tiles: hit.len() });
+        }
     }
 
     fn diff(&self, a: &[u8], b: &[u8], x: usize, y: usize) -> f32 {
@@ -279,14 +409,8 @@ impl Checker {
                 self.excused += 1;
                 hit.clear();
             }
-            // One tile alone is the tip of something moving, not a flash.
-            if hit.len() >= 3 {
-                let x0 = hit.iter().map(|t| t.0).min().unwrap_or(0);
-                let y0 = hit.iter().map(|t| t.1).min().unwrap_or(0);
-                let x1 = hit.iter().map(|t| t.0 + T).max().unwrap_or(0).min(self.w);
-                let y1 = hit.iter().map(|t| t.1 + T).max().unwrap_or(0).min(self.h);
-                self.found.push(Flash { frame: self.n + 1 - z as u64 + a as u64, frames: k, what: "there and back", at: (x0, y0, x1 - x0, y1 - y0), tiles: hit.len() });
-            }
+            let f = self.find(&hit, self.n + 1 - z as u64 + a as u64, k, "there and back");
+            self.found.extend(f);
             // All of it, and what glows by design: its light as a whole.
             // (What was called back half-way may have grown and shrunk; it
             // may not have gone.)
@@ -372,6 +496,12 @@ fn jitters(at: &[f32]) -> bool {
     // At rest, away for up to three frames, and there again.
     let back = (1..=3).any(|k| n > k + 1 && steps[n - 2 - k] == 0.0 && at[n] == at[n - 1 - k] && steps[n - 1 - k] != 0.0);
     twice || back
+}
+
+/// The notifications' ring but for the number in it, in a panel whose corner
+/// is at (x, y): its dots' light swells and fades, and never drops.
+pub fn ring(x: i32, y: i32) -> Rect {
+    ((x + 16).max(0) as usize, (y + 30).max(0) as usize, 72, 72)
 }
 
 /// What glows and turns by design in a dropdown whose corner is at (x, y),
@@ -600,5 +730,54 @@ mod tests {
             }
             assert!(c.found.iter().any(|f| f.frame == 12 && f.tiles > 0), "{how}: {:?}", c.found);
         }
+    }
+
+    /// One thing goes, and what comes in its place is two frames late.
+    #[test]
+    fn a_hole_between_two_different_things_is_found() {
+        let flat = |v: u8| vec![v; 160 * 200 * 4];
+        for (hole, asks, found) in [(0, 1, 0), (2, 1, 1), (5, 1, 1), (2, 2, 0)] {
+            let mut c = Checker { ground: Some(vec![20; 160 * 200 * 3]), ..Default::default() };
+            for k in 0..30 {
+                if (10..10 + asks).contains(&k) {
+                    c.asked();
+                }
+                let px = if k < 10 { flat(60) } else if k < 10 + hole { flat(20) } else { frame(48).iter().map(|v| v + 25).collect() };
+                c.push(&px, 160, 200, &[]);
+            }
+            c.found.retain(|f| f.what.starts_with("a hole"));
+            assert_eq!((c.found.len(), c.found.first().map_or(0, |f| f.frames)), (found, hole * found), "{hole} {asks}");
+        }
+    }
+
+    /// A dot that swells and fades; cut off on its way it is found.
+    #[test]
+    fn a_glow_that_drops_is_found() {
+        for cut in [None, Some(20), Some(35), Some(44)] {
+            let mut c = Checker::default();
+            for k in 0..60 {
+                let mut px = vec![20u8; 160 * 200 * 4];
+                let k = if cut.is_some_and(|c| k >= c) { 0 } else { k.min(54) };
+                let v = 90.0 + 80.0 * (0.5 - 0.5 * (k as f32 / 54.0 * std::f32::consts::TAU).cos());
+                for y in 40..50 {
+                    px[(y * 160 + 40) * 4..(y * 160 + 50) * 4].fill(v as u8);
+                }
+                c.push(&px, 160, 200, &[]);
+                c.glows((32, 32, 72, 72));
+            }
+            assert_eq!(c.found.iter().filter(|f| f.what.starts_with("a glow")).map(|f| f.frame).collect::<Vec<_>>(), cut.into_iter().collect::<Vec<u64>>());
+        }
+    }
+
+    /// Words that are others at once are listed, words that move are not.
+    #[test]
+    fn another_picture_at_once_is_listed() {
+        let run = |f: &dyn Fn(usize) -> Vec<u8>| {
+            let mut c = Checker::default();
+            (0..30).for_each(|k| c.push(&f(k), 160, 200, &[]));
+            c.pops.iter().map(|f| f.frame).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&|k| frame(48 + k * 3 / 2)), Vec::<u64>::new());
+        assert_eq!(run(&|k| if k < 12 { frame(60) } else { frame(60).iter().map(|v| v / 2).collect() }), [12]);
     }
 }

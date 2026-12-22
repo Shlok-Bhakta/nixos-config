@@ -55,18 +55,18 @@ pub fn stacks(list: Vec<&Notif>) -> Vec<Vec<&Notif>> {
     loose.into_iter().map(|n| vec![n]).chain(out).collect()
 }
 
-/// What a card is known by: a sender that restates one thing (a tag) keeps
+/// What a card is known by: an app that restates one thing (a tag) keeps
 /// one card.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
     Id(u32),
-    Tag(String),
+    Tag(String, String),
     /// "All caught up", where the cards would be.
     Empty,
 }
 
 pub fn key(n: &Notif) -> Key {
-    n.tag.as_ref().map_or(Key::Id(n.id), |t| Key::Tag(t.clone()))
+    n.tag.as_ref().map_or(Key::Id(n.id), |t| Key::Tag(n.app.clone(), t.clone()))
 }
 
 /// One notification to show.
@@ -428,6 +428,8 @@ pub struct Deck {
     gap: f32,
     /// Toasts: each its own glass, not a row of the panel.
     loose: bool,
+    /// The first ones come in like any other.
+    arrive: bool,
     /// Every card there was at the last look, those inside closed stacks
     /// too; and the ones shown, top to bottom.
     known: HashSet<Key>,
@@ -453,6 +455,7 @@ impl Deck {
             w,
             gap,
             loose,
+            arrive: loose,
             known: HashSet::new(),
             shown: vec![],
             long: HashSet::new(),
@@ -463,6 +466,11 @@ impl Deck {
             focus: None,
             keyed: false,
         }
+    }
+
+    /// The first ones are to stand there, not to come in.
+    pub fn here(&mut self) {
+        self.arrive = false;
     }
 
     /// The cards there should be, top to bottom, a stack at a time.
@@ -532,7 +540,7 @@ impl Deck {
         self.flow.sync(
             want,
             now,
-            self.loose,
+            self.arrive,
             hold,
             |k| match nth.get(k) {
                 Some(0) if was_top.get(k).is_some_and(|o| o != k) => {

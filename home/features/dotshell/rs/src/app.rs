@@ -88,6 +88,10 @@ pub struct Win {
     canvas: Option<Canvas>,
     /// What the committed frame looked like, to skip sending the same one again.
     shown: Option<u64>,
+    /// A frame of it has been on screen since it opened, or since another
+    /// surface was left there for it to take over from (hand_over).
+    seen: bool,
+    sent: bool,
     /// The last frame sent through shm (empty if the swapchain showed one
     /// since), for its damage.
     prev: Vec<u8>,
@@ -138,6 +142,16 @@ pub struct App {
     #[cfg(feature = "gpu")]
     display: *mut std::ffi::c_void,
     pub services: crate::Services,
+}
+
+impl Win {
+    /// The card of a dropdown that has been on screen: from x, to x and its
+    /// foot, from the screen's left edge and the bar's foot.
+    pub fn card(&self) -> Option<(f32, f32, f32)> {
+        let r = self.view.input().filter(|_| self.seen)?.first().copied()?;
+        let (top, left) = (self.spec.margin.0, self.spec.margin.3);
+        Some(((left + r.0) as f32, (left + r.0 + r.2) as f32, (top + r.1 + r.3) as f32))
+    }
 }
 
 impl App {
@@ -219,32 +233,66 @@ impl App {
             swap,
             #[cfg(feature = "gpu")]
             gpu_fails: 0,
-            layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None, prev: vec![] });
+            layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None, seen: false, sent: false, prev: vec![] });
+    }
+
+    /// The surfaces of this kind stay on screen as they are, for a moment:
+    /// until the dropdown, or the toasts, that come in their place have been
+    /// there for a frame (frame()), or it takes them longer than this.
+    fn hand_over(&mut self, kind: Kind, mut waits: u32) {
+        self.wins.retain(|w| w.kind != Kind::Gone);
+        for w in self.wins.iter_mut() {
+            w.sent = false;
+            if w.kind == kind {
+                w.kind = Kind::Gone;
+            }
+        }
+        // (This is for a first frame that never comes. Until then: better
+        // late than a hole.)
+        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(150)), move |_, _, app: &mut App| {
+            waits -= 1;
+            if waits > 0 && app.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Toasts) && w.shown.is_none()) {
+                return TimeoutAction::ToDuration(Duration::from_millis(150));
+            }
+            app.wins.retain(|w| w.kind != Kind::Gone);
+            TimeoutAction::Drop
+        });
+    }
+
+    /// What was left on screen for others to take its place goes if none do.
+    pub fn nobody_follows(&mut self) {
+        if !self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Toasts)) {
+            self.wins.retain(|w| w.kind != Kind::Gone);
+        }
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
         if kind == Kind::Panel {
             self.wins.retain(|w| w.kind != Kind::Gone);
         }
-        let before = self.wins.len();
+        let had = self.wins.iter().any(|w| w.kind == kind);
+        if had && kind == Kind::Panel {
+            self.st.open = None;
+            // Toasts that come back do so in its place.
+            if crate::toasts::wanted(&self.st) {
+                self.hand_over(kind, 2);
+            }
+            self.dirty_all();
+        }
         self.wins.retain(|w| w.kind != kind);
-        if self.wins.len() != before && kind == Kind::Launcher {
+        if had && kind == Kind::Launcher {
             self.st.launcher.closed();
         }
-        if self.wins.len() != before && self.grab.as_ref().map_or(false, |g| g.1 == kind) {
+        if had && self.grab.as_ref().map_or(false, |g| g.1 == kind) {
             if let Some((g, _)) = self.grab.take() {
                 g.destroy();
             }
-        }
-        if self.wins.len() != before && kind == Kind::Panel {
-            self.st.open = None;
-            self.dirty_all();
         }
         if kind == Kind::Blind && self.st.blind.monitor.is_some() {
             self.st.blind.reset();
             self.dirty_all();
         }
-        if self.wins.len() != before && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind) {
+        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind) {
             self.shrink();
         }
     }
@@ -326,6 +374,7 @@ impl App {
         let now = Instant::now();
         stats::tick(now);
         let mut outs = vec![];
+        let leaving = self.wins.iter().any(|w| w.kind == Kind::Gone);
         for i in 0..self.wins.len() {
             if self.wins[i].kind == Kind::Gone {
                 continue;
@@ -363,6 +412,9 @@ impl App {
                 w.canvas = Canvas::new(pw, ph);
             }
             let blind_busy = blind_frames(cx.st, w, now);
+            // A first frame, or the first in the place of another surface,
+            // is asked after too: once it has been shown, that can go.
+            let waited = !w.seen || leaving;
             let Some(pm) = w.canvas.as_mut() else { continue };
             pm.clear();
             let drew = Instant::now();
@@ -396,7 +448,7 @@ impl App {
                 if let Some(swap) = w.swap.as_mut() {
                     let surface = w.layer.wl_surface();
                     set_input(surface, &self.compositor, input.clone());
-                    if animating {
+                    if animating || waited {
                         surface.frame(&self.qh, surface.clone());
                         w.frame_pending = true;
                     }
@@ -407,6 +459,7 @@ impl App {
                             w.prev = vec![];
                             stats::shown(w.kind);
                             w.shown = look;
+                            w.sent = true;
                             w.gpu_fails = 0;
                             continue;
                         }
@@ -463,7 +516,7 @@ impl App {
             }
             w.prev.clear();
             w.prev.extend_from_slice(px.data());
-            if animating {
+            if animating || waited {
                 surface.frame(&self.qh, surface.clone());
                 w.frame_pending = true;
             }
@@ -471,6 +524,7 @@ impl App {
                 stats::shown(w.kind);
                 w.layer.commit();
                 w.shown = look;
+                w.sent = true;
             }
             if w.kind == Kind::Launcher {
                 if let Some(t0) = self.trace.take() {
@@ -481,6 +535,11 @@ impl App {
         // The blind rolled all the way up: its surface goes.
         if self.st.blind.gone() {
             self.close_kind(Kind::Blind);
+        }
+        // The last toast has been seen leaving, or a dropdown has their place.
+        if self.wins.iter().any(|w| w.kind == Kind::Toasts && w.view.done()) {
+            self.close_kind(Kind::Toasts);
+            self.st.notifs.hover(None, now);
         }
         #[cfg(feature = "gpu")]
         if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
@@ -633,22 +692,9 @@ impl App {
         let x = if x >= 0.0 { x } else { crate::bar::icon_x(&self.wins, monitor, &name).unwrap_or(-1.0) };
         let fresh = was.as_ref().map_or(true, |o| o.monitor != monitor);
         let Some(output) = self.output_named(monitor) else { return };
-        self.wins.retain(|w| w.kind != Kind::Gone);
-        for w in self.wins.iter_mut().filter(|w| w.kind == Kind::Panel) {
-            w.kind = Kind::Gone;
-        }
-        // (Its frame() takes the old one away; this is for a first frame
-        // that asks for no other. Until the new one has something on screen
-        // the old one stays: better late than a hole.)
-        let mut left = 10;
-        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(150)), move |_, _, app: &mut App| {
-            left -= 1;
-            if left > 0 && app.wins.iter().any(|w| w.kind == Kind::Panel && w.shown.is_none()) {
-                return TimeoutAction::ToDuration(Duration::from_millis(150));
-            }
-            app.wins.retain(|w| w.kind != Kind::Gone);
-            TimeoutAction::Drop
-        });
+        self.hand_over(Kind::Panel, 10);
+        // In the place of toasts it is simply there too.
+        let fresh = fresh && !self.wins.iter().any(|w| w.kind == Kind::Toasts && w.monitor == monitor && w.seen);
         self.st.open = Some(Open { panel: name.clone(), monitor: monitor.to_string(), x, fresh });
         let Some(view) = crate::panels::make(&name, &mut self.st, fresh) else { return };
         if name == "Phone" {
@@ -924,12 +970,13 @@ impl CompositorHandler for App {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
-        let mut shown = None;
+        let mut over = false;
         if let Some(w) = self.wins.iter_mut().find(|w| w.layer.wl_surface() == surface) {
             w.frame_pending = false;
-            shown = Some(w.kind);
+            w.seen |= w.sent;
+            over = w.sent && matches!(w.kind, Kind::Panel | Kind::Toasts);
         }
-        if shown == Some(Kind::Panel) {
+        if over {
             self.wins.retain(|w| w.kind != Kind::Gone);
         }
     }

@@ -38,13 +38,15 @@ pub struct Notifs {
     pub fresh: HashSet<u32>,
     /// Shown as toasts, newest first.
     pub toasts: Vec<u32>,
-    /// When each toast leaves; no entry = stays.
+    /// When each toast whose clock runs leaves.
     due: HashMap<u32, Instant>,
-    /// Time a hovered toast had left when the pointer arrived.
-    paused: HashMap<u32, Duration>,
-    /// True while a dropdown hides the toasts; their clocks stop meanwhile.
+    /// What the others have left: the one under the pointer, or all of them
+    /// while they are covered. In neither: it stays.
+    left: HashMap<u32, Duration>,
+    /// True while a dropdown hides the toasts.
     covered: bool,
-    covered_at: Option<Instant>,
+    /// By what, as far as it is there (toasts.rs).
+    pub cover: crate::toasts::Cover,
     /// True while the Notif dropdown is open: nothing arriving then is unread.
     watching: bool,
     /// Today's arrivals, for the ribbon.
@@ -211,7 +213,8 @@ impl Notifs {
         }
         // Senders that restate one thing (volume, brightness) tag it; the new
         // one takes the old one's place.
-        let old = n.tag.as_ref().and_then(|tag| self.tracked.iter().find(|o| o.tag.as_ref() == Some(tag)).map(|o| o.id));
+        // (Another app's tag is another thing, whatever it is called.)
+        let old = n.tag.as_ref().and_then(|_| self.tracked.iter().find(|o| o.tag == n.tag && o.app == n.app).map(|o| o.id));
         if old.is_none() && !n.transient {
             self.record(&n);
         }
@@ -259,16 +262,13 @@ impl Notifs {
         }
         next.truncate(4);
         self.toasts = next;
-        match life {
-            Some(d) => {
-                self.due.insert(id, now + d);
-            }
-            None => {
-                self.due.remove(&id);
-            }
+        self.due.remove(&id);
+        self.left.remove(&id);
+        if let Some(d) = life {
+            self.left.insert(id, d);
         }
-        self.paused.remove(&id);
         self.schedule();
+        self.clocks(now);
     }
 
     fn drop_toast(&mut self, id: u32) {
@@ -280,20 +280,23 @@ impl Notifs {
     fn schedule(&mut self) {
         let shown = &self.toasts;
         self.due.retain(|id, _| shown.contains(id));
-        self.paused.retain(|id, _| shown.contains(id));
+        self.left.retain(|id, _| shown.contains(id));
         if self.held.map_or(false, |h| !shown.contains(&h)) {
             self.held = None;
         }
     }
 
-    /// Hovering a toast stops its clock; leaving gives back what was left.
-    fn hold(&mut self, id: u32, on: bool, now: Instant) {
-        if on {
-            if let Some(d) = self.due.remove(&id) {
-                self.paused.insert(id, d.saturating_duration_since(now));
+    /// Every clock runs or stands as it should from now on: not while its
+    /// toast is covered or under the pointer.
+    fn clocks(&mut self, now: Instant) {
+        for id in &self.toasts {
+            if self.covered || self.held == Some(*id) {
+                if let Some(d) = self.due.remove(id) {
+                    self.left.insert(*id, d.saturating_duration_since(now));
+                }
+            } else if let Some(d) = self.left.remove(id) {
+                self.due.insert(*id, now + d);
             }
-        } else if let Some(left) = self.paused.remove(&id) {
-            self.due.insert(id, now + left.max(Duration::from_secs(1)));
         }
     }
 
@@ -302,13 +305,12 @@ impl Notifs {
         if id == self.held {
             return;
         }
-        if let Some(old) = self.held.take() {
-            self.hold(old, false, now);
+        // (Let go of, it stays a moment more.)
+        if let Some(d) = self.held.and_then(|old| self.left.get_mut(&old)) {
+            *d = (*d).max(Duration::from_secs(1));
         }
-        if let Some(new) = id {
-            self.hold(new, true, now);
-            self.held = Some(new);
-        }
+        self.held = id;
+        self.clocks(now);
     }
 
     /// Follows the open dropdown. True if anything changed.
@@ -330,14 +332,7 @@ impl Notifs {
         if covered != self.covered {
             self.covered = covered;
             changed = true;
-            if covered {
-                self.covered_at = Some(now);
-            } else if let Some(at) = self.covered_at.take() {
-                let gone = now.saturating_duration_since(at);
-                for d in self.due.values_mut() {
-                    *d += gone;
-                }
-            }
+            self.clocks(now);
         }
         changed
     }
@@ -357,7 +352,7 @@ impl Notifs {
 
     /// When reap next has something to do.
     pub fn next_wake(&self) -> Option<Instant> {
-        self.due.values().copied().filter(|_| !self.covered).min()
+        self.due.values().copied().min()
     }
 
     /// Transient notifications live only as long as their toast.
@@ -460,5 +455,64 @@ impl Notifs {
         };
         self.incoming(mk(1, "Firefox", "Download finished", "report-final-v3.pdf is ready to open", false), now);
         self.incoming(mk(2, "Discord", "Mia", "are you coming tonight? we are leaving at 8", true), now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(id: u32, app: &str, timeout: i32) -> Notif {
+        Notif { id, app: app.into(), summary: "Hello".into(), timeout, ..Default::default() }
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn one_under_the_pointer_stays_when_it_is_updated() {
+        let (mut nf, t) = (Notifs::default(), Instant::now());
+        nf.incoming(one(1, "Mail", 1000), t);
+        nf.hover(Some(1), t + ms(500));
+        nf.incoming(Notif { body: "more".into(), ..one(1, "Mail", 1000) }, t + ms(600));
+        nf.hover(Some(1), t + ms(616));
+        nf.reap(t + ms(5000));
+        assert_eq!(nf.toasts, [1]);
+        // Let go of, it has its new time.
+        nf.hover(None, t + ms(5000));
+        nf.reap(t + ms(5900));
+        assert_eq!(nf.toasts, [1]);
+        nf.reap(t + ms(6001));
+        assert!(nf.toasts.is_empty());
+    }
+
+    #[test]
+    fn a_clock_stands_only_while_its_own_toast_is_covered() {
+        let (mut nf, t) = (Notifs::default(), Instant::now());
+        nf.incoming(one(1, "Mail", 1000), t);
+        nf.sync(false, true, t + ms(400));
+        // This one comes when the dropdown has been open for ten seconds.
+        nf.incoming(one(2, "Chat", 1000), t + ms(10_400));
+        nf.sync(false, false, t + ms(10_500));
+        nf.reap(t + ms(11_000));
+        assert_eq!(nf.toasts, [2, 1]);
+        nf.reap(t + ms(11_101));
+        assert_eq!(nf.toasts, [2]);
+        nf.reap(t + ms(11_501));
+        assert!(nf.toasts.is_empty());
+    }
+
+    #[test]
+    fn a_tag_replaces_its_own_apps_only() {
+        let (mut nf, t) = (Notifs::default(), Instant::now());
+        let tagged = |id, app| Notif { tag: Some("level".into()), ..one(id, app, -1) };
+        nf.incoming(tagged(1, "Volume"), t);
+        nf.incoming(tagged(2, "Music"), t);
+        assert_eq!(nf.toasts, [2, 1]);
+        assert_ne!(crate::cards::key(nf.get(1).unwrap()), crate::cards::key(nf.get(2).unwrap()));
+        nf.incoming(tagged(3, "Volume"), t);
+        assert_eq!(nf.toasts, [2, 3]);
+        assert_eq!(nf.outbox, [Ask::Closed(1, EXPIRED)]);
     }
 }

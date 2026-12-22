@@ -136,6 +136,11 @@ pub trait View {
     fn animating(&self, _now: Instant) -> bool {
         false
     }
+    /// The last frame drawn had nothing in it, and nothing is on its way:
+    /// the surface may go (one that is there only while it has something).
+    fn done(&self) -> bool {
+        false
+    }
     /// Pointer over something clickable (for the hand cursor).
     fn clickable(&self, _x: f32, _y: f32) -> bool {
         false

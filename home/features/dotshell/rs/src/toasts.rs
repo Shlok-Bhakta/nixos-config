@@ -1,10 +1,13 @@
 // Toasts.qml. New notifications drop in under the top-right corner of the
 // focused monitor for a few seconds; critical ones stay until clicked.
 // notifs.rs owns the clocks and cards.rs the cards; this keeps the surface
-// open only while there is something to show.
+// open only while there is something to show, and hands its corner over to a
+// dropdown or the blind and back without a hole between them.
 use crate::app::{App, Kind};
-use crate::cards::{carry_out, Card, Deck};
+use crate::cards::{carry_out, lay, Card, Deck};
 use crate::gfx::Canvas;
+use crate::state::State;
+use crate::ui::flow::Glide;
 use crate::ui::Hit;
 use crate::view::{Cx, Pointer, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
@@ -17,19 +20,78 @@ const SLACK: f32 = 320.0;
 /// Under the bar, and in from the screen's edge.
 const MARGIN: (i32, i32) = (6, 8);
 
+/// How long they take to go from beside or below what covers them, and to
+/// come back as the blind goes up.
+const PART_MS: u64 = 120;
+
+/// What hides their corner.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Cover {
+    #[default]
+    None,
+    /// A dropdown is asked for, but nothing of it is on screen yet: they
+    /// stay as they are until it is.
+    Coming,
+    /// Its card has been shown, from this x to that one and down to there
+    /// (from the screen's left edge and the bar's foot). They are over it as
+    /// layers go, so what it covers is cut out of them.
+    Card { from: f32, to: f32, foot: f32 },
+    /// The blind on its way down to the calendar.
+    Blind,
+}
+
 pub struct Toasts {
     pointer: Option<(f32, f32)>,
     hits: Vec<Hit>,
     deck: Deck,
     /// Each toast's frame as drawn: (id, x, y, w, h).
     frames: Vec<(u32, f32, f32, f32, f32)>,
+    /// How much of them there is; covered they go, all together.
+    there: Glide,
+    /// The blind's hem when it began to cover them, and when last drawn.
+    hem: Option<(f32, f32)>,
+    covered: bool,
     /// The last frame drawn was of a move: one more, at rest.
     moving: bool,
+    /// It had nothing in it, and nothing is on its way.
+    bare: bool,
 }
 
 impl Toasts {
+    /// New ones come in from the side.
     pub fn new() -> Toasts {
-        Toasts { pointer: None, hits: vec![], deck: Deck::new(WIDTH, SPACING, true), frames: vec![], moving: false }
+        Toasts { pointer: None, hits: vec![], deck: Deck::new(WIDTH, SPACING, true), frames: vec![], there: Glide::still(1.0), hem: None, covered: false, moving: false, bare: false }
+    }
+
+    /// They were there before something covered them: they stand where they
+    /// stood, at once in the place of a dropdown, or fading in as the blind
+    /// goes up.
+    fn back(fade: bool) -> Toasts {
+        let mut t = Toasts::new();
+        t.deck.here();
+        t.there = Glide::still(if fade { 0.0 } else { 1.0 });
+        t
+    }
+
+    /// What of the surface is under the cover (left, top, right, foot).
+    fn cut(&mut self, cx: &mut Cx) -> Option<(f32, f32, f32, f32)> {
+        let up = MARGIN.0 as f32;
+        match cx.st.notifs.cover {
+            Cover::Card { from, to, foot } => {
+                let x0 = cx.screen_w - MARGIN.1 as f32 - SLACK - WIDTH;
+                Some((from - x0, 0.0, to - x0, foot - up))
+            }
+            Cover::Blind => {
+                cx.st.blind.step(cx.now);
+                let hem = cx.st.blind.hem;
+                let (first, last) = self.hem.unwrap_or((hem, hem));
+                self.hem = Some((first, hem));
+                // (As far as it was when last seen: it may be a frame behind,
+                // and between the two nothing would be.)
+                Some((0.0, first - up, SLACK + WIDTH, last.min(hem) - up))
+            }
+            _ => None,
+        }
     }
 
     fn hover(&self, cx: &mut Cx) {
@@ -58,14 +120,42 @@ impl View for Toasts {
     }
 
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
+        let now = cx.now;
+        let cut = self.cut(cx);
         let nf = &cx.st.notifs;
+        self.covered = nf.cover != Cover::None;
         // No age on a toast: it has only just come (the panel's cards keep theirs).
-        let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| vec![Card { n: n.clone(), age: String::new(), fresh: false }]).collect();
-        self.deck.sync(cx.text, faces, None, &[], cx.now);
-        let view = pm.height() as f32;
-        self.hits = self.deck.draw(cx.text, pm, SLACK, 0.0, view, self.pointer, cx.now);
-        self.moving = self.deck.busy(cx.now);
-        self.frames = self.deck.frames(cx.now).into_iter().map(|f| (f.0, f.1 + SLACK, f.2, f.3, f.4)).collect();
+        // (Covered, they are the picture they were.)
+        if !self.covered {
+            self.hem = None;
+            let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| vec![Card { n: n.clone(), age: String::new(), fresh: false }]).collect();
+            self.deck.sync(cx.text, faces, None, &[], now);
+        }
+        self.there.toward(if self.covered && nf.cover != Cover::Coming { 0.0 } else { 1.0 }, now, PART_MS);
+        let there = self.there.get(now);
+        let (w, h) = (pm.width() as f32, pm.height() as f32);
+        if there >= 1.0 && cut.is_none() {
+            self.hits = self.deck.draw(cx.text, pm, SLACK, 0.0, h, self.pointer, now);
+        } else if let Some(mut all) = Canvas::new(pm.width(), pm.height()).filter(|_| there > 0.0) {
+            self.hits = self.deck.draw(cx.text, &mut all, SLACK, 0.0, h, self.pointer, now);
+            // What is above, below, left and right of the cover.
+            let (l, t, r, b) = cut.map_or((0.0, 0.0, 0.0, 0.0), |c| (c.0.clamp(0.0, w), c.1.clamp(0.0, h), c.2.clamp(0.0, w), c.3.clamp(0.0, h)));
+            for (x0, y0, x1, y1) in [(0.0, 0.0, w, t), (0.0, b.max(t), w, h), (0.0, t, l, b), (r.max(l), t, w, b)] {
+                let (x0, y0, x1, y1): (f32, f32, f32, f32) = (x0.round(), y0.round(), x1.round(), y1.round());
+                if let Some(mut part) = (x1 > x0 && y1 > y0).then(|| Canvas::new((x1 - x0) as u32, (y1 - y0) as u32)).flatten() {
+                    lay(&mut part, &all, -x0, -y0, 1.0);
+                    lay(pm, &part, x0, y0, there);
+                }
+            }
+        }
+        self.frames = self.deck.frames(now).into_iter().map(|f| (f.0, f.1 + SLACK, f.2, f.3, f.4)).collect();
+        self.moving = self.deck.busy(now) || self.there.busy(now);
+        self.bare = !self.moving && (self.frames.is_empty() || there <= 0.0);
+        if self.covered {
+            // Nothing of what is only on its way out takes the pointer.
+            self.frames.clear();
+            self.hits.clear();
+        }
         // Toasts move under a still pointer as others come and go.
         self.hover(cx);
     }
@@ -78,7 +168,14 @@ impl View for Toasts {
         self.hits.iter().rev().find(|h| h.contains(x, y)).is_some_and(|h| !self.deck.inert(&h.id))
     }
 
+    fn done(&self) -> bool {
+        self.bare
+    }
+
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
+        if self.covered && *ev != Pointer::Leave {
+            return;
+        }
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => self.pointer = Some((x, y)),
             Pointer::Leave => self.pointer = None,
@@ -96,7 +193,7 @@ impl View for Toasts {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.deck.busy(now) || self.moving
+        self.deck.busy(now) || self.there.busy(now) || self.moving
     }
 
     fn hits(&self) -> &[Hit] {
@@ -104,23 +201,47 @@ impl View for Toasts {
     }
 }
 
-/// Whether there is still something to see once no toast is left: the last
-/// ones on their way out.
-pub fn lingering(view: &dyn View, now: Instant) -> bool {
-    view.animating(now)
+/// Whether something hides them: a dropdown on this screen's right side
+/// would sit under them, as would the clock's blind pulled down to the
+/// calendar (its pocket).
+fn covered(st: &State) -> bool {
+    let focused = &st.bar.focused;
+    st.open.as_ref().map_or(false, |o| o.monitor == *focused) || st.blind.covers(focused)
+}
+
+/// Whether there are any to show just now.
+pub fn wanted(st: &State) -> bool {
+    !st.notifs.toasts.is_empty() && !covered(st)
+}
+
+/// What a turn of the event loop comes to.
+pub struct Turn {
+    pub changed: bool,
+    /// What to tell the server.
+    pub asks: Vec<crate::notify::Ask>,
+    /// The toasts' surface is to open, with this. (It goes when it has
+    /// drawn a frame with nothing in it: View::done.)
+    pub open: Option<Toasts>,
 }
 
 /// Notifications after a turn of the event loop: they follow the open
-/// dropdown and the clock. True if anything changed, and what to tell the
-/// server.
-pub fn pump(st: &mut crate::state::State, now: Instant) -> (bool, Vec<crate::notify::Ask>) {
-    let focused = &st.bar.focused;
+/// dropdown and the clock. `up`: their surface is there; `card`: the open
+/// dropdown's card (from x, to x, foot), once it has been on screen.
+pub fn turn(st: &mut State, now: Instant, up: bool, card: Option<(f32, f32, f32)>) -> Turn {
     let watching = st.open.as_ref().map_or(false, |o| o.panel == "Notif");
-    // A dropdown on this screen's right side would sit under the toasts,
-    // as would the clock's blind pulled down to the calendar (its pocket).
-    let covered = st.open.as_ref().map_or(false, |o| o.monitor == *focused) || st.blind.covers(focused);
+    let covered = covered(st);
+    let was = st.notifs.cover;
+    let cover = match card {
+        _ if !covered => Cover::None,
+        _ if st.open.is_none() => Cover::Blind,
+        Some((from, to, foot)) => Cover::Card { from, to, foot },
+        None => Cover::Coming,
+    };
     let nf = &mut st.notifs;
     let mut changed = nf.sync(watching, covered, now);
+    // (Where a card ends matters only while there is something to cut.)
+    changed |= up && cover != was;
+    nf.cover = cover;
     changed |= nf.reap(now);
     let beads = nf.beads();
     if st.bar.beads != beads || st.bar.quiet != nf.quiet {
@@ -128,13 +249,18 @@ pub fn pump(st: &mut crate::state::State, now: Instant) -> (bool, Vec<crate::not
         st.bar.quiet = nf.quiet;
         changed = true;
     }
-    (changed, nf.outbox.drain(..).collect())
+    let asks = nf.outbox.drain(..).collect();
+    let open = (!up && wanted(st)).then(|| match was {
+        Cover::None => Toasts::new(),
+        was => Toasts::back(was == Cover::Blind),
+    });
+    Turn { changed, asks, open }
 }
 
 /// After every turn of the event loop: follow the open dropdown, let time
 /// pass for the toasts, send closes and actions to the server, keep the
-/// bar's beads current, and show the toasts surface on the focused monitor
-/// only while it has something to show. Returns how long the loop may sleep.
+/// bar's beads current, and open the toasts surface on the focused monitor
+/// once it has something to show. Returns how long the loop may sleep.
 pub fn tick(app: &mut App) -> Option<Duration> {
     let now = Instant::now();
     // Dialogs past their time close as expired (and answer 2, below).
@@ -148,9 +274,10 @@ pub fn tick(app: &mut App) -> Option<Duration> {
     }
     let next_dialog = app.dialogs.values().map(|(_, at)| at.saturating_duration_since(now)).min();
     let focused = app.st.bar.focused.clone();
-    let covered = app.st.open.as_ref().map_or(false, |o| o.monitor == focused) || app.st.blind.covers(&focused);
-    let (changed, outbox) = pump(&mut app.st, now);
-    for a in outbox {
+    let have = app.wins.iter().position(|w| w.kind == Kind::Toasts);
+    let card = app.wins.iter().find(|w| w.kind == Kind::Panel && w.monitor == focused).and_then(crate::app::Win::card);
+    let Turn { changed, asks, open } = turn(&mut app.st, now, have.is_some(), card);
+    for a in asks {
         use crate::notify::Ask;
         match a {
             // A timer's buttons; its notifications never reach the bus.
@@ -168,31 +295,22 @@ pub fn tick(app: &mut App) -> Option<Duration> {
         }
     }
 
-    let have = app.wins.iter().position(|w| w.kind == Kind::Toasts);
-    // The last one out still has to be seen leaving.
-    let last = have.is_some_and(|i| app.st.notifs.toasts.is_empty() && lingering(app.wins[i].view.as_ref(), now));
-    let show = (!app.st.notifs.toasts.is_empty() || last) && !covered;
     let target = app.output_named(&focused).or_else(|| app.outputs.outputs().next());
-    match (show, have, target) {
-        (true, None, Some(out)) => app.open(Kind::Toasts, out, Box::new(Toasts::new())),
+    match (open, have, target) {
+        (Some(view), _, Some(out)) => app.open(Kind::Toasts, out, Box::new(view)),
         // Focus moved to another monitor: the toasts follow it, as they are.
-        (true, Some(i), Some(out)) if app.wins[i].output != out => {
+        (None, Some(i), Some(out)) if app.wins[i].output != out => {
             let w = app.wins.remove(i);
             app.open(Kind::Toasts, out, w.view);
         }
-        (false, Some(_), _) => {
-            app.close_kind(Kind::Toasts);
-            app.st.notifs.hover(None, now);
-        }
         _ => {}
     }
+    app.nobody_follows();
     if changed {
         app.dirty_all();
     }
     let toast = app.st.notifs.next_wake().map(|t| t.saturating_duration_since(now));
-    // (Its last frame wakes nobody: look again until the surface can go.)
-    let last = last.then(|| Duration::from_millis(30));
-    [toast, next_dialog, last].into_iter().flatten().min()
+    [toast, next_dialog].into_iter().flatten().min()
 }
 
 #[cfg(test)]
@@ -206,7 +324,10 @@ mod tests {
     struct Corner {
         st: State,
         text: Text,
-        view: Toasts,
+        /// Their surface, while there is one.
+        view: Option<Toasts>,
+        /// The open dropdown's card, once it has shown.
+        card: Option<(f32, f32, f32)>,
         now: Instant,
         told: Vec<Ask>,
         pm: Canvas,
@@ -214,7 +335,7 @@ mod tests {
 
     impl Corner {
         fn new(n: u32) -> Corner {
-            let mut c = Corner { st: State::default(), text: Text::default(), view: Toasts::new(), now: Instant::now(), told: vec![], pm: Canvas::new(1, 1).unwrap() };
+            let mut c = Corner { st: State::default(), text: Text::default(), view: None, card: None, now: Instant::now(), told: vec![], pm: Canvas::new(1, 1).unwrap() };
             for id in 1..=n {
                 let n = Notif { id, app: "Mail".into(), summary: format!("note {id}"), timeout: 1000 * (id as i32).pow(3), ..Default::default() };
                 c.st.notifs.incoming(n, c.now);
@@ -224,23 +345,31 @@ mod tests {
         }
         fn cx(&mut self, f: impl FnOnce(&mut Toasts, &mut Cx)) {
             let mut out = vec![];
-            f(&mut self.view, &mut Cx { st: &mut self.st, text: &mut self.text, out: &mut out, now: self.now, screen_w: 1920.0, screen_h: 1080.0 })
+            let Some(mut v) = self.view.take() else { return };
+            f(&mut v, &mut Cx { st: &mut self.st, text: &mut self.text, out: &mut out, now: self.now, screen_w: 1920.0, screen_h: 1080.0 });
+            self.view = Some(v);
         }
         fn run(&mut self, frames: u32) {
             for _ in 0..frames {
                 self.now += Duration::from_millis(16);
-                self.told.extend(pump(&mut self.st, self.now).1);
-                let mut pm = Canvas::new(1, 1).unwrap();
+                let t = turn(&mut self.st, self.now, self.view.is_some(), self.card);
+                self.told.extend(t.asks);
+                self.view = self.view.take().or(t.open);
+                let mut pm = Canvas::new(720, 1080 - crate::bar::STRIP as u32 - 12).unwrap();
                 self.cx(|v, cx| {
                     let (w, h) = v.size(cx);
                     pm = Canvas::new(w, h).unwrap();
                     v.draw(cx, &mut pm)
                 });
                 self.pm = pm;
+                if self.view.as_ref().is_some_and(|v| v.done()) {
+                    self.view = None;
+                    self.st.notifs.hover(None, self.now);
+                }
             }
         }
         fn at(&self, id: &str) -> (f32, f32) {
-            let (x, y, w, h) = crate::panels::find_hit(self.view.hits(), id).unwrap();
+            let (x, y, w, h) = crate::panels::find_hit(self.view.as_ref().unwrap().hits(), id).unwrap();
             (x + w / 2.0, y + h / 2.0)
         }
     }
@@ -268,9 +397,10 @@ mod tests {
             // (One whose time is up asks too.)
             asked |= had != c.st.notifs.toasts;
             had = c.st.notifs.toasts.clone();
-            g.look(&c.pm, "dotshell-toasts", &c.view, &[], asked);
+            let none = Toasts::new();
+            g.look(&c.pm, "dotshell-toasts", c.view.as_ref().unwrap_or(&none), &[], asked);
         }
-        assert!(had.is_empty() && !c.view.animating(c.now));
+        assert!(had.is_empty() && c.view.is_none());
         }
     }
 
@@ -280,13 +410,13 @@ mod tests {
         // Newest on top; the first to go is the last.
         let y = c.at("card:2").1;
         c.run(45);
-        assert!(c.st.notifs.toasts.len() == 2 && c.view.animating(c.now));
+        assert!(c.st.notifs.toasts.len() == 2 && c.view.as_ref().unwrap().animating(c.now));
         // Expired as a toast, but still held: nobody is told it closed.
         assert!(c.told.is_empty() && c.st.notifs.get(1).is_some());
         // Its room is still there to fold; what is above it does not move.
         assert_eq!(c.at("card:2").1, y);
         c.run(20);
-        assert!(!c.view.animating(c.now));
+        assert!(!c.view.as_ref().unwrap().animating(c.now));
     }
 
     #[test]
@@ -317,5 +447,79 @@ mod tests {
         });
         c.run(20);
         assert_eq!(c.told[1..], [Ask::Closed(2, 2)]);
+    }
+
+    /// How much of a card's worth of screen is lit there: its words.
+    fn lit(pm: &Canvas) -> usize {
+        pm.pixmap().unwrap().pixels().iter().filter(|p| p.alpha() > 0).count()
+    }
+
+    /// The last one goes as visibly as any: its surface stays for that.
+    #[test]
+    fn the_last_one_is_seen_leaving_too() {
+        for close in [false, true] {
+            let mut c = Corner::new(1);
+            if close {
+                c.run(10);
+                c.st.notifs.close(1, crate::notifs::CLOSED);
+            } else {
+                while !c.st.notifs.toasts.is_empty() {
+                    c.run(1);
+                }
+            }
+            let whole = lit(&c.pm);
+            let mut seen = vec![];
+            while c.view.is_some() {
+                c.run(1);
+                seen.push(lit(&c.pm));
+                assert!(seen.len() < 40, "its surface never goes");
+            }
+            assert!(whole > 20_000 && seen.len() >= 7, "{whole} {seen:?}");
+            assert_eq!(seen.last(), Some(&0));
+        }
+    }
+
+    fn open(c: &mut Corner, panel: &str) {
+        c.st.bar.focused = "DEMO".into();
+        c.st.open = Some(crate::state::Open { panel: panel.into(), monitor: "DEMO".into(), x: 1700.0, fresh: false });
+    }
+
+    /// Their place is never bare: they are there until the dropdown is, and
+    /// again as soon as it is asked to go.
+    #[test]
+    fn a_dropdown_takes_their_place_and_gives_it_back() {
+        let mut c = Corner::new(0);
+        c.st.bar.focused = "DEMO".into();
+        for (id, critical) in [(1, true), (2, false)] {
+            c.st.notifs.incoming(Notif { id, app: "Mail".into(), summary: "note".into(), critical, timeout: 1000, ..Default::default() }, c.now);
+        }
+        c.run(20);
+        let whole = c.pm.pixmap().unwrap().data().to_vec();
+        open(&mut c, "Notif");
+        // It takes four frames to show; reading them has them gone.
+        for _ in 0..4 {
+            c.run(1);
+            assert_eq!(c.st.notifs.toasts, [1]);
+            assert!(c.pm.pixmap().unwrap().data() == whole, "they changed before it was there");
+            assert_eq!(c.view.as_ref().unwrap().input(), Some(vec![]));
+        }
+        // It hangs over the first of them, and a bit of the second's side.
+        c.card = Some((1400.0, 1812.0, 90.0));
+        c.run(1);
+        let at = |c: &Corner, x: u32, y: u32| c.pm.pixmap().unwrap().pixel(x - (1920 - 8 - 720), y - 6).unwrap().alpha();
+        assert!(at(&c, 1600, 40) == 0 && at(&c, 1860, 40) > 200 && at(&c, 1600, 100) > 200);
+        c.run(4);
+        assert!((1..200).contains(&at(&c, 1860, 40)));
+        c.run(8);
+        assert!(c.view.is_none());
+        // Closed: what is still there to show stands there at once.
+        (c.st.open, c.card) = (None, None);
+        c.run(1);
+        assert_eq!(c.at("card:1").0, SLACK + WIDTH / 2.0);
+        assert!(at(&c, 1860, 40) > 250 && !c.view.as_ref().unwrap().animating(c.now));
+        // One that comes after that comes in as ever.
+        c.st.notifs.incoming(Notif { id: 3, app: "Mail".into(), summary: "new".into(), ..Default::default() }, c.now);
+        c.run(2);
+        assert!(c.view.as_ref().unwrap().animating(c.now));
     }
 }

@@ -529,7 +529,7 @@ mod tests {
         /// One turn of the loop and a frame.
         fn frame(&mut self) {
             self.now += Duration::from_millis(16);
-            self.told.extend(crate::toasts::pump(&mut self.st, self.now).1);
+            self.told.extend(crate::toasts::turn(&mut self.st, self.now, false, None).asks);
             let (w, h) = self.cx(|v, cx| v.size(cx));
             let mut pm = Canvas::new(w, h).unwrap();
             self.cx(|v, cx| {
@@ -894,7 +894,7 @@ mod tests {
         assert!(d.view.animating(d.now));
         // Gone midway: a new panel, everything already said.
         d.st.open = None;
-        d.told.extend(crate::toasts::pump(&mut d.st, d.now).1);
+        d.told.extend(crate::toasts::turn(&mut d.st, d.now, false, None).asks);
         d.view = make("Notif", &mut d.st, false).unwrap();
         d.run(30);
         assert_eq!(d.told.len(), 3);
