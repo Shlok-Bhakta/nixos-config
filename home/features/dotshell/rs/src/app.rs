@@ -780,6 +780,18 @@ impl App {
                 }
                 self.dirty_all();
             }
+            ["caffeinate", to @ ("on" | "off" | "super")] => {
+                use crate::dbus::{Ask, Awake};
+                if *to == "super" && !self.st.bar.plugged {
+                    return "super needs the charger".into();
+                }
+                let to = match *to {
+                    "on" => Awake::On,
+                    "off" => Awake::Off,
+                    _ => Awake::Super,
+                };
+                let _ = self.services.bus.try_send(Ask::Awake(to));
+            }
             // hypridle, just before it locks, and on any input after.
             ["idle", "warn"] => crate::idle::warn(self, 5),
             ["idle", "warn", secs] => crate::idle::warn(self, secs.parse().unwrap_or(5)),

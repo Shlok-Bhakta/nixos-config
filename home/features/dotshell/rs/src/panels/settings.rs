@@ -787,7 +787,18 @@ fn page(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
         }
         "Power" => {
             // Keep-awake, named for macOS's caffeinate (as the bar's cup is).
+            // Held down (plugged in) it fills purple and is super caffeinate.
+            let k = crate::coffee::purple(b, ui.now);
             control(ui, x + 257., y + 9., 108., "Caffeinate", "tile:awake", b.awake);
+            if k > 0. {
+                ui.paint(|pm, _| {
+                    rrect(pm, x + 257., y + 9., 108., 34., 7., Rgba::hex(0x12111c));
+                    rrect(pm, x + 257., y + 9., 108., 34., 7., MAUVE.a(0.16 * k));
+                    crate::ui::rrect_border(pm, x + 257., y + 9., 108., 34., 7., MAUVE.a(0.6 * k));
+                });
+                let c = mix(if b.awake { GOLD } else { FG }, MAUVE, k);
+                ui.label(x + 257., y + 17., "Caffeinate", crate::ui::text::Style::new(14., c).phase(true).center(), Some(108.));
+            }
             let status = time_left(s);
             centred(ui, x + MX, y + LIST_Y - 2., 300., &status, 17., FG, true);
             // On battery or plugged in, only under "Full": an estimate
@@ -1199,11 +1210,6 @@ impl Panel for Settings {
                 self.shown = dest;
                 self.details = true;
                 self.offset = 0.;
-                return;
-            }
-            "tile:awake" => {
-                cx.out
-                    .push(Out::Bus(crate::dbus::Ask::Awake(!cx.st.bar.awake)));
                 return;
             }
             _ => {}

@@ -50,12 +50,22 @@ kbd_backlight() {
     brightnessctl --device="$(basename "$sysfs")" set "$next" >/dev/null
 }
 
+# Only under super caffeinate: otherwise the laptop is going to sleep anyway.
+lid_shut() {
+  grep -qx super "${XDG_RUNTIME_DIR:-/run/user/$UID}/dotshell-awake" 2>/dev/null || exit 0
+  # Let the lock screen come up first; it needs the screen on for that.
+  sleep 2
+  grep -q closed /proc/acpi/button/lid/*/state || exit 0
+  hyprctl dispatch 'hl.dsp.dpms({ action = "off" })' >/dev/null
+}
+
 case "${1:-}" in
   wifi) wifi ;;
   bluetooth) bluetooth ;;
   kbd-backlight) kbd_backlight ;;
+  lid-shut) lid_shut ;;
   *)
-    echo "usage: fn-keys.sh {wifi|bluetooth|kbd-backlight}" >&2
+    echo "usage: fn-keys.sh {wifi|bluetooth|kbd-backlight|lid-shut}" >&2
     exit 1
     ;;
 esac

@@ -18,6 +18,7 @@ mod bt;
 mod bus;
 mod calendar;
 mod cheats;
+mod coffee;
 mod body;
 mod dbus;
 mod github;
@@ -248,7 +249,16 @@ fn main() {
                     d.battery = level;
                     d.charging = charging;
                 }
-                dbus::Fact::Awake(on) => d.awake = on,
+                dbus::Fact::Awake(to) => {
+                    d.awake = to != dbus::Awake::Off;
+                    d.lid = to == dbus::Awake::Super;
+                }
+                dbus::Fact::Plugged(on) => {
+                    d.plugged = on;
+                    if !on {
+                        d.hold = None;
+                    }
+                }
             },
             Msg::Sound(snd) => {
                 d.volume = snd.volume;
