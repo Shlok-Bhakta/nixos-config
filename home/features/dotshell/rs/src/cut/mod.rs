@@ -33,7 +33,7 @@ mod tests;
 
 use crate::app::{App, Kind};
 use crate::clip::{clock, since};
-use crate::film::{self, near, Named, Phase};
+use crate::film::{self, Named, Phase};
 use crate::pilot::{Light, Pilot};
 pub use face::{FilmView, Windows, FH, FW};
 #[cfg_attr(not(test), allow(unused_imports))]
@@ -95,6 +95,8 @@ pub struct Hold {
     lost: Option<RegistrationToken>,
     /// The screen it is on: left, top, width, height.
     screen: (i32, i32, i32, i32),
+    /// Pictures that wait for the others in sight.
+    had: Vec<(String, Shot)>,
     /// For the trace: when the tap was that the next frame shows.
     tapped: Option<u32>,
     /// Stays from the first use on.
@@ -215,19 +217,21 @@ fn tap(app: &mut App, by: i32, gate: &str, key: u32) {
         // The end of the film.
         app.st.cut.bumps = (app.st.cut.bumps.0.wrapping_add(1), by);
     } else {
-        aim(app);
+        aim(app, film::MOVES);
     }
     app.dirty_kind(Kind::Cut);
 }
 
-/// The gate goes to where Hyprland has it.
-fn aim(app: &mut App) {
+/// The gate goes to where Hyprland has it, and the film moves for so long.
+fn aim(app: &mut App, moves: Duration) {
+    // (What there is by now is shown as it passes.)
+    app.st.cut.frames.extend(app.cut.had.drain(..));
     match app.st.cut.clips.iter().position(|w| w.id == app.cut.gate) {
         Some(g) => app.st.cut.gate = g,
         // (Never yet: but it does not show one window and mean another.)
         None => return leave(app),
     }
-    want(app, film::MOVES, None);
+    want(app, moves, None);
 }
 
 /// A window closed: these are left.
@@ -242,15 +246,14 @@ fn list(app: &mut App, gate: &str, ids: Vec<String>) {
     }
     let gone: Vec<String> = app.st.cut.clips.iter().filter(|w| !app.cut.ids.contains(&w.id)).map(|w| w.id.clone()).collect();
     gone.iter().for_each(|id| app.st.cut.splice(id));
-    aim(app);
+    aim(app, film::COMES);
     app.dirty_kind(Kind::Cut);
 }
 
 /// Has the pictures taken that are in sight or next to it, each once, as soon
 /// as the film has moved for so long; `now` at once.
 fn want(app: &mut App, moves: Duration, now: Option<String>) {
-    let reel = &app.st.cut;
-    let ids = near(&reel.clips, reel.gate).into_iter().filter(|id| !reel.frames.contains_key(id)).collect();
+    let ids = app.st.cut.wanted(&app.cut.had);
     if app.cut.taker.is_none() {
         let (tx, rx) = channel::channel::<pics::Got>();
         let feed = app.lp.insert_source(rx, |ev, _, app: &mut App| {
@@ -274,7 +277,10 @@ fn got(app: &mut App, g: pics::Got) {
     if app.st.cut.in_gate() == Some(&g.id) {
         trace("the gate's picture there", app.cut.tapped.unwrap_or(0));
     }
-    app.st.cut.frames.insert(g.id, g.shot);
+    // (Those about to be in sight once these have come in.)
+    if app.st.cut.came(&mut app.cut.had, g.id, g.shot) {
+        want(app, film::SOFTLY, None);
+    }
     app.dirty_kind(Kind::Cut);
 }
 

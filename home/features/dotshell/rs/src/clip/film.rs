@@ -36,7 +36,7 @@ impl Stock for Strip {
         f.is_some_and(|f| f.mime.is_none() || f.pic.is_some() || f.blind) as u8
     }
     fn look(_: &State, text: &mut Text, clip: &Clip, f: Option<&Frame>) -> Option<Look> {
-        Some(Look { pic: cel(text, &clip.text, f?)?, dim: dim(f?) })
+        Some(Look { pic: cel(text, &clip.text, f?)?, dim: dim(f?), key: None, edge: None })
     }
 }
 

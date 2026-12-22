@@ -349,6 +349,7 @@ hl.bind("SUPER_L", hl.dsp.event("keybed up"), { release = true, non_consuming = 
 -- dotshell hears of each step on the event socket; no process starts for a
 -- tap. It has its own ways out for when it hears nothing more.
 local SHIFT_KEYS = { [50] = true, [62] = true } -- xkb codes: evdev's and 8
+local ESCAPE = 9
 local hold, keysHeard, closeHeard, holdClock
 
 -- On only during a hold: an application has these keys otherwise.
@@ -403,6 +404,9 @@ local function heldKey(code, time, state)
   local h = hold
   if not h or h.over and not h.of.after then
     return endHold()
+  end
+  if state ~= 0 and code ~= ESCAPE and code ~= h.of.key and not h.of.mods[code] and not SHIFT_KEYS[code] then
+    h.heard = true
   end
   if state == 0 and h.of.mods[code] and not heldDown(h.of, code) then
     endHold()
@@ -621,10 +625,11 @@ end
 
 -- The window that had the focus saw ALT go down and, if it still has it, will
 -- see it come up, with nothing in between: that opens a menu bar. So it gets a
--- tap of Control first, which means nothing to anyone. (Not if Control is down:
--- it saw that one, and would take the tap for its release.)
+-- tap of Control first, which means nothing to anyone. Not if it was another
+-- key that called it off: the window saw that one, and if it is still down,
+-- Control would make another key of it.
 function cut.after(h)
-  if same(h.from, hl.get_active_window()) and not hl.is_key_down(37) and not hl.is_key_down(105) then
+  if not h.heard and same(h.from, hl.get_active_window()) then
     hl.dispatch(hl.dsp.send_key_state({ mods = "ALT", key = "Control_L", state = "down" }))
     hl.dispatch(hl.dsp.send_key_state({ mods = "ALT", key = "Control_L", state = "up" }))
   end

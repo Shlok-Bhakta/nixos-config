@@ -2,7 +2,7 @@
 // shell runs it (cut/), without Hyprland or a compositor: what is on them is
 // made up.
 use crate::cut::{Shot, Window, FH, FW};
-use crate::film::{near, Phase};
+use crate::film::Phase;
 use crate::gfx::Canvas;
 use crate::pilot::Light;
 use crate::state::State;
@@ -105,6 +105,7 @@ pub struct Cutter {
     /// What Hyprland has: the list, and the gate.
     list: Vec<Window>,
     due: Vec<(u64, String)>,
+    had: Vec<(String, Shot)>,
     pub slow: u64,
 }
 
@@ -117,13 +118,14 @@ impl Default for Cutter {
 impl Cutter {
     pub fn new(n: usize) -> Cutter {
         let (windows, shots) = demo(n);
-        Cutter { windows, shots, list: vec![], due: vec![], slow: 20 }
+        Cutter { windows, shots, list: vec![], due: vec![], had: vec![], slow: 20 }
     }
 
     pub fn say(&mut self, st: &mut State, word: &str, ms: u64) {
         match word {
             "older" | "newer" if st.cut.phase != Phase::Up => {
                 self.due.clear();
+                self.had.clear();
                 self.list = self.windows.clone();
                 st.cut.wind(self.list.clone(), Default::default(), 1.min(self.list.len() - 1));
             }
@@ -152,24 +154,31 @@ impl Cutter {
         if st.cut.phase != Phase::Up {
             return;
         }
-        // One at a time, the gate's first.
-        let want: Vec<String> = near(&st.cut.clips, st.cut.gate).into_iter().filter(|id| !st.cut.frames.contains_key(id)).collect();
-        let first = self.due.first().map(|d| d.0).filter(|at| *at > ms).unwrap_or(ms + self.slow);
-        self.due = want.into_iter().enumerate().map(|(n, id)| (first + n as u64 * self.slow, id)).collect();
+        st.cut.frames.extend(self.had.drain(..));
+        self.ask(st, ms);
         self.tick(st, ms);
+    }
+
+    /// One at a time, the gate's first.
+    fn ask(&mut self, st: &State, ms: u64) {
+        let first = self.due.first().map(|d| d.0).filter(|at| *at > ms).unwrap_or(ms + self.slow);
+        self.due = st.cut.wanted(&self.had).into_iter().enumerate().map(|(n, id)| (first + n as u64 * self.slow, id)).collect();
     }
 
     /// What has been taken by now. True if there is something new.
     pub fn tick(&mut self, st: &mut State, ms: u64) -> bool {
-        let had = self.due.len();
-        let (windows, shots) = (&self.windows, &self.shots);
-        self.due.retain(|(at, id)| {
-            if *at <= ms && st.cut.phase == Phase::Up {
-                let i = windows.iter().position(|w| w.id == *id).unwrap();
-                st.cut.frames.insert(id.clone(), shots[i].clone());
+        let mut new = false;
+        while self.due.first().is_some_and(|d| d.0 <= ms) {
+            let (_, id) = self.due.remove(0);
+            if st.cut.phase != Phase::Up {
+                continue;
             }
-            *at > ms
-        });
-        had != self.due.len()
+            new = true;
+            let i = self.windows.iter().position(|w| w.id == id).unwrap();
+            if st.cut.came(&mut self.had, id, self.shots[i].clone()) && self.due.is_empty() {
+                self.ask(st, ms);
+            }
+        }
+        new
     }
 }

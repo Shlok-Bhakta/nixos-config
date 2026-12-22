@@ -42,6 +42,8 @@ const TAP: u64 = 120;
 /// How long it moves for a tap, and as it comes.
 pub const MOVES: Duration = Duration::from_millis(TAP);
 pub const COMES: Duration = Duration::from_millis(TAP + 40);
+/// What there is to see comes in within this.
+pub const SOFTLY: Duration = Duration::from_millis(SOFT);
 const COME: u32 = 90;
 const GO: u32 = 110;
 /// The holes are alight for this long before, if it was only copied.
@@ -165,11 +167,46 @@ pub fn near<C: Named>(clips: &[C], gate: usize) -> Vec<String> {
     at.flatten().filter_map(|i| clips.get(i)).map(|c| c.id().to_string()).collect()
 }
 
+impl<C: Named, F> Reel<C, F> {
+    /// What to ask for next: what is in sight and not there yet; if all of
+    /// that is, what is about to be.
+    pub fn wanted(&self, had: &[(String, F)]) -> Vec<String> {
+        let all = near(&self.clips, self.gate);
+        let new = |ids: &[String]| ids.iter().filter(|id| !self.frames.contains_key(*id) && !had.iter().any(|h| h.0 == **id)).cloned().collect::<Vec<_>>();
+        // (The gate's, and two on either side: those are the first.)
+        let sight = |id: &String| self.clips.iter().position(|c| c.id() == id).is_some_and(|i| i.abs_diff(self.gate) < NEAR);
+        let n = all.iter().take_while(|id| sight(id)).count();
+        let first = new(&all[..n]);
+        if first.is_empty() { new(&all[n..]) } else { first }
+    }
+
+    /// One has come. The gate's is shown at once, the others when all in
+    /// sight are there: they come in as one. True if they do now.
+    pub fn came(&mut self, had: &mut Vec<(String, F)>, id: String, frame: F) -> bool {
+        if self.in_gate() == Some(&id) {
+            self.frames.insert(id, frame);
+        } else {
+            had.push((id, frame));
+        }
+        let left = self.wanted(had);
+        let whole = !left.iter().any(|id| self.clips.iter().position(|c| c.id() == id).is_some_and(|i| i.abs_diff(self.gate) < NEAR));
+        if whole {
+            self.frames.extend(had.drain(..));
+        }
+        whole
+    }
+}
+
 /// A frame as it is seen.
 pub struct Look {
     pub pic: Pic,
     /// How much of its light it loses beside the gate: a picture has more.
     pub dim: f32,
+    /// What is in its lower left corner, over all else, and how much that
+    /// loses: it is to be read whatever the picture is.
+    pub key: Option<(Pic, f32)>,
+    /// Where on it the edge is that lights up in the gate (x, y, w, h).
+    pub edge: Option<[f32; 4]>,
 }
 
 /// What is on a film.
@@ -621,10 +658,12 @@ impl<S: Stock> View for FilmView<S> {
             };
             let below = under.map_or(DIM, |u| u.dim);
             let dim = below + look.map_or(0.0, |c| (c.dim - below) * k);
-            light *= 1.0 - dim * smooth((i - lit).abs());
+            let beside = smooth((i - lit).abs());
             if matches!(p.what, What::Frame(i) if i == self.gate) {
                 light *= burst.map_or(1.0, |ms| 1.0 - smooth(ms / BREAK));
             }
+            let whole = level * light;
+            light *= 1.0 - dim * beside;
             let part = [p.from, y0, p.to, y1];
             let over = level * light;
             if over < 1.0 {
@@ -637,8 +676,17 @@ impl<S: Stock> View for FilmView<S> {
                 Self::lay(pm, under.map_or(ground, |u| &u.pic), p.x, y0, part, over * (1.0 - k) / (1.0 - over * k));
                 self.busy |= look.is_some();
             }
-            if let Some(c) = look {
-                Self::lay(pm, &c.pic, p.x, y0, part, over * k);
+            let Some(c) = look else { continue };
+            Self::lay(pm, &c.pic, p.x, y0, part, over * k);
+            let come = if under.is_some() { 1.0 } else { k };
+            if let (Some([x, y, w, h]), What::Frame(_), true) = (c.edge, &p.what, beside < 1.0) {
+                let (x, y, c) = (p.x as f32 + x, y0 as f32 + y, MAUVE.a(whole * (1.0 - beside) * k));
+                crate::ui::rrect_border(pm, x, y, w, h, 5.0, c);
+                crate::ui::rrect_border(pm, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 4.0, c);
+            }
+            if let Some((key, dim)) = &c.key {
+                let y = y1 - key.height() as i32;
+                Self::lay(pm, key, p.x, y, [p.from.max(p.x), y, p.to.min(p.x + key.width() as i32), y1], whole * (1.0 - dim * beside) * come);
             }
         }
         Self::lay(pm, film, 0, AIR, [0, y0, free, y1], level);

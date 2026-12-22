@@ -7,11 +7,11 @@
 //     error, which ends the connection it was made on. That is this one, and
 //     it is made again; the shell's own does not know of it.
 //   * reading a window's pixels and making them small holds up nothing.
-// The connection is made at the first use and stays, and with it the list of
-// windows. (An object that is sent others is never let go of on a connection
-// that lives on: libwayland can end it for that, wayland#74.) At rest
-// it is woken by a window that opens, closes or changes its title or class,
-// and does no more than to note it.
+// The connection is made at the first use, and with it the list of windows,
+// and ends as a whole ten seconds after the last: it is told of every
+// window's every title, which there are programs that change all day. (An
+// object that is sent others is never let go of on a connection that lives
+// on: libwayland can end it for that, wayland#74.)
 //
 // One picture at a time, the one in the gate first: Hyprland reads the whole
 // window back from the GPU for each, in the frame it draws next, and draws
@@ -62,6 +62,8 @@ const LONG: Duration = Duration::from_millis(250);
 const AGAIN: u32 = 3;
 /// And the connection be made anew in one hold.
 const ANEW: u32 = 4;
+/// Nothing was wanted for so long: the connection ends.
+const REST: Duration = Duration::from_secs(10);
 
 /// A picture, or that there is none to be had, for the hold `n`.
 pub struct Got {
@@ -127,6 +129,7 @@ fn run(want: &Mutex<Want>, bell: &OwnedFd, tell: &dyn Fn(Got)) {
     let mut line: Option<Line> = None;
     let mut todo = Want::default();
     let mut made = 0;
+    let mut used = Instant::now();
     loop {
         // (Cleared first: what is asked for after this rings it again.)
         let mut n = 0u64;
@@ -137,6 +140,11 @@ fn run(want: &Mutex<Want>, bell: &OwnedFd, tell: &dyn Fn(Got)) {
                 made = 0;
             }
             todo = new;
+        }
+        if !todo.ids.is_empty() {
+            used = Instant::now();
+        } else if used.elapsed() >= REST {
+            line = None;
         }
         if !todo.ids.is_empty() && line.is_none() && made < ANEW {
             made += 1;
@@ -150,7 +158,7 @@ fn run(want: &Mutex<Want>, bell: &OwnedFd, tell: &dyn Fn(Got)) {
             wait(&[bell.as_raw_fd()], None);
             continue;
         };
-        if l.turn(&mut todo, tell).and_then(|_| l.wait(bell, &todo)).is_none() {
+        if l.turn(&mut todo, tell).and_then(|_| l.wait(bell, &todo, REST.saturating_sub(used.elapsed()))).is_none() {
             // Most likely a window that was gone by then. All that is still
             // wanted is asked for on a new one.
             trace(format_args!("the pictures' connection ended"));
@@ -288,10 +296,11 @@ impl Line {
     }
 
     /// Until the compositor says something, the bell rings, the window that is
-    /// being taken has had its time, or the next may be begun.
+    /// being taken has had its time, the next may be begun, or nothing was
+    /// wanted for the `rest` of its time.
     /// None if the connection ended.
-    fn wait(&mut self, bell: &OwnedFd, todo: &Want) -> Option<()> {
-        let long = self.eyes.job.as_ref().map_or_else(|| todo.early(), |j| Some(LONG.saturating_sub(j.since.elapsed())));
+    fn wait(&mut self, bell: &OwnedFd, todo: &Want, rest: Duration) -> Option<()> {
+        let long = self.eyes.job.as_ref().map_or_else(|| todo.early().or(Some(rest)), |j| Some(LONG.saturating_sub(j.since.elapsed())));
         // (None: there is something to be handled already.)
         let Some(guard) = self.conn.prepare_read() else { return Some(()) };
         wait(&[guard.connection_fd().as_raw_fd(), bell.as_raw_fd()], long);
