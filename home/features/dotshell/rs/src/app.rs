@@ -114,7 +114,7 @@ pub struct App {
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     enter_serial: u32,
-    hand: bool,
+    hand: Shape,
     turned: f64,
     pointer_on: Option<wl_surface::WlSurface>,
     key_on: Option<wl_surface::WlSurface>,
@@ -178,7 +178,7 @@ impl App {
             pointer: None,
             keyboard: None,
             enter_serial: 0,
-            hand: false,
+            hand: Shape::Default,
             turned: 0.0,
             pointer_on: None,
             key_on: None,
@@ -256,7 +256,8 @@ impl App {
         let seen = self.wins.iter().any(|w| w.kind == kind && w.shown.is_some());
         self.wins.retain(|w| w.kind != if seen { Kind::Gone } else { kind });
         for w in self.wins.iter_mut() {
-            w.sent = false;
+            // (Those two only: it is their next frame that is waited for.)
+            w.sent &= !matches!(w.kind, Kind::Panel | Kind::Toasts);
             if w.kind == kind {
                 w.kind = Kind::Gone;
             }
@@ -285,6 +286,8 @@ impl App {
         let had = self.wins.iter().any(|w| w.kind == kind);
         if had && kind == Kind::Panel {
             self.st.open = None;
+            // (Its Caffeinate may have been held down.)
+            self.st.bar.hold = None;
             // Toasts that come back do so in its place.
             if crate::toasts::wanted(&self.st) {
                 self.hand_over(kind, 2);
@@ -893,6 +896,8 @@ impl App {
                     return e;
                 }
             }
+            // Before a screenshot (hyprland.lua).
+            ["keybed", "off"] => crate::keybed::off(self),
             // hypridle, just before it locks, and on any input after.
             ["idle", "warn"] => crate::idle::warn(self, 5),
             ["idle", "warn", secs] => crate::idle::warn(self, secs.parse().unwrap_or(5)),
@@ -1067,7 +1072,7 @@ impl PointerHandler for App {
                 PointerEventKind::Enter { serial } => {
                     self.enter_serial = serial;
                     self.pointer_on = Some(ev.surface.clone());
-                    self.hand = false;
+                    self.hand = Shape::Default;
                     if let Some(s) = &self.shape {
                         s.set_shape(serial, Shape::Default);
                     }
@@ -1117,11 +1122,18 @@ impl PointerHandler for App {
                 }
             };
             if matches!(p, Pointer::Motion(..) | Pointer::Enter(..)) {
-                let hand = self.wins[i].view.clickable(x, y);
+                let v = &self.wins[i].view;
+                let hand = if v.pulls(x, y) {
+                    Shape::EwResize
+                } else if v.clickable(x, y) {
+                    Shape::Pointer
+                } else {
+                    Shape::Default
+                };
                 if hand != self.hand {
                     self.hand = hand;
                     if let Some(s) = &self.shape {
-                        s.set_shape(self.enter_serial, if hand { Shape::Pointer } else { Shape::Default });
+                        s.set_shape(self.enter_serial, hand);
                     }
                 }
             }

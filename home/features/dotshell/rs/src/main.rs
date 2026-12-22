@@ -257,6 +257,7 @@ fn main() {
                 dbus::Fact::Awake(to) => {
                     d.awake = to != dbus::Awake::Off;
                     d.lid = to == dbus::Awake::Super;
+                    d.wish = None;
                 }
                 dbus::Fact::Plugged(on) => {
                     d.plugged = on;

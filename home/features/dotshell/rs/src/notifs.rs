@@ -411,10 +411,10 @@ impl Notifs {
         }
     }
 
-    /// One of a card's buttons (index into its non-default actions).
-    pub fn press(&mut self, id: u32, button: usize) {
-        if let Some(key) = self.get(id).and_then(|n| n.buttons().nth(button)).map(|a| a.0.clone()) {
-            self.act(id, &key);
+    /// One of a card's buttons, if its sender has not just taken it back.
+    pub fn press(&mut self, id: u32, key: &str) {
+        if self.get(id).is_some_and(|n| n.actions.iter().any(|a| a.0 == key)) {
+            self.act(id, key);
         }
     }
 

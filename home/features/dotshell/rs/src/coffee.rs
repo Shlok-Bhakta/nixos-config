@@ -19,7 +19,18 @@ pub fn held(d: &Data, now: Instant) -> f32 {
 /// How purple it is, 0 to 1: super, or on the way to or from it.
 pub fn purple(d: &Data, now: Instant) -> f32 {
     let k = held(d, now);
-    if d.lid { 1.0 - k } else { k }
+    if lid(d) { 1.0 - k } else { k }
+}
+
+/// How fast it follows that (ms): closely while held, and let go of too
+/// soon it goes back gently.
+pub fn ease(d: &Data) -> u64 {
+    if d.hold.is_some() { 90 } else { 320 }
+}
+
+/// Super, or just asked to be.
+fn lid(d: &Data) -> bool {
+    d.wish.unwrap_or(d.lid)
 }
 
 /// Between two colours.
@@ -40,14 +51,16 @@ pub fn ripe(d: &mut Data, now: Instant) -> Option<Awake> {
         return None;
     }
     d.hold = None;
-    Some(if d.lid { Awake::On } else { Awake::Super })
+    let to = !lid(d);
+    d.wish = Some(to);
+    Some(if to { Awake::Super } else { Awake::On })
 }
 
-/// Let go. A click, unless the hold already swapped it (`holding`: what
-/// press said).
+/// Let go. A click, unless the hold already swapped it, or the charger was
+/// pulled out meanwhile (`holding`: what press said).
 pub fn release(d: &mut Data, holding: bool) -> Option<Awake> {
     let early = d.hold.take().is_some();
-    if holding && !early && d.plugged {
+    if holding && !early {
         return None;
     }
     Some(if d.awake { Awake::Off } else { Awake::On })
@@ -74,14 +87,23 @@ mod tests {
         // Held: super, once, and letting go after does nothing more.
         press(&mut d, t0);
         assert_eq!(ripe(&mut d, at(650)), Some(Awake::Super));
+        // It stays purple until the answer is there.
+        assert_eq!(purple(&d, at(650)), 1.0);
         assert_eq!(ripe(&mut d, at(700)), None);
         assert_eq!(release(&mut d, true), None);
         // From super: held goes back to plain, a click turns it off.
-        (d.awake, d.lid) = (true, true);
+        (d.awake, d.lid, d.wish) = (true, true, None);
         press(&mut d, t0);
         assert_eq!(ripe(&mut d, at(650)), Some(Awake::On));
+        assert_eq!(purple(&d, at(650)), 0.0);
         press(&mut d, t0);
         assert_eq!(release(&mut d, true), Some(Awake::Off));
+        // Unplugged before letting go: that was still a hold.
+        d = Data { plugged: true, ..Default::default() };
+        press(&mut d, t0);
+        assert_eq!(ripe(&mut d, at(650)), Some(Awake::Super));
+        d.plugged = false;
+        assert_eq!(release(&mut d, true), None);
         // On battery a hold is only a click.
         d = Data::default();
         assert!(!press(&mut d, t0));

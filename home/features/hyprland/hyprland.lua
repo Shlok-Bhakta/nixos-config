@@ -369,9 +369,10 @@ bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"), "Launch: C
 -- The launcher's other lists, opened straight to; the same keys close them.
 bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"), "Launch: Calculator")
 bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "Launch: Emoji")
-bind(mod("CTRL + S"), hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"), "Shell: Screenshot")
+-- (The keyboard map is up if SUPER was held a while: not in the picture.)
+bind(mod("CTRL + S"), hl.dsp.exec_cmd("dotshell msg keybed off; hyprshot -m region --freeze --clipboard-only"), "Shell: Screenshot")
 bind("Print", hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"), "Shell: Screenshot")
-bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
+bind(mod("CTRL + C"), hl.dsp.exec_cmd("dotshell msg keybed off >/dev/null; hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
 bind(mod("CTRL + W"), hl.dsp.window.close(), "Windows: Close")
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")
 bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }), "Windows: Float")

@@ -37,7 +37,7 @@
 //                                  devices (how many), failed (services),
 //                                  switching (a power profile on its way),
 //                                  misprofile (it did not take), scanning,
-//                                  battery, charging and level (percent)
+//                                  battery, plugged, charging and level (percent)
 //   <ms> spaces <id> [<id>...]     the workspaces there are, and those with
 //                                  a letter (11 and up)
 //   <ms> go <id>                   to that workspace
@@ -369,6 +369,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut outs: Vec<Out> = vec![];
     // Redraws asked for later (Out::Wake), as the shell's timers would.
     let mut wakes: Vec<u64> = vec![];
+    // What keep-awake will be, once logind has answered.
+    let mut awake: Vec<(u64, crate::dbus::Awake)> = vec![];
     let (mut px, mut py) = (1300.0f32, 600.0f32);
     let mut glide: Option<(f32, f32, f32, f32, u64, u64)> = None;
     let mut over = Surf::Outside;
@@ -785,7 +787,12 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 }
                 o @ (Out::Audio(_) | Out::Net(_) | Out::Bt(_) | Out::Media(_) | Out::Phone(_) | Out::Bus(_)) => {
                     tell(ms, &format!("asks {o:?}"));
-                    demo_answer(st, o);
+                    // (logind takes a few frames over it.)
+                    if let Out::Bus(crate::dbus::Ask::Awake(to)) = o {
+                        awake.push((ms + 80, to));
+                    } else {
+                        demo_answer(st, o);
+                    }
                 }
                 Out::Tip(Some((s, x, ms))) => tip = Some((crate::tip::TipView::new(s, x, ms.map(|m| now + Duration::from_millis(m))), Canvas::new(1, 1).unwrap(), 0.0)),
                 Out::Tip(None) => tip = None,
@@ -796,6 +803,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         }
         if st.blind.monitor.is_some() && blind.is_none() {
             blind = Some((BlindView::new("DEMO"), Canvas::new(1, 1).unwrap()));
+        }
+        if let Some(i) = awake.iter().position(|a| a.0 <= ms) {
+            let to = awake.remove(i).1;
+            st.bar.awake = to != crate::dbus::Awake::Off;
+            st.bar.lid = to == crate::dbus::Awake::Super;
+            st.bar.wish = None;
+            dirty = true;
         }
         if wakes.iter().any(|&w| w <= ms) {
             wakes.retain(|&w| w > ms);
@@ -869,7 +883,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             st.notifs.hover(None, now);
         }
         if let Some(w) = watch.as_mut() {
-            let shown: Vec<&Hung> = gone.iter().chain(&panel).chain(&toasts).collect();
+            let shown = stacked(&gone, &panel, &toasts);
             w.look(&desk, &shown, st, asked, finger);
         }
         for name in stills.drain(..) {
@@ -952,7 +966,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             screen.draw_canvas(0, strip as i32, pm, &pp, Transform::identity());
         }
         screen.draw_canvas(0, 0, &bar_pm, &pp, Transform::identity());
-        for h in gone.iter().chain(&panel).chain(&toasts).chain(&bed) {
+        for h in stacked(&gone, &panel, &toasts).into_iter().chain(&bed) {
             if let Some(pm) = &h.pm {
                 let (x, y) = h.origin();
                 screen.draw_canvas(x, y, pm, &pp, Transform::identity());
@@ -1036,6 +1050,8 @@ fn drawn(with: crate::gfx::Backend, pm: &mut Canvas, f: impl FnOnce(&mut Canvas)
 
 /// A layer surface as app.rs keeps it (Win, open() and render()).
 struct Hung {
+    /// The frame it was opened on: in a layer, what comes later is above.
+    born: u64,
     view: Box<dyn View>,
     spec: Spec,
     asked: (u32, u32),
@@ -1058,7 +1074,7 @@ impl Hung {
     fn open(mut view: Box<dyn View>, cx: &mut Cx, f: u64, with: (crate::gfx::Backend, u64)) -> Hung {
         let asked = view.size(cx);
         let spec = view.spec();
-        Hung { view, spec, asked, size: (0, 0), configured: false, with, due: Some(f + with.1), dirty: true, pm: None, seen: false, sent: false }
+        Hung { born: f, view, spec, asked, size: (0, 0), configured: false, with, due: Some(f + with.1), dirty: true, pm: None, seen: false, sent: false }
     }
 
     fn origin(&self) -> (i32, i32) {
@@ -1362,6 +1378,13 @@ impl Small {
     }
 }
 
+/// What there is of them, the lowest first (they share a layer).
+fn stacked<'a>(gone: &'a Option<Hung>, panel: &'a Option<Hung>, toasts: &'a Option<Hung>) -> Vec<&'a Hung> {
+    let mut v: Vec<&Hung> = gone.iter().chain(panel).chain(toasts).collect();
+    v.sort_by_key(|h| h.born);
+    v
+}
+
 /// The dropdown, the toasts, and what is left there for one of them.
 type Desk<'a> = (&'a mut Option<Hung>, &'a mut Option<Hung>, &'a mut Option<Hung>);
 
@@ -1476,6 +1499,7 @@ fn news(st: &mut State, what: &str, n: f32, now: Instant) {
         }
         "scanning" => st.bt.scanning = n > 0.0,
         "battery" => st.bar.battery = n / 100.0,
+        "plugged" => st.bar.plugged = n > 0.0,
         "charging" => st.bar.charging = n > 0.0,
         "level" => {
             st.bar.volume = n / 100.0;
@@ -1530,10 +1554,6 @@ fn demo_answer(st: &mut State, o: Out) {
         Out::Media(crate::media::Ask::Toggle) => {
             st.media.playing = !st.media.playing;
             st.bar.playing = st.media.playing;
-        }
-        Out::Bus(crate::dbus::Ask::Awake(to)) => {
-            st.bar.awake = to != crate::dbus::Awake::Off;
-            st.bar.lid = to == crate::dbus::Awake::Super;
         }
         _ => {}
     }

@@ -143,6 +143,8 @@ pub struct Data {
     pub plugged: bool,
     /// The cup or the Caffeinate pill is being held down, since then.
     pub hold: Option<Instant>,
+    /// Super or not, as a hold just asked: so it shows, until the answer.
+    pub wish: Option<bool>,
     /// The cup's purple (0-1), worked out for each frame.
     pub purple: f32,
     /// The phone's ring: charge, ring colour, icon colour.
@@ -194,6 +196,7 @@ impl Default for Data {
             lid: false,
             plugged: false,
             hold: None,
+            wish: None,
             purple: 0.0,
             phone: None,
             plate: None,
@@ -425,7 +428,8 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
         let lw = led_text_w(&label);
         let cw = lw + 12.0;
         let current = Some(ws.id) == active;
-        let c = if ws.urgent { RED } else if current { YELLOW } else { OVERLAY1 };
+        // (Peach wants you, as a command that waits does; red has failed.)
+        let c = if ws.urgent { PEACH } else if current { YELLOW } else { OVERLAY1 };
         let hot = current && focused;
         // Every workspace a soft neon; the one you're on brighter, wider.
         let (g, n) = if hot { (7.0, 2) } else if current { (4.6, 1) } else { (3.6, 1) };
@@ -565,6 +569,8 @@ pub struct BarView {
     drawn: Option<Data>,
     /// The cup is held down: its middle, and whether a hold will swap it.
     cup_down: Option<(f32, bool)>,
+    /// It has been held long enough: nothing moves any more.
+    cup_ripe: bool,
     lid: bool,
     /// Eased ring levels and hover glows.
     tweens: crate::ui::anim::Tweens,
@@ -591,6 +597,8 @@ pub struct BarView {
     ruler: crate::blind::view::Ruler,
     /// The ruler is being dragged: the blind follows.
     pulling: bool,
+    /// Where the timer's thread is taken hold of, on the ruler.
+    grip: Option<f32>,
     /// The press began on the now line or the end of the timer's thread.
     threading: bool,
     /// The strip and its weave, kept as a layer.
@@ -612,6 +620,7 @@ impl BarView {
             hits: vec![],
             drawn: None,
             cup_down: None,
+            cup_ripe: false,
             lid: false,
             tweens: Default::default(),
             pointer: None,
@@ -627,6 +636,7 @@ impl BarView {
             hot: None,
             ruler: Default::default(),
             pulling: false,
+            grip: None,
             threading: false,
             cloth: Cloth::default(),
             looks: HashMap::new(),
@@ -764,12 +774,13 @@ impl View for BarView {
         if self.cup_down.is_some() {
             if let Some(to) = crate::coffee::ripe(&mut cx.st.bar, now) {
                 crate::coffee::ask(cx, to);
+                self.cup_ripe = true;
             }
         }
         let real = cx.st.bar.clone();
         self.notice(&real, now);
         let mut d = real.clone();
-        d.purple = crate::coffee::purple(&d, now);
+        d.purple = self.tweens.get("purple", crate::coffee::purple(&d, now), now, crate::coffee::ease(&d)).clamp(0.0, 1.0);
         // On AC the live things breathe (main.rs ticks the bar a few times a
         // second for it); on battery the bar is still between events.
         if d.charging || d.battery < 0.0 {
@@ -793,6 +804,7 @@ impl View for BarView {
             blind.step(now);
             blind.open > 0.0
         };
+        self.grip = ruler_on.then(|| crate::blind::thread::handle(cx.st, pm.width() as f32)).flatten();
         if ruler_on {
             self.ruler.prepare(cx.st, pm.width() as f32);
             let thread = crate::blind::thread::look(cx.st, pm.width() as f32, now);
@@ -831,8 +843,11 @@ impl View for BarView {
     fn clickable(&self, x: f32, _: f32) -> bool {
         !matches!(self.at(x), None | Some(Act::Empty))
     }
+    fn pulls(&self, x: f32, _: f32) -> bool {
+        self.threading || self.grip.is_some_and(|g| (x - g).abs() <= crate::blind::thread::GRIP)
+    }
     fn animating(&self, now: Instant) -> bool {
-        self.cup_down.is_some_and(|c| c.1) || self.moving(now, self.jolt) || crate::timer::flash(self.flash, now).is_some()
+        self.cup_down.is_some_and(|c| c.1 && !self.cup_ripe) || self.moving(now, self.jolt) || crate::timer::flash(self.flash, now).is_some()
     }
     fn icon_of(&self, panel: &str) -> Option<f32> {
         BarView::icon_of(self, panel)
@@ -891,6 +906,10 @@ impl View for BarView {
                     cx.st.blind.thread.drop();
                     cx.out.push(Out::Changed);
                 }
+                if std::mem::take(&mut self.pulling) {
+                    cx.st.blind.let_be();
+                    cx.out.push(Out::Changed);
+                }
                 if self.cup_down.take().is_some() {
                     cx.st.bar.hold = None;
                 }
@@ -899,9 +918,11 @@ impl View for BarView {
                     cx.out.push(Out::Tip(None));
                 }
             }
-            Pointer::Release { .. } if self.cup_down.is_some() => {
+            Pointer::Release { x, .. } if self.cup_down.is_some() => {
                 let (centre, holding) = self.cup_down.take().unwrap_or_default();
-                if let Some(to) = crate::coffee::release(&mut cx.st.bar, holding) {
+                // (Let go somewhere else: never mind.)
+                let on = matches!(self.at(x), Some(Act::Cup));
+                if let Some(to) = crate::coffee::release(&mut cx.st.bar, holding).filter(|_| on) {
                     // A parting line for a moment, as caffeinate says goodbye.
                     self.tipping = false;
                     crate::coffee::ask(cx, to);
@@ -940,6 +961,7 @@ impl View for BarView {
                     Act::Cup => {
                         // Plugged in, a hold swaps caffeinate and super; a
                         // click (let go before that) turns it off.
+                        self.cup_ripe = false;
                         self.cup_down = Some((centre, crate::coffee::press(&mut cx.st.bar, cx.now)));
                     }
                     // A press on the ruler takes hold of the blind: a drag

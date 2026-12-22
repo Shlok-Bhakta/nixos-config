@@ -367,6 +367,8 @@ pub struct BlindView {
     /// The bands where the spark and the rain run, per face.
     bands: [Vec<Band>; 3],
     face: Option<Face>,
+    /// Where the timer's thread is taken hold of: its middle, from, to.
+    grip: Option<(f32, f32, f32)>,
     /// A crossfade under way: the old face as one picture, and when it began.
     fade: Option<(Canvas, Instant)>,
     /// The chosen day the face was last drawn with (the old face's mark).
@@ -411,6 +413,7 @@ impl BlindView {
             threading: None,
             bands: Default::default(),
             face: None,
+            grip: None,
             fade: None,
             shown_sel: 0,
             shown_hem: 0.0,
@@ -870,6 +873,7 @@ impl View for BlindView {
         self.face = Some(face);
         self.width = w;
         self.shown_hem = hem;
+        self.grip = today_band(face, Now::of(cx.st).day).zip(thread::handle(cx.st, w)).map(|((by, bh), x)| (x, by, (by + bh).min(hem)));
         self.shown_stage = stage;
         self.shown_sel = sel;
 
@@ -972,6 +976,11 @@ impl View for BlindView {
 
     fn clickable(&self, x: f32, y: f32) -> bool {
         self.on_handle(x, y) || self.act_at(x, y).is_some() || self.threading.is_some()
+    }
+
+    fn pulls(&self, x: f32, y: f32) -> bool {
+        // (In hand it stays that, wherever the pointer goes.)
+        self.grip.is_some_and(|g| (x - g.0).abs() <= thread::GRIP && y >= g.1 && y < g.2)
     }
 
     fn animating(&self, now: Instant) -> bool {

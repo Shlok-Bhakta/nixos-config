@@ -34,8 +34,8 @@ pub enum Cover {
     /// stay as they are until it is.
     Coming,
     /// Its card has been shown, from this x to that one and down to there
-    /// (from the screen's left edge and the bar's foot). They are over it as
-    /// layers go, so what it covers is cut out of them.
+    /// (from the screen's left edge and the bar's foot). It is over them, and
+    /// clear in places, so what it covers is cut out of them.
     Card { from: f32, to: f32, foot: f32 },
     /// The blind on its way down to the calendar.
     Blind,

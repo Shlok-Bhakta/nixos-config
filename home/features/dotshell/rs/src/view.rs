@@ -145,6 +145,10 @@ pub trait View {
     fn clickable(&self, _x: f32, _y: f32) -> bool {
         false
     }
+    /// Pointer over something that is pulled sideways (for its cursor).
+    fn pulls(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
     /// Text from the clipboard (Ctrl+V, Shift+Insert) for a focused text field.
     fn paste(&mut self, _cx: &mut Cx, _text: &str) {}
     /// The bar answers where a dropdown's icon is.

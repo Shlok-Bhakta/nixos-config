@@ -52,6 +52,9 @@ pub enum Ask {
     Awake(Awake),
     /// From the power watcher below: mains power came or went.
     Plugged(bool),
+    /// The watcher has had its time: with no word from it, it is as if on
+    /// battery (super would hold the lid for good).
+    Unsaid,
     /// Backlight device name and raw value, set through logind.
     Brightness(String, u32),
 }
@@ -196,9 +199,15 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
             // Asks from the bar. Coffee outlives a restart of the shell (an
             // update restarts it) through a marker in the runtime directory,
             // which a reboot clears.
+            let late = own.clone();
+            ex.spawn(async move {
+                async_io::Timer::after(std::time::Duration::from_secs(20)).await;
+                let _ = late.try_send(Ask::Unsaid);
+            })
+            .detach();
             let mut held: Option<OwnedFd>;
             let mut mode = Awake::Off;
-            let mut power = false;
+            let mut power: Option<bool> = None;
             // What the last shell was holding, taken up again at once: the lid
             // may be shut. The watcher says within seconds if it is unplugged.
             let mut want = awake_marker().and_then(|m| std::fs::read_to_string(m).ok()).map(|s| Awake::read(&s));
@@ -219,11 +228,16 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                 }
                 let Ok(ask) = rx.recv().await else { break };
                 match ask {
-                    Ask::Awake(to) => want = Some(to.allowed(power)),
+                    Ask::Awake(to) => want = Some(to.allowed(power == Some(true))),
                     Ask::Plugged(p) => {
-                        power = p;
+                        power = Some(p);
                         send(Fact::Plugged(p));
                         want = Some(mode.allowed(p)).filter(|&m| m != mode);
+                    }
+                    Ask::Unsaid => {
+                        if power.is_none() {
+                            want = Some(mode.allowed(false)).filter(|&m| m != mode);
+                        }
                     }
                     Ask::Brightness(name, raw) => {
                         if let Some(sys) = &system {

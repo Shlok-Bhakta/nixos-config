@@ -353,7 +353,7 @@ fn timers(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
             hit(x, 180.0, sw, Act::Stop);
             let end = sky::minute(t.end);
             d2(cv, x, 224.0, "ENDS", SUBTEXT0, 0.0);
-            d2(cv, x, 246.0, &sky::tclock(end), SUBTEXT0, 0.0);
+            d2(cv, x, 250.0, &sky::tclock(end), SUBTEXT0, 0.0);
         }
     }
     hits

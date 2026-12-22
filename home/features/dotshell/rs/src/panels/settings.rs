@@ -966,14 +966,17 @@ impl Settings {
                 // Held down (plugged in) it fills purple: super caffeinate.
                 let (bx, by) = (x + COL - 108., mid - 17.);
                 kit::button(ui, bx, by, 108., "Caffeinate", "tile:awake", b.awake);
-                let k = ui.ease("purple", crate::coffee::purple(b, ui.now), 90).clamp(0., 1.);
+                let k = ui.ease("purple", crate::coffee::purple(b, ui.now), crate::coffee::ease(b)).clamp(0., 1.);
                 if k > 0. {
-                    ui.paint(|pm, _| {
-                        rrect(pm, bx, by, 108., kit::PILL, kit::ROW_R, Rgba::hex(0x12111c).a(k));
-                        rrect(pm, bx, by, 108., kit::PILL, kit::ROW_R, MAUVE.a(0.16 * k));
-                        crate::ui::rrect_border(pm, bx, by, 108., kit::PILL, kit::ROW_R, MAUVE.a(0.6 * k));
+                    // (One picture over the other: words cannot be drawn faint.)
+                    ui.paint(|pm, text| {
+                        let Some(mut c) = Canvas::new(108, kit::PILL as u32) else { return };
+                        rrect(&mut c, 0., 0., 108., kit::PILL, kit::ROW_R, Rgba::hex(0x12111c));
+                        rrect(&mut c, 0., 0., 108., kit::PILL, kit::ROW_R, MAUVE.a(0.16));
+                        crate::ui::rrect_border(&mut c, 0., 0., 108., kit::PILL, kit::ROW_R, MAUVE.a(0.6));
+                        text.draw(&mut c, 0., 8., "Caffeinate", crate::ui::text::Style::new(14., MAUVE).phase(true).center(), Some(108.));
+                        crate::cards::lay(pm, &c, bx, by, k);
                     });
-                    ui.label(bx, by + 8., "Caffeinate", crate::ui::text::Style::new(14., MAUVE.a(k)).phase(true).center(), Some(108.));
                 }
                 let status = time_left(s);
                 centred(ui, x + MX, y + LIST_Y + 4., 300., &status, 17., FG, true);
