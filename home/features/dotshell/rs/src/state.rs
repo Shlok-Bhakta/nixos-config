@@ -58,6 +58,8 @@ pub struct State {
     pub cut: crate::cut::Reel,
     /// The screenshot being taken, and the print of the last one.
     pub contact: crate::contact::Contact,
+    /// What is being filmed.
+    pub take: crate::take::Take,
     /// The pre-lock countdown while it runs.
     pub idle: crate::idle::Idle,
 }

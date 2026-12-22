@@ -9,6 +9,12 @@
 // surfaces draw it: one as large as the screen while it flies, and a small
 // one from when it has landed, which has the pointer. Where one takes over
 // from the other they draw the same.
+//
+// The print of a film (take/) is a piece of film: rows of holes over and
+// under the picture, of which the eight count down. Under the pointer it
+// plays. It has its file already: clicked, that is on the clipboard; held
+// down, the holes turn red one after the other, and with the last it is dust
+// and its file in the trash.
 use super::select::{Rect, Scrim};
 use super::{put, Ask};
 use crate::gfx::{Canvas, Pic};
@@ -51,6 +57,25 @@ const QUICK: u64 = 70;
 const SAID: Duration = Duration::from_millis(450);
 /// Further than this with the button down is a drag.
 const GRIP: f32 = 6.0;
+/// A film's holes: so far from the card's edge and from the picture.
+const HEM: f32 = 5.0;
+/// Under the pointer a picture of it stays this long.
+const FRAME: Duration = Duration::from_millis(180);
+/// Held down: a click until then, and thrown away after this much more.
+const CLICK: u64 = 220;
+const TOSS: u64 = 560;
+
+/// What makes a print one of a film.
+pub struct Film {
+    /// Pictures from all along it, the first one first.
+    pub frames: Vec<Pic>,
+    /// Plays since then, and how far it was.
+    plays: Option<Instant>,
+    played: Duration,
+    /// How far it is to being thrown away.
+    toss: Glide,
+    tossed: bool,
+}
 
 struct Grain {
     from: (f32, f32),
@@ -67,6 +92,13 @@ pub enum Saved {
     No,
     Yes(Instant),
     Failed,
+}
+
+impl Film {
+    /// How far it has played. (It goes on from where it was.)
+    fn at(&self, now: Instant) -> Duration {
+        self.played + self.plays.map_or(Duration::ZERO, |t| now.saturating_duration_since(t))
+    }
 }
 
 pub struct Print {
@@ -94,6 +126,7 @@ pub struct Print {
     since: Option<Instant>,
     pub saved: Saved,
     pressed: Option<(f32, f32)>,
+    pub film: Option<Film>,
 }
 
 /// A number for a grain, 0-1, the same every time.
@@ -109,14 +142,32 @@ impl Print {
     /// Of a picture `size` large (as the shell counts) cut out at `from` on a
     /// screen: `shrink` makes the photo in the size it is asked for.
     pub fn new(monitor: &str, screen: (f32, f32), from: Rect, scrim: Scrim, shrink: impl FnOnce(u32, u32) -> Pixmap) -> Print {
-        let (w, h) = (from[2] - from[0], from[3] - from[1]);
+        Print::make(monitor, screen, from, scrim, false, shrink)
+    }
+
+    /// Of a film, by `frames` of it in the size that photo() says.
+    pub fn film(monitor: &str, screen: (f32, f32), from: Rect, frames: Vec<Pixmap>) -> Option<Print> {
+        let first = frames.first()?.clone();
+        let mut p = Print::make(monitor, screen, from, Scrim::default(), true, |_, _| first);
+        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false });
+        Some(p)
+    }
+
+    /// How large the photo of something so large is.
+    pub fn photo((w, h): (f32, f32)) -> (f32, f32) {
         let k = (MOST.0 / w).min(MOST.1 / h).min(1.0);
-        let (pw, ph) = ((w * k).round().max(3.0), (h * k).round().max(3.0));
+        ((w * k).round().max(3.0), (h * k).round().max(3.0))
+    }
+
+    fn make(monitor: &str, screen: (f32, f32), from: Rect, scrim: Scrim, film: bool, shrink: impl FnOnce(u32, u32) -> Pixmap) -> Print {
+        let (w, h) = (from[2] - from[0], from[3] - from[1]);
+        let (pw, ph) = Print::photo((w, h));
         let photo = Pic::new(shrink(pw as u32, ph as u32));
         let (iw, ih) = (pw.max(LEAST.0), ph.max(LEAST.1));
-        let (cw, ch) = (iw + 2.0 * PAD, PAD + ih + PAD + 3.0 + PAD);
+        let (over, under) = if film { (HEM + 3.0 + HEM, HEM + 3.0 + HEM) } else { (PAD, PAD + 3.0 + PAD) };
+        let (cw, ch) = (iw + 2.0 * PAD, over + ih + under);
         let (x, y) = (screen.0 - EDGE - cw, screen.1 - EDGE - ch);
-        let photo_at = (x + PAD + ((iw - pw) / 2.0).floor(), y + PAD + ((ih - ph) / 2.0).floor());
+        let photo_at = (x + PAD + ((iw - pw) / 2.0).floor(), y + over + ((ih - ph) / 2.0).floor());
         let (cols, rows) = ((((pw + 1.0) / P) as u32).max(1), (((ph + 1.0) / P) as u32).max(1));
         let (gx, gy) = (photo_at.0 + ((pw + 1.0 - cols as f32 * P) / 2.0).floor(), photo_at.1 + ((ph + 1.0 - rows as f32 * P) / 2.0).floor());
         let far = (screen.0.powi(2) + screen.1.powi(2)).sqrt();
@@ -157,6 +208,7 @@ impl Print {
             since: None,
             saved: Saved::No,
             pressed: None,
+            film: None,
         }
     }
 
@@ -241,6 +293,12 @@ impl Print {
         if let Saved::Yes(at) = self.saved {
             return Some((at + SAID).saturating_duration_since(now));
         }
+        if let Some(f) = self.film.as_ref().filter(|f| f.frames.len() > 1) {
+            if f.plays.is_some() {
+                let on = f.at(now).as_millis() % FRAME.as_millis();
+                return Some(FRAME - Duration::from_millis(on as u64));
+            }
+        }
         self.since?;
         let spent = self.spent(now);
         Some(LAMP * (spent.as_millis() / LAMP.as_millis()) as u32 + LAMP - spent)
@@ -248,6 +306,10 @@ impl Print {
 
     fn enter(&mut self, on: bool, now: Instant) {
         self.hover = on;
+        if let Some(f) = self.film.as_mut() {
+            f.played = f.at(now);
+            f.plays = on.then_some(now);
+        }
         // Caught as it went by itself: it stays.
         if on && self.dust.end() > 0.0 && !self.ended {
             self.dust.go(0.0, now, 0, 120, Curve::Out);
@@ -257,7 +319,34 @@ impl Print {
     }
 
     pub fn busy(&self, now: Instant) -> bool {
-        self.born.is_some() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now)
+        self.born.is_some() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now) || self.film.as_ref().is_some_and(|f| f.toss.busy(now))
+    }
+
+    /// The button is down on it, or no longer. True: that was a click.
+    fn hold(&mut self, down: bool, now: Instant) -> bool {
+        let Some(f) = self.film.as_mut() else { return !down };
+        if f.tossed {
+            return false;
+        }
+        if down {
+            f.toss.go(1.0, now, CLICK, TOSS, Curve::Even);
+            return false;
+        }
+        let click = f.toss.get(now) <= 0.0;
+        f.toss.go(0.0, now, 0, 120, Curve::Out);
+        click
+    }
+
+    /// It has been held down to the end: once.
+    fn tossed(&mut self, now: Instant) -> bool {
+        let held = self.pressed.is_some();
+        let done = self.film.as_mut().filter(|f| held && !f.tossed && f.toss.end() == 1.0 && f.toss.get(now) >= 1.0);
+        done.map(|f| f.tossed = true).is_some()
+    }
+
+    /// What it shows now.
+    fn picture(&self, now: Instant) -> &Pic {
+        self.film.as_ref().and_then(|f| f.frames.get((f.at(now).as_millis() / FRAME.as_millis()) as usize % f.frames.len())).unwrap_or(&self.photo)
     }
 
     /// All of it but the lattice, with the screen's (dx, dy) at the canvas's
@@ -274,8 +363,8 @@ impl Print {
         let [x, y, r, b] = self.card;
         let (x, y, w, h) = (x - dx, y - dy, r - x, b - y);
         if plate > 0.0 {
-            rrect(cv, x, y, w, h, 10.0, CRUST.a(plate));
-            rrect_border(cv, x, y, w, h, 10.0, SURFACE0.a(plate));
+            rrect(cv, x, y, w, h, self.round(), CRUST.a(plate));
+            rrect_border(cv, x, y, w, h, self.round(), SURFACE0.a(plate));
         }
         let up = ((t - LAND) / (SHARP - LAND)).clamp(0.0, 1.0);
         // As dust the photo is off its dots at once.
@@ -296,12 +385,13 @@ impl Print {
             put(cv, mask, &dots);
         }
         if photo > 0.0 {
-            cv.draw_image((self.photo_at.0 - dx) as i32, (self.photo_at.1 - dy) as i32, &self.photo, &PixmapPaint { opacity: photo, ..Default::default() }, Transform::identity());
+            cv.draw_image((self.photo_at.0 - dx) as i32, (self.photo_at.1 - dy) as i32, self.picture(now), &PixmapPaint { opacity: photo, ..Default::default() }, Transform::identity());
         }
         if plate > 0.0 {
             let lit = self.lit(now);
             let x0 = x + ((w - (LAMPS as f32 - 1.0) * LAMP_STEP - 3.0) / 2.0).floor();
-            let y0 = y + h - PAD - 3.0;
+            let y0 = y + h - if self.film.is_some() { HEM } else { PAD } - 3.0;
+            put(cv, mask, &self.holes(now, (x, y, w, h), plate));
             let dots: Vec<_> = (0..LAMPS)
                 .map(|i| {
                     let c = match self.saved {
@@ -310,10 +400,43 @@ impl Print {
                         Saved::No if i < lit => TEXT.a(0.85),
                         Saved::No => TEXT.a(0.14),
                     };
+                    let c = self.reddened(c, (x0 + i as f32 * LAMP_STEP - x) / w, now);
                     (x0 + i as f32 * LAMP_STEP + 1.5, y0 + 1.5, c.a(c.3 * plate))
                 })
                 .collect();
             put(cv, mask, &dots);
+        }
+    }
+
+    /// Film is cut square.
+    fn round(&self) -> f32 {
+        if self.film.is_some() { 3.0 } else { 10.0 }
+    }
+
+    /// A film's holes, but for the eight that count.
+    fn holes(&self, now: Instant, (x, y, w, h): (f32, f32, f32, f32), k: f32) -> Vec<(f32, f32, Rgba)> {
+        if self.film.is_none() {
+            return vec![];
+        }
+        let mid = ((w - (LAMPS as f32 - 1.0) * LAMP_STEP - 3.0) / 2.0).floor();
+        let more = ((mid - 3.0) / LAMP_STEP) as i32;
+        let mut dots = vec![];
+        for i in -more..LAMPS as i32 + more {
+            let at = mid + i as f32 * LAMP_STEP;
+            let c = self.reddened(TEXT.a(0.32), at / w, now);
+            dots.push((x + at + 1.5, y + HEM + 1.5, c.a(c.3 * k)));
+            if !(0..LAMPS as i32).contains(&i) {
+                dots.push((x + at + 1.5, y + h - HEM - 1.5, c.a(c.3 * k)));
+            }
+        }
+        dots
+    }
+
+    /// Held down, from the left on the holes are red.
+    fn reddened(&self, c: Rgba, at: f32, now: Instant) -> Rgba {
+        match &self.film {
+            Some(f) if f.tossed || f.toss.get(now) > at.clamp(0.01, 0.99) => RED,
+            _ => c,
         }
     }
 
@@ -322,8 +445,17 @@ impl Print {
     pub fn icon(&self, grip: (f32, f32)) -> Option<(Pixmap, (i32, i32))> {
         let (w, h) = ((self.card[2] - self.card[0]) as u32, (self.card[3] - self.card[1]) as u32);
         let mut cv = Canvas::Cpu(Pixmap::new(w, h)?);
-        rrect(&mut cv, 0.0, 0.0, w as f32, h as f32, 10.0, CRUST);
-        rrect_border(&mut cv, 0.0, 0.0, w as f32, h as f32, 10.0, SURFACE0);
+        rrect(&mut cv, 0.0, 0.0, w as f32, h as f32, self.round(), CRUST);
+        rrect_border(&mut cv, 0.0, 0.0, w as f32, h as f32, self.round(), SURFACE0);
+        if let Some(f) = &self.film {
+            // (The eight are holes as the others, for once.)
+            let (w, h) = (w as f32, h as f32);
+            let mut dots = self.holes(Instant::now(), (0.0, 0.0, w, h), 1.0);
+            let x0 = ((w - (LAMPS as f32 - 1.0) * LAMP_STEP - 3.0) / 2.0).floor();
+            dots.extend((0..LAMPS).map(|i| (x0 + i as f32 * LAMP_STEP + 1.5, h - HEM - 1.5, TEXT.a(0.32))));
+            dots.iter_mut().for_each(|d| d.2 = if f.tossed { RED } else { TEXT.a(0.32) });
+            put(&mut cv, &Masks::new(6), &dots);
+        }
         let at = ((self.photo_at.0 - self.card[0]) as i32, (self.photo_at.1 - self.card[1]) as i32);
         cv.draw_image(at.0, at.1, &self.photo, &PixmapPaint::default(), Transform::identity());
         #[allow(irrefutable_let_patterns)] // (Without the GPU there is no other.)
@@ -457,6 +589,9 @@ impl View for PrintView {
         let Some(p) = cx.st.contact.print.as_mut() else { return };
         p.settled = true;
         p.tick(now);
+        if p.tossed(now) {
+            cx.out.push(Out::Contact(Ask::Toss));
+        }
         p.draw(cv, &self.mask, now, (p.card[0] - AIR, p.card[1] - AIR));
         self.busy = p.busy(now);
         // Still but for the next of its eight dots: one redraw, then.
@@ -493,6 +628,7 @@ impl View for PrintView {
                 }
                 if let Some(at) = p.pressed.filter(|at| (at.0 - x).hypot(at.1 - y) > GRIP) {
                     p.pressed = None;
+                    p.hold(false, now);
                     if !p.ended {
                         cx.out.push(Out::Contact(Ask::Drag(at.0 - AIR, at.1 - AIR)));
                     }
@@ -500,12 +636,17 @@ impl View for PrintView {
             }
             Pointer::Leave => {
                 p.pressed = None;
+                p.hold(false, now);
                 p.enter(false, now);
             }
-            Pointer::Press { x, y, button: BTN_LEFT } if !p.ended && self.on(x, y) => p.pressed = Some((x, y)),
+            Pointer::Press { x, y, button: BTN_LEFT } if !p.ended && self.on(x, y) => {
+                p.pressed = Some((x, y));
+                p.hold(true, now);
+            }
             Pointer::Press { button: 0x111, .. } => p.leave(now, false),
             Pointer::Release { button: BTN_LEFT, .. } => {
-                if p.pressed.take().is_some() && !p.ended && !matches!(p.saved, Saved::Yes(_)) {
+                let held = p.pressed.take().is_some();
+                if held && p.hold(false, now) && !p.ended && !matches!(p.saved, Saved::Yes(_)) {
                     cx.out.push(Out::Contact(Ask::Save));
                 }
             }

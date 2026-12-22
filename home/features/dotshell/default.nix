@@ -29,6 +29,9 @@ in
     lock
     wtype # launcher emoji: types the chosen one into the window
     wl-clipboard # launcher: copies results, emoji and clips
+    wl-screenrec # films the screen, on the GPU's encoder (src/take)
+    wf-recorder # the same without one
+    ffmpeg # makes what they leave an mp4
   ];
 
   # iMessage in a window (dotshell messages), from the launcher too.

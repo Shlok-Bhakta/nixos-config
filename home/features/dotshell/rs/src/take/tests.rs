@@ -1,0 +1,330 @@
+use super::marks::{ring, sides, WIDE};
+use super::reel::{fit, Do, Ev, How, Phase, Reel};
+use crate::contact::{Ask, Print, PrintView};
+use crate::gfx::Canvas;
+use crate::osd::paint::Masks;
+use crate::state::State;
+use crate::theme::RED;
+use crate::ui::text::Text;
+use crate::view::{Cx, Out, Pointer, View, BTN_LEFT};
+use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn reel() -> Reel {
+    Reel { id: 1, monitor: "A".into(), area: [0, 0, 64, 64], px: (64, 64), place: [0.0, 0.0, 64.0, 64.0], size: (1920.0, 1080.0), phase: Phase::Clearing, how: None, since: None, until: None }
+}
+
+/// All that comes of these, one after the other.
+fn run(evs: &[Ev]) -> (Reel, Vec<Do>) {
+    let (mut r, t) = (reel(), Instant::now());
+    let did = evs.iter().map(|e| r.step(*e, t)).filter(|d| *d != Do::Nothing).collect();
+    (r, did)
+}
+
+#[test]
+fn nothing_films_before_the_screen_is_clear() {
+    let mut r = reel();
+    let now = Instant::now();
+    for ev in [Ev::Picture, Ev::Exit, Ev::Slow] {
+        assert_eq!(r.step(ev, now), Do::Nothing);
+        assert!(!r.runs() && r.phase == Phase::Clearing);
+    }
+    assert_eq!(run(&[Ev::Clear, Ev::Clear]).1, [Do::Start(How::Gpu)]);
+}
+
+#[test]
+fn it_can_be_ended_at_any_time() {
+    use Ev::*;
+    // Before there is a recorder: none starts, whatever the compositor says.
+    assert_eq!(run(&[End, Clear]).1, [Do::Drop]);
+    // While it starts: it is stopped, and never tried again on the other one,
+    // even if its first picture comes on its way out.
+    let start = Do::Start(How::Gpu);
+    assert_eq!(run(&[Clear, End, Exit]).1, [start, Do::Stop, Do::Drop]);
+    let (r, did) = run(&[Clear, End, Picture, Exit]);
+    assert!(did == [start, Do::Stop, Do::Drop] && !r.runs());
+    // Twice is once.
+    assert_eq!(run(&[Clear, Picture, End, End, End, Exit]).1, [start, Do::Show, Do::Stop, Do::Finish { broke: false }]);
+    // It does not listen.
+    assert_eq!(run(&[Clear, Picture, End, Slow, Exit]).1, [start, Do::Show, Do::Stop, Do::Kill, Do::Finish { broke: false }]);
+}
+
+#[test]
+fn one_that_dies_is_never_taken_for_one_that_films() {
+    use Ev::*;
+    let (gpu, cpu) = (Do::Start(How::Gpu), Do::Start(How::Cpu));
+    // It would not start: the other one does; or neither.
+    let (r, did) = run(&[Clear, Exit, Picture]);
+    assert!(did == [gpu, cpu, Do::Show] && r.how == Some(How::Cpu));
+    let (r, did) = run(&[Clear, Slow, Exit, Slow, Exit]);
+    assert!(did == [gpu, Do::Kill, cpu, Do::Kill, Do::Fail] && !r.runs());
+    // Once it filmed, what there is of it is a film.
+    let (r, did) = run(&[Clear, Picture, Exit]);
+    assert!(did == [gpu, Do::Show, Do::Finish { broke: true }] && r.phase != Phase::Filming);
+}
+
+/// Anything, in any order: there is a film exactly if there were pictures,
+/// and only one end.
+#[test]
+fn it_always_ends_once() {
+    let mut seed = 7u32;
+    let mut dice = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    for _ in 0..20_000 {
+        let (mut r, t) = (reel(), Instant::now());
+        // A child there is, or is not, as Start and Exit have it.
+        let (mut child, mut asked) = (false, false);
+        let mut steps = 0;
+        let end = loop {
+            let ev = match dice(5) {
+                0 => Ev::Clear,
+                1 if child => Ev::Picture,
+                2 if child => Ev::Exit,
+                3 => Ev::End,
+                4 => Ev::Slow,
+                _ => continue,
+            };
+            child &= ev != Ev::Exit;
+            steps += 1;
+            assert!(steps < 500);
+            match r.step(ev, t) {
+                Do::Start(_) => {
+                    assert!(!child && !asked, "one at a time, and none once it was to end");
+                    child = true;
+                }
+                Do::Stop => asked = true,
+                d @ (Do::Drop | Do::Fail | Do::Finish { .. }) => break d,
+                _ => {}
+            }
+        };
+        assert!(!child, "no recorder is left");
+        assert_eq!(matches!(end, Do::Finish { .. }), r.runs());
+    }
+}
+
+#[test]
+fn its_time_stands_still_once_it_ends() {
+    let (mut r, t) = (reel(), Instant::now());
+    r.step(Ev::Clear, t);
+    assert_eq!(r.long(t + ms(500)), ms(0));
+    r.step(Ev::Picture, t + ms(500));
+    assert_eq!(r.long(t + ms(2500)), ms(2000));
+    r.step(Ev::End, t + ms(3500));
+    assert_eq!(r.long(t + ms(9000)), ms(3000));
+}
+
+#[test]
+fn a_film_has_even_sides_and_whole_corners() {
+    let full = (1920.0, 1080.0);
+    // As it was drawn, if that will do.
+    assert_eq!(fit([100, 50, 640, 420], (1920, 1080), full), ([100, 50, 640, 420], (640, 420)));
+    assert_eq!(fit([0, 0, 1920, 1080], (1920, 1080), full), ([0, 0, 1920, 1080], (1920, 1080)));
+    // One less, never one more: nothing that was left out is in it.
+    assert_eq!(fit([101, 51, 641, 421], (1920, 1080), full), ([101, 51, 640, 420], (640, 420)));
+    // Too small: round where it was, and on the screen.
+    assert_eq!(fit([500, 500, 4, 4], (1920, 1080), full), ([470, 470, 64, 64], (64, 64)));
+    assert_eq!(fit([1918, 0, 2, 2], (1920, 1080), full), ([1856, 0, 64, 64], (64, 64)));
+    for (px, k) in [((1920u32, 1080u32), 1.0f32), ((2560, 1440), 1.25), ((2880, 1800), 1.5), ((3840, 2160), 2.0), ((2256, 1504), 1.333_333_4), ((1366, 768), 1.0)] {
+        let size = ((px.0 as f32 / k).round(), (px.1 as f32 / k).round());
+        for i in 0..400u32 {
+            let (x, y) = (i * 7 % (px.0 - 1), i * 5 % (px.1 - 1));
+            let cut = [x, y, 1 + i * 13 % (px.0 - x), 1 + i * 11 % (px.1 - y)];
+            let ([ax, ay, w, h], even) = fit(cut, px, size);
+            assert!(even.0 % 2 == 0 && even.1 % 2 == 0 && even.0 >= 64 && even.1 >= 64, "{cut:?} {even:?}");
+            assert!(ax >= 0 && ay >= 0 && (ax + w) as f32 <= size.0 && (ay + h) as f32 <= size.1, "{cut:?} {k}");
+        }
+    }
+}
+
+/// Neither a surface nor a dot of ours is over what is filmed.
+#[test]
+fn the_marks_are_outside() {
+    let size = (400.0, 300.0);
+    let mask = Masks::new(6);
+    let all = [[100.0, 80.0, 300.0, 200.0], [0.0, 80.0, 101.0, 145.0], [3.0, 5.0, 395.0, 297.0], [0.0, 0.0, 400.0, 300.0]];
+    for (r, n) in all.into_iter().zip([4, 3, 2, 0]) {
+        let s = sides(r, size);
+        assert_eq!(s.len(), n, "{r:?}");
+        for (i, a) in s.iter().enumerate() {
+            assert!(a[2] <= r[0] || a[0] >= r[2] || a[3] <= r[1] || a[1] >= r[3], "{a:?} over {r:?}");
+            assert!(a[0] >= 0.0 && a[1] >= 0.0 && a[2] <= size.0 && a[3] <= size.1 && a[2] > a[0] && a[3] > a[1]);
+            assert!(s[..i].iter().all(|b| a[2] <= b[0] || a[0] >= b[2] || a[3] <= b[1] || a[1] >= b[3]), "nor over each other");
+        }
+        let mut cv = Canvas::Cpu(Pixmap::new(400, 300).unwrap());
+        ring(&mut cv, &mask, r, (0.0, 0.0), 1.0, |_| RED);
+        let p = cv.pixmap().unwrap();
+        for y in 0..300 {
+            for x in 0..400 {
+                let (fx, fy) = (x as f32, y as f32);
+                let inside = fx >= r[0] && fx < r[2] && fy >= r[1] && fy < r[3];
+                let near = fx >= r[0] - WIDE && fx < r[2] + WIDE && fy >= r[1] - WIDE && fy < r[3] + WIDE;
+                assert_eq!(p.pixel(x, y).unwrap().alpha() == 0, inside || !near, "{x},{y} of {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_film_takes_the_place_of_another() {
+    let d = std::env::temp_dir().join(format!("dotshell-take-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    // (Its name has the second in it; two of them do, at most.)
+    let a = super::child::fresh(&d);
+    std::fs::write(&a, "a").unwrap();
+    let b = super::child::fresh(&d);
+    assert_ne!(a, b);
+    // One that is an mp4 already counts as well.
+    std::fs::write(b.with_extension("mp4"), "b").unwrap();
+    let c = super::child::fresh(&d);
+    assert!(c != a && c != b);
+    assert!([&a, &b, &c].iter().all(|p| p.to_string_lossy().ends_with("_dotshell.mkv")));
+    // Into the trash and out of it, twice under one name.
+    let film = d.join("a film.mp4");
+    let data = d.join("share");
+    for (n, name) in ["a film.mp4", "2-a film.mp4"].into_iter().enumerate() {
+        std::fs::write(&film, [n as u8]).unwrap();
+        let to = super::child::trash(&film, &data, "2026-01-02T03:04:00").unwrap();
+        assert_eq!((to.as_path(), std::fs::read(&to).unwrap()), (data.join("Trash/files").join(name).as_path(), vec![n as u8]));
+        assert!(!film.exists());
+        let note = std::fs::read_to_string(data.join("Trash/info").join(format!("{name}.trashinfo"))).unwrap();
+        assert!(note.starts_with("[Trash Info]\nPath=/") && note.contains("a%20film.mp4\nDeletionDate=2026-01-02T03:04:00\n"), "{note}");
+    }
+    // What cannot be thrown away is still there, and has left no note.
+    assert!(super::child::trash(&film, &data, "").is_err());
+    assert_eq!(std::fs::read_dir(data.join("Trash/info")).unwrap().count(), 2);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+struct Desk {
+    st: State,
+    text: Text,
+    now: Instant,
+    v: PrintView,
+}
+
+impl Desk {
+    /// A film's print in its corner: `n` pictures, each its own grey.
+    fn new(n: u8) -> Desk {
+        let now = Instant::now();
+        let (w, h) = Print::photo((640.0, 420.0));
+        let frames = (0..n)
+            .map(|i| {
+                let mut p = Pixmap::new(w as u32, h as u32).unwrap();
+                p.fill(tiny_skia::Color::from_rgba8(20 + i * 40, 20 + i * 40, 20 + i * 40, 255));
+                p
+            })
+            .collect();
+        let mut p = Print::film("A", (1920.0, 1080.0), [300.0, 200.0, 940.0, 620.0], frames).unwrap();
+        p.born = Some(now);
+        let v = PrintView::new(&p);
+        let mut st = State::default();
+        st.contact.print = Some(p);
+        Desk { st, text: Text::default(), now: now + ms(440), v }
+    }
+    fn with(&mut self, f: impl FnOnce(&mut PrintView, &mut Cx)) -> Vec<Ask> {
+        let mut out = vec![];
+        f(&mut self.v, &mut Cx { st: &mut self.st, text: &mut self.text, out: &mut out, now: self.now, screen_w: 1920.0, screen_h: 1080.0 });
+        out.into_iter().filter_map(|o| if let Out::Contact(a) = o { Some(a) } else { None }).collect()
+    }
+    fn does(&mut self, ev: Pointer) -> Vec<Ask> {
+        self.with(|v, cx| v.pointer(cx, &ev))
+    }
+    /// After so long: the middle of its picture, how many of its dots are
+    /// red, and what it asks for.
+    fn look(&mut self, after: u64) -> (u8, usize, Vec<Ask>) {
+        self.now += ms(after);
+        let (mut w, mut h) = (0, 0);
+        self.with(|v, cx| (w, h) = v.size(cx));
+        let mut cv = Canvas::Cpu(Pixmap::new(w, h).unwrap());
+        let asks = self.with(|v, cx| v.draw(cx, &mut cv));
+        let p = cv.pixmap().unwrap();
+        let red = p.pixels().iter().filter(|c| c.red() as i32 > c.green() as i32 + 60).count();
+        (p.pixel(w / 2, h / 2).unwrap().red(), red, asks)
+    }
+}
+
+const DOWN: Pointer = Pointer::Press { x: 60.0, y: 70.0, button: BTN_LEFT };
+const UP: Pointer = Pointer::Release { x: 60.0, y: 70.0, button: BTN_LEFT };
+
+#[test]
+fn only_a_hold_to_the_end_throws_it_away() {
+    // A click has it on the clipboard.
+    let mut d = Desk::new(1);
+    d.does(DOWN);
+    let (_, red, asks) = d.look(100);
+    assert!(red == 0 && asks.is_empty());
+    assert_eq!(d.does(UP), [Ask::Save]);
+    // Let go of half-way: nothing at all, and the red goes.
+    d.does(DOWN);
+    let (_, some, _) = d.look(500);
+    let (_, more, asks) = d.look(200);
+    assert!(some > 0 && more > some && asks.is_empty(), "{some} {more}");
+    assert!(d.does(UP).is_empty());
+    assert_eq!(d.look(130).1, 0);
+    // Slid off it, or pulled away with: no.
+    d.does(DOWN);
+    d.look(700);
+    d.does(Pointer::Leave);
+    assert!(d.look(400).2.is_empty());
+    d.does(Pointer::Enter(60.0, 70.0));
+    d.does(DOWN);
+    d.look(700);
+    assert!(matches!(d.does(Pointer::Motion(90.0, 70.0))[..], [Ask::Drag(..)]));
+    assert!(d.look(400).2.is_empty());
+    // To the end: once, and letting go is no click.
+    d.does(DOWN);
+    assert!(d.look(770).2.is_empty());
+    assert_eq!(d.look(20).2, [Ask::Toss]);
+    assert!(d.look(20).2.is_empty() && d.does(UP).is_empty());
+}
+
+#[test]
+fn it_plays_under_the_pointer_and_is_still_without() {
+    let mut d = Desk::new(3);
+    let first = d.look(0).0;
+    assert_eq!(d.look(1000).0, first);
+    assert!(!d.v.animating(d.now), "it stands still");
+    d.does(Pointer::Enter(60.0, 70.0));
+    let seen: Vec<u8> = (0..4).map(|i| d.look(if i == 0 { 10 } else { 180 }).0).collect();
+    assert!(seen[0] == first && seen[1] > first && seen[2] > seen[1] && seen[3] == first, "{seen:?}");
+    // It goes on from where it was, and does not run while nobody looks.
+    let at = d.look(180).0;
+    d.does(Pointer::Leave);
+    assert_eq!(d.look(700).0, at);
+    d.does(Pointer::Enter(60.0, 70.0));
+    assert_eq!(d.look(100).0, at);
+}
+
+/// The bar tells for how long, in the sign that says the screen is seen; a
+/// click there ends it. Of others' looking it cannot.
+#[test]
+fn a_click_on_the_bars_sign_ends_it() {
+    let clicks = |film: Option<(String, bool)>| {
+        let mut st = State::demo();
+        st.bar.privacy = [false, false, true];
+        st.bar.film = film;
+        let (mut text, mut bar, now) = (Text::default(), crate::bar::BarView::new("DEMO".into()), Instant::now());
+        let mut out = vec![];
+        let mut cv = Canvas::Cpu(Pixmap::new(1920, crate::bar::HEIGHT).unwrap());
+        let mut cx = Cx { st: &mut st, text: &mut text, out: &mut out, now, screen_w: 1920.0, screen_h: 1080.0 };
+        bar.draw(&mut cx, &mut cv);
+        let ends: Vec<i32> = (1000..1920)
+            .filter(|x| {
+                cx.out.clear();
+                bar.pointer(&mut cx, &Pointer::Press { x: *x as f32, y: 16.0, button: BTN_LEFT });
+                bar.pointer(&mut cx, &Pointer::Release { x: *x as f32, y: 16.0, button: BTN_LEFT });
+                cx.out.iter().any(|o| matches!(o, Out::Take))
+            })
+            .collect();
+        ends.len()
+    };
+    assert_eq!(clicks(None), 0);
+    let wide = clicks(Some(("0:07".into(), false)));
+    assert!((50..200).contains(&wide), "{wide}");
+}

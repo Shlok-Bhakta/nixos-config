@@ -96,9 +96,10 @@ fn stacks_down() -> bool {
     std::env::var("DOTSHELL_STACK").is_ok_and(|v| v == "down")
 }
 
-/// `dotshell msg shot`. Answers "ok" once the screens are frozen (or there is
-/// nothing to do); anything else, or nothing, and the bind runs hyprshot.
-pub fn ask(app: &mut App, asker: UnixStream) {
+/// `dotshell msg shot`, or `take` for a `film` (take/). Answers "ok" once the
+/// screens are frozen (or there is nothing to do); anything else, or nothing,
+/// and the screenshot's bind runs hyprshot.
+pub fn ask(app: &mut App, asker: UnixStream, film: bool) {
     let since = Instant::now();
     // Given up on us already (and taken the other tool).
     let mut b = [0u8; 1];
@@ -115,10 +116,21 @@ pub fn ask(app: &mut App, asker: UnixStream) {
         super::purge(app);
         return crate::ipc::reply(&asker, "ok");
     }
-    // Print once more: all of this screen.
     if app.shot.as_ref().is_some_and(|s| s.shown) {
-        if let Some((m, cut)) = app.st.contact.sel.as_ref().and_then(|s| s.whole()) {
-            super::take(app, &m, cut);
+        match app.st.contact.sel.as_mut().filter(|s| !s.over) {
+            // The other's key: what is chosen is for that, now.
+            Some(s) if s.film != film => {
+                s.film = film;
+                app.close_kind(Kind::Flight);
+                app.dirty_kind(Kind::Select);
+            }
+            // Its own once more: all of this screen.
+            Some(s) => {
+                if let Some((m, cut)) = s.whole() {
+                    super::take(app, &m, cut);
+                }
+            }
+            None => {}
         }
     }
     // Dropped, and the program has not said that it has it: no reason to wait.
@@ -131,7 +143,7 @@ pub fn ask(app: &mut App, asker: UnixStream) {
     if app.shooter.is_none() || app.viewporter.is_none() || !app.can_copy() {
         return crate::ipc::reply(&asker, "cannot take a picture here");
     }
-    app.asked = Some((since, asker));
+    app.asked = Some((since, asker, film));
     // Nor is the print before.
     super::send_off(app, true);
     go(app);
@@ -175,7 +187,7 @@ pub fn go(app: &mut App) {
     // (Once more: a tip may have been closed since.)
     crate::keybed::off(app);
     app.unfade();
-    let Some((since, asker)) = app.asked.take() else { return };
+    let Some((since, asker, film)) = app.asked.take() else { return };
     let Some(shooter) = app.shooter.clone() else { return };
     app.shots = app.shots.wrapping_add(1);
     let id = app.shots;
@@ -205,7 +217,9 @@ pub fn go(app: &mut App) {
         })
         .collect();
     let names: Vec<_> = fields.iter().map(|f| f.monitor.clone()).collect();
-    app.st.contact.sel = Some(Sel::new(fields, focused));
+    let mut sel = Sel::new(fields, focused);
+    sel.film = film;
+    app.st.contact.sel = Some(sel);
     app.st.contact.scrims.clear();
     let lattices = |app: &mut App| {
         for m in &names {
@@ -584,6 +598,7 @@ impl Dispatch<crate::lock_notify::Notification, ()> for App {
         if matches!(event, crate::lock_notify::Event::Locked) {
             super::purge(app);
             crate::cut::off(app);
+            crate::take::lock(app);
         }
     }
 }

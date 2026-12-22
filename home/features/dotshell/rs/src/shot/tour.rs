@@ -65,6 +65,8 @@
 //   <ms> plan <h:mm> <h:mm> <name> | plan drop <name>   a plan of today comes
 //                                  in (24 hours), or is taken off
 //   <ms> shot                      `dotshell msg shot`: the screen freezes
+//   <ms> take                      `dotshell msg take`: the same, to film; or
+//                                  what is filmed ends
 //   <ms> takes on|off              whether what the print is dropped on takes it
 //   <ms> launcher                  it opens (it is not drawn): the print and
 //                                  a screenshot half taken go
@@ -150,6 +152,7 @@ enum Do {
     Plan(i32, i32, String),
     Drop(String),
     Shot,
+    Take,
     Takes(bool),
     Launcher,
     End,
@@ -317,6 +320,7 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                 }));
             }
             "shot" => v.push((at, Do::Shot)),
+            "take" => v.push((at, Do::Take)),
             "takes" => v.push((at, Do::Takes(it.next() == Some("on")))),
             "launcher" => v.push((at, Do::Launcher)),
             "end" => v.push((at, Do::End)),
@@ -437,6 +441,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut shoot = super::contact::Shoot::default();
     let mut on_print = watch.is_some().then(|| Small::new("the print's corner", (1600, 820, 320, 260), 2));
     let mut on_lattice = watch.is_some().then(|| Small::new("the frozen screen", (560, 300, 480, 320), 2));
+    let filmed = script.iter().any(|s| matches!(s.1, Do::Take));
+    let mut on_sign = (watch.is_some() && filmed).then(|| Small::new("the bar's sign", (1600, 0, 320, crate::bar::HEIGHT as usize), 4));
     // One that is left there until the other has shown (Kind::Gone).
     let mut gone: Option<Hung> = None;
     let mut beat = 0u64;
@@ -734,7 +740,18 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     if page {
                         shoot.aims.insert(0, [420.0, 120.0, 1500.0, 940.0]);
                     }
-                    shoot.ask(st, now);
+                    shoot.ask(st, now, false);
+                    dirty = true;
+                }
+                Do::Take => {
+                    caption = Some(("Shift + Print".into(), ms));
+                    tell(ms, "dotshell msg take");
+                    shoot.aims = vec![[5.0, 41.0, 955.0, 1075.0], [965.0, 41.0, 1915.0, 1075.0]];
+                    if !shoot.filmer.end(st, now, ms) {
+                        if let Some(a) = shoot.ask(st, now, true) {
+                            shoot.handle(st, text, now, f, (gpu, late), a);
+                        }
+                    }
                     dirty = true;
                 }
                 Do::Takes(on) => shoot.takes = *on,
@@ -911,6 +928,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     tell(ms, &format!("asks {a:?}"));
                     shoot.handle(st, text, now, f, (gpu, late), a);
                 }
+                Out::Take => {
+                    tell(ms, "asks for the film's end");
+                    shoot.filmer.end(st, now, ms);
+                }
                 Out::Wake(m) => wakes.push(ms + m),
                 _ => {}
             }
@@ -972,7 +993,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
             h.render(&mut cx, f, ms, cost.as_mut());
         }
+        let sign = st.bar.film.clone();
         shoot.render(st, text, &mut outs, now, f, ms, dirty, cost.as_mut());
+        dirty |= sign != st.bar.film;
         if let Some(w) = on_lattice.as_mut().filter(|_| shoot.select.is_some()) {
             // The box's size goes along with the pointer, and is not a part
             // of what it passes over.
@@ -1081,6 +1104,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     let _ = writeln!(c, "{ms},dotshell-bar,{W},{},{:.3}", crate::bar::HEIGHT, t.elapsed().as_secs_f64() * 1000.0);
                 }
             }
+            if let Some(w) = on_sign.as_mut() {
+                w.look(&desk, &[(&bar_pm, 0, 0)], asked, false);
+            }
             if let Some(w) = on_bar.as_mut() {
                 // (Its workspaces: not while it is the ruler, or on its way.)
                 if cx.st.blind.open > 0.0 { w.pass() } else { w.look(&desk, &[(&bar_pm, 0, 0)], asked, finger) }
@@ -1171,6 +1197,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             screen.draw_canvas(x, y, pm, &pp, Transform::identity());
         }
         shoot.held(&mut screen, px, py);
+        shoot.filmer.picture(st, ms, &screen);
         if shoot.ready() {
             shoot.freeze(st, text, now, f, (gpu, late), screen.snapshot());
             dirty = true;
@@ -1210,7 +1237,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 s.done(&format!("{file}.{end}"));
             }
         }
-        for (s, end) in [(on_bed, "bed"), (on_film, "film"), (on_away, "cut"), (on_print, "print"), (on_lattice, "frozen")] {
+        for (s, end) in [(on_bed, "bed"), (on_film, "film"), (on_away, "cut"), (on_print, "print"), (on_lattice, "frozen"), (on_sign, "sign")] {
             if let Some(s) = s {
                 s.done(&format!("{file}.{end}"));
             }

@@ -35,6 +35,7 @@ pub mod clip;
 pub mod cut;
 pub mod flicker;
 mod contact;
+mod take;
 mod tour;
 
 /// Where a dropdown's icon sits on the demo bar.

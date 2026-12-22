@@ -16,6 +16,8 @@ pub const DISMISSED: u32 = 2;
 pub const CLOSED: u32 = 3;
 /// Toast ids at or above this are ours (dotshell dialog), never the bus's.
 pub const DIALOG: u32 = 0x8000_0000;
+/// Ids from here on are take/'s own (the server counts from 1).
+pub const TAKE: u32 = 0x4000_0000;
 
 /// One arrival today, for the day ring.
 #[derive(Clone, Debug)]

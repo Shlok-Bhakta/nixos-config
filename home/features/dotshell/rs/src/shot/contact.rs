@@ -27,22 +27,33 @@ pub struct Shoot {
     /// What the print is dropped on takes it.
     pub takes: bool,
     pub aims: Vec<Rect>,
+    /// `dotshell msg take` (shot/take.rs).
+    pub filmer: super::take::Filmer,
+    film: bool,
     /// Something stands there now, or no longer does.
     pub swapped: bool,
 }
 
-fn cx<'a>(st: &'a mut State, text: &'a mut Text, out: &'a mut Vec<Out>, now: Instant) -> Cx<'a> {
+pub fn cx<'a>(st: &'a mut State, text: &'a mut Text, out: &'a mut Vec<Out>, now: Instant) -> Cx<'a> {
     Cx { st, text, out, now, screen_w: 1920.0, screen_h: 1080.0 }
 }
 
 impl Shoot {
-    /// `dotshell msg shot`.
-    pub fn ask(&mut self, st: &mut State, now: Instant) {
-        if self.want || st.contact.sel.is_some() || self.icon.is_some() {
-            return;
+    /// `dotshell msg shot`, or `take`. The pixels it takes at once, if any.
+    pub fn ask(&mut self, st: &mut State, now: Instant, film: bool) -> Option<Ask> {
+        if let Some(s) = st.contact.sel.as_mut().filter(|s| !s.over) {
+            if s.film == film && film {
+                return s.whole().map(|(monitor, cut)| Ask::Take { monitor, cut });
+            }
+            (s.film, self.film) = (film, film);
+            self.select.iter_mut().for_each(|h| h.dirty = true);
         }
-        self.want = true;
+        if self.want || st.contact.sel.is_some() || self.icon.is_some() {
+            return None;
+        }
+        (self.want, self.film) = (true, film);
         self.send_off(st, now);
+        None
     }
 
     /// It waits for the screen as it is.
@@ -55,7 +66,9 @@ impl Shoot {
         let size = (screen.width(), screen.height());
         self.frozen = Some(screen);
         let field = Field { monitor: "DEMO".into(), size: (size.0 as f32, size.1 as f32), px: size, aims: self.aims.clone(), full: false, lattice: Glide::still(0.0) };
-        st.contact.sel = Some(Sel::new(vec![field], "DEMO".into()));
+        let mut sel = Sel::new(vec![field], "DEMO".into());
+        sel.film = self.film;
+        st.contact.sel = Some(sel);
         st.contact.scrims.clear();
         self.select = Some(Hung::open(Box::new(SelectView::new("DEMO".into())), &mut cx(st, text, &mut vec![], now), f, with));
     }
@@ -76,6 +89,7 @@ impl Shoot {
 
     pub fn purge(&mut self, st: &mut State) {
         st.contact = Default::default();
+        self.filmer.purge(st);
         *self = Shoot { aims: std::mem::take(&mut self.aims), takes: self.takes, ..Default::default() };
     }
 
@@ -103,6 +117,11 @@ impl Shoot {
         match ask {
             Ask::Ready(_) => self.flight = Some(Hung::open(Box::new(FlightView::new()), &mut cx(st, text, &mut outs, now), f, with)),
             Ask::Cancel => self.cancel(st, now),
+            Ask::Take { cut, .. } if self.film => {
+                if let Some(c) = &self.frozen {
+                    self.filmer.begin(st, text, now, f, with, cut, c);
+                }
+            }
             Ask::Take { monitor, cut } => {
                 let Some(pic) = self.frozen.as_ref().and_then(|c| c.pixmap()) else { return };
                 let (x, y, w, h) = (cut[0] as usize, cut[1] as usize, cut[2] as usize, cut[3] as usize);
@@ -119,6 +138,7 @@ impl Shoot {
                 self.icon = p.icon((x, y)).map(|(pm, at)| (Canvas::Cpu(pm), at));
                 p.lift(true, now);
             }
+            Ask::Toss => self.send_off(st, now),
             Ask::Save => {
                 if let Some(p) = st.contact.print.as_mut() {
                     p.saved = Saved::Yes(now);
@@ -157,6 +177,13 @@ impl Shoot {
     #[allow(clippy::too_many_arguments)]
     pub fn render(&mut self, st: &mut State, text: &mut Text, outs: &mut Vec<Out>, now: Instant, f: u64, ms: u64, dirty: bool, mut cost: Option<&mut std::io::BufWriter<std::fs::File>>) {
         use crate::app::Kind;
+        if let Some((p, v)) = self.filmer.turn(st, now, ms, self.select.is_some()) {
+            st.contact.print = Some(p);
+            let with = (crate::gfx::backend(), 1);
+            self.flight = Some(Hung::open(Box::new(FlightView::new()), &mut cx(st, text, outs, now), f, with));
+            self.print = Some(Hung::open(Box::new(v), &mut cx(st, text, outs, now), f, with));
+        }
+        self.filmer.render(st, text, outs, now, f, ms, cost.as_deref_mut());
         for (h, kind) in [(self.select.as_mut(), Kind::Select), (self.flight.as_mut(), Kind::Flight), (self.print.as_mut(), Kind::Print)] {
             let Some(h) = h else { continue };
             h.dirty |= dirty;
@@ -179,7 +206,7 @@ impl Shoot {
     }
     pub fn high(&self) -> Vec<(&Canvas, i32, i32)> {
         let lattice = self.select.as_ref().and_then(|h| h.pm.as_ref());
-        self.frozen.iter().chain(lattice).map(|c| (c, 0, 0)).collect()
+        self.frozen.iter().chain(lattice).map(|c| (c, 0, 0)).chain(self.filmer.shown()).collect()
     }
     pub fn held(&self, screen: &mut Canvas, x: f32, y: f32) {
         if let Some((c, at)) = &self.icon {

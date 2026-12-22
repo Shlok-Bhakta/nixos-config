@@ -38,6 +38,7 @@ and libvulkan at run time (the Nix package sets the RUNPATH); without it
     dotshell msg idle warn 5 | idle cancel   the pre-lock countdown (hypridle)
     dotshell msg panel toggle Clock | calendar 2026-12-24   the clock's blind, or its calendar on a day
     dotshell msg shot             a screenshot you can pick up (src/contact); fails when it cannot, and the bind runs hyprshot
+    dotshell msg take             the same, but it films (src/take); again, and it ends. Runs wl-screenrec, or wf-recorder, and ffmpeg
     dotshell lock                 the lock screen (dotshell-lock wraps it)
     dotshell --capture            print who captures the mic, a camera, the screen
     dotshell --shot panel:Notif out.png   draw a surface offscreen from demo data

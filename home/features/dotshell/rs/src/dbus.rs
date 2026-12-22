@@ -49,6 +49,8 @@ impl Awake {
 
 #[derive(Clone, Debug)]
 pub enum Ask {
+    /// The screen is filmed (take/), or no longer: it does not lock by itself.
+    Film(bool),
     Awake(Awake),
     /// From the power watcher below: mains power came or went.
     Plugged(bool),
@@ -172,9 +174,9 @@ async fn plugged(c: Connection, tell: impl Fn(Fact)) -> Option<Fact> {
     Some(Fact::Plugged(!battery))
 }
 
-async fn inhibit(c: &Connection, what: &str) -> Option<OwnedFd> {
+async fn inhibit(c: &Connection, what: &str, why: &str) -> Option<OwnedFd> {
     let m = c
-        .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &(what, "dotshell", "Caffeinate", "block"))
+        .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &(what, "dotshell", why, "block"))
         .await
         .ok()?;
     m.body().deserialize::<OwnedFd>().ok()
@@ -210,6 +212,7 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
             })
             .detach();
             let mut held: Option<OwnedFd>;
+            let mut _film: Option<OwnedFd> = None;
             let mut mode = Awake::Off;
             let mut power: Option<bool> = None;
             // What the last shell was holding, taken up again at once: the lid
@@ -220,7 +223,7 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                     // The new lock before the old one goes (dropping the
                     // descriptor releases it), so nothing slips in between.
                     let new = match (to.what(), &system) {
-                        (Some(what), Some(sys)) => inhibit(sys, what).await,
+                        (Some(what), Some(sys)) => inhibit(sys, what, "Caffeinate").await,
                         _ => None,
                     };
                     mode = if new.is_some() { to } else { Awake::Off };
@@ -232,6 +235,12 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                 }
                 let Ok(ask) = rx.recv().await else { break };
                 match ask {
+                    Ask::Film(on) => {
+                        _film = match &system {
+                            Some(sys) if on => inhibit(sys, "idle", "Recording").await,
+                            _ => None,
+                        };
+                    }
                     Ask::Awake(to) => want = Some(to.allowed(power == Some(true))),
                     Ask::Plugged(p) => {
                         power = Some(p);

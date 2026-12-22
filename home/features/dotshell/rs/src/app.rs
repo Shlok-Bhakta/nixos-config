@@ -75,6 +75,8 @@ pub enum Kind {
     Select,
     Flight,
     Print,
+    /// The dots round what is being filmed, a surface for each side (take/).
+    Marks,
 }
 
 /// How a closed surface goes: the compositor shows its last picture fainter
@@ -167,16 +169,18 @@ pub struct App {
     /// the one being taken, and how many there were (contact/).
     pub shooter: Option<smithay_client_toolkit::reexports::protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
     pub viewporter: Option<smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter>,
-    pub asked: Option<(Instant, std::os::unix::net::UnixStream)>,
+    pub asked: Option<(Instant, std::os::unix::net::UnixStream, bool)>,
     pub shot: Option<crate::contact::capture::Shot>,
     pub shots: u32,
     /// When something was closed last that Hyprland fades out by itself.
     pub hushed: Option<Instant>,
     /// The print's picture, and the print while the pointer has it.
-    pub png: Option<std::sync::Arc<crate::contact::hand::Png>>,
+    pub png: Option<crate::contact::hand::Goods>,
     pub lift: Option<crate::contact::hand::Lift>,
     /// Dropped, on programs that are not done with it.
     pub given: Vec<crate::contact::hand::Lift>,
+    /// The recorder, while it runs (take/).
+    pub child: Option<crate::take::child::Child>,
     /// Hyprland says when the session locks.
     _lock: Option<crate::lock_notify::Notification>,
     /// Super held with V, and what puts a clip on the clipboard (clip/).
@@ -253,6 +257,7 @@ impl App {
             shot: None,
             shots: 0,
             hushed: None,
+            child: None,
             png: None,
             lift: None,
             given: vec![],
@@ -804,6 +809,9 @@ impl App {
                     let _ = self.services.launcher.send(a);
                 }
                 Out::Contact(a) => crate::contact::handle(self, a),
+                Out::Take => {
+                    crate::take::end(self);
+                }
                 Out::Changed => self.dirty_all(),
                 Out::Copy(text) => self.copy(text),
                 Out::Tip(what) => self.tip(what),
@@ -1234,6 +1242,7 @@ impl OutputHandler for App {
         self.wins.retain(|w| w.output != output);
         let monitor = self.monitor_of(&output);
         crate::contact::screen_gone(self, &monitor);
+        crate::take::screen_gone(self, &monitor);
     }
 }
 

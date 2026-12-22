@@ -50,10 +50,12 @@ pub enum Ask {
     /// The pointer pulls the print, from here on its card.
     Drag(f32, f32),
     Save,
+    /// Film (take/): the file goes to the trash.
+    Toss,
 }
 
 /// The shell's 3 px dots, centred on (x, y).
-fn put(cv: &mut Canvas, mask: &Masks, dots: &[(f32, f32, Rgba)]) {
+pub fn put(cv: &mut Canvas, mask: &Masks, dots: &[(f32, f32, Rgba)]) {
     match cv {
         Canvas::Cpu(pm) => dots.iter().for_each(|&(x, y, c)| stamp(pm, mask, x, y, c)),
         #[cfg(feature = "gpu")]
@@ -103,6 +105,7 @@ pub fn handle(app: &mut App, ask: Ask) {
         Ask::Take { monitor, cut } => take(app, &monitor, cut),
         Ask::Drag(x, y) => hand::lift(app, (x, y)),
         Ask::Save => hand::save(app),
+        Ask::Toss => crate::take::toss(app),
     }
 }
 
@@ -126,6 +129,9 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
     if crate::idle::locked() {
         return purge(app);
     }
+    if app.st.contact.sel.as_ref().is_some_and(|s| s.film) {
+        return crate::take::begin(app, monitor, cut);
+    }
     let Some(rgba) = app.shot.as_mut().and_then(|s| s.cut(monitor, cut)) else { return cancel(app) };
     // On the clipboard before anything else happens.
     let size = (cut[2], cut[3]);
@@ -137,16 +143,21 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
     drop(rgba);
     app.png = None;
     if app.st.contact.print.is_some() {
-        app.png = Some(png);
-        open_flight(app, monitor);
-        if let (Some(out), Some(p)) = (app.output_named(monitor), app.st.contact.print.as_ref()) {
-            let view = PrintView::new(p);
-            app.close_kind(Kind::Print);
-            app.open(Kind::Print, out, Box::new(view));
-        }
-        capture::covers_wait(app);
+        send(app, hand::Goods::Picture(png), monitor);
     }
     app.dirty_all();
+}
+
+/// There is a print of this: on its way.
+pub fn send(app: &mut App, goods: hand::Goods, monitor: &str) {
+    app.png = Some(goods);
+    open_flight(app, monitor);
+    if let (Some(out), Some(p)) = (app.output_named(monitor), app.st.contact.print.as_ref()) {
+        let view = PrintView::new(p);
+        app.close_kind(Kind::Print);
+        app.open(Kind::Print, out, Box::new(view));
+    }
+    capture::covers_wait(app);
 }
 
 /// Escape, another button, or something else that wants the screen.
@@ -196,6 +207,7 @@ pub fn end(app: &mut App) {
 pub fn sweep(app: &mut App) {
     let gone: Vec<String> = app.wins.iter().filter(|w| w.kind == Kind::Select && w.view.done()).map(|w| w.monitor.clone()).collect();
     gone.iter().for_each(|m| capture::uncover(app, m));
+    crate::take::sweep(app);
     let now = Instant::now();
     if app.st.contact.print.as_ref().is_some_and(|p| p.over(now) && !p.lifted) {
         end(app);

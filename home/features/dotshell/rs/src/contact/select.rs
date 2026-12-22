@@ -7,10 +7,11 @@
 // half dark and half light, so they show on any picture, and between them
 // the screen is what it was.
 use super::{put, Ask};
+use crate::take::marks;
 use crate::gfx::Canvas;
 use crate::osd::paint::Masks;
 use crate::theme::*;
-use crate::ui::dots::{led_text, led_text_w, LED_H};
+use crate::ui::dots::{icon_sized, icon_sized_size, led_text, led_text_w, LED_DOT, LED_GAP, LED_H};
 use crate::ui::draw::{fill_rect, Rgba};
 use crate::ui::flow::{Curve, Glide};
 use crate::ui::rrect;
@@ -31,6 +32,8 @@ const MARK: u64 = 90;
 const HELD: u64 = 160;
 /// A press that moves less is a click.
 const SLACK: f32 = 4.0;
+/// A camera's light, as tall as the digits.
+const LIGHT: &[&str] = &[".....", ".###.", "#####", "#####", "#####", ".###.", "....."];
 /// A window's corner, in dots along each side.
 const ARM: i32 = 5;
 
@@ -100,6 +103,8 @@ struct Drag {
 #[derive(Default)]
 pub struct Sel {
     pub fields: Vec<Field>,
+    /// It will be filmed (take/), not photographed.
+    pub film: bool,
     /// Where you were.
     home: String,
     pointer: Option<(String, f32, f32)>,
@@ -176,6 +181,8 @@ pub struct Scrim {
     pub dots: Option<Rc<Canvas>>,
     pub hole: Option<Rect>,
     pub label: String,
+    /// What is taken is filmed: the box is a piece of film, and red.
+    pub film: bool,
     /// Windows' corners, and how lit they are.
     pub marks: Vec<(Rect, f32)>,
     /// Taken: what says so is green.
@@ -219,11 +226,16 @@ impl Scrim {
             }
         }
         for (r, on) in self.marks.iter().filter(|m| m.1 > 0.0) {
-            corners(cv, mask, *r, if self.took { GREEN } else { MAUVE }, on * k);
+            corners(cv, mask, *r, if self.took { GREEN } else if self.film { RED } else { MAUVE }, on * k);
         }
         let ink = if self.took { GREEN } else { TEXT };
         // (With no box, the size is all of the screen's.)
-        let ([l, t, r, b], line) = (hole.unwrap_or([0, 0, w, h]), hole.is_some());
+        let ([l, t, r, b], line) = (hole.unwrap_or([0, 0, w, h]), hole.is_some() && !self.film);
+        if self.film {
+            // (With no box, the screen itself is the piece, seen from within.)
+            let e = if hole.is_some() { 0.0 } else { marks::WIDE };
+            marks::ring(cv, mask, [l as f32 + e, t as f32 + e, r as f32 - e, b as f32 - e], (0.0, 0.0), k, |_| TEXT.a(0.9));
+        }
         // A line just outside what is taken, light with a dark one round it:
         // one of the two shows on any picture.
         for (o, c) in [(2, CRUST.a(0.5 * k)), (1, ink.a(0.95 * k))].into_iter().filter(|_| line) {
@@ -233,15 +245,20 @@ impl Scrim {
             fill_rect(cv, l, t + 1.0, 1.0, b - t - 2.0, c);
             fill_rect(cv, r - 1.0, t + 1.0, 1.0, b - t - 2.0, c);
         }
-        if !self.label.is_empty() {
+        if !self.label.is_empty() || self.film {
             // Under the box's right end; where the screen ends it slides in
             // over the box.
-            let lw = led_text_w(&self.label);
-            let (pw, ph) = (lw + 20.0, LED_H + 16.0);
+            let lw = if self.label.is_empty() { 0.0 } else { led_text_w(&self.label) };
+            // Before it, or alone, the red light of a camera.
+            let light = if self.film { icon_sized_size(LIGHT, LED_DOT, LED_GAP).0 + if lw > 0.0 { 10.0 } else { 0.0 } } else { 0.0 };
+            let (pw, ph) = (light + lw + 20.0, LED_H + 16.0);
             let x = (r as f32 - pw).max(8.0).min(w as f32 - pw - 8.0);
             let y = (b as f32 + 10.0).min(h as f32 - ph - 8.0).max(8.0);
             rrect(cv, x, y, pw, ph, 8.0, CRUST.a(0.94 * k));
-            led_text(cv, x + 10.0, y + 8.0, &self.label, ink.a(k), 0.0, 0);
+            if self.film {
+                icon_sized(cv, x + 10.0, y + 8.0, LIGHT, LED_DOT, LED_GAP, RED.a(k), 0.0);
+            }
+            led_text(cv, x + 10.0 + light, y + 8.0, &self.label, ink.a(k), 0.0, 0);
         }
     }
 }
@@ -342,7 +359,8 @@ impl View for SelectView {
         let place = hole.and_then(|c| Some(sel?.field(&self.monitor)?.place(c)));
         let took = sel.and_then(|s| s.took.as_ref()).filter(|t| t.0 == self.monitor).map(|t| t.1);
         let label = hole.or(took).map_or(String::new(), |c| format!("{}X{}", c[2], c[3]));
-        let scrim = Scrim { dots, hole: place, label, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
+        let film = sel.is_some_and(|s| s.film);
+        let scrim = Scrim { dots, hole: place, label, film, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
         scrim.draw(cv, &self.mask, k);
         let lattice = sel.and_then(|s| s.field(&self.monitor)).map(|f| f.lattice);
         self.busy = lattice.is_some_and(|l| l.busy(now)) || self.marks.iter().any(|m| m.1.busy(now));
@@ -385,7 +403,9 @@ impl View for SelectView {
                 let p = at(*x, *y);
                 sel.pointer = Some((self.monitor.clone(), p.0, p.1));
                 sel.drag = Some(Drag { monitor: self.monitor.clone(), from: p, to: p, moved: false });
-                cx.out.push(Out::Contact(Ask::Ready(self.monitor.clone())));
+                if !sel.film {
+                    cx.out.push(Out::Contact(Ask::Ready(self.monitor.clone())));
+                }
             }
             // Any other button calls it off.
             Pointer::Press { .. } => cx.out.push(Out::Contact(Ask::Cancel)),

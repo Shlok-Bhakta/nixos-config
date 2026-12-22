@@ -162,6 +162,9 @@ pub struct Data {
     pub timer: Option<crate::timer::Look>,
     /// Being captured: microphone, camera, screen (privacy.rs).
     pub privacy: [bool; 3],
+    /// The shell films the screen (take/): how long already, and whether it
+    /// is about to end.
+    pub film: Option<(String, bool)>,
     /// An event starts within 15 minutes: its calendar's colour (calendar.rs).
     pub soon: Option<Rgba>,
     /// The neon breath (0-1) while on AC; None on battery (still).
@@ -206,6 +209,7 @@ impl Default for Data {
             profile: None,
             timer: None,
             privacy: [false; 3],
+            film: None,
             soon: None,
             breath: None,
             lamps: vec![],
@@ -243,7 +247,7 @@ enum Item {
     Battery(u32, bool, Rgba),
     /// The newest unread notification's colour (red if critical), quiet.
     Bell(Option<Rgba>, bool),
-    Privacy([bool; 3]),
+    Privacy([bool; 3], Option<(String, bool)>),
 }
 
 /// A dotted cell with a live charge level. The terminal lights when charging.
@@ -269,7 +273,7 @@ impl Item {
             Item::Icon(rows, ..) => icon_size(rows),
             Item::Battery(..) => (30.,21.),
             Item::Bell(..) => icon_size(art::bar::BELL),
-            Item::Privacy(on) => crate::privacy::size(*on),
+            Item::Privacy(on, film) => crate::privacy::size(*on, film.as_ref().map(|f| f.0.as_str())),
         }
     }
     fn draw(&self, pm: &mut Canvas, x: f32, y: f32) {
@@ -283,7 +287,7 @@ impl Item {
                 let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
                 icon(pm, x, y, &rows, c, if *quiet { 0.0 } else { 3.6 }, &[('b', badge.unwrap_or(c), 6.0)]);
             }
-            Item::Privacy(on) => crate::privacy::draw(pm, x, y, *on),
+            Item::Privacy(on, film) => crate::privacy::draw(pm, x, y, *on, film.as_ref().map(|f| (f.0.as_str(), f.1))),
         }
     }
 }
@@ -520,7 +524,7 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     // brightness, processor, phone, body, music) is in the settings dropdown.
     let mut items: Vec<(Item, Act)> = vec![];
     if d.privacy.iter().any(|on| *on) {
-        items.push((Item::Privacy(d.privacy), Act::Privacy));
+        items.push((Item::Privacy(d.privacy, d.film.clone()), Act::Privacy));
     }
     // Keep-awake only while it's on: the one setting easy to forget.
     if d.awake {
@@ -879,6 +883,8 @@ impl View for BarView {
                 // privacy dots: who is capturing what. Over the battery: its
                 // percentage, which the bar no longer spells out.
                 let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Panel("Power"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
+                // (Only the shell itself: the time says it.)
+                let over = over.filter(|o| o.0 != Act::Privacy || !cx.st.privacy.tip().is_empty());
                 match (over, self.tipping) {
                     (Some((a, c)), false) => {
                         self.tipping = true;
@@ -976,6 +982,8 @@ impl View for BarView {
                         cx.st.blind.grab(y - STRIP as f32, cx.now);
                     }
                     // A click on empty bar closes whatever is open.
+                    // What the shell films itself ends there.
+                    Act::Privacy if cx.st.bar.film.is_some() => cx.out.push(Out::Take),
                     Act::Empty | Act::Privacy => cx.out.push(Out::ClosePanel),
                 }
             }

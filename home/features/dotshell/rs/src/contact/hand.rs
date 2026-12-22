@@ -127,7 +127,7 @@ fn png(rgba: &[u8], (w, h): (u32, u32)) -> Option<Vec<u8>> {
 }
 
 pub fn encode(rgba: Arc<Vec<u8>>, size: (u32, u32)) -> Arc<Png> {
-    let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: name(), file: Default::default() });
+    let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: name("png"), file: Default::default() });
     let q = p.clone();
     let made = std::thread::Builder::new().name("png".into()).spawn(move || q.put(png(&rgba, size)));
     if made.is_err() {
@@ -137,10 +137,10 @@ pub fn encode(rgba: Arc<Vec<u8>>, size: (u32, u32)) -> Arc<Png> {
 }
 
 /// As today's tool names them, but for the last word.
-fn name() -> String {
+pub fn name(ext: &str) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let t = crate::when::local(now);
-    format!("{:04}-{:02}-{:02}-{:02}{:02}{:02}_dotshell.png", t.year, t.month + 1, t.day, t.hour, t.min, now.rem_euclid(60))
+    format!("{:04}-{:02}-{:02}-{:02}{:02}{:02}_dotshell.{ext}", t.year, t.month + 1, t.day, t.hour, t.min, now.rem_euclid(60))
 }
 
 /// Where today's tool saves (hyprshot): HYPRSHOT_DIR, XDG_PICTURES_DIR, the
@@ -151,12 +151,22 @@ fn folder(var: impl Fn(&str) -> Option<String>, dirs: Option<String>) -> Option<
     if let Some(d) = var("HYPRSHOT_DIR").or_else(|| var("XDG_PICTURES_DIR")) {
         return Some(d.into());
     }
-    let named = dirs.unwrap_or_default().lines().rev().find_map(|l| {
-        let v = l.trim().strip_prefix("XDG_PICTURES_DIR=")?.trim_matches('"');
+    Some(user_dir("XDG_PICTURES_DIR", &home, &dirs.unwrap_or_default()).unwrap_or(home).into())
+}
+
+/// One of the folders in user-dirs.dirs.
+pub fn user_dir(key: &str, home: &str, dirs: &str) -> Option<String> {
+    dirs.lines().rev().find_map(|l| {
+        let v = l.trim().strip_prefix(key)?.strip_prefix('=')?.trim_matches('"');
         let v = v.strip_prefix("$HOME").map_or_else(|| v.to_string(), |r| format!("{home}{r}"));
         v.starts_with('/').then_some(v)
-    });
-    Some(named.unwrap_or(home).into())
+    })
+}
+
+/// What user-dirs.dirs says.
+pub fn user_dirs() -> Option<String> {
+    let dirs = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")));
+    std::fs::read_to_string(dirs?.join("user-dirs.dirs")).ok()
 }
 
 /// Into a file nobody had, with these permissions at most.
@@ -196,7 +206,7 @@ pub fn wipe() {
 }
 
 /// A path as a file:// address.
-fn uri(p: &std::path::Path) -> String {
+pub fn uri(p: &std::path::Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut s = String::from("file://");
     for &b in p.as_os_str().as_bytes() {
@@ -245,10 +255,36 @@ fn serve(png: Arc<Png>, mime: String, fd: WritePipe) {
     });
 }
 
+/// What a print is of, and what is given away of it.
+#[derive(Clone)]
+pub enum Goods {
+    Picture(Arc<Png>),
+    /// A film (take/), which has its file.
+    File(PathBuf),
+}
+
+impl Goods {
+    fn mimes(&self, drag: bool) -> &'static [&'static str] {
+        match self {
+            Goods::Picture(_) if drag => &[PNG, URIS],
+            Goods::Picture(_) => &[PNG],
+            Goods::File(_) => &[URIS],
+        }
+    }
+
+    fn serve(&self, mime: String, fd: WritePipe) {
+        match self {
+            Goods::Picture(p) => serve(p.clone(), mime, fd),
+            // (A line, into a pipe.)
+            Goods::File(p) => pour(fd.into(), format!("{}\r\n", uri(p)).as_bytes()),
+        }
+    }
+}
+
 /// What we put on the clipboard, while we own it.
 pub enum Copied {
     Text(String),
-    Picture(Arc<Png>),
+    Goods(Goods),
 }
 
 /// The print in the pointer's hand.
@@ -256,7 +292,7 @@ pub struct Lift {
     source: DragSource,
     /// Kept for as long as it is shown.
     _icon: Surface,
-    png: Arc<Png>,
+    goods: Goods,
     /// Let go of over a program that takes it.
     pub dropped: bool,
 }
@@ -268,10 +304,14 @@ impl App {
 
     /// The picture is what one pastes now.
     pub fn copy_picture(&mut self, png: Arc<Png>) {
+        self.copy_goods(Goods::Picture(png));
+    }
+
+    fn copy_goods(&mut self, goods: Goods) {
         let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
-        let source = m.create_copy_paste_source(&self.qh, [PNG]);
+        let source = m.create_copy_paste_source(&self.qh, goods.mimes(false).iter().copied());
         source.set_selection(dd, self.serial);
-        self.copied = Some((source, Copied::Picture(png)));
+        self.copied = Some((source, Copied::Goods(goods)));
     }
 }
 
@@ -282,14 +322,14 @@ pub fn send(app: &mut App, source: &WlDataSource, mime: String, mut fd: WritePip
         Some((s, Copied::Text(t))) if s.inner() == source => {
             let _ = fd.write_all(t.as_bytes());
         }
-        Some((s, Copied::Picture(p))) if s.inner() == source => serve(p.clone(), mime, fd),
+        Some((s, Copied::Goods(g))) if s.inner() == source => g.serve(mime, fd),
         _ => {
-            let Some(png) = app.lift.iter().chain(&app.given).find(|l| l.source.inner() == source).map(|l| l.png.clone()) else { return };
-            if mime == URIS {
+            let Some(goods) = app.lift.iter().chain(&app.given).find(|l| l.source.inner() == source).map(|l| l.goods.clone()) else { return };
+            if let (true, Goods::Picture(png)) = (mime == URIS, &goods) {
                 // Whether it then takes the file or not.
                 expire(app, png.file.clone());
             }
-            serve(png, mime, fd);
+            goods.serve(mime, fd);
         }
     }
 }
@@ -314,7 +354,7 @@ fn expire(app: &App, file: Arc<Mutex<Option<(PathBuf, Instant)>>>) {
 /// Picked up, by this point of its card.
 pub fn lift(app: &mut App, grip: (f32, f32)) {
     let now = Instant::now();
-    let Some(png) = app.png.clone().filter(|_| app.lift.is_none()) else { return };
+    let Some(goods) = app.png.clone().filter(|_| app.lift.is_none()) else { return };
     let (Some(m), Some(dd)) = (app.clipboard.as_ref(), app.data_device.as_ref()) else { return };
     let Some(p) = app.st.contact.print.as_mut() else { return };
     let Some(origin) = app.wins.iter().find(|w| w.kind == crate::app::Kind::Print).map(|w| w.layer.wl_surface().clone()) else { return };
@@ -326,7 +366,7 @@ pub fn lift(app: &mut App, grip: (f32, f32)) {
         d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
     }
     // (This says the actions, once; saying them again is an error.)
-    let source = m.create_drag_and_drop_source(&app.qh, [PNG, URIS], DndAction::Copy);
+    let source = m.create_drag_and_drop_source(&app.qh, goods.mimes(true).iter().copied(), DndAction::Copy);
     source.start_drag(dd, &origin, Some(icon.wl_surface()), app.serial);
     let s = icon.wl_surface();
     if buffer.attach_to(s).is_ok() {
@@ -337,7 +377,7 @@ pub fn lift(app: &mut App, grip: (f32, f32)) {
         s.commit();
     }
     p.lift(true, now);
-    app.lift = Some(Lift { source, _icon: icon, png, dropped: false });
+    app.lift = Some(Lift { source, _icon: icon, goods, dropped: false });
     app.dirty_kind(crate::app::Kind::Print);
 }
 
@@ -407,15 +447,24 @@ pub fn finished(app: &mut App, source: Option<&WlDataSource>) {
     }
 }
 
-/// Clicked: a file, where today's tool puts them.
+/// Clicked: a file, where today's tool puts them. (A film has one: that is
+/// what one pastes now.)
 pub fn save(app: &mut App) {
-    let Some(png) = app.png.clone() else { return };
+    let png = match app.png.clone() {
+        Some(Goods::Picture(p)) => p,
+        Some(file) => {
+            app.copy_goods(file);
+            if let Some(p) = app.st.contact.print.as_mut() {
+                p.saved = Saved::Yes(Instant::now());
+            }
+            return app.dirty_kind(crate::app::Kind::Print);
+        }
+        None => return,
+    };
     let of = png.clone();
     let (tx, rx) = channel::channel::<bool>();
     let _ = std::thread::Builder::new().name("save".into()).spawn(move || {
-        let dirs = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")));
-        let dirs = dirs.and_then(|d| std::fs::read_to_string(d.join("user-dirs.dirs")).ok());
-        let done = folder(|k| std::env::var(k).ok(), dirs).zip(png.get()).map(|(dir, data)| write(&dir, &png.name, &data, 0o666));
+        let done = folder(|k| std::env::var(k).ok(), user_dirs()).zip(png.get()).map(|(dir, data)| write(&dir, &png.name, &data, 0o666));
         if let Some(Err(e)) = &done {
             eprintln!("dotshell: the screenshot was not saved: {e}");
         }
@@ -423,7 +472,7 @@ pub fn save(app: &mut App) {
     });
     let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| {
         // (Another print by now.)
-        if !app.png.as_ref().is_some_and(|p| Arc::ptr_eq(p, &of)) {
+        if !matches!(&app.png, Some(Goods::Picture(p)) if Arc::ptr_eq(p, &of)) {
             return;
         }
         if let (channel::Event::Msg(ok), Some(p)) = (ev, app.st.contact.print.as_mut()) {

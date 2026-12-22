@@ -1,0 +1,351 @@
+// Take: a few seconds of film you can pick up. `dotshell msg take` freezes
+// the screens as a screenshot does (contact/), its box a piece of film with
+// red marks. On release the screen is live again and that part of it is
+// filmed, dots round it, until the key comes once more or the time in the
+// bar is clicked. The film is in ~/Videos from then on, and a print of it
+// lands where the screenshots' do: drag it into any app, click it to have it
+// on the clipboard, hold it down to throw it away.
+//
+//   reel.rs   what a recording goes through, as a table
+//   child.rs  the recorder, and the file it makes
+//   marks.rs  the dots round what is filmed
+//
+// Nothing of ours is in the film that is not on the desktop anyway: the
+// recorder starts once the compositor has let go of the frozen screens, and
+// the dots' surfaces end where the film begins. The bar says that something
+// is filmed for just as long as a recorder has pictures of it.
+pub mod child;
+pub mod marks;
+pub mod reel;
+#[cfg(test)]
+mod tests;
+
+use crate::app::{App, Kind};
+use crate::contact::{self, hand, Print};
+use marks::{Marks, MarksView};
+use reel::{Do, Ev, How, Phase, Reel};
+use smithay_client_toolkit::reexports::{
+    calloop::{
+        channel,
+        timer::{TimeoutAction, Timer},
+    },
+    client::{
+        protocol::wl_callback::{self, WlCallback},
+        Connection, Dispatch, Proxy, QueueHandle,
+    },
+};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// A film ends by itself after this: one that long has been forgotten.
+const MOST: Duration = Duration::from_secs(15 * 60);
+/// Without this much room on the disk none begins, and one that runs ends.
+const ROOM: u64 = 600 << 20;
+/// A recorder that has no picture by then will not have one: the first one
+/// has another to take over from it, the other may only be slow (one that
+/// cannot is gone at once, and says so).
+fn start(how: How) -> Duration {
+    Duration::from_millis(if how == How::Gpu { 900 } else { 2500 })
+}
+/// Two presses in this are one.
+const TWICE: Duration = Duration::from_millis(500);
+/// How long it may take over the end of its file, until it is told again,
+/// and then until it is made to.
+const STOP: Duration = Duration::from_millis(1500);
+
+#[derive(Default)]
+pub struct Take {
+    pub reel: Option<Reel>,
+    pub marks: Option<Marks>,
+    /// The recorder's file.
+    pub raw: PathBuf,
+    /// When the last one was told to end.
+    ended: Option<Instant>,
+    ids: u32,
+}
+
+/// A box was let go of, or a window clicked: these pixels of this screen.
+pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
+    let now = Instant::now();
+    let found = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| (f.px, f.size));
+    let at = app.output_named(monitor).and_then(|o| app.outputs.info(&o)?.logical_position);
+    // The screens are live again, all of them, whatever comes of it.
+    if let Some(s) = app.st.contact.sel.as_mut() {
+        s.leave(None, now);
+    }
+    app.dirty_kind(Kind::Select);
+    let (Some((px, size)), Some(at)) = (found, at) else { return };
+    if app.st.take.reel.is_some() {
+        return;
+    }
+    let Some(dir) = child::folder().filter(|d| std::fs::create_dir_all(d).is_ok()) else { return say(app, false, "Not recorded", "There is no folder for videos.") };
+    if child::room(&dir).is_none_or(|r| r < ROOM) {
+        return say(app, false, "Not recorded", "The disk is full.");
+    }
+    let (area, even) = reel::fit(cut, px, size);
+    let place = [area[0] as f32, area[1] as f32, (area[0] + area[2]) as f32, (area[1] + area[3]) as f32];
+    let t = &mut app.st.take;
+    t.ids += 1;
+    t.raw = child::fresh(&dir);
+    let area = [area[0] + at.0, area[1] + at.1, area[2], area[3]];
+    t.reel = Some(Reel { id: t.ids, monitor: monitor.into(), area, px: even, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
+    app.close_kind(Kind::Marks);
+    app.st.take.marks = Some(Marks::new(place, now));
+    if let Some(out) = app.output_named(monitor) {
+        for side in marks::sides(place, size) {
+            app.open(Kind::Marks, out.clone(), Box::new(MarksView::new(side)));
+        }
+    }
+}
+
+/// After every round of drawing: whether the frozen screens are gone, and
+/// the dots.
+pub fn sweep(app: &mut App) {
+    if app.st.take.marks.as_ref().is_some_and(|m| m.gone(Instant::now())) {
+        app.st.take.marks = None;
+        app.close_kind(Kind::Marks);
+    }
+    let Some(id) = app.st.take.reel.as_ref().filter(|r| r.phase == Phase::Clearing).map(|r| r.id) else { return };
+    if app.shot.is_some() || app.wins.iter().any(|w| w.kind == Kind::Select) {
+        return;
+    }
+    // Their surfaces are destroyed; once the compositor has heard that, no
+    // picture it makes has them.
+    match app.shm.wl_shm().backend().upgrade() {
+        Some(b) => {
+            Connection::from_backend(b).display().sync(&app.qh, Cleared(id));
+            app.flush();
+        }
+        None => happens(app, id, Ev::End),
+    }
+}
+
+/// The compositor has done all that was asked of it before.
+pub struct Cleared(u32);
+
+impl Dispatch<WlCallback, Cleared> for App {
+    fn event(app: &mut Self, _: &WlCallback, _: wl_callback::Event, what: &Cleared, _: &Connection, _: &QueueHandle<Self>) {
+        happens(app, what.0, Ev::Clear);
+    }
+}
+
+/// `dotshell msg take` while something is filmed, or a click on the bar.
+/// False: nothing is, nor was just now (a key pressed twice in its haste
+/// asks for no other film).
+pub fn end(app: &mut App) -> bool {
+    let Some(id) = app.st.take.reel.as_ref().map(|r| r.id) else {
+        return app.st.take.ended.is_some_and(|t| t.elapsed() < TWICE);
+    };
+    app.st.take.ended = Some(Instant::now());
+    happens(app, id, Ev::End);
+    true
+}
+
+/// The session locks.
+pub fn lock(app: &mut App) {
+    end(app);
+}
+
+/// A screen is no more.
+pub fn screen_gone(app: &mut App, monitor: &str) {
+    if app.st.take.reel.as_ref().is_some_and(|r| r.monitor == monitor) {
+        end(app);
+    }
+}
+
+/// Something happened to the recording `id`.
+pub fn happens(app: &mut App, id: u32, ev: Ev) {
+    let now = Instant::now();
+    let Some(r) = app.st.take.reel.as_mut().filter(|r| r.id == id) else { return };
+    match r.step(ev, now) {
+        Do::Nothing => {}
+        Do::Start(how) => {
+            if let Err(e) = child::start(app, how) {
+                eprintln!("dotshell: no recorder ({how:?}): {e}");
+                return happens(app, id, Ev::Exit);
+            }
+            let phase = Phase::Starting(how);
+            after(app, start(how), id, move |app| {
+                if app.st.take.reel.as_ref().is_some_and(|r| r.phase == phase) {
+                    happens(app, id, Ev::Slow);
+                }
+            });
+        }
+        Do::Show => {
+            if let Some(m) = app.st.take.marks.as_mut() {
+                m.on(now);
+            }
+            app.dirty_kind(Kind::Marks);
+            let _ = app.services.bus.try_send(crate::dbus::Ask::Film(true));
+            tick(app, id);
+        }
+        Do::Stop => {
+            fade(app, now);
+            child::signal(app, libc::SIGINT);
+            sign(app);
+            after(app, STOP, id, move |app| {
+                child::signal(app, libc::SIGTERM);
+                after(app, STOP, id, move |app| happens(app, id, Ev::Slow));
+            });
+        }
+        Do::Kill => child::signal(app, libc::SIGKILL),
+        Do::Drop => {
+            over(app, now);
+            let _ = std::fs::remove_file(&app.st.take.raw);
+        }
+        Do::Fail => {
+            over(app, now);
+            let _ = std::fs::remove_file(&app.st.take.raw);
+            say(app, false, "Not recorded", "No recorder would start.");
+        }
+        Do::Finish { broke } => {
+            let Some(r) = over(app, now) else { return };
+            develop(app, r, broke);
+        }
+    }
+}
+
+/// Later, if that recording is still going on.
+fn after(app: &mut App, wait: Duration, id: u32, then: impl FnOnce(&mut App) + 'static) {
+    let mut then = Some(then);
+    let _ = app.lp.insert_source(Timer::from_duration(wait), move |_, _, app: &mut App| {
+        if let Some(f) = then.take().filter(|_| app.st.take.reel.as_ref().is_some_and(|r| r.id == id)) {
+            f(app);
+        }
+        TimeoutAction::Drop
+    });
+}
+
+/// Once a second while it films: the bar's time, and whether it may go on.
+fn tick(app: &mut App, id: u32) {
+    let now = Instant::now();
+    let Some(r) = app.st.take.reel.as_ref().filter(|r| r.phase == Phase::Filming) else { return };
+    let long = r.long(now);
+    let full = app.st.take.raw.parent().and_then(child::room).is_some_and(|r| r < ROOM);
+    if full {
+        say(app, false, "Recording ended", "The disk is nearly full.");
+    }
+    // (A lock that nobody told us of, too.)
+    if long >= MOST || full || crate::idle::locked() {
+        return happens(app, id, Ev::End);
+    }
+    sign(app);
+    after(app, Duration::from_millis(1002 - long.subsec_millis() as u64), id, move |app| tick(app, id));
+}
+
+/// The bar's sign says what is so.
+fn sign(app: &mut App) {
+    let now = Instant::now();
+    app.st.bar.film = app.st.take.reel.as_ref().filter(|r| r.runs()).map(|r| {
+        let s = r.long(now).as_secs();
+        (format!("{}:{:02}", s / 60, s % 60), r.phase == Phase::Ending)
+    });
+    crate::privacy::apply(app);
+}
+
+fn fade(app: &mut App, now: Instant) {
+    if let Some(m) = app.st.take.marks.as_mut() {
+        m.go(now);
+    }
+    app.dirty_kind(Kind::Marks);
+}
+
+/// There is no recorder any more, and nothing says so.
+fn over(app: &mut App, now: Instant) -> Option<Reel> {
+    let r = app.st.take.reel.take();
+    fade(app, now);
+    sign(app);
+    if r.as_ref().is_some_and(|r| r.runs()) {
+        let _ = app.services.bus.try_send(crate::dbus::Ask::Film(false));
+    }
+    r
+}
+
+/// The film is made fit to be given away, and has its print.
+fn develop(app: &mut App, r: Reel, broke: bool) {
+    let raw = app.st.take.raw.clone();
+    let (long, how) = (r.long(Instant::now()), r.how);
+    let small = Print::photo((r.place[2] - r.place[0], r.place[3] - r.place[1]));
+    let (tx, rx) = channel::channel();
+    let _ = std::thread::Builder::new().name("film".into()).spawn(move || {
+        let _ = tx.send(child::develop(&raw, Some(long), how, (small.0 as u32, small.1 as u32)));
+    });
+    let mut r = Some(r);
+    let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| {
+        if let (channel::Event::Msg((film, frames)), Some(r)) = (ev, r.take()) {
+            developed(app, r, film, frames, broke);
+        }
+    });
+}
+
+fn developed(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixmap>, broke: bool) {
+    // (Nothing on the lock; it is in its folder.)
+    if crate::idle::locked() {
+        return;
+    }
+    let empty = std::fs::metadata(&film).map_or(true, |m| m.len() == 0);
+    if empty {
+        let _ = std::fs::remove_file(&film);
+        return say(app, false, "Not recorded", "The recorder left no file.");
+    }
+    if broke {
+        say(app, false, "Recording broke off", "What there is of it is in the videos folder.");
+    }
+    // No print over a fullscreen window, on a screen that is gone, or into
+    // the picture of what is being taken now.
+    let busy = app.asked.is_some() || app.shot.is_some() || app.st.take.reel.is_some() || app.lift.is_some();
+    let full = contact::capture::windows().iter().any(|w| w.0 == r.monitor && w.2);
+    let print = Print::film(&r.monitor, r.size, r.place, frames).filter(|_| !busy && !full && app.output_named(&r.monitor).is_some());
+    let Some(mut print) = print else {
+        if !busy && !broke {
+            say(app, true, "Recorded", &film.file_name().unwrap_or_default().to_string_lossy());
+        }
+        return;
+    };
+    if broke {
+        print.saved = contact::Saved::Failed;
+    }
+    contact::end(app);
+    app.st.contact.print = Some(print);
+    contact::send(app, hand::Goods::File(film), &r.monitor);
+    app.dirty_all();
+}
+
+/// Its print was held down: the film goes to the trash.
+pub fn toss(app: &mut App) {
+    let Some(hand::Goods::File(film)) = app.png.clone() else { return };
+    let data = std::env::var("XDG_DATA_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")));
+    let t = crate::when::local(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+    let when = format!("{:04}-{:02}-{:02}T{:02}:{:02}:00", t.year, t.month + 1, t.day, t.hour, t.min);
+    let done = data.ok_or(std::io::ErrorKind::NotFound.into()).and_then(|d| child::trash(&film, &d, &when));
+    if let Some(p) = app.st.contact.print.as_mut() {
+        match done {
+            Ok(_) => p.leave(Instant::now(), false),
+            Err(e) => {
+                eprintln!("dotshell: the film was not thrown away: {e}");
+                p.saved = contact::Saved::Failed;
+            }
+        }
+    }
+    app.dirty_kind(Kind::Print);
+}
+
+/// Something is wrong, or `well`: there is just no print to say it.
+fn say(app: &mut App, well: bool, what: &str, more: &str) {
+    app.st.take.ids += 1;
+    let n = crate::notify::Notif {
+        id: crate::notifs::TAKE | app.st.take.ids,
+        app: "dotshell".into(),
+        summary: what.into(),
+        body: more.into(),
+        actions: vec![],
+        // (Seen with Quiet on too.)
+        critical: !well,
+        resident: false,
+        transient: true,
+        timeout: 6000,
+        tag: Some("take".into()),
+    };
+    app.st.notifs.incoming(n, Instant::now());
+    app.dirty_all();
+}

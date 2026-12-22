@@ -54,6 +54,7 @@ mod pw;
 mod shot;
 mod sources;
 mod state;
+mod take;
 mod theme;
 mod timer;
 mod tip;
@@ -201,6 +202,7 @@ fn main() {
     app.st.launcher = launcher::Data::load();
     timer::load(&mut app.st);
     contact::hand::wipe();
+    take::child::leftovers();
     let t = tx.clone();
     weather::start(move |f| {
         let _ = t.send(Msg::Weather(f));
@@ -339,7 +341,18 @@ fn main() {
                     if line == "shot" {
                         clip::off(app);
                         cut::off(app);
-                        contact::capture::ask(app, stream);
+                        contact::capture::ask(app, stream, false);
+                        continue;
+                    }
+                    // The same to film; and what is being filmed ends.
+                    if line == "take" {
+                        clip::off(app);
+                        cut::off(app);
+                        if take::end(app) {
+                            ipc::reply(&stream, "ok");
+                        } else {
+                            contact::capture::ask(app, stream, true);
+                        }
                         continue;
                     }
                     let words: Vec<String> = line.split_whitespace().map(String::from).collect();
@@ -543,6 +556,7 @@ fn main() {
     let mut wait = None;
     loop {
         if let Err(e) = lp.dispatch(wait, &mut app) {
+            take::child::quit(&mut app);
             again(started, &e);
         }
         wait = toasts::tick(&mut app);

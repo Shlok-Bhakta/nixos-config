@@ -126,7 +126,8 @@ fn look_when_due(h: &LoopHandle<'static, App>, cams: Rc<RefCell<Cameras>>, timer
 /// The facts changed: the bar's dots, and Quiet while sharing the screen.
 pub fn apply(app: &mut App) {
     let p = &mut app.st.privacy;
-    let sharing = !p.screen().is_empty();
+    // (Filming it is no different: what comes up would be in it.)
+    let sharing = !p.screen().is_empty() || app.st.bar.film.is_some();
     match (sharing, p.quiet_before) {
         (true, None) => {
             p.quiet_before = Some(app.st.notifs.quiet);
@@ -347,18 +348,28 @@ fn shown(on: [bool; 3]) -> Vec<(&'static [&'static str], crate::ui::draw::Rgba)>
 /// Two dark LED columns between glyphs, keeping them on one dot grid.
 const APART: f32 = 3.0 * (crate::ui::dots::LED_DOT + crate::ui::dots::LED_GAP) - crate::ui::dots::LED_DOT;
 
-pub fn size(on: [bool; 3]) -> (f32, f32) {
-    use crate::ui::dots::{icon_sized_size, LED_DOT, LED_GAP, LED_H};
+pub fn size(on: [bool; 3], film: Option<&str>) -> (f32, f32) {
+    use crate::ui::dots::{icon_sized_size, led_text_w, LED_DOT, LED_GAP, LED_H};
     let v = shown(on);
     let w = v.iter().map(|g| icon_sized_size(g.0, LED_DOT, LED_GAP).0).sum::<f32>() + APART * (v.len().max(1) - 1) as f32;
-    (w, LED_H)
+    (w + film.map_or(0.0, |t| APART + led_text_w(t)), LED_H)
 }
 
-pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3]) {
-    use crate::ui::dots::{icon_sized, icon_sized_size, LED_DOT, LED_GAP};
+/// `film`: the shell films the screen itself, for so long now; the time is
+/// the screen's, right after it. `ends`: it has been told to stop.
+pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3], film: Option<(&str, bool)>) {
+    use crate::ui::dots::{icon_sized, icon_sized_size, led_text, led_text_w, LED_DOT, LED_GAP};
     let mut x = x;
+    let k = if film.is_some_and(|f| f.1) { 0.4 } else { 1.0 };
     for (rows, c) in shown(on) {
-        icon_sized(pm, x, y, rows, LED_DOT, LED_GAP, c, 5.0);
+        let screen = rows == SCREEN;
+        icon_sized(pm, x, y, rows, LED_DOT, LED_GAP, if screen { c.a(k) } else { c }, 5.0);
+        if let Some((t, _)) = film.filter(|_| screen) {
+            x += icon_sized_size(rows, LED_DOT, LED_GAP).0 + APART;
+            led_text(pm, x, y, t, c.a(k), 5.0, 1);
+            x += led_text_w(t) + APART;
+            continue;
+        }
         x += icon_sized_size(rows, LED_DOT, LED_GAP).0 + APART;
     }
 }

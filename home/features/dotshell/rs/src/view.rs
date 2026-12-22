@@ -99,6 +99,8 @@ pub enum Out {
     Phone(crate::phone::Ask),
     Launcher(crate::launcher::Ask),
     Contact(crate::contact::Ask),
+    /// What is being filmed ends here (take/).
+    Take,
     /// Put this text on the clipboard (the App owns the selection).
     Copy(String),
     /// A little note under the bar at x: shown while asked (None hides),

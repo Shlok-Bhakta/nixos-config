@@ -288,6 +288,7 @@ end
 --   SUPER + CTRL + R  calculator         SUPER + CTRL + Space  emoji
 --   CTRL + ALT + Delete  power menu (the launcher's last list)
 --   SUPER + CTRL + S  screenshot         SUPER + CTRL + C   color picker
+--   SUPER + CTRL + SHIFT + S  record the screen; again, or a click on the bar's sign: end
 --   SUPER + CTRL + W  close window       SUPER + CTRL + F   fullscreen
 --   SUPER + CTRL + T  toggle floating    SUPER + CTRL + Q   lock (like macOS)
 --   SUPER + CTRL + N  notifications      SUPER + /          keybind cheatsheet
@@ -723,6 +724,9 @@ bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "
 local screenshot = "dotshell msg shot || hyprshot -m region --freeze --clipboard-only"
 bind(mod("CTRL + S"), hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 bind("Print", hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
+-- The same, with SHIFT, and it films (src/take); while it does, the keys end it.
+bind(mod("CTRL + SHIFT + S"), hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
+bind("SHIFT + Print", hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
 bind(mod("CTRL + C"), hl.dsp.exec_cmd("dotshell msg keybed off >/dev/null; hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
 bind(mod("CTRL + W"), hl.dsp.window.close(), "Windows: Close")
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")
@@ -797,7 +801,7 @@ hl.layer_rule({
 -- fade, a short one, for the dimming round them to come and go with.
 hl.layer_rule({
   name = "dotshell-no-anim",
-  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|cut|frozen|shot|print)$" },
+  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|cut|frozen|shot|print|take)$" },
   no_anim = true,
 })
 
