@@ -121,6 +121,10 @@ impl Marks {
     pub fn covered(&mut self, yes: bool, now: Instant) {
         self.lamp.toward(if yes { 1.0 } else { 0.0 }, now, GO);
     }
+    /// Told to end: light again until the recorder is gone.
+    pub fn off(&mut self, now: Instant) {
+        self.on.toward(0.0, now, TURN);
+    }
     pub fn go(&mut self, now: Instant) {
         self.there.toward(0.0, now, GO);
     }

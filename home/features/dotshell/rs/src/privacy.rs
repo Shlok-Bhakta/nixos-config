@@ -356,11 +356,11 @@ pub fn size(on: [bool; 3], film: Option<&str>) -> (f32, f32) {
 }
 
 /// `film`: the shell films the screen itself, for so long now; the time is
-/// the screen's, right after it. `ends`: it has been told to stop.
-pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3], film: Option<(&str, bool)>) {
+/// the screen's, right after it. With how bright they are, in tenths.
+pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3], film: Option<(&str, u8)>) {
     use crate::ui::dots::{icon_sized, icon_sized_size, led_text, led_text_w, LED_DOT, LED_GAP};
     let mut x = x;
-    let k = if film.is_some_and(|f| f.1) { 0.4 } else { 1.0 };
+    let k = film.map_or(1.0, |f| f.1 as f32 / 10.0);
     for (rows, c) in shown(on) {
         let screen = rows == SCREEN;
         icon_sized(pm, x, y, rows, LED_DOT, LED_GAP, if screen { c.a(k) } else { c }, 5.0);

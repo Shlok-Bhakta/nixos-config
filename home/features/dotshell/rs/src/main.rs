@@ -386,7 +386,7 @@ fn main() {
                     let line: String = pending.drain(..=i).collect();
                     let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
                     stirred |= keybed::stirs(ev);
-                    looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow");
+                    looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow" | "moveworkspacev2");
                     match ev {
                         "custom" => {
                             keybed::event(app, ev, arg);

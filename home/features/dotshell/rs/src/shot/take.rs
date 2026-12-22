@@ -72,7 +72,7 @@ impl Filmer {
             Do::Start(How::Gpu) => self.says.push((ms + BEGINS, Ev::Picture)),
             Do::Show => st.take.marks.iter_mut().for_each(|m| m.on(now)),
             Do::Stop => {
-                st.take.marks.iter_mut().for_each(|m| m.go(now));
+                st.take.marks.iter_mut().for_each(|m| m.off(now));
                 self.says = vec![(ms + ENDS, Ev::Exit)];
             }
             Do::Drop => {
@@ -81,6 +81,7 @@ impl Filmer {
                 self.says.clear();
             }
             Do::Finish { .. } => {
+                st.take.marks.iter_mut().for_each(|m| m.go(now));
                 self.made = Some(ms + MADE);
             }
             _ => {}

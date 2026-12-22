@@ -68,14 +68,14 @@ impl Field {
     }
 
     /// The same for a film, which has a least size: a smaller box grows from
-    /// where it was begun, the way it is pulled.
-    pub fn strip(&self, a: (f32, f32), b: (f32, f32)) -> [u32; 4] {
+    /// where it was begun, `back` (to the left, up) or not.
+    pub fn strip(&self, a: (f32, f32), b: (f32, f32), back: (bool, bool)) -> [u32; 4] {
         let k = self.scale();
-        let far = |a: f32, b: f32, k: f32| {
+        let far = |a: f32, b: f32, k: f32, back: bool| {
             let least = (crate::take::reel::LEAST as f32 - 1.0) / k;
-            if b < a { b.min(a - least) } else { b.max(a + least) }
+            if back { b.min(a - least) } else { b.max(a + least) }
         };
-        self.cut(a, (far(a.0, b.0, k.0), far(a.1, b.1, k.1)))
+        self.cut(a, (far(a.0, b.0, k.0, back.0), far(a.1, b.1, k.1, back.1)))
     }
 
     /// The window at a point, or the whole screen.
@@ -118,6 +118,16 @@ struct Drag {
     to: (f32, f32),
     /// It has left the spot: a box now, however small it gets again.
     moved: bool,
+    /// Which way it is pulled. A hand is not that steady: only so far on the
+    /// other side is it the other way.
+    back: (bool, bool),
+}
+
+const TURNS: f32 = 8.0;
+
+/// Pulled from `from` to `to`, and `back` before that.
+pub fn way(from: f32, to: f32, back: bool, first: bool) -> bool {
+    to - from < if first { 0.0 } else if back { TURNS } else { -TURNS }
 }
 
 /// What is being chosen, over all screens.
@@ -155,7 +165,7 @@ impl Sel {
     pub fn boxed(&self, monitor: &str) -> Option<[u32; 4]> {
         let d = self.drag.as_ref().filter(|d| d.moved && d.monitor == monitor)?;
         let f = self.field(monitor)?;
-        Some(if self.film { f.strip(d.from, d.to) } else { f.cut(d.from, d.to) })
+        Some(if self.film { f.strip(d.from, d.to, d.back) } else { f.cut(d.from, d.to) })
     }
 
     /// The window that would be taken on this screen.
@@ -414,6 +424,7 @@ impl View for SelectView {
                 sel.pointer = Some((self.monitor.clone(), p.0, p.1));
                 if let Some(d) = sel.drag.as_mut().filter(|d| d.monitor == self.monitor) {
                     d.to = p;
+                    d.back = (way(d.from.0, p.0, d.back.0, !d.moved), way(d.from.1, p.1, d.back.1, !d.moved));
                     d.moved |= (p.0 - d.from.0).abs().max((p.1 - d.from.1).abs()) >= SLACK;
                 }
             }
@@ -425,7 +436,7 @@ impl View for SelectView {
             Pointer::Press { x, y, button: BTN_LEFT } => {
                 let p = at(*x, *y);
                 sel.pointer = Some((self.monitor.clone(), p.0, p.1));
-                sel.drag = Some(Drag { monitor: self.monitor.clone(), from: p, to: p, moved: false });
+                sel.drag = Some(Drag { monitor: self.monitor.clone(), from: p, to: p, moved: false, back: (false, false) });
                 if !sel.film {
                     cx.out.push(Out::Contact(Ask::Ready(self.monitor.clone())));
                 }
@@ -436,9 +447,9 @@ impl View for SelectView {
                 let p = at(*x, *y);
                 let Some(d) = sel.drag.as_mut().filter(|d| d.monitor == self.monitor) else { return };
                 d.to = p;
-                let (moved, from) = (d.moved, d.from);
+                let (moved, from, back) = (d.moved, d.from, d.back);
                 let Some(f) = sel.field(&self.monitor) else { return };
-                let cut = if moved && sel.film { f.strip(from, p) } else if moved { f.cut(from, p) } else { f.click(from.0, from.1) };
+                let cut = if moved && sel.film { f.strip(from, p, back) } else if moved { f.cut(from, p) } else { f.click(from.0, from.1) };
                 cx.out.push(Out::Contact(Ask::Take { monitor: self.monitor.clone(), cut }));
             }
             _ => {}

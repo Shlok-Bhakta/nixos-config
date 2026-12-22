@@ -172,7 +172,7 @@ fn the_marks_are_outside() {
 
 #[test]
 fn the_box_shows_what_will_be_filmed() {
-    use crate::contact::select::{promise, Field};
+    use crate::contact::select::{promise, way, Field};
     let f = |size, px| Field { monitor: "A".into(), size, px, aims: vec![], full: false, lattice: crate::ui::flow::Glide::still(1.0) };
     let one = f((1920.0, 1080.0), (1920, 1080));
     // One line of text: more than that is filmed, and it says so.
@@ -180,11 +180,16 @@ fn the_box_shows_what_will_be_filmed() {
     assert_eq!(promise(&one, line, false), ([300.0, 400.0, 500.0, 412.0], (200, 12)));
     assert_eq!(promise(&one, line, true), ([300.0, 374.0, 500.0, 438.0], (200, 64)));
     // Dragged, it stays where it was begun, whichever way it goes.
-    assert_eq!(promise(&one, one.strip((300.0, 400.0), (310.0, 402.0)), true).0, [300.0, 400.0, 364.0, 464.0]);
-    assert_eq!(promise(&one, one.strip((300.0, 400.0), (290.0, 398.0)), true).0, [237.0, 337.0, 301.0, 401.0]);
-    assert_eq!(promise(&one, one.strip((300.0, 400.0), (500.0, 600.0)), true).0, promise(&one, one.cut((300.0, 400.0), (500.0, 600.0)), true).0);
+    assert_eq!(promise(&one, one.strip((300.0, 400.0), (310.0, 402.0), (false, false)), true).0, [300.0, 400.0, 364.0, 464.0]);
+    assert_eq!(promise(&one, one.strip((300.0, 400.0), (290.0, 398.0), (true, true)), true).0, [237.0, 337.0, 301.0, 401.0]);
+    assert_eq!(promise(&one, one.strip((300.0, 400.0), (500.0, 600.0), (false, false)), true).0, promise(&one, one.cut((300.0, 400.0), (500.0, 600.0)), true).0);
     // (At the screen's end there is only one way.)
-    assert_eq!(promise(&one, one.strip((1900.0, 400.0), (1910.0, 402.0)), true).0, [1856.0, 400.0, 1920.0, 464.0]);
+    assert_eq!(promise(&one, one.strip((1900.0, 400.0), (1910.0, 402.0), (false, false)), true).0, [1856.0, 400.0, 1920.0, 464.0]);
+    // Along a line with an unsteady hand it stays on its side of it.
+    let mut back = way(400.0, 401.0, false, true);
+    let tops: Vec<f32> = [401.0, 399.0, 397.0, 402.0, 398.0].map(|y| { back = way(400.0, y, back, false); promise(&one, one.strip((300.0, 400.0), (500.0, y), (false, back)), true).0[1] }).into();
+    assert!(tops.iter().all(|t| *t == 400.0), "{tops:?}");
+    assert!(way(400.0, 391.0, false, false) && way(400.0, 399.0, false, true) && way(400.0, 407.0, true, false) && !way(400.0, 409.0, true, false));
     // For any box on any screen it is what the recorder is asked for.
     for f in [one, f((1280.0, 720.0), (1920, 1080))] {
         for i in 0..400u32 {

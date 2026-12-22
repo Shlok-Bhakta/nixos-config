@@ -212,6 +212,7 @@ pub fn sweep(app: &mut App) {
     if app.st.contact.print.as_ref().is_some_and(|p| p.over(now) && !p.lifted) {
         end(app);
     }
+    crate::take::late(app);
     capture::go(app);
 }
 

@@ -53,8 +53,14 @@ const TWICE: Duration = Duration::from_millis(500);
 /// How long it may take over the end of its file, until it is told again,
 /// and then until it is made to.
 const STOP: Duration = Duration::from_millis(1500);
-/// How soon it is looked again whether a print can come.
-const AGAIN: Duration = Duration::from_millis(60);
+
+/// A film that is ready, and something else has the screen.
+struct Late {
+    reel: Reel,
+    film: PathBuf,
+    frames: Vec<tiny_skia::Pixmap>,
+    broke: bool,
+}
 
 #[derive(Default)]
 pub struct Take {
@@ -64,8 +70,8 @@ pub struct Take {
     pub raw: PathBuf,
     /// The pictures a film plays, until its print is there.
     plays: Option<(PathBuf, Vec<tiny_skia::Pixmap>)>,
-    /// There is a film whose print is still to come.
-    waits: bool,
+    /// A film whose print is still to come.
+    late: Option<Late>,
     /// When the last one was told to end.
     ended: Option<Instant>,
     /// Why it ended, if not by you.
@@ -208,10 +214,11 @@ pub fn happens(app: &mut App, id: u32, ev: Ev) {
             tick(app, id);
         }
         Do::Stop => {
-            // (The lamp goes with the recorder: there is no other sign.)
-            if !marks::sides(r.place, r.size).is_empty() {
-                fade(app, now);
+            // (They go when the recorder has gone.)
+            if let Some(m) = app.st.take.marks.as_mut() {
+                m.off(now);
             }
+            app.dirty_kind(Kind::Marks);
             child::signal(app, libc::SIGINT);
             sign(app);
             after(app, STOP, id, move |app| {
@@ -290,8 +297,17 @@ fn over(app: &mut App, now: Instant) -> Option<Reel> {
     r
 }
 
+/// The film that waits for its print has none, and that is said.
+fn forgo(app: &mut App) {
+    if let Some(l) = app.st.take.late.take().filter(|l| !l.broke) {
+        say(app, true, "Recorded", &l.film.file_name().unwrap_or_default().to_string_lossy());
+    }
+}
+
 /// The film is made fit to be given away, and has its print.
 fn develop(app: &mut App, r: Reel, broke: bool) {
+    // One from before that still waits for its own will not have it.
+    forgo(app);
     let raw = app.st.take.raw.clone();
     let (long, how, px) = (r.long(Instant::now()), r.how, r.px);
     let small = Print::photo((r.place[2] - r.place[0], r.place[3] - r.place[1]));
@@ -317,12 +333,14 @@ fn develop(app: &mut App, r: Reel, broke: bool) {
 /// The pictures it plays are put in its print, if both are there.
 fn thread(app: &mut App) {
     let Some((film, _)) = &app.st.take.plays else { return };
-    if app.st.take.waits {
+    if app.st.take.late.is_some() {
         return;
     }
     let its = matches!(&app.png, Some(hand::Goods::File(f)) if f == film);
     if let (Some(p), Some((_, frames)), true) = (app.st.contact.print.as_mut(), app.st.take.plays.take(), its) {
         p.plays(frames, Instant::now());
+        // (Under the pointer already, it begins now.)
+        app.dirty_kind(Kind::Print);
     }
 }
 
@@ -343,30 +361,34 @@ fn developed(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixma
         Some(why) => say(app, false, "Recording ended", why),
         None => {}
     }
-    app.st.take.waits = true;
-    show(app, r, film, frames, broke);
+    forgo(app);
+    app.st.take.late = Some(Late { reel: r, film, frames, broke });
+    late(app);
 }
 
 /// Its print, once nothing is in its way: not into the picture of what is
-/// being taken now, nor over a print that is still leaving.
-fn show(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixmap>, broke: bool) {
-    let busy = app.asked.is_some() || app.shot.is_some() || app.st.take.reel.is_some() || app.lift.is_some();
-    if !busy && app.st.contact.print.is_some() {
-        contact::send_off(app, true);
-    }
-    if busy || app.st.contact.print.is_some() {
-        let mut all = Some((r, film, frames));
-        let _ = app.lp.insert_source(Timer::from_duration(AGAIN), move |_, _, app: &mut App| {
-            match all.take().filter(|_| !crate::idle::locked()) {
-                Some((r, film, frames)) => show(app, r, film, frames, broke),
-                None => app.st.take.waits = false,
-            }
-            thread(app);
-            TimeoutAction::Drop
-        });
+/// being taken now, nor over a print that is still leaving. (Looked at after
+/// every round of drawing: whatever is in its way is drawn as it goes.)
+pub fn late(app: &mut App) {
+    if app.st.take.late.is_none() {
         return;
     }
-    app.st.take.waits = false;
+    if crate::idle::locked() {
+        app.st.take.late = None;
+        return;
+    }
+    if app.asked.is_some() || app.shot.is_some() || app.st.take.reel.is_some() || app.lift.is_some() {
+        return;
+    }
+    if let Some(p) = &app.st.contact.print {
+        if !p.leaving() {
+            contact::send_off(app, true);
+        }
+        if app.st.contact.print.is_some() {
+            return;
+        }
+    }
+    let Some(Late { reel: r, film, frames, broke }) = app.st.take.late.take() else { return };
     // None over a fullscreen window, or on a screen that is gone.
     let full = contact::capture::windows().iter().any(|w| w.0 == r.monitor && w.2);
     let print = Print::film(&r.monitor, r.size, r.place, frames).filter(|_| !full && app.output_named(&r.monitor).is_some());
@@ -382,6 +404,7 @@ fn show(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixmap>, b
     contact::end(app);
     app.st.contact.print = Some(print);
     contact::send(app, hand::Goods::File(film), &r.monitor);
+    thread(app);
     app.dirty_all();
 }
 

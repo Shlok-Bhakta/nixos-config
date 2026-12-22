@@ -147,6 +147,9 @@ pub struct Data {
     pub wish: Option<bool>,
     /// The cup's purple (0-1), worked out for each frame.
     pub purple: f32,
+    /// How bright `film`'s sign is, worked out so too: faint while nothing
+    /// is filmed yet, and when it ends.
+    pub lit: f32,
     /// The phone's ring: charge, ring colour, icon colour.
     pub phone: Option<(f32, Rgba, Rgba)>,
     /// Eaten against the day's calories (and its colour), walked against the goal.
@@ -201,6 +204,7 @@ impl Default for Data {
             hold: None,
             wish: None,
             purple: 0.0,
+            lit: 1.0,
             phone: None,
             plate: None,
             walk: None,
@@ -247,7 +251,8 @@ enum Item {
     Battery(u32, bool, Rgba),
     /// The newest unread notification's colour (red if critical), quiet.
     Bell(Option<Rgba>, bool),
-    Privacy([bool; 3], Option<(String, bool)>),
+    /// (How bright, in tenths.)
+    Privacy([bool; 3], Option<(String, u8)>),
 }
 
 /// A dotted cell with a live charge level. The terminal lights when charging.
@@ -524,7 +529,7 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     // brightness, processor, phone, body, music) is in the settings dropdown.
     let mut items: Vec<(Item, Act)> = vec![];
     if d.privacy.iter().any(|on| *on) {
-        items.push((Item::Privacy(d.privacy, d.film.clone()), Act::Privacy));
+        items.push((Item::Privacy(d.privacy, d.film.as_ref().map(|f| (f.0.clone(), (d.lit * 10.0).round() as u8))), Act::Privacy));
     }
     // Keep-awake only while it's on: the one setting easy to forget.
     if d.awake {
@@ -785,6 +790,7 @@ impl View for BarView {
         self.notice(&real, now);
         let mut d = real.clone();
         d.purple = self.tweens.soft("purple", crate::coffee::purple(&d, now), now, crate::coffee::ease(&d)).clamp(0.0, 1.0);
+        d.lit = self.tweens.get("film", if d.film.as_ref().is_some_and(|f| !f.1) { 1.0 } else { 0.4 }, now, 140).clamp(0.4, 1.0);
         // On AC the live things breathe (main.rs ticks the bar a few times a
         // second for it); on battery the bar is still between events.
         if d.charging || d.battery < 0.0 {

@@ -494,7 +494,7 @@ impl Print {
             put(&mut cv, &Masks::new(6), &dots);
         }
         let at = ((self.photo_at.0 - self.card[0]) as i32, (self.photo_at.1 - self.card[1]) as i32);
-        cv.draw_image(at.0, at.1, &self.photo, &PixmapPaint::default(), Transform::identity());
+        cv.draw_image(at.0, at.1, self.picture(Instant::now()), &PixmapPaint::default(), Transform::identity());
         #[allow(irrefutable_let_patterns)] // (Without the GPU there is no other.)
         let Canvas::Cpu(pm) = cv else { return None };
         Some((pm, (-grip.0.round() as i32, -grip.1.round() as i32)))

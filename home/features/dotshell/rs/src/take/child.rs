@@ -249,6 +249,11 @@ pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(
     if raw.parent().and_then(room).is_some_and(|r| r < size + (64 << 20)) {
         return None;
     }
+    // (Nobody else's film is written over, and one that was made already is
+    // not made again.)
+    if film.exists() {
+        return None;
+    }
     // (Matroska counts in milliseconds.)
     let last = long.map_or(0, |d| d.as_millis());
     // (The GPU's makes its colours BT.601's, whatever the size. Unsaid, a
@@ -258,7 +263,6 @@ pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(
     let level = px.map_or(String::new(), |p| format!(":level={}", level(p)));
     let filter = format!("setts=duration='if(eq(NEXT_PTS,NOPTS),max(DURATION,{last}-PTS),NEXT_PTS-PTS)',h264_metadata=video_full_range_flag=0{colours}{level}");
     let done = ffmpeg().arg("-i").arg(raw).args(["-map", "0:v:0", "-c", "copy", "-bsf:v", &filter, "-movflags", "+faststart", "-video_track_timescale", "60000", "-f", "mp4"]).arg(&part).status();
-    // (Nobody else's film is written over.)
     if done.is_ok_and(|s| s.success()) && !film.exists() && std::fs::rename(&part, &film).is_ok() {
         return Some(film);
     }
