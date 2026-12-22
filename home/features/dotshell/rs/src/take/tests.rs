@@ -1,4 +1,4 @@
-use super::marks::{ring, sides, WIDE};
+use super::marks::{ring, sides, Marks, WIDE};
 use super::reel::{fit, Do, Ev, How, Phase, Reel};
 use crate::contact::{Ask, Print, PrintView};
 use crate::gfx::Canvas;
@@ -171,6 +171,25 @@ fn the_marks_are_outside() {
 }
 
 #[test]
+fn the_box_shows_what_will_be_filmed() {
+    use crate::contact::select::{promise, Field};
+    let f = |size, px| Field { monitor: "A".into(), size, px, aims: vec![], full: false, lattice: crate::ui::flow::Glide::still(1.0) };
+    let one = f((1920.0, 1080.0), (1920, 1080));
+    // One line of text: more than that is filmed, and it says so.
+    let line = one.cut((300.0, 400.0), (499.0, 411.0));
+    assert_eq!(promise(&one, line, false), ([300.0, 400.0, 500.0, 412.0], (200, 12)));
+    assert_eq!(promise(&one, line, true), ([300.0, 374.0, 500.0, 438.0], (200, 64)));
+    // For any box on any screen it is what the recorder is asked for.
+    for f in [one, f((1280.0, 720.0), (1920, 1080))] {
+        for i in 0..400u32 {
+            let cut = [i * 7 % 1500, i * 13 % 900, 1 + i * 31 % 400, 1 + i * 17 % 180];
+            let ([x, y, w, h], px) = fit(cut, f.px, f.size);
+            assert_eq!(promise(&f, cut, true), ([x as f32, y as f32, (x + w) as f32, (y + h) as f32], px));
+        }
+    }
+}
+
+#[test]
 fn no_film_takes_the_place_of_another() {
     let d = std::env::temp_dir().join(format!("dotshell-take-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
@@ -184,11 +203,20 @@ fn no_film_takes_the_place_of_another() {
     let c = super::child::fresh(&d);
     assert!(c != a && c != b);
     assert!([&a, &b, &c].iter().all(|p| p.to_string_lossy().ends_with("_dotshell.mkv")));
+    // What is not ours is left alone when the shell starts.
+    assert!([&a, &b, &c].iter().all(|p| super::child::ours(p)));
+    for not in ["meeting_dotshell.mkv", "2026-12-22-160512_dotshell.mp4", "2026-12-22-160512-_dotshell.mkv", "2026-12-22-160512x_dotshell.mkv", "_dotshell.mkv"] {
+        assert!(!super::child::ours(&d.join(not)), "{not}");
+    }
     // One that ended before its first picture is no film.
     std::fs::write(&c, b"\x1a\x45\xdf\xa3 matroska and no more").unwrap();
     assert!(!super::child::begun(&c));
     std::fs::write(&c, b"\x1a\x45\xdf\xa3 matroska \x1f\x43\xb6\x75").unwrap();
     assert!(super::child::begun(&c));
+    // Whose it is when nobody knows any more: its colours hang on it.
+    assert_eq!(super::child::whose(&c), Some(How::Gpu));
+    std::fs::write(&c, b"\x1a\x45\xdf\xa3 Lavc62 libx264 \x1f\x43\xb6\x75").unwrap();
+    assert_eq!(super::child::whose(&c), Some(How::Cpu));
     std::fs::remove_file(&c).unwrap();
     assert!(!super::child::begun(&c));
     // Into the trash and out of it, twice under one name.
@@ -286,26 +314,101 @@ fn only_a_hold_to_the_end_throws_it_away() {
     assert!(d.look(400).2.is_empty());
     // To the end: once, and letting go is no click.
     d.does(DOWN);
-    assert!(d.look(770).2.is_empty());
+    assert!(d.look(790).2.is_empty());
     assert_eq!(d.look(20).2, [Ask::Toss]);
     assert!(d.look(20).2.is_empty() && d.does(UP).is_empty());
+    // To the end, but let go of before that was drawn: it counts.
+    let mut d = Desk::new(1);
+    d.does(DOWN);
+    d.look(700);
+    d.now += ms(120);
+    assert_eq!(d.does(UP), [Ask::Toss]);
+    assert!(d.look(20).2.is_empty());
 }
 
 #[test]
 fn it_plays_under_the_pointer_and_is_still_without() {
-    let mut d = Desk::new(3);
+    let grey = |n: u8, d: &Desk| {
+        let q = d.st.contact.print.as_ref().unwrap().film.as_ref().unwrap().frames[0].clone();
+        (0..n).map(|i| { let mut p = Pixmap::new(q.width(), q.height()).unwrap(); p.fill(tiny_skia::Color::from_rgba8(40 + i * 30, 40 + i * 30, 40 + i * 30, 255)); p }).collect::<Vec<_>>()
+    };
+    let mut d = Desk::new(1);
     let first = d.look(0).0;
-    assert_eq!(d.look(1000).0, first);
-    assert!(!d.v.animating(d.now), "it stands still");
     d.does(Pointer::Enter(60.0, 70.0));
-    let seen: Vec<u8> = (0..4).map(|i| d.look(if i == 0 { 10 } else { 180 }).0).collect();
-    assert!(seen[0] == first && seen[1] > first && seen[2] > seen[1] && seen[3] == first, "{seen:?}");
+    // Its pictures are not there yet, and then too few to be a film.
+    assert_eq!(d.look(500).0, first);
+    let few = grey(3, &d);
+    d.st.contact.print.as_mut().unwrap().plays(few, d.now);
+    assert_eq!((d.look(130).0, d.look(130).0), (first, first));
+    // They come with the pointer on it: from the first one on.
+    let six = grey(6, &d);
+    d.st.contact.print.as_mut().unwrap().plays(six, d.now);
+    let seen: Vec<u8> = (0..6).map(|i| d.look(if i == 0 { 10 } else { 125 }).0).collect();
+    assert!(seen[0] == 40 && seen.windows(2).all(|w| w[1] > w[0]), "{seen:?}");
+    // It rests on the last one, and begins again.
+    assert_eq!(d.look(600).0, seen[5]);
+    assert_eq!(d.look(125).0, seen[0]);
     // It goes on from where it was, and does not run while nobody looks.
-    let at = d.look(180).0;
+    let at = d.look(125).0;
     d.does(Pointer::Leave);
     assert_eq!(d.look(700).0, at);
+    d.look(200);
+    assert!(!d.v.animating(d.now), "it stands still");
     d.does(Pointer::Enter(60.0, 70.0));
-    assert_eq!(d.look(100).0, at);
+    assert_eq!(d.look(60).0, at);
+    // Carried off and back, with the pointer elsewhere: still.
+    let p = d.st.contact.print.as_mut().unwrap();
+    p.lift(true, d.now);
+    p.lift(false, d.now + ms(300));
+    d.look(600);
+    let at = d.look(10).0;
+    assert_eq!((d.look(200).0, d.look(200).0), (at, at));
+}
+
+#[test]
+fn what_could_not_be_thrown_away_is_as_it_was() {
+    let mut d = Desk::new(1);
+    d.does(DOWN);
+    d.look(700);
+    assert_eq!(d.look(110).2, [Ask::Toss]);
+    d.st.contact.print.as_mut().unwrap().kept(d.now);
+    assert!(d.does(UP).is_empty());
+    d.look(130);
+    d.does(DOWN);
+    d.look(300);
+    assert_eq!(d.does(UP), [Ask::Save], "a slow click is one");
+}
+
+/// A screen that is filmed whole has no ring; when the bar's sign is covered
+/// too, there is the lamp, and only then.
+#[test]
+fn nothing_films_unseen() {
+    let mut st = State::demo();
+    let (mut text, mut now) = (Text::default(), Instant::now());
+    let whole = [0.0, 0.0, 1920.0, 1080.0];
+    assert!(super::marks::sides(whole, (1920.0, 1080.0)).is_empty());
+    st.take.marks = Some(Marks::new(whole, now));
+    let mut v = super::marks::LampView::new();
+    let mut look = |st: &mut State, now| {
+        let mut cv = Canvas::Cpu(Pixmap::new(11, 11).unwrap());
+        v.draw(&mut Cx { st, text: &mut text, out: &mut vec![], now, screen_w: 1920.0, screen_h: 1080.0 }, &mut cv);
+        let p = cv.pixmap().unwrap().pixel(5, 5).unwrap();
+        (p.alpha(), p.red() as i32 - p.green() as i32, v.animating(now))
+    };
+    assert_eq!(look(&mut st, now).0, 0);
+    st.take.marks.as_mut().unwrap().covered(true, now);
+    st.take.marks.as_mut().unwrap().on(now);
+    now += ms(200);
+    let (there, red, moves) = look(&mut st, now);
+    assert!(there > 220 && red > 80 && !moves, "{there} {red} {moves}");
+    st.take.marks.as_mut().unwrap().covered(false, now);
+    assert_eq!(look(&mut st, now + ms(200)).0, 0);
+}
+
+#[test]
+fn a_film_says_what_it_takes_to_play_it() {
+    use super::child::level;
+    assert_eq!([(64, 64), (1920, 1080), (2560, 1440), (3840, 2160), (7680, 4320)].map(level), ["4.2", "4.2", "5.1", "5.2", "6.2"]);
 }
 
 /// The bar tells for how long, in the sign that says the screen is seen; a

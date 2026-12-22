@@ -59,15 +59,18 @@ const SAID: Duration = Duration::from_millis(450);
 const GRIP: f32 = 6.0;
 /// A film's holes: so far from the card's edge and from the picture.
 const HEM: f32 = 5.0;
-/// Under the pointer a picture of it stays this long.
-const FRAME: Duration = Duration::from_millis(180);
+/// Under the pointer a picture of it stays this long, and the last one so
+/// much longer before it begins again. With fewer than a few it stays still.
+const FRAME: Duration = Duration::from_millis(1000 / crate::take::RATE as u64);
+const REST: Duration = Duration::from_millis(600);
+const FEW: usize = 4;
 /// Held down: a click until then, and thrown away after this much more.
-const CLICK: u64 = 220;
-const TOSS: u64 = 560;
+const CLICK: u64 = 350;
+const TOSS: u64 = 450;
 
 /// What makes a print one of a film.
 pub struct Film {
-    /// Pictures from all along it, the first one first.
+    /// Its start, `take::RATE` a second.
     pub frames: Vec<Pic>,
     /// Plays since then, and how far it was.
     plays: Option<Instant>,
@@ -98,6 +101,18 @@ impl Film {
     /// How far it has played. (It goes on from where it was.)
     fn at(&self, now: Instant) -> Duration {
         self.played + self.plays.map_or(Duration::ZERO, |t| now.saturating_duration_since(t))
+    }
+
+    /// Which picture, and for how long still.
+    fn shows(&self, now: Instant) -> (usize, Duration) {
+        let n = self.frames.len();
+        if n < FEW {
+            return (0, Duration::MAX);
+        }
+        let all = FRAME * n as u32 + REST;
+        let at = Duration::from_nanos((self.at(now).as_nanos() % all.as_nanos()) as u64);
+        let i = ((at.as_nanos() / FRAME.as_nanos()) as usize).min(n - 1);
+        (i, if i + 1 < n { FRAME * (i as u32 + 1) - at } else { all - at })
     }
 }
 
@@ -151,6 +166,26 @@ impl Print {
         let mut p = Print::make(monitor, screen, from, Scrim::default(), true, |_, _| first);
         p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false });
         Some(p)
+    }
+
+    /// The pictures it plays, which come after it.
+    pub fn plays(&mut self, frames: Vec<Pixmap>, now: Instant) {
+        if let Some(f) = self.film.as_mut().filter(|_| frames.len() >= FEW) {
+            f.frames = frames.into_iter().map(Pic::new).collect();
+            // (From the start, which is what it shows.)
+            f.played = Duration::ZERO;
+            f.plays = f.plays.map(|_| now);
+        }
+    }
+
+    /// It could not be thrown away: it is as it was, and says so.
+    pub fn kept(&mut self, now: Instant) {
+        self.saved = Saved::Failed;
+        if let Some(f) = self.film.as_mut() {
+            f.tossed = false;
+            f.toss.go(0.0, now, 0, 120, Curve::Out);
+        }
+        self.pressed = None;
     }
 
     /// How large the photo of something so large is.
@@ -250,6 +285,11 @@ impl Print {
     /// The pointer has it, or it is back.
     pub fn lift(&mut self, up: bool, now: Instant) {
         self.lifted = up;
+        // (Nothing is under the pointer while it carries it.)
+        if let Some(f) = self.film.as_mut() {
+            f.played = f.at(now);
+            f.plays = None;
+        }
         self.there.toward(if up { 0.0 } else { 1.0 }, now, if up { 60 } else { 160 });
         if !up {
             self.used = Duration::ZERO;
@@ -293,11 +333,8 @@ impl Print {
         if let Saved::Yes(at) = self.saved {
             return Some((at + SAID).saturating_duration_since(now));
         }
-        if let Some(f) = self.film.as_ref().filter(|f| f.frames.len() > 1) {
-            if f.plays.is_some() {
-                let on = f.at(now).as_millis() % FRAME.as_millis();
-                return Some(FRAME - Duration::from_millis(on as u64));
-            }
+        if let Some(f) = self.film.as_ref().filter(|f| f.plays.is_some() && f.frames.len() >= FEW) {
+            return Some(f.shows(now).1);
         }
         self.since?;
         let spent = self.spent(now);
@@ -346,7 +383,7 @@ impl Print {
 
     /// What it shows now.
     fn picture(&self, now: Instant) -> &Pic {
-        self.film.as_ref().and_then(|f| f.frames.get((f.at(now).as_millis() / FRAME.as_millis()) as usize % f.frames.len())).unwrap_or(&self.photo)
+        self.film.as_ref().and_then(|f| f.frames.get(f.shows(now).0)).unwrap_or(&self.photo)
     }
 
     /// All of it but the lattice, with the screen's (dx, dy) at the canvas's
@@ -645,6 +682,10 @@ impl View for PrintView {
             }
             Pointer::Press { button: 0x111, .. } => p.leave(now, false),
             Pointer::Release { button: BTN_LEFT, .. } => {
+                // (Held to the end, and not drawn since.)
+                if p.tossed(now) {
+                    cx.out.push(Out::Contact(Ask::Toss));
+                }
                 let held = p.pressed.take().is_some();
                 if held && p.hold(false, now) && !p.ended && !matches!(p.saved, Saved::Yes(_)) {
                     cx.out.push(Out::Contact(Ask::Save));

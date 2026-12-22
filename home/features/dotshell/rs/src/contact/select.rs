@@ -91,6 +91,16 @@ impl Field {
     }
 }
 
+/// What the box shows, and its size in pixels: a film's sides are even and
+/// not too small (take/), and the box says so before it is let go of.
+pub fn promise(f: &Field, cut: [u32; 4], film: bool) -> (Rect, (u32, u32)) {
+    if !film {
+        return (f.place(cut), (cut[2], cut[3]));
+    }
+    let ([x, y, w, h], px) = crate::take::reel::fit(cut, f.px, f.size);
+    ([x, y, x + w, y + h].map(|v| v as f32), px)
+}
+
 struct Drag {
     monitor: String,
     from: (f32, f32),
@@ -356,10 +366,11 @@ impl View for SelectView {
         self.marks.retain(|m| m.1.end() > 0.0 || m.1.busy(now));
         let dots = cx.st.contact.scrims.get(&self.monitor).and_then(|s| s.dots.clone()).or_else(|| lattice(cv.width(), cv.height()));
         let sel = cx.st.contact.sel.as_ref();
-        let place = hole.and_then(|c| Some(sel?.field(&self.monitor)?.place(c)));
-        let took = sel.and_then(|s| s.took.as_ref()).filter(|t| t.0 == self.monitor).map(|t| t.1);
-        let label = hole.or(took).map_or(String::new(), |c| format!("{}X{}", c[2], c[3]));
         let film = sel.is_some_and(|s| s.film);
+        let shown = |c| Some(promise(sel?.field(&self.monitor)?, c, film));
+        let place = hole.and_then(shown).map(|p| p.0);
+        let took = sel.and_then(|s| s.took.as_ref()).filter(|t| t.0 == self.monitor).map(|t| t.1);
+        let label = hole.or(took).and_then(shown).map_or(String::new(), |(_, (w, h))| format!("{w}X{h}"));
         let scrim = Scrim { dots, hole: place, label, film, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
         scrim.draw(cv, &self.mask, k);
         let lattice = sel.and_then(|s| s.field(&self.monitor)).map(|f| f.lattice);

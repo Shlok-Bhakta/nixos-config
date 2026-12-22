@@ -225,12 +225,23 @@ fn ffmpeg() -> Command {
     c
 }
 
+/// What a player must be able to do for 60 of these a second (by H.264's
+/// table A-1, in blocks of 16 x 16).
+pub fn level((w, h): (u32, u32)) -> &'static str {
+    match w.div_ceil(16) * h.div_ceil(16) {
+        0..=8704 => "4.2",
+        8705..=16384 => "5.1",
+        16385..=34560 => "5.2",
+        _ => "6.2",
+    }
+}
+
 /// A recorder's file as an mp4 that plays before all of it is there, `long`
 /// at least: nothing is encoded, but the last picture stays for as long as it
 /// was on the screen (a recorder writes one when something changes).
 /// `how` it was made: neither recorder says what its colours are, or it says
 /// something else.
-pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>) -> Option<PathBuf> {
+pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(u32, u32)>) -> Option<PathBuf> {
     let (part, film) = (raw.with_extension("mp4.part"), raw.with_extension("mp4"));
     let size = std::fs::metadata(raw).map_or(0, |m| m.len());
     if raw.parent().and_then(room).is_some_and(|r| r < size + (64 << 20)) {
@@ -240,35 +251,50 @@ pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>) -> Option<Pa
     let last = long.map_or(0, |d| d.as_millis());
     // (The GPU's makes its colours BT.601's, whatever the size. Unsaid, a
     // browser takes them for BT.709's, and pink is orange.)
-    let matrix = if how == Some(How::Cpu) { 1 } else { 6 };
+    let matrix = if how.or_else(|| whose(raw)) == Some(How::Cpu) { 1 } else { 6 };
     let colours = format!(":colour_primaries=1:transfer_characteristics=1:matrix_coefficients={matrix}");
-    let filter = format!("setts=duration='if(eq(NEXT_PTS,NOPTS),max(DURATION,{last}-PTS),NEXT_PTS-PTS)',h264_metadata=level=4.2:video_full_range_flag=0{colours}");
+    let level = px.map_or(String::new(), |p| format!(":level={}", level(p)));
+    let filter = format!("setts=duration='if(eq(NEXT_PTS,NOPTS),max(DURATION,{last}-PTS),NEXT_PTS-PTS)',h264_metadata=video_full_range_flag=0{colours}{level}");
     let done = ffmpeg().arg("-i").arg(raw).args(["-map", "0:v:0", "-c", "copy", "-bsf:v", &filter, "-movflags", "+faststart", "-video_track_timescale", "60000", "-f", "mp4"]).arg(&part).status();
-    if done.is_ok_and(|s| s.success()) && std::fs::rename(&part, &film).is_ok() {
+    // (Nobody else's film is written over.)
+    if done.is_ok_and(|s| s.success()) && !film.exists() && std::fs::rename(&part, &film).is_ok() {
         return Some(film);
     }
     let _ = std::fs::remove_file(&part);
     None
 }
 
+/// Which recorder's file it is, of one whose shell is gone: x264 writes its
+/// name in the first of it.
+pub fn whose(raw: &Path) -> Option<How> {
+    let b = head(raw).ok()?;
+    Some(if b.windows(4).any(|w| w == b"x264") { How::Cpu } else { How::Gpu })
+}
+
+fn head(raw: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    std::fs::File::open(raw)?.take(64 << 10).read_to_end(&mut b)?;
+    Ok(b)
+}
+
 /// Is there a picture in a recorder's file? What comes before the first
 /// (a "cluster" of them) is some hundreds of bytes.
 pub fn begun(raw: &Path) -> bool {
-    use std::io::Read;
-    let mut b = Vec::new();
-    match std::fs::File::open(raw).and_then(|f| f.take(64 << 10).read_to_end(&mut b)) {
-        Ok(_) => b.windows(4).any(|w| w == [0x1f, 0x43, 0xb6, 0x75]),
+    match head(raw) {
+        Ok(b) => b.windows(4).any(|w| w == [0x1f, 0x43, 0xb6, 0x75]),
         // (There may be, and it is not to be thrown away.)
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
-/// All that is to be done to a recorder's file: the film, and pictures of it.
+/// All that is to be done to a recorder's file: the film, and its first
+/// picture.
 /// If it can't be made an mp4, the file it was is the film.
-pub fn develop(raw: &Path, long: Option<Duration>, how: Option<How>, small: (u32, u32)) -> (PathBuf, Vec<Pixmap>) {
+pub fn develop(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(u32, u32)>, small: (u32, u32)) -> (PathBuf, Vec<Pixmap>) {
     std::thread::scope(|s| {
-        let pictures = s.spawn(|| frames(raw, small));
-        let film = finish(raw, long, how);
+        let pictures = s.spawn(|| frames(raw, small, "scale", 1));
+        let film = finish(raw, long, how, px);
         let pictures = pictures.join().unwrap_or_default();
         if film.is_some() {
             let _ = std::fs::remove_file(raw);
@@ -277,13 +303,21 @@ pub fn develop(raw: &Path, long: Option<Duration>, how: Option<How>, small: (u32
     })
 }
 
-/// Pictures from all along a film, `w` x `h`: of its first minute at most,
-/// and only those that stand by themselves in it, so little is decoded.
-pub fn frames(film: &Path, (w, h): (u32, u32)) -> Vec<Pixmap> {
+/// How long a print plays, and how many pictures of that a second.
+const PLAYS: u32 = 4;
+pub const RATE: u32 = 8;
+
+/// The start of a film as it was, for its print.
+pub fn plays(film: &Path, small: (u32, u32)) -> Vec<Pixmap> {
+    frames(film, small, &format!("fps={RATE},scale"), PLAYS * RATE)
+}
+
+/// The first `most` pictures of a film, `w` x `h`.
+fn frames(film: &Path, (w, h): (u32, u32), how: &str, most: u32) -> Vec<Pixmap> {
     let out = ffmpeg()
-        .args(["-skip_frame", "nokey", "-t", "60", "-i"])
+        .args(["-skip_loop_filter", "all", "-t", &PLAYS.to_string(), "-i"])
         .arg(film)
-        .args(["-fps_mode", "passthrough", "-frames:v", "24", "-vf", &format!("scale={w}:{h}:flags=area"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .args(["-fps_mode", "passthrough", "-frames:v", &most.to_string(), "-vf", &format!("{how}={w}:{h}:flags=area"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
         .stderr(Stdio::null())
         .output();
     let Ok(out) = out else { return vec![] };
@@ -293,10 +327,19 @@ pub fn frames(film: &Path, (w, h): (u32, u32)) -> Vec<Pixmap> {
         .collect()
 }
 
+/// A name that `fresh` gave: 2026-12-22-160512_dotshell.mkv, or with -2.
+pub fn ours(p: &Path) -> bool {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let Some(rest) = name.strip_suffix(RAW) else { return false };
+    let b = rest.as_bytes();
+    let day = b.len() >= 17 && b[..17].iter().enumerate().all(|(i, c)| if [4, 7, 10].contains(&i) { *c == b'-' } else { c.is_ascii_digit() });
+    day && (b.len() == 17 || b[17] == b'-' && b.len() > 18 && b[18..].iter().all(u8::is_ascii_digit))
+}
+
 /// What recorders left when their shell died, as films.
 pub fn leftovers() {
     let Some(dir) = folder() else { return };
-    let left: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(RAW)).collect();
+    let left: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| ours(p)).collect();
     if left.is_empty() {
         return;
     }
@@ -308,7 +351,7 @@ pub fn leftovers() {
                 let _ = std::fs::remove_file(p);
                 return;
             }
-            if finish(p, None, None).is_some() {
+            if finish(p, None, None, None).is_some() {
                 let _ = std::fs::remove_file(p);
             }
         });

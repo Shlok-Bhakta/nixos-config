@@ -16,7 +16,7 @@
 pub mod capture;
 pub mod hand;
 mod print;
-mod select;
+pub mod select;
 #[cfg(test)]
 mod tests;
 

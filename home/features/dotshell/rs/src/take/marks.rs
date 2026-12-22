@@ -2,7 +2,9 @@
 // between two windows. Each side is a surface of its own that ends where the
 // film begins, so there is nothing of the shell over it that could show in
 // it, and nothing for the compositor to blend there. A side the screen has
-// no room for is left out; of a whole screen there is none.
+// no room for is left out; of a whole screen there is none. That one has the
+// bar's sign, and when a fullscreen window covers the bar, a lamp in the
+// corner: it is in the film, but nothing films unseen.
 use super::Take;
 use crate::contact::{put, Rect};
 use crate::gfx::Canvas;
@@ -10,6 +12,7 @@ use crate::osd::paint::Masks;
 use crate::theme::*;
 use crate::ui::draw::{fill_rect, Rgba};
 use crate::ui::flow::Glide;
+use crate::ui::rrect;
 use crate::view::{Cx, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
@@ -22,6 +25,9 @@ const PITCH: f32 = 8.0;
 const LEAD: u64 = 1100;
 const TURN: u64 = 120;
 const GO: u64 = 160;
+/// The lamp's surface, and how far from the corner.
+const LAMP: f32 = 11.0;
+const CORNER: i32 = 5;
 
 /// Where the dots are, clockwise from the top left.
 fn dots(r: Rect) -> Vec<(f32, f32)> {
@@ -98,16 +104,22 @@ pub struct Marks {
     on: Glide,
     /// 0: gone.
     there: Glide,
+    /// 1: the lamp is needed.
+    lamp: Glide,
 }
 
 impl Marks {
     pub fn new(around: Rect, now: Instant) -> Marks {
-        let mut m = Marks { around, lead: Glide::still(0.0), on: Glide::still(0.0), there: Glide::still(1.0) };
+        let mut m = Marks { around, lead: Glide::still(0.0), on: Glide::still(0.0), there: Glide::still(1.0), lamp: Glide::still(0.0) };
         m.lead.go(1.0, now, 0, LEAD, crate::ui::flow::Curve::Even);
         m
     }
     pub fn on(&mut self, now: Instant) {
         self.on.toward(1.0, now, TURN);
+    }
+    /// A fullscreen window has the screen, or no longer.
+    pub fn covered(&mut self, yes: bool, now: Instant) {
+        self.lamp.toward(if yes { 1.0 } else { 0.0 }, now, GO);
     }
     pub fn go(&mut self, now: Instant) {
         self.there.toward(0.0, now, GO);
@@ -125,6 +137,44 @@ impl Marks {
             let c = if i < lead { TEXT.a(0.95) } else { TEXT.a(0.3) };
             crate::coffee::mix(c, RED, on)
         });
+    }
+}
+
+/// The lamp, in the corner of a screen that is filmed whole.
+pub struct LampView {
+    mask: Masks,
+    busy: bool,
+}
+
+impl LampView {
+    pub fn new() -> LampView {
+        LampView { mask: Masks::new(6), busy: true }
+    }
+}
+
+impl View for LampView {
+    fn spec(&self) -> Spec {
+        Spec { layer: Layer::Overlay, anchor: Anchor::TOP | Anchor::RIGHT, exclusive: -1, keyboard: KeyboardInteractivity::None, namespace: "dotshell-take", margin: (CORNER, CORNER, 0, 0) }
+    }
+    fn size(&mut self, _: &mut Cx) -> (u32, u32) {
+        (LAMP as u32, LAMP as u32)
+    }
+    fn draw(&mut self, cx: &mut Cx, cv: &mut Canvas) {
+        self.busy = false;
+        let Some(m) = &cx.st.take.marks else { return };
+        let k = m.lamp.get(cx.now) * m.there.get(cx.now);
+        if k > 0.0 {
+            rrect(cv, 0.0, 0.0, LAMP, LAMP, LAMP / 2.0, CRUST.a(0.9 * k));
+            let c = crate::coffee::mix(TEXT.a(0.95), RED, m.on.get(cx.now));
+            put(cv, &self.mask, &[(LAMP / 2.0, LAMP / 2.0, c.a(c.3 * k))]);
+        }
+        self.busy = m.busy(cx.now) || m.lamp.busy(cx.now);
+    }
+    fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+        Some(vec![])
+    }
+    fn animating(&self, _: Instant) -> bool {
+        self.busy
     }
 }
 

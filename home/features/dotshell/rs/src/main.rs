@@ -386,7 +386,7 @@ fn main() {
                     let line: String = pending.drain(..=i).collect();
                     let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
                     stirred |= keybed::stirs(ev);
-                    looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow");
+                    looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow");
                     match ev {
                         "custom" => {
                             keybed::event(app, ev, arg);
@@ -431,6 +431,7 @@ fn main() {
                 }
                 if looks {
                     contact::look(app);
+                    take::look(app);
                 }
                 // Leaving the workspace closes the dropdown and rolls the blind up.
                 if moved || filled {

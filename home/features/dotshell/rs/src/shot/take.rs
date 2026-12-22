@@ -97,9 +97,9 @@ impl Filmer {
             self.happens(st, now, ms, ev);
         }
         // (take::sign)
-        st.bar.film = st.take.reel.as_ref().filter(|r| r.runs() && self.made.is_none()).map(|r| {
+        st.bar.film = st.take.reel.as_ref().filter(|r| r.phase != Phase::Clearing && self.made.is_none()).map(|r| {
             let s = r.long(now).as_secs();
-            (format!("{}:{:02}", s / 60, s % 60), r.phase == Phase::Ending)
+            (format!("{}:{:02}", s / 60, s % 60), r.phase != Phase::Filming)
         });
         st.bar.privacy[2] = st.bar.film.is_some();
         if st.take.marks.as_ref().is_some_and(|m| m.gone(now)) {
@@ -115,7 +115,7 @@ impl Filmer {
 
     /// The screen while it is filmed.
     pub fn picture(&mut self, st: &State, ms: u64, screen: &Canvas) {
-        if ms >= self.snapped + 400 && self.frames.len() < 24 && st.take.reel.as_ref().is_some_and(|r| r.phase == Phase::Filming) {
+        if ms >= self.snapped + 125 && self.frames.len() < 32 && st.take.reel.as_ref().is_some_and(|r| r.phase == Phase::Filming) {
             self.snapped = ms;
             self.frames.extend(photo(self.cut, &screen.snapshot()));
         }

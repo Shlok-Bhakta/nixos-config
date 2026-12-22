@@ -13,7 +13,7 @@
 // Nothing of ours is in the film that is not on the desktop anyway: the
 // recorder starts once the compositor has let go of the frozen screens, and
 // the dots' surfaces end where the film begins. The bar says that something
-// is filmed for just as long as a recorder has pictures of it.
+// is filmed for as long as there is a recorder.
 pub mod child;
 pub mod marks;
 pub mod reel;
@@ -22,7 +22,8 @@ mod tests;
 
 use crate::app::{App, Kind};
 use crate::contact::{self, hand, Print};
-use marks::{Marks, MarksView};
+pub use child::RATE;
+use marks::{LampView, Marks, MarksView};
 use reel::{Do, Ev, How, Phase, Reel};
 use smithay_client_toolkit::reexports::{
     calloop::{
@@ -52,6 +53,8 @@ const TWICE: Duration = Duration::from_millis(500);
 /// How long it may take over the end of its file, until it is told again,
 /// and then until it is made to.
 const STOP: Duration = Duration::from_millis(1500);
+/// How soon it is looked again whether a print can come.
+const AGAIN: Duration = Duration::from_millis(60);
 
 #[derive(Default)]
 pub struct Take {
@@ -59,22 +62,28 @@ pub struct Take {
     pub marks: Option<Marks>,
     /// The recorder's file.
     pub raw: PathBuf,
+    /// The pictures a film plays, until its print is there.
+    plays: Option<(PathBuf, Vec<tiny_skia::Pixmap>)>,
+    /// There is a film whose print is still to come.
+    waits: bool,
     /// When the last one was told to end.
     ended: Option<Instant>,
+    /// Why it ended, if not by you.
+    why: Option<&'static str>,
     ids: u32,
 }
 
 /// A box was let go of, or a window clicked: these pixels of this screen.
 pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
     let now = Instant::now();
-    let found = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| (f.px, f.size));
+    let found = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| (f.px, f.size, f.full));
     let at = app.output_named(monitor).and_then(|o| app.outputs.info(&o)?.logical_position);
     // The screens are live again, all of them, whatever comes of it.
     if let Some(s) = app.st.contact.sel.as_mut() {
         s.leave(None, now);
     }
     app.dirty_kind(Kind::Select);
-    let (Some((px, size)), Some(at)) = (found, at) else { return };
+    let (Some((px, size, full)), Some(at)) = (found, at) else { return };
     if app.st.take.reel.is_some() {
         return;
     }
@@ -86,16 +95,33 @@ pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
     let place = [area[0] as f32, area[1] as f32, (area[0] + area[2]) as f32, (area[1] + area[3]) as f32];
     let t = &mut app.st.take;
     t.ids += 1;
+    t.why = None;
     t.raw = child::fresh(&dir);
     let area = [area[0] + at.0, area[1] + at.1, area[2], area[3]];
     t.reel = Some(Reel { id: t.ids, monitor: monitor.into(), area, px: even, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
     app.close_kind(Kind::Marks);
     app.st.take.marks = Some(Marks::new(place, now));
     if let Some(out) = app.output_named(monitor) {
-        for side in marks::sides(place, size) {
+        let sides = marks::sides(place, size);
+        if sides.is_empty() {
+            app.st.take.marks.as_mut().map(|m| m.covered(full, now));
+            app.open(Kind::Marks, out.clone(), Box::new(LampView::new()));
+        }
+        for side in sides {
             app.open(Kind::Marks, out.clone(), Box::new(MarksView::new(side)));
         }
     }
+}
+
+/// A window went fullscreen or back, or you are somewhere else: may be the
+/// bar is covered, and its sign.
+pub fn look(app: &mut App) {
+    let Some(r) = app.st.take.reel.as_ref().filter(|r| marks::sides(r.place, r.size).is_empty()) else { return };
+    let covered = contact::capture::windows().iter().any(|w| w.0 == r.monitor && w.2);
+    if let Some(m) = app.st.take.marks.as_mut() {
+        m.covered(covered, Instant::now());
+    }
+    app.dirty_kind(Kind::Marks);
 }
 
 /// After every round of drawing: whether the frozen screens are gone, and
@@ -164,6 +190,8 @@ pub fn happens(app: &mut App, id: u32, ev: Ev) {
                 eprintln!("dotshell: no recorder ({how:?}): {e}");
                 return happens(app, id, Ev::Exit);
             }
+            sign(app);
+            let _ = app.services.bus.try_send(crate::dbus::Ask::Film(true));
             let phase = Phase::Starting(how);
             after(app, start(how), id, move |app| {
                 if app.st.take.reel.as_ref().is_some_and(|r| r.phase == phase) {
@@ -176,7 +204,6 @@ pub fn happens(app: &mut App, id: u32, ev: Ev) {
                 m.on(now);
             }
             app.dirty_kind(Kind::Marks);
-            let _ = app.services.bus.try_send(crate::dbus::Ask::Film(true));
             tick(app, id);
         }
         Do::Stop => {
@@ -222,9 +249,8 @@ fn tick(app: &mut App, id: u32) {
     let Some(r) = app.st.take.reel.as_ref().filter(|r| r.phase == Phase::Filming) else { return };
     let long = r.long(now);
     let full = app.st.take.raw.parent().and_then(child::room).is_some_and(|r| r < ROOM);
-    if full {
-        say(app, false, "Recording ended", "The disk is nearly full.");
-    }
+    // (Said when it has ended: not in its last pictures.)
+    app.st.take.why = if full { Some("The disk is nearly full.") } else { (long >= MOST).then_some("15 minutes is the most.") };
     // (A lock that nobody told us of, too.)
     if long >= MOST || full || crate::idle::locked() {
         return happens(app, id, Ev::End);
@@ -233,12 +259,13 @@ fn tick(app: &mut App, id: u32) {
     after(app, Duration::from_millis(1002 - long.subsec_millis() as u64), id, move |app| tick(app, id));
 }
 
-/// The bar's sign says what is so.
+/// The bar's sign says what is so, for as long as there is a recorder: it is
+/// faint while that has no picture yet, and while it ends.
 fn sign(app: &mut App) {
     let now = Instant::now();
-    app.st.bar.film = app.st.take.reel.as_ref().filter(|r| r.runs()).map(|r| {
+    app.st.bar.film = app.st.take.reel.as_ref().filter(|r| r.phase != Phase::Clearing).map(|r| {
         let s = r.long(now).as_secs();
-        (format!("{}:{:02}", s / 60, s % 60), r.phase == Phase::Ending)
+        (format!("{}:{:02}", s / 60, s % 60), r.phase != Phase::Filming)
     });
     crate::privacy::apply(app);
 }
@@ -255,27 +282,44 @@ fn over(app: &mut App, now: Instant) -> Option<Reel> {
     let r = app.st.take.reel.take();
     fade(app, now);
     sign(app);
-    if r.as_ref().is_some_and(|r| r.runs()) {
-        let _ = app.services.bus.try_send(crate::dbus::Ask::Film(false));
-    }
+    let _ = app.services.bus.try_send(crate::dbus::Ask::Film(false));
     r
 }
 
 /// The film is made fit to be given away, and has its print.
 fn develop(app: &mut App, r: Reel, broke: bool) {
     let raw = app.st.take.raw.clone();
-    let (long, how) = (r.long(Instant::now()), r.how);
+    let (long, how, px) = (r.long(Instant::now()), r.how, r.px);
     let small = Print::photo((r.place[2] - r.place[0], r.place[3] - r.place[1]));
     let (tx, rx) = channel::channel();
     let _ = std::thread::Builder::new().name("film".into()).spawn(move || {
-        let _ = tx.send(child::develop(&raw, Some(long), how, (small.0 as u32, small.1 as u32)));
+        let small = (small.0 as u32, small.1 as u32);
+        let (film, first) = child::develop(&raw, Some(long), how, Some(px), small);
+        let _ = tx.send((film.clone(), first));
+        // (These take longer; it has its print already.)
+        let _ = tx.send((film.clone(), child::plays(&film, small)));
     });
     let mut r = Some(r);
     let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| {
-        if let (channel::Event::Msg((film, frames)), Some(r)) = (ev, r.take()) {
-            developed(app, r, film, frames, broke);
+        let channel::Event::Msg((film, frames)) = ev else { return };
+        match r.take() {
+            Some(r) => developed(app, r, film, frames, broke),
+            None => app.st.take.plays = Some((film, frames)),
         }
+        thread(app);
     });
+}
+
+/// The pictures it plays are put in its print, if both are there.
+fn thread(app: &mut App) {
+    let Some((film, _)) = &app.st.take.plays else { return };
+    if app.st.take.waits {
+        return;
+    }
+    let its = matches!(&app.png, Some(hand::Goods::File(f)) if f == film);
+    if let (Some(p), Some((_, frames)), true) = (app.st.contact.print.as_mut(), app.st.take.plays.take(), its) {
+        p.plays(frames, Instant::now());
+    }
 }
 
 fn developed(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixmap>, broke: bool) {
@@ -290,16 +334,40 @@ fn developed(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixma
     if none {
         return say(app, false, "Not recorded", "It ended before its first picture was saved.");
     }
-    if broke {
-        say(app, false, "Recording broke off", "What there is of it is in the videos folder.");
+    match app.st.take.why.take() {
+        _ if broke => say(app, false, "Recording broke off", "What there is of it is in the videos folder."),
+        Some(why) => say(app, false, "Recording ended", why),
+        None => {}
     }
-    // No print over a fullscreen window, on a screen that is gone, or into
-    // the picture of what is being taken now.
+    app.st.take.waits = true;
+    show(app, r, film, frames, broke);
+}
+
+/// Its print, once nothing is in its way: not into the picture of what is
+/// being taken now, nor over a print that is still leaving.
+fn show(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixmap>, broke: bool) {
     let busy = app.asked.is_some() || app.shot.is_some() || app.st.take.reel.is_some() || app.lift.is_some();
+    if !busy && app.st.contact.print.is_some() {
+        contact::send_off(app, true);
+    }
+    if busy || app.st.contact.print.is_some() {
+        let mut all = Some((r, film, frames));
+        let _ = app.lp.insert_source(Timer::from_duration(AGAIN), move |_, _, app: &mut App| {
+            match all.take().filter(|_| !crate::idle::locked()) {
+                Some((r, film, frames)) => show(app, r, film, frames, broke),
+                None => app.st.take.waits = false,
+            }
+            thread(app);
+            TimeoutAction::Drop
+        });
+        return;
+    }
+    app.st.take.waits = false;
+    // None over a fullscreen window, or on a screen that is gone.
     let full = contact::capture::windows().iter().any(|w| w.0 == r.monitor && w.2);
-    let print = Print::film(&r.monitor, r.size, r.place, frames).filter(|_| !busy && !full && app.output_named(&r.monitor).is_some());
+    let print = Print::film(&r.monitor, r.size, r.place, frames).filter(|_| !full && app.output_named(&r.monitor).is_some());
     let Some(mut print) = print else {
-        if !busy && !broke {
+        if !broke {
             say(app, true, "Recorded", &film.file_name().unwrap_or_default().to_string_lossy());
         }
         return;
@@ -325,7 +393,8 @@ pub fn toss(app: &mut App) {
             Ok(_) => p.leave(Instant::now(), false),
             Err(e) => {
                 eprintln!("dotshell: the film was not thrown away: {e}");
-                p.saved = contact::Saved::Failed;
+                p.kept(Instant::now());
+                say(app, false, "Not thrown away", "It is still in the videos folder.");
             }
         }
     }
