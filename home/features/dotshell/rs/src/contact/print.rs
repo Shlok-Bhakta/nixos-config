@@ -1,0 +1,520 @@
+// The print: the picture just taken, small, in the bottom right corner. It
+// gets there as dots, one grid of them in the picture's colours, spread over
+// where the picture was cut out and drawing together into the print (260
+// ms); then the photo comes up over them until no gap is left (180 ms). It
+// waits with eight dots under it, one going out every 750 ms, and leaves as
+// dust.
+//
+// How it looks is a function of the time and of a few glides, and two
+// surfaces draw it: one as large as the screen while it flies, and a small
+// one from when it has landed, which has the pointer. Where one takes over
+// from the other they draw the same.
+use super::select::{Rect, Scrim};
+use super::{put, Ask};
+use crate::gfx::Canvas;
+use crate::osd::paint::Masks;
+use crate::theme::*;
+use crate::ui::draw::Rgba;
+use crate::ui::flow::{Curve, Glide};
+use crate::ui::{rrect, rrect_border};
+use crate::view::{out_cubic, Cx, Out, Pointer, Spec, View, BTN_LEFT};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use std::time::{Duration, Instant};
+use tiny_skia::{Pixmap, PixmapPaint, Transform};
+
+/// The photo is no larger than this, and its card no smaller than the eight
+/// dots need.
+const MOST: (f32, f32) = (240.0, 150.0);
+const LEAST: (f32, f32) = (76.0, 28.0);
+const PAD: f32 = 8.0;
+/// From the card to the screen's edges, and the air its dust has on the
+/// other two sides.
+const EDGE: f32 = 16.0;
+const AIR: f32 = 32.0;
+/// The shell's dot.
+const P: f32 = 4.0;
+const LAMPS: u32 = 8;
+const LAMP_STEP: f32 = 8.0;
+
+/// It has landed, and it is a photo.
+pub const LAND: f32 = 260.0;
+pub const SHARP: f32 = 440.0;
+/// The last dot sets off this much after the first.
+const LATE: f32 = 50.0;
+/// The lattice it leaves behind.
+const FADE: f32 = 100.0;
+const LAMP: Duration = Duration::from_millis(750);
+const DUST: u64 = 200;
+/// Something else wants the screen.
+const QUICK: u64 = 70;
+/// How long it says that it was saved.
+const SAID: Duration = Duration::from_millis(450);
+/// Further than this with the button down is a drag.
+const GRIP: f32 = 6.0;
+
+struct Grain {
+    from: (f32, f32),
+    to: (f32, f32),
+    c: Rgba,
+    wait: f32,
+    /// Where it drifts as dust, and how early.
+    drift: (f32, f32),
+    early: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Saved {
+    No,
+    Yes(Instant),
+    Failed,
+}
+
+pub struct Print {
+    pub monitor: String,
+    /// On the screen.
+    pub card: Rect,
+    photo_at: (f32, f32),
+    photo: Pixmap,
+    grains: Vec<Grain>,
+    /// The lattice as it was let go of, which fades while the print flies.
+    scrim: Scrim,
+    /// It set off. None: it lies ready under the frozen picture.
+    pub born: Option<Instant>,
+    /// The small surface has it.
+    settled: bool,
+    /// 1: gone, as dust; there is no way back from it once `ended`.
+    dust: Glide,
+    ended: bool,
+    /// 0: in the pointer's hand.
+    there: Glide,
+    pub lifted: bool,
+    pub hover: bool,
+    /// The countdown: what it had used when it last stopped.
+    used: Duration,
+    since: Option<Instant>,
+    pub saved: Saved,
+    pressed: Option<(f32, f32)>,
+}
+
+/// A number for a grain, 0-1, the same every time.
+fn chance(n: u32) -> f32 {
+    let mut h = n.wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    (h & 0xffff) as f32 / 65535.0
+}
+
+impl Print {
+    /// Of a picture `size` large (as the shell counts) cut out at `from` on a
+    /// screen: `shrink` makes the photo in the size it is asked for.
+    pub fn new(monitor: &str, screen: (f32, f32), from: Rect, scrim: Scrim, shrink: impl FnOnce(u32, u32) -> Pixmap) -> Print {
+        let (w, h) = (from[2] - from[0], from[3] - from[1]);
+        let k = (MOST.0 / w).min(MOST.1 / h).min(1.0);
+        let (pw, ph) = ((w * k).round().max(3.0), (h * k).round().max(3.0));
+        let photo = shrink(pw as u32, ph as u32);
+        let (iw, ih) = (pw.max(LEAST.0), ph.max(LEAST.1));
+        let (cw, ch) = (iw + 2.0 * PAD, PAD + ih + PAD + 3.0 + PAD);
+        let (x, y) = (screen.0 - EDGE - cw, screen.1 - EDGE - ch);
+        let photo_at = (x + PAD + ((iw - pw) / 2.0).floor(), y + PAD + ((ih - ph) / 2.0).floor());
+        let (cols, rows) = ((((pw + 1.0) / P) as u32).max(1), (((ph + 1.0) / P) as u32).max(1));
+        let (gx, gy) = (photo_at.0 + ((pw + 1.0 - cols as f32 * P) / 2.0).floor(), photo_at.1 + ((ph + 1.0 - rows as f32 * P) / 2.0).floor());
+        let far = (screen.0.powi(2) + screen.1.powi(2)).sqrt();
+        let mut grains = Vec::with_capacity((cols * rows) as usize);
+        for r in 0..rows {
+            for c in 0..cols {
+                let n = r * cols + c;
+                let f = ((c as f32 + 0.5) / cols as f32, (r as f32 + 0.5) / rows as f32);
+                let start = (from[0] + f.0 * w, from[1] + f.1 * h);
+                let to = (gx + c as f32 * P + 1.5, gy + r as f32 * P + 1.5);
+                // Those nearest the corner set off first, so they never cross.
+                let near = 1.0 - ((x - start.0).hypot(y - start.1) / far).min(1.0);
+                grains.push(Grain {
+                    from: start,
+                    to,
+                    c: average(&photo, (to.0 - photo_at.0 - 1.5, to.1 - photo_at.1 - 1.5)),
+                    wait: (1.0 - near) * LATE,
+                    drift: ((chance(n) - 0.65) * 26.0, -4.0 - chance(n ^ 0x55aa) * 22.0),
+                    early: chance(n ^ 0x1234),
+                });
+            }
+        }
+        Print {
+            monitor: monitor.into(),
+            card: [x, y, x + cw, y + ch],
+            photo_at,
+            photo,
+            grains,
+            scrim,
+            born: None,
+            settled: false,
+            dust: Glide::still(0.0),
+            ended: false,
+            there: Glide::still(1.0),
+            lifted: false,
+            hover: false,
+            used: Duration::ZERO,
+            since: None,
+            saved: Saved::No,
+            pressed: None,
+        }
+    }
+
+    /// Since it set off, in ms.
+    fn t(&self, now: Instant) -> f32 {
+        self.born.map_or(0.0, |b| now.saturating_duration_since(b).as_secs_f32() * 1000.0)
+    }
+
+    /// All of it is in its corner: the small surface can have it, and what it
+    /// has it keeps to the last grain. (One that goes in mid-flight does so
+    /// where it flies.)
+    pub fn landed(&self, now: Instant) -> bool {
+        self.settled || self.t(now) >= LAND && self.dust.end() == 0.0
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.dust.end() > 0.0
+    }
+
+    /// Nothing of it is left.
+    pub fn over(&self, now: Instant) -> bool {
+        self.dust.get(now) >= 1.0
+    }
+
+    /// Off as dust. `quick`: something else is coming.
+    pub fn leave(&mut self, now: Instant, quick: bool) {
+        self.ended = true;
+        self.blow(now, if quick { QUICK } else { DUST });
+    }
+
+    fn blow(&mut self, now: Instant, all: u64) {
+        let left = 1.0 - self.dust.get(now);
+        // (One that is on its way already goes no slower for it.)
+        if self.dust.end() == 0.0 || all < DUST {
+            self.dust.go(1.0, now, 0, (all as f32 * left) as u64, Curve::Even);
+        }
+    }
+
+    /// The pointer has it, or it is back.
+    pub fn lift(&mut self, up: bool, now: Instant) {
+        self.lifted = up;
+        self.there.toward(if up { 0.0 } else { 1.0 }, now, if up { 60 } else { 160 });
+        if !up {
+            self.used = Duration::ZERO;
+            self.hover = false;
+        }
+    }
+
+    /// Runs its clock: which dots are lit, and that it goes with the last.
+    fn tick(&mut self, now: Instant) {
+        if let Saved::Yes(at) = self.saved {
+            if now >= at + SAID && self.dust.end() == 0.0 {
+                self.leave(now, false);
+            }
+            return;
+        }
+        let run = self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
+        match (run, self.since) {
+            (true, None) => self.since = Some(now),
+            (false, Some(s)) => {
+                self.used += now.saturating_duration_since(s);
+                self.since = None;
+            }
+            _ => {}
+        }
+        if run && self.spent(now) >= LAMP * LAMPS {
+            self.blow(now, DUST);
+        }
+    }
+
+    fn spent(&self, now: Instant) -> Duration {
+        self.used + self.since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s))
+    }
+
+    /// How many of the eight are still lit.
+    pub fn lit(&self, now: Instant) -> u32 {
+        LAMPS - ((self.spent(now).as_millis() / LAMP.as_millis()) as u32).min(LAMPS)
+    }
+
+    /// When it looks another way next, if nothing happens.
+    fn next(&self, now: Instant) -> Option<Duration> {
+        if let Saved::Yes(at) = self.saved {
+            return Some((at + SAID).saturating_duration_since(now));
+        }
+        self.since?;
+        let spent = self.spent(now);
+        Some(LAMP * (spent.as_millis() / LAMP.as_millis()) as u32 + LAMP - spent)
+    }
+
+    fn enter(&mut self, on: bool, now: Instant) {
+        self.hover = on;
+        // Caught as it went by itself: it stays.
+        if on && self.dust.end() > 0.0 && !self.ended {
+            self.dust.go(0.0, now, 0, 120, Curve::Out);
+            self.used = Duration::ZERO;
+            self.since = None;
+        }
+    }
+
+    pub fn busy(&self, now: Instant) -> bool {
+        self.born.is_some() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now)
+    }
+
+    /// All of it but the lattice, with the screen's (dx, dy) at the canvas's
+    /// top left.
+    fn draw(&self, cv: &mut Canvas, mask: &Masks, now: Instant, (dx, dy): (f32, f32)) {
+        let (t, dust) = (self.t(now), self.dust.get(now));
+        let there = self.there.get(now);
+        if there <= 0.0 || dust >= 1.0 {
+            return;
+        }
+        // The plate is whole before the last dots are on it.
+        let come = ((t - 90.0) / (LAND - 110.0)).clamp(0.0, 1.0);
+        let plate = come * come * (3.0 - 2.0 * come) * (1.0 - dust) * there;
+        let [x, y, r, b] = self.card;
+        let (x, y, w, h) = (x - dx, y - dy, r - x, b - y);
+        if plate > 0.0 {
+            rrect(cv, x, y, w, h, 10.0, CRUST.a(plate));
+            rrect_border(cv, x, y, w, h, 10.0, SURFACE0.a(plate));
+        }
+        let up = ((t - LAND) / (SHARP - LAND)).clamp(0.0, 1.0);
+        // As dust the photo is off its dots at once.
+        let photo = up * (1.0 - dust * 2.5).max(0.0) * there;
+        if photo < 1.0 {
+            let away = out_cubic(dust);
+            let dots: Vec<_> = self
+                .grains
+                .iter()
+                .filter_map(|g| {
+                    let k = out_cubic((t - g.wait) / (LAND - LATE));
+                    let a = (t / 60.0).min(1.0) * (1.0 - (dust * 1.6 - g.early * 0.6).clamp(0.0, 1.0)) * there;
+                    let x = g.from.0 + (g.to.0 - g.from.0) * k + g.drift.0 * away - dx;
+                    let y = g.from.1 + (g.to.1 - g.from.1) * k + g.drift.1 * away - dy;
+                    (a > 0.004).then_some((x, y, g.c.a(a)))
+                })
+                .collect();
+            put(cv, mask, &dots);
+        }
+        if photo > 0.0 {
+            cv.draw_image((self.photo_at.0 - dx) as i32, (self.photo_at.1 - dy) as i32, &self.photo, &PixmapPaint { opacity: photo, ..Default::default() }, Transform::identity());
+        }
+        if plate > 0.0 {
+            let lit = self.lit(now);
+            let x0 = x + ((w - (LAMPS as f32 - 1.0) * LAMP_STEP - 3.0) / 2.0).floor();
+            let y0 = y + h - PAD - 3.0;
+            let dots: Vec<_> = (0..LAMPS)
+                .map(|i| {
+                    let c = match self.saved {
+                        Saved::Yes(_) => GREEN,
+                        Saved::Failed => RED.a(if i < lit { 1.0 } else { 0.25 }),
+                        Saved::No if i < lit => TEXT.a(0.85),
+                        Saved::No => TEXT.a(0.14),
+                    };
+                    (x0 + i as f32 * LAMP_STEP + 1.5, y0 + 1.5, c.a(c.3 * plate))
+                })
+                .collect();
+            put(cv, mask, &dots);
+        }
+    }
+
+    /// The card alone, as the pointer carries it, and where the pointer
+    /// has hold of it.
+    pub fn icon(&self, grip: (f32, f32)) -> Option<(Pixmap, (i32, i32))> {
+        let (w, h) = ((self.card[2] - self.card[0]) as u32, (self.card[3] - self.card[1]) as u32);
+        let mut cv = Canvas::Cpu(Pixmap::new(w, h)?);
+        rrect(&mut cv, 0.0, 0.0, w as f32, h as f32, 10.0, CRUST);
+        rrect_border(&mut cv, 0.0, 0.0, w as f32, h as f32, 10.0, SURFACE0);
+        let at = ((self.photo_at.0 - self.card[0]) as i32, (self.photo_at.1 - self.card[1]) as i32);
+        cv.draw_image(at.0, at.1, &self.photo, &PixmapPaint::default(), Transform::identity());
+        #[allow(irrefutable_let_patterns)] // (Without the GPU there is no other.)
+        let Canvas::Cpu(pm) = cv else { return None };
+        Some((pm, (-grip.0.round() as i32, -grip.1.round() as i32)))
+    }
+}
+
+/// The mean of a grid cell of the photo.
+fn average(p: &Pixmap, at: (f32, f32)) -> Rgba {
+    let (w, h) = (p.width() as i32, p.height() as i32);
+    let (mut s, mut n) = ([0u32; 3], 0);
+    for y in (at.1 as i32).max(0)..(at.1 as i32 + P as i32).min(h) {
+        for x in (at.0 as i32).max(0)..(at.0 as i32 + P as i32).min(w) {
+            let i = ((y * w + x) * 4) as usize;
+            (0..3).for_each(|c| s[c] += p.data()[i + c] as u32);
+            n += 1;
+        }
+    }
+    let n = n.max(1);
+    Rgba((s[0] / n) as u8, (s[1] / n) as u8, (s[2] / n) as u8, 1.0)
+}
+
+/// `rgba` (w x h, solid) as a photo of another size, each pixel the mean of
+/// what it covers.
+pub fn shrink(rgba: &[u8], (w, h): (u32, u32), (pw, ph): (u32, u32)) -> Pixmap {
+    let mut out = Pixmap::new(pw.max(1), ph.max(1)).expect("a photo");
+    let span = |i: u32, n: u32, of: u32| {
+        let (a, b) = ((i as u64 * of as u64 / n as u64) as u32, ((i as u64 + 1) * of as u64).div_ceil(n as u64) as u32);
+        (a, b.clamp(a + 1, of.max(a + 1)))
+    };
+    let mut row = vec![[0u32; 3]; pw as usize];
+    for y in 0..ph {
+        let (y0, y1) = span(y, ph, h);
+        row.iter_mut().for_each(|c| *c = [0; 3]);
+        for sy in y0..y1.min(h) {
+            let line = &rgba[(sy * w * 4) as usize..][..(w * 4) as usize];
+            for x in 0..pw {
+                let (x0, x1) = span(x, pw, w);
+                for p in line[(x0 * 4) as usize..(x1.min(w) * 4) as usize].chunks_exact(4) {
+                    (0..3).for_each(|c| row[x as usize][c] += p[c] as u32);
+                }
+            }
+        }
+        for x in 0..pw {
+            let (x0, x1) = span(x, pw, w);
+            let n = ((x1.min(w) - x0) * (y1.min(h) - y0)).max(1);
+            let i = ((y * pw + x) * 4) as usize;
+            let c = row[x as usize];
+            out.data_mut()[i..i + 4].copy_from_slice(&[((c[0] + n / 2) / n) as u8, ((c[1] + n / 2) / n) as u8, ((c[2] + n / 2) / n) as u8, 255]);
+        }
+    }
+    out
+}
+
+/// The whole screen while the print flies over it.
+pub struct FlightView {
+    mask: Masks,
+    busy: bool,
+}
+
+impl FlightView {
+    pub fn new() -> FlightView {
+        FlightView { mask: Masks::new(6), busy: false }
+    }
+}
+
+impl View for FlightView {
+    fn spec(&self) -> Spec {
+        Spec { layer: Layer::Top, anchor: Anchor::all(), exclusive: -1, keyboard: KeyboardInteractivity::None, namespace: "dotshell-print", margin: (0, 0, 0, 0) }
+    }
+
+    fn size(&mut self, _: &mut Cx) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, cv: &mut Canvas) {
+        let Some(p) = cx.st.contact.print.as_mut() else { return };
+        p.tick(cx.now);
+        let k = 1.0 - (p.t(cx.now) / FADE).min(1.0);
+        p.scrim.draw(cv, &self.mask, k * k * (3.0 - 2.0 * k) * (1.0 - p.dust.get(cx.now)));
+        p.draw(cv, &self.mask, cx.now, (0.0, 0.0));
+        self.busy = p.busy(cx.now);
+    }
+
+    fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+        Some(vec![])
+    }
+
+    fn animating(&self, _: Instant) -> bool {
+        self.busy
+    }
+}
+
+/// The print in its corner.
+pub struct PrintView {
+    mask: Masks,
+    size: (f32, f32),
+    busy: bool,
+    /// The next look that has been asked for.
+    woken: Option<Instant>,
+}
+
+impl PrintView {
+    pub fn new(p: &Print) -> PrintView {
+        PrintView { mask: Masks::new(6), size: (p.card[2] - p.card[0], p.card[3] - p.card[1]), busy: true, woken: None }
+    }
+
+    fn on(&self, x: f32, y: f32) -> bool {
+        x >= AIR && y >= AIR && x < AIR + self.size.0 && y < AIR + self.size.1
+    }
+}
+
+impl View for PrintView {
+    fn spec(&self) -> Spec {
+        // (Under the toasts and the volume, which are in the overlay layer,
+        // and under a fullscreen window.)
+        Spec { layer: Layer::Top, anchor: Anchor::BOTTOM | Anchor::RIGHT, exclusive: -1, keyboard: KeyboardInteractivity::None, namespace: "dotshell-print", margin: (0, 0, 0, 0) }
+    }
+
+    fn size(&mut self, _: &mut Cx) -> (u32, u32) {
+        ((self.size.0 + AIR + EDGE) as u32, (self.size.1 + AIR + EDGE) as u32)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, cv: &mut Canvas) {
+        let now = cx.now;
+        let Some(p) = cx.st.contact.print.as_mut() else { return };
+        p.settled = true;
+        p.tick(now);
+        p.draw(cv, &self.mask, now, (p.card[0] - AIR, p.card[1] - AIR));
+        self.busy = p.busy(now);
+        // Still but for the next of its eight dots: one redraw, then.
+        // (Asked for before, it comes; unless something is due sooner.)
+        self.woken = self.woken.filter(|w| *w > now);
+        if let Some(d) = p.next(now).filter(|_| !self.busy) {
+            if self.woken.is_none_or(|w| w > now + d) {
+                self.woken = Some(now + d);
+                cx.out.push(Out::Wake(d.as_millis() as u64 + 1));
+            }
+        }
+    }
+
+    fn animating(&self, _: Instant) -> bool {
+        self.busy
+    }
+
+    fn input(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+        Some(vec![(AIR as i32, AIR as i32, self.size.0 as i32, self.size.1 as i32)])
+    }
+
+    fn clickable(&self, x: f32, y: f32) -> bool {
+        self.on(x, y)
+    }
+
+    fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
+        let now = cx.now;
+        let Some(p) = cx.st.contact.print.as_mut().filter(|p| !p.lifted) else { return };
+        match *ev {
+            Pointer::Enter(x, y) => p.enter(self.on(x, y), now),
+            Pointer::Motion(x, y) => {
+                if self.on(x, y) != p.hover {
+                    p.enter(self.on(x, y), now);
+                }
+                if let Some(at) = p.pressed.filter(|at| (at.0 - x).hypot(at.1 - y) > GRIP) {
+                    p.pressed = None;
+                    if !p.ended {
+                        cx.out.push(Out::Contact(Ask::Drag(at.0 - AIR, at.1 - AIR)));
+                    }
+                }
+            }
+            Pointer::Leave => {
+                p.pressed = None;
+                p.enter(false, now);
+            }
+            Pointer::Press { x, y, button: BTN_LEFT } if !p.ended && self.on(x, y) => p.pressed = Some((x, y)),
+            Pointer::Press { button: 0x111, .. } => p.leave(now, false),
+            Pointer::Release { button: BTN_LEFT, .. } => {
+                if p.pressed.take().is_some() && !p.ended && !matches!(p.saved, Saved::Yes(_)) {
+                    cx.out.push(Out::Contact(Ask::Save));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// (Only so the dust's edge can be checked: no grain ends outside the small
+/// surface.)
+#[cfg(test)]
+pub fn reach(p: &Print) -> (f32, f32) {
+    let left = p.grains.iter().map(|g| p.card[0] - (g.to.0 + g.drift.0 - 1.5)).fold(f32::MIN, f32::max);
+    let up = p.grains.iter().map(|g| p.card[1] - (g.to.1 + g.drift.1 - 1.5)).fold(f32::MIN, f32::max);
+    (left, up)
+}

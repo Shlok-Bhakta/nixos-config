@@ -63,6 +63,11 @@ pub enum Kind {
     Blind,
     /// The keyboard that shows while Super is held (keybed/).
     Keybed,
+    /// The lattice over a frozen screen, the print on its way from there,
+    /// and in its corner (contact/).
+    Select,
+    Flight,
+    Print,
 }
 
 pub struct Win {
@@ -121,12 +126,24 @@ pub struct App {
     kbd: Kbd,
     repeat: Option<RegistrationToken>,
     grabs: Option<grab::Manager>,
-    clipboard: Option<DataDeviceManagerState>,
-    data_device: Option<DataDevice>,
+    pub clipboard: Option<DataDeviceManagerState>,
+    pub data_device: Option<DataDevice>,
     /// What we put on the clipboard, while we own it.
-    copied: Option<(smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource, String)>,
+    pub copied: Option<(smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource, crate::contact::hand::Copied)>,
     /// The latest input serial, which setting the selection needs.
-    serial: u32,
+    pub serial: u32,
+    /// What a screenshot needs of the compositor, the one that is asked for,
+    /// the one being taken, and how many there were (contact/).
+    pub shooter: Option<smithay_client_toolkit::reexports::protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
+    pub viewporter: Option<smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter>,
+    pub asked: Option<(Instant, std::os::unix::net::UnixStream)>,
+    pub shot: Option<crate::contact::capture::Shot>,
+    pub shots: u32,
+    /// The print's picture, and the print while the pointer has it.
+    pub png: Option<std::sync::Arc<crate::contact::hand::Png>>,
+    pub lift: Option<crate::contact::hand::Lift>,
+    /// Hyprland says when the session locks.
+    _lock: Option<crate::lock_notify::Notification>,
     /// The focus grab and the surface kind it closes when cleared.
     grab: Option<(grab::Grab, Kind)>,
     pub wins: Vec<Win>,
@@ -189,6 +206,14 @@ impl App {
             data_device: None,
             copied: None,
             serial: 0,
+            shooter: globals.bind(&qh, 1..=3, ()).ok(),
+            viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+            asked: None,
+            shot: None,
+            shots: 0,
+            png: None,
+            lift: None,
+            _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
             grab: None,
             wins: vec![],
             dialogs: Default::default(),
@@ -218,6 +243,11 @@ impl App {
         // What is looked at instead of the keyboard, or stands in its place.
         if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle | Kind::Osd) {
             crate::keybed::leave(self);
+        }
+        // Nor does the print stay beside them, or a screenshot half taken.
+        if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
+            crate::contact::send_off(self, true);
+            crate::contact::cancel(self);
         }
         let monitor = self.monitor_of(&output);
         let size = self.outputs.info(&output).and_then(|i| i.logical_size);
@@ -306,7 +336,7 @@ impl App {
             self.st.blind.reset();
             self.dirty_all();
         }
-        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind) {
+        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight) {
             self.shrink();
         }
     }
@@ -359,8 +389,8 @@ impl App {
 
     /// After a big surface goes: give back its buffers, its glyphs and the
     /// heap it used. The bar's next frame comes from a fresh, small pool.
-    fn shrink(&mut self) {
-        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind)) {
+    pub fn shrink(&mut self) {
+        if self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Select | Kind::Flight)) {
             return;
         }
         if let Ok(p) = SlotPool::new(1920 * 64 * 4, &self.shm) {
@@ -394,9 +424,14 @@ impl App {
         let now = Instant::now();
         stats::tick(now);
         let mut outs = vec![];
+        let mut wakes = vec![];
         let leaving = self.wins.iter().any(|w| w.kind == Kind::Gone);
         for i in 0..self.wins.len() {
-            if self.wins[i].kind == Kind::Gone {
+            if self.wins[i].kind == Kind::Gone || self.st.contact.waits(self.wins[i].kind, now) {
+                continue;
+            }
+            // (Nothing over a screen that is not frozen yet.)
+            if self.wins[i].kind == Kind::Select && !self.shot.as_ref().is_some_and(|s| s.shown) {
                 continue;
             }
             let animating = self.wins[i].view.animating(now) || blind_frames(&self.st, &self.wins[i], now);
@@ -442,6 +477,14 @@ impl App {
                 w.view.invalidate();
             }
             w.view.draw(&mut cx, pm);
+            // (Here it is still known who asks.)
+            cx.out.retain(|o| match o {
+                Out::Wake(ms) => {
+                    wakes.push((w.kind, *ms));
+                    false
+                }
+                _ => true,
+            });
             stats::drew(drew.elapsed());
             w.dirty = false;
             if w.kind == Kind::Launcher {
@@ -565,12 +608,22 @@ impl App {
             self.close_kind(Kind::Toasts);
             self.st.notifs.hover(None, now);
         }
+        crate::contact::sweep(self);
         #[cfg(feature = "gpu")]
         if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
             // A cached drawing named a picture the GPU has let go: draw afresh.
             self.dirty_all();
         }
+        wakes.into_iter().for_each(|(kind, ms)| self.wake(kind, ms));
         self.handle(outs, None);
+    }
+
+    /// Draws what is of this kind once more, in so many ms.
+    fn wake(&mut self, kind: Kind, ms: u64) {
+        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(ms)), move |_, _, app: &mut App| {
+            app.dirty_kind(kind);
+            TimeoutAction::Drop
+        });
     }
 
     /// Brings up the GPU renderer if DOTSHELL_RENDER allows it, trying a
@@ -654,17 +707,13 @@ impl App {
                 Out::Launcher(a) => {
                     let _ = self.services.launcher.send(a);
                 }
+                Out::Contact(a) => crate::contact::handle(self, a),
                 Out::Changed => self.dirty_all(),
                 Out::Copy(text) => self.copy(text),
                 Out::Tip(what) => self.tip(what),
                 Out::Wake(ms) => {
                     if let Some(k) = from {
-                        let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(ms)), move |_, _, app: &mut App| {
-                            for w in app.wins.iter_mut().filter(|w| w.kind == k) {
-                                w.dirty = true;
-                            }
-                            TimeoutAction::Drop
-                        });
+                        self.wake(k, ms);
                     }
                 }
             }
@@ -986,12 +1035,16 @@ fn apply_spec(layer: &LayerSurface, s: &Spec) {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        crate::contact::capture::closed(self, layer);
         if self.wins.iter().any(|w| &w.layer == layer && w.kind == Kind::Blind) {
             self.close_kind(Kind::Blind);
         }
         self.wins.retain(|w| &w.layer != layer);
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
+        if crate::contact::capture::configured(self, layer, &cfg) {
+            return;
+        }
         if let Some(w) = self.wins.iter_mut().find(|w| &w.layer == layer) {
             let width = if cfg.new_size.0 == 0 { w.asked.0.max(1) } else { cfg.new_size.0 };
             let height = if cfg.new_size.1 == 0 { w.asked.1.max(1) } else { cfg.new_size.1 };
@@ -1013,17 +1066,25 @@ impl CompositorHandler for App {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
-        let mut over = false;
+        let (mut over, mut kind) = (false, None);
         // (A dropdown's place is for the next one, if one is coming: toasts
         // that are there besides do not take it.)
         let coming = self.wins.iter().any(|w| w.kind == Kind::Panel);
         if let Some(w) = self.wins.iter_mut().find(|w| w.layer.wl_surface() == surface) {
             w.frame_pending = false;
             w.seen |= w.sent;
+            kind = Some(w.kind).filter(|_| w.sent);
             over = w.sent && (w.kind == Kind::Panel || w.kind == Kind::Toasts && !coming);
         }
         if over {
             self.wins.retain(|w| w.kind != Kind::Gone);
+        }
+        match kind {
+            Some(Kind::Flight) => crate::contact::set_off(self),
+            // The print is in its corner: the surface it flew on goes.
+            Some(Kind::Print) => self.close_kind(Kind::Flight),
+            None => crate::contact::capture::seen(self, surface),
+            _ => {}
         }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -1055,6 +1116,8 @@ impl OutputHandler for App {
             self.close_kind(Kind::Blind);
         }
         self.wins.retain(|w| w.output != output);
+        let monitor = self.monitor_of(&output);
+        crate::contact::screen_gone(self, &monitor);
     }
 }
 
@@ -1068,8 +1131,9 @@ impl PointerHandler for App {
                     self.enter_serial = serial;
                     self.pointer_on = Some(ev.surface.clone());
                     self.hand = false;
+                    let aims = self.wins[i].view.cross();
                     if let Some(s) = &self.shape {
-                        s.set_shape(serial, Shape::Default);
+                        s.set_shape(serial, if aims { Shape::Crosshair } else { Shape::Default });
                     }
                     Pointer::Enter(x, y)
                 }
@@ -1144,9 +1208,9 @@ impl SeatHandler for App {
         }
         if cap == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = Some(seat.get_keyboard(qh, ()));
-            if self.data_device.is_none() {
-                self.data_device = self.clipboard.as_ref().map(|m| m.get_data_device(qh, &seat));
-            }
+        }
+        if self.data_device.is_none() {
+            self.data_device = self.clipboard.as_ref().map(|m| m.get_data_device(qh, &seat));
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
@@ -1262,7 +1326,7 @@ impl App {
         let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
         let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]);
         source.set_selection(dd, self.serial);
-        self.copied = Some((source, text));
+        self.copied = Some((source, crate::contact::hand::Copied::Text(text)));
     }
 }
 
@@ -1281,23 +1345,18 @@ impl DataOfferHandler for App {
 
 impl DataSourceHandler for App {
     fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: Option<String>) {}
-    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: String, mut fd: WritePipe) {
-        use std::io::Write;
-        if let Some((s, text)) = &self.copied {
-            if s.inner() == source {
-                // Small text; a blocking write to the reader's pipe is fine.
-                let _ = fd.write_all(text.as_bytes());
-            }
-        }
+    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, mime: String, fd: WritePipe) {
+        crate::contact::hand::send(self, source, mime, fd);
     }
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {
-        // Someone else owns the clipboard now.
-        if self.copied.as_ref().map_or(false, |(s, _)| s.inner() == source) {
-            self.copied = None;
-        }
+        crate::contact::hand::cancelled(self, source);
     }
-    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {}
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {
+        crate::contact::hand::dropped(self, source);
+    }
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource) {
+        crate::contact::hand::finished(self, Some(source));
+    }
     fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource, _: smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction) {}
 }
 

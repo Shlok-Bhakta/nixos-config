@@ -1,0 +1,411 @@
+// The frozen screen: a lattice of dots over the picture of it (capture.rs
+// lays that down, pixel for pixel), a box you drag that clears the lattice
+// inside, its size in LED digits. A click without a drag takes the window
+// under the pointer, whose corners are marked until then.
+//
+// Nothing here darkens or blurs what is under it: the lattice's dots are
+// half dark and half light, so they show on any picture, and between them
+// the screen is what it was.
+use super::{put, Ask};
+use crate::gfx::Canvas;
+use crate::osd::paint::Masks;
+use crate::theme::*;
+use crate::ui::dots::{led_text, led_text_w, LED_H};
+use crate::ui::draw::fill_rect;
+use crate::ui::flow::Glide;
+use crate::ui::rrect;
+use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use std::rc::Rc;
+use std::time::Instant;
+use tiny_skia::{PixmapPaint, Transform};
+
+/// From one of the lattice's dots to the next.
+const PITCH: i32 = 8;
+const IN: u64 = 100;
+/// Escape, or a screen the box was not on.
+pub const OUT: u64 = 80;
+const MARK: u64 = 90;
+/// A press that moves less is a click.
+const SLACK: f32 = 4.0;
+/// A window's corner, in dots along each side.
+const ARM: i32 = 5;
+
+/// Left, top, right, bottom.
+pub type Rect = [f32; 4];
+
+/// One screen while it is frozen.
+pub struct Field {
+    pub monitor: String,
+    /// As the shell counts, and in the screen's own pixels.
+    pub size: (f32, f32),
+    pub px: (u32, u32),
+    /// Its windows, the topmost first.
+    pub aims: Vec<Rect>,
+    /// It is all one fullscreen window.
+    pub full: bool,
+    pub lattice: Glide,
+}
+
+impl Field {
+    fn scale(&self) -> (f32, f32) {
+        (self.px.0 as f32 / self.size.0, self.px.1 as f32 / self.size.1)
+    }
+
+    /// The pixels from `a` to `b`, both included: x, y, width, height.
+    pub fn cut(&self, a: (f32, f32), b: (f32, f32)) -> [u32; 4] {
+        let k = self.scale();
+        let at = |v: f32, k: f32, n: u32| ((v * k).floor().max(0.0) as u32).min(n.saturating_sub(1));
+        let (x0, x1) = (at(a.0.min(b.0), k.0, self.px.0), at(a.0.max(b.0), k.0, self.px.0));
+        let (y0, y1) = (at(a.1.min(b.1), k.1, self.px.1), at(a.1.max(b.1), k.1, self.px.1));
+        [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
+    }
+
+    /// The window at a point, or the whole screen.
+    fn aim(&self, x: f32, y: f32) -> Option<Rect> {
+        self.aims.iter().copied().find(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
+    }
+
+    /// What a click there takes, in pixels.
+    pub fn click(&self, x: f32, y: f32) -> [u32; 4] {
+        match self.aim(x, y) {
+            // (Its last pixel, not the one after.)
+            Some(r) => {
+                let k = self.scale();
+                self.cut((r[0], r[1]), (r[2] - 0.5 / k.0, r[3] - 0.5 / k.1))
+            }
+            None => [0, 0, self.px.0, self.px.1],
+        }
+    }
+
+    /// Those pixels as the shell counts.
+    pub fn place(&self, c: [u32; 4]) -> Rect {
+        let k = self.scale();
+        [c[0] as f32 / k.0, c[1] as f32 / k.1, (c[0] + c[2]) as f32 / k.0, (c[1] + c[3]) as f32 / k.1]
+    }
+}
+
+struct Drag {
+    monitor: String,
+    from: (f32, f32),
+    to: (f32, f32),
+    /// It has left the spot: a box now, however small it gets again.
+    moved: bool,
+}
+
+/// What is being chosen, over all screens.
+#[derive(Default)]
+pub struct Sel {
+    pub fields: Vec<Field>,
+    pointer: Option<(String, f32, f32)>,
+    drag: Option<Drag>,
+    /// Let go of, or called off: nothing more to choose.
+    pub over: bool,
+}
+
+impl Sel {
+    pub fn new(fields: Vec<Field>) -> Sel {
+        Sel { fields, ..Default::default() }
+    }
+
+    pub fn field(&self, monitor: &str) -> Option<&Field> {
+        self.fields.iter().find(|f| f.monitor == monitor)
+    }
+
+    /// The box on this screen, in its pixels, once there is one.
+    pub fn boxed(&self, monitor: &str) -> Option<[u32; 4]> {
+        let d = self.drag.as_ref().filter(|d| d.moved && d.monitor == monitor)?;
+        Some(self.field(monitor)?.cut(d.from, d.to))
+    }
+
+    /// The window that would be taken on this screen.
+    fn aimed(&self, monitor: &str) -> Option<Rect> {
+        if self.over || self.drag.as_ref().is_some_and(|d| d.moved) {
+            return None;
+        }
+        let (_, x, y) = self.pointer.as_ref().filter(|p| p.0 == monitor)?;
+        self.field(monitor)?.aim(*x, *y)
+    }
+
+    /// The lattices go, all or all but one screen's (the print leaves from
+    /// there and takes its along).
+    pub fn leave(&mut self, but: Option<&str>, now: Instant) {
+        self.over = true;
+        for f in self.fields.iter_mut().filter(|f| Some(f.monitor.as_str()) != but) {
+            f.lattice.toward(0.0, now, OUT);
+        }
+    }
+}
+
+/// What lies over the frozen picture of a screen, as last drawn: the print's
+/// flight begins with it still there.
+#[derive(Default, Clone)]
+pub struct Scrim {
+    pub dots: Option<Rc<Canvas>>,
+    pub hole: Option<Rect>,
+    pub label: String,
+    /// Windows' corners, and how lit they are.
+    pub marks: Vec<(Rect, f32)>,
+}
+
+/// The lattice over all of a w x h screen.
+pub fn lattice(w: u32, h: u32) -> Option<Rc<Canvas>> {
+    let mut cv = Canvas::new(w, h)?;
+    let mask = Masks::new(6);
+    let (cols, rows) = (w as i32 / PITCH + 1, h as i32 / PITCH + 1);
+    // From the middle, so both sides end alike.
+    let (ox, oy) = ((w as i32 - (cols - 1) * PITCH) / 2, (h as i32 - (rows - 1) * PITCH) / 2);
+    let dots: Vec<_> = (0..rows)
+        .flat_map(|r| (0..cols).map(move |c| (c, r)))
+        .map(|(c, r)| {
+            let ink = if (c + r) % 2 == 0 { TEXT.a(0.42) } else { CRUST.a(0.55) };
+            ((ox + c * PITCH) as f32 + 0.5, (oy + r * PITCH) as f32 + 0.5, ink)
+        })
+        .collect();
+    put(&mut cv, &mask, &dots);
+    Some(Rc::new(cv))
+}
+
+impl Scrim {
+    /// All of it at strength `k`.
+    pub fn draw(&self, cv: &mut Canvas, mask: &Masks, k: f32) {
+        if k <= 0.0 {
+            return;
+        }
+        let (w, h) = (cv.width() as i32, cv.height() as i32);
+        let paint = PixmapPaint { opacity: k, ..Default::default() };
+        let hole = self.hole.map(|r| [r[0].floor() as i32, r[1].floor() as i32, r[2].ceil() as i32, r[3].ceil() as i32]);
+        if let Some(d) = &self.dots {
+            let parts = match hole {
+                None => vec![[0, 0, w, h]],
+                Some([l, t, r, b]) => vec![[0, 0, w, t], [0, t, l, b], [r, t, w, b], [0, b, w, h]],
+            };
+            for p in parts {
+                cv.draw_canvas_clipped(d, &paint, Transform::identity(), p);
+            }
+        }
+        for (r, on) in self.marks.iter().filter(|m| m.1 > 0.0) {
+            corners(cv, mask, *r, on * k);
+        }
+        let Some([l, t, r, b]) = hole else { return };
+        // A line just outside what is taken, light with a dark one round it:
+        // one of the two shows on any picture.
+        for (o, c) in [(2, CRUST.a(0.5 * k)), (1, TEXT.a(0.95 * k))] {
+            let (l, t, r, b) = ((l - o) as f32, (t - o) as f32, (r + o) as f32, (b + o) as f32);
+            fill_rect(cv, l, t, r - l, 1.0, c);
+            fill_rect(cv, l, b - 1.0, r - l, 1.0, c);
+            fill_rect(cv, l, t + 1.0, 1.0, b - t - 2.0, c);
+            fill_rect(cv, r - 1.0, t + 1.0, 1.0, b - t - 2.0, c);
+        }
+        if !self.label.is_empty() {
+            // Under the box's right end; where the screen ends it slides in
+            // over the box.
+            let lw = led_text_w(&self.label);
+            let (pw, ph) = (lw + 20.0, LED_H + 16.0);
+            let x = (r as f32 - pw).max(8.0).min(w as f32 - pw - 8.0);
+            let y = (b as f32 + 10.0).min(h as f32 - ph - 8.0).max(8.0);
+            rrect(cv, x, y, pw, ph, 8.0, CRUST.a(0.94 * k));
+            led_text(cv, x + 10.0, y + 8.0, &self.label, TEXT.a(k), 0.0, 0);
+        }
+    }
+}
+
+/// A window's four corners in dots, just inside it, dark dots round the light
+/// ones' far ends so they are found on a white page too.
+fn corners(cv: &mut Canvas, mask: &Masks, r: Rect, k: f32) {
+    let p = crate::ui::dots::LED_DOT + crate::ui::dots::LED_GAP;
+    let (l, t) = (r[0].round() + 5.5, r[1].round() + 5.5);
+    let (rt, b) = (r[2].round() - 5.5, r[3].round() - 5.5);
+    if rt - l < p * 3.0 || b - t < p * 3.0 {
+        return;
+    }
+    let arm = ARM.min(((rt - l).min(b - t) / p / 2.0) as i32);
+    let mut dots = vec![];
+    for (x, sx) in [(l, 1.0), (rt, -1.0)] {
+        for (y, sy) in [(t, 1.0), (b, -1.0)] {
+            // Their ground.
+            let (gx, gy) = (x - sx * 4.0, y - sy * 4.0);
+            let len = (arm as f32 - 1.0) * p + 8.0;
+            fill_rect(cv, gx.min(gx + sx * len), gy.min(gy + sy * 8.0), len, 8.0, CRUST.a(0.85 * k));
+            fill_rect(cv, gx.min(gx + sx * 8.0), (gy + sy * 8.0).min(gy + sy * len), 8.0, len - 8.0, CRUST.a(0.85 * k));
+            for i in 0..arm {
+                dots.push((x + sx * i as f32 * p, y, MAUVE.a(k)));
+                if i > 0 {
+                    dots.push((x, y + sy * i as f32 * p, MAUVE.a(k)));
+                }
+            }
+        }
+    }
+    put(cv, mask, &dots);
+}
+
+pub struct SelectView {
+    monitor: String,
+    /// Escape is heard here.
+    keyed: bool,
+    mask: Masks,
+    marks: Vec<(Rect, Glide)>,
+    busy: bool,
+    gone: bool,
+}
+
+impl SelectView {
+    pub fn new(monitor: String, keyed: bool) -> SelectView {
+        SelectView { monitor, keyed, mask: Masks::new(6), marks: vec![], busy: true, gone: false }
+    }
+}
+
+impl View for SelectView {
+    fn spec(&self) -> Spec {
+        Spec {
+            layer: Layer::Overlay,
+            anchor: Anchor::all(),
+            exclusive: -1,
+            keyboard: if self.keyed { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None },
+            namespace: "dotshell-shot",
+            margin: (0, 0, 0, 0),
+        }
+    }
+
+    fn size(&mut self, _: &mut Cx) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, cv: &mut Canvas) {
+        let now = cx.now;
+        let Some(sel) = cx.st.contact.sel.as_mut() else {
+            self.gone = true;
+            self.busy = false;
+            return;
+        };
+        let aimed = sel.aimed(&self.monitor);
+        let hole = sel.boxed(&self.monitor);
+        let over = sel.over;
+        let Some(f) = sel.fields.iter_mut().find(|f| f.monitor == self.monitor) else { return };
+        if !over {
+            f.lattice.toward(1.0, now, IN);
+        }
+        let k = f.lattice.get(now);
+        // (Once let go of they stay as they are; the lattice's fade takes them.)
+        for m in self.marks.iter_mut().filter(|m| Some(m.0) != aimed && !over) {
+            m.1.toward(0.0, now, MARK);
+        }
+        if let Some(r) = aimed {
+            if !self.marks.iter().any(|m| m.0 == r) {
+                self.marks.push((r, Glide::still(0.0)));
+            }
+            self.marks.iter_mut().filter(|m| m.0 == r).for_each(|m| m.1.toward(1.0, now, MARK));
+        }
+        self.marks.retain(|m| m.1.end() > 0.0 || m.1.busy(now));
+        let dots = cx.st.contact.scrims.get(&self.monitor).and_then(|s| s.dots.clone()).or_else(|| lattice(cv.width(), cv.height()));
+        let sel = cx.st.contact.sel.as_ref();
+        let place = hole.and_then(|c| Some(sel?.field(&self.monitor)?.place(c)));
+        let label = hole.map_or(String::new(), |c| format!("{}X{}", c[2], c[3]));
+        let scrim = Scrim { dots, hole: place, label, marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
+        scrim.draw(cv, &self.mask, k);
+        let lattice = sel.and_then(|s| s.field(&self.monitor)).map(|f| f.lattice);
+        self.busy = lattice.is_some_and(|l| l.busy(now)) || self.marks.iter().any(|m| m.1.busy(now));
+        self.gone = over && k <= 0.0;
+        cx.st.contact.scrims.insert(self.monitor.clone(), scrim);
+    }
+
+    fn animating(&self, _: Instant) -> bool {
+        self.busy
+    }
+
+    fn done(&self) -> bool {
+        self.gone
+    }
+
+    fn cross(&self) -> bool {
+        true
+    }
+
+    fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
+        let Some(sel) = cx.st.contact.sel.as_mut().filter(|s| !s.over) else { return };
+        let Some(size) = sel.field(&self.monitor).map(|f| f.size) else { return };
+        // A drag goes on past the screen's edge: the box ends there.
+        let at = |x: f32, y: f32| (x.clamp(0.0, size.0 - 0.01), y.clamp(0.0, size.1 - 0.01));
+        match ev {
+            Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
+                let p = at(*x, *y);
+                sel.pointer = Some((self.monitor.clone(), p.0, p.1));
+                if let Some(d) = sel.drag.as_mut().filter(|d| d.monitor == self.monitor) {
+                    d.to = p;
+                    d.moved |= (p.0 - d.from.0).abs().max((p.1 - d.from.1).abs()) >= SLACK;
+                }
+            }
+            Pointer::Leave => {
+                if sel.pointer.as_ref().is_some_and(|p| p.0 == self.monitor) {
+                    sel.pointer = None;
+                }
+            }
+            Pointer::Press { x, y, button: BTN_LEFT } => {
+                let p = at(*x, *y);
+                sel.pointer = Some((self.monitor.clone(), p.0, p.1));
+                sel.drag = Some(Drag { monitor: self.monitor.clone(), from: p, to: p, moved: false });
+                cx.out.push(Out::Contact(Ask::Ready(self.monitor.clone())));
+            }
+            // Any other button calls it off.
+            Pointer::Press { .. } => cx.out.push(Out::Contact(Ask::Cancel)),
+            Pointer::Release { x, y, button: BTN_LEFT } => {
+                let p = at(*x, *y);
+                let Some(d) = sel.drag.as_mut().filter(|d| d.monitor == self.monitor) else { return };
+                d.to = p;
+                let (moved, from) = (d.moved, d.from);
+                let Some(f) = sel.field(&self.monitor) else { return };
+                let cut = if moved { f.cut(from, p) } else { f.click(from.0, from.1) };
+                cx.out.push(Out::Contact(Ask::Take { monitor: self.monitor.clone(), cut }));
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, cx: &mut Cx, k: &Key) {
+        if k.code == keys::ESC {
+            cx.out.push(Out::Contact(Ask::Cancel));
+        }
+    }
+}
+
+/// Each screen's windows as they lie, the topmost first, cut to the screen;
+/// and whether it is all one fullscreen window. From `j/clients` and
+/// `j/monitors`.
+pub fn windows(clients: &serde_json::Value, monitors: &serde_json::Value) -> Vec<(String, Vec<Rect>, bool)> {
+    let num = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+    // A workspace's name says which it is, whatever its number.
+    let name = |v: &serde_json::Value| v["name"].as_str().unwrap_or("").to_string();
+    let mut out = vec![];
+    for m in monitors.as_array().into_iter().flatten() {
+        let scale = num(&m["scale"]).max(0.1);
+        let (w, h) = (num(&m["width"]) / scale, num(&m["height"]) / scale);
+        let (w, h) = if m["transform"].as_i64().unwrap_or(0) % 2 == 1 { (h, w) } else { (w, h) };
+        let (mx, my) = (num(&m["x"]), num(&m["y"]));
+        let (here, special) = (name(&m["activeWorkspace"]), name(&m["specialWorkspace"]));
+        let mut list: Vec<(i64, bool, i64, Rect)> = vec![];
+        let mut full = false;
+        for c in clients.as_array().into_iter().flatten() {
+            if c["mapped"].as_bool() == Some(false) || c["hidden"].as_bool() == Some(true) || c["monitor"] != m["id"] {
+                continue;
+            }
+            let ws = name(&c["workspace"]);
+            let over = !special.is_empty() && ws == special;
+            let pinned = c["pinned"].as_bool() == Some(true);
+            if !(over || ws == here || pinned) {
+                continue;
+            }
+            let whole = c["fullscreen"].as_i64().unwrap_or(0);
+            full |= whole >= 2 && (over || special.is_empty());
+            let tiled = !pinned && c["floating"].as_bool() != Some(true);
+            let rank = if over { 0 } else if whole > 0 { 1 } else { 2 };
+            let (x, y) = (num(&c["at"][0]) - mx, num(&c["at"][1]) - my);
+            let r = if whole >= 2 { [0.0, 0.0, w, h] } else { [x.max(0.0), y.max(0.0), (x + num(&c["size"][0])).min(w), (y + num(&c["size"][1])).min(h)] };
+            if r[2] - r[0] >= 8.0 && r[3] - r[1] >= 8.0 {
+                list.push((rank, tiled, c["focusHistoryID"].as_i64().unwrap_or(0), r));
+            }
+        }
+        list.sort_by_key(|l| (l.0, l.1, l.2));
+        out.push((name(m), list.into_iter().map(|l| l.3).collect(), full));
+    }
+    out
+}

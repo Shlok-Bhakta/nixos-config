@@ -369,8 +369,12 @@ bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"), "Launch: C
 -- The launcher's other lists, opened straight to; the same keys close them.
 bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"), "Launch: Calculator")
 bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "Launch: Emoji")
-bind(mod("CTRL + S"), hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"), "Shell: Screenshot")
-bind("Print", hl.dsp.exec_cmd("hyprshot -m region --freeze --clipboard-only"), "Shell: Screenshot")
+-- A screenshot you can pick up (dotshell's src/contact). `dotshell msg shot`
+-- answers once the screens are frozen; when the shell is not there or cannot
+-- take the picture it fails, and hyprshot does it.
+local screenshot = "dotshell msg shot || hyprshot -m region --freeze --clipboard-only"
+bind(mod("CTRL + S"), hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
+bind("Print", hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
 bind(mod("CTRL + W"), hl.dsp.window.close(), "Windows: Close")
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")

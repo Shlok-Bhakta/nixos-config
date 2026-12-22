@@ -28,9 +28,19 @@ pub fn send(words: &[String]) -> i32 {
         return 1;
     };
     let _ = writeln!(s, "{}", words.join(" "));
+    // A bind has another tool for when this one cannot (hyprland.lua): it
+    // must hear that, and soon.
+    let shot = words == ["shot"];
+    if shot {
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(1500)));
+    }
     let mut reply = String::new();
     let _ = BufReader::new(s).read_line(&mut reply);
     let reply = reply.trim_end();
+    if shot && reply != "ok" {
+        eprintln!("{}", if reply.is_empty() { "dotshell does not answer" } else { reply });
+        return 1;
+    }
     if !reply.is_empty() && reply != "ok" {
         println!("{reply}");
     }

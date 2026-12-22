@@ -20,6 +20,7 @@ mod cards;
 mod calendar;
 mod cheats;
 mod coffee;
+mod contact;
 mod body;
 mod dbus;
 mod github;
@@ -40,6 +41,7 @@ mod osd;
 mod join;
 mod launcher;
 mod lock;
+mod lock_notify;
 mod messages;
 mod panels;
 mod phone;
@@ -181,6 +183,7 @@ fn main() {
     app.start_gpu(&conn);
     app.st.launcher = launcher::Data::load();
     timer::load(&mut app.st);
+    contact::hand::wipe();
     let t = tx.clone();
     weather::start(move |f| {
         let _ = t.send(Msg::Weather(f));
@@ -314,6 +317,11 @@ fn main() {
                         app.dialog(q, stream);
                         continue;
                     }
+                    // So does a screenshot: once the screens are frozen.
+                    if line == "shot" {
+                        contact::capture::ask(app, stream);
+                        continue;
+                    }
                     let words: Vec<String> = line.split_whitespace().map(String::from).collect();
                     let reply = app.command(&words);
                     ipc::reply(&stream, &reply);
@@ -339,11 +347,12 @@ fn main() {
                         Err(_) => return Ok(PostAction::Remove),
                     }
                 }
-                let (mut changed, mut moved, mut stirred) = (false, false, false);
+                let (mut changed, mut moved, mut stirred, mut looks) = (false, false, false, false);
                 while let Some(i) = pending.find('\n') {
                     let line: String = pending.drain(..=i).collect();
                     let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
                     stirred |= keybed::stirs(ev);
+                    looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow");
                     match ev {
                         "custom" => keybed::event(app, ev, arg),
                         "urgent" => {
@@ -376,6 +385,9 @@ fn main() {
                 }
                 if changed || stirred {
                     keybed::refresh(app);
+                }
+                if looks {
+                    contact::look(app);
                 }
                 // Leaving the workspace closes the dropdown and rolls the blind up.
                 if moved {
@@ -431,6 +443,10 @@ fn main() {
         }
         // A running timer rides on this check rather than waking on its own.
         timer::tick(app);
+        // A lock nobody told us of (no lock-notify): no picture outlives it.
+        if contact::hand::any(app) && idle::locked() {
+            contact::purge(app);
+        }
         // So do calendar fetches (every 15 minutes) and the bar's soon dot.
         calendar::tick(app);
         TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))

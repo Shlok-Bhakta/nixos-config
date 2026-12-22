@@ -26,6 +26,7 @@ and libvulkan at run time (the Nix package sets the RUNPATH); without it
     dotshell msg panel toggle Sound | panel toggle Settings | launcher mode emoji | phone answer ...
     dotshell msg idle warn 5 | idle cancel   the pre-lock countdown (hypridle)
     dotshell msg panel toggle Clock | calendar 2026-12-24   the clock's blind, or its calendar on a day
+    dotshell msg shot             a screenshot you can pick up (src/contact); fails when it cannot, and the bind runs hyprshot
     dotshell lock                 the lock screen (dotshell-lock wraps it)
     dotshell --capture            print who captures the mic, a camera, the screen
     dotshell --shot panel:Notif out.png   draw a surface offscreen from demo data

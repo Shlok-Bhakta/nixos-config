@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use crate::gfx::Canvas;
 
 pub mod flicker;
+mod contact;
 mod tour;
 
 /// Where a dropdown's icon sits on the demo bar.

@@ -98,6 +98,7 @@ pub enum Out {
     Media(crate::media::Ask),
     Phone(crate::phone::Ask),
     Launcher(crate::launcher::Ask),
+    Contact(crate::contact::Ask),
     /// Put this text on the clipboard (the App owns the selection).
     Copy(String),
     /// A little note under the bar at x: shown while asked (None hides),
@@ -143,6 +144,10 @@ pub trait View {
     }
     /// Pointer over something clickable (for the hand cursor).
     fn clickable(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+    /// The pointer aims here: a crosshair.
+    fn cross(&self) -> bool {
         false
     }
     /// Text from the clipboard (Ctrl+V, Shift+Insert) for a focused text field.

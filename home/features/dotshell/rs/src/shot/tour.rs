@@ -54,6 +54,10 @@
 //   <ms> later <secs>              the clock is that much further on
 //   <ms> plan <h:mm> <h:mm> <name> | plan drop <name>   a plan of today comes
 //                                  in (24 hours), or is taken off
+//   <ms> shot                      `dotshell msg shot`: the screen freezes
+//   <ms> takes on|off              whether what the print is dropped on takes it
+//   <ms> launcher                  it opens (it is not drawn): the print and
+//                                  a screenshot half taken go
 //   <ms> still <name>              the dropdown (or the toasts) as it is then,
 //                                  to DOTSHELL_TOUR_STILLS/<name>.png
 //   <ms> end
@@ -91,6 +95,9 @@ enum Surf {
     Blind,
     Panel,
     Toasts,
+    /// A frozen screen, and the print.
+    Select,
+    Print,
     Outside,
 }
 
@@ -128,6 +135,9 @@ enum Do {
     Later(i64),
     Plan(i32, i32, String),
     Drop(String),
+    Shot,
+    Takes(bool),
+    Launcher,
     End,
 }
 
@@ -288,6 +298,9 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                     _ => Do::Drop(to.to_string()),
                 }));
             }
+            "shot" => v.push((at, Do::Shot)),
+            "takes" => v.push((at, Do::Takes(it.next() == Some("on")))),
+            "launcher" => v.push((at, Do::Launcher)),
             "end" => v.push((at, Do::End)),
             _ => return Err(bad()),
         }
@@ -391,12 +404,20 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     st.bed.map = crate::keybed::demo();
     let mut bed: Option<Hung> = None;
     let mut on_bed = watch.is_some().then(|| Small::new("the keyboard", (520, 820, 880, 236), 2));
+    // Screenshots. (The corner the print stands in, and a part of the
+    // screen boxes are drawn over.)
+    let mut shoot = super::contact::Shoot::default();
+    let mut on_print = watch.is_some().then(|| Small::new("the print's corner", (1600, 820, 320, 260), 2));
+    let mut on_lattice = watch.is_some().then(|| Small::new("the frozen screen", (560, 300, 480, 320), 2));
     // One that is left there until the other has shown (Kind::Gone).
     let mut gone: Option<Hung> = None;
     let mut beat = 0u64;
     let mut typing: Vec<(u64, char)> = vec![];
     let mut desk = Canvas::new(W, H).unwrap();
     desktop(&mut desk);
+    // (With the bright window; a frozen screen has it too.)
+    let mut lit = desk.snapshot();
+    white_page(&mut lit);
     // The countdown and the lock show the bar's (demo) time.
     let time = st.bar.time.trim_start_matches('0').to_string();
     let shelf = std::env::var("DOTSHELL_TOUR_STILLS").unwrap_or_else(|_| ".".into());
@@ -412,17 +433,25 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         if panel.as_ref().or(toasts.as_ref()).is_some_and(|h| h.sent) {
             gone = None;
         }
+        shoot.seen(st, now);
         // Inputs due by now, in order: what is under the pointer gets them.
         let mut evs: Vec<(Surf, Pointer)> = vec![];
         let mut keyed: Vec<Key> = vec![];
         let blind_input = blind.as_ref().map(|b| b.0.input());
         let (panel_at, toasts_at) = (panel.as_ref().map(Hung::reach), toasts.as_ref().map(Hung::reach));
+        let shooting = [&shoot.select, &shoot.print].map(|h| h.as_ref().map(Hung::reach));
         let under = |x: f32, y: f32| -> Surf {
+            if shooting[0].as_ref().is_some_and(|r| in_rects(r, x, y, W as f32, H as f32)) {
+                return Surf::Select;
+            }
             if toasts_at.as_ref().is_some_and(|r| in_rects(r, x, y, W as f32, H as f32)) {
                 return Surf::Toasts;
             }
             if panel_at.as_ref().is_some_and(|r| in_rects(r, x, y, W as f32, H as f32)) {
                 return Surf::Panel;
+            }
+            if shooting[1].as_ref().is_some_and(|r| in_rects(r, x, y, W as f32, H as f32)) {
+                return Surf::Print;
             }
             if y < strip && x >= 0.0 && x < W as f32 {
                 return Surf::Bar;
@@ -552,6 +581,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     }
                 }
                 Do::Lock => {
+                    shoot.purge(st);
                     // The wallpaper it blurs: the stand-in desktop.
                     let mut d = Canvas::new(W, H).unwrap();
                     desktop(&mut d);
@@ -642,6 +672,24 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     st.calendar.events.retain(|e| !e.title.starts_with(name.as_str()));
                     dirty = true;
                 }
+                Do::Shot => {
+                    caption = Some(("Print".into(), ms));
+                    tell(ms, "dotshell msg shot");
+                    shoot.aims = vec![[5.0, 41.0, 955.0, 1075.0], [965.0, 41.0, 1915.0, 1075.0]];
+                    if page {
+                        shoot.aims.insert(0, [420.0, 120.0, 1500.0, 940.0]);
+                    }
+                    shoot.ask(st, now);
+                    dirty = true;
+                }
+                Do::Takes(on) => shoot.takes = *on,
+                Do::Launcher => {
+                    caption = Some(("the launcher opens".into(), ms));
+                    tell(ms, "the launcher opens");
+                    shoot.send_off(st, now);
+                    shoot.cancel(st, now);
+                    dirty = true;
+                }
                 Do::End => {}
             }
         }
@@ -712,6 +760,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                         v.pointer(&mut cx, &e);
                     }
                 }
+                (s @ (Surf::Select | Surf::Print), e) => {
+                    let leaves = |st: &State| st.contact.print.as_ref().is_some_and(|p| p.leaving());
+                    let was = leaves(cx.st);
+                    shoot.pointer(&mut cx, s == Surf::Select, e);
+                    // (Caught as it goes.)
+                    asked += usize::from(was && !leaves(cx.st));
+                }
                 (Surf::Panel, e) => {
                     if let Some(h) = panel.as_mut() {
                         h.pointer(&mut cx, e);
@@ -738,7 +793,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             dirty = true;
         }
         for k in keyed {
-            if st.blind.stage > 0 {
+            if let Some(h) = shoot.select.as_mut() {
+                h.view.key(&mut Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 }, &k);
+                dirty = true;
+            } else if st.blind.stage > 0 {
                 if let Some((v, _)) = blind.as_mut() {
                     let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
                     v.key(&mut cx, &k);
@@ -789,6 +847,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 }
                 Out::Tip(Some((s, x, ms))) => tip = Some((crate::tip::TipView::new(s, x, ms.map(|m| now + Duration::from_millis(m))), Canvas::new(1, 1).unwrap(), 0.0)),
                 Out::Tip(None) => tip = None,
+                Out::Contact(a) => {
+                    tell(ms, &format!("asks {a:?}"));
+                    shoot.handle(st, text, now, f, (gpu, late), a);
+                }
                 Out::Wake(m) => wakes.push(ms + m),
                 _ => {}
             }
@@ -842,6 +904,24 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             h.dirty |= dirty;
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
             h.render(&mut cx, f, ms, cost.as_mut());
+        }
+        shoot.render(st, text, &mut outs, now, f, ms, dirty, cost.as_mut());
+        if let Some(w) = on_lattice.as_mut().filter(|_| shoot.select.is_some()) {
+            // The box's size goes along with the pointer, and is not a part
+            // of what it passes over.
+            let (l, t, r, b) = (w.part.0, w.part.1, w.part.0 + w.part.2 as i32, w.part.1 + w.part.3 as i32);
+            let (x0, x1) = ((px as i32 - 150).clamp(l, r), (px as i32 + 150).clamp(l, r));
+            let (y0, y1) = ((py as i32 - 50).clamp(t, b), (py as i32 + 50).clamp(t, b));
+            if x0 < x1 && y0 < y1 {
+                w.flies((x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize));
+            }
+        }
+        for w in on_print.iter_mut().chain(on_lattice.iter_mut()) {
+            if shoot.flying(st, now) {
+                w.flies((w.part.0 as usize, w.part.1 as usize, w.part.2, w.part.3));
+            }
+            let shown: Vec<_> = shoot.low().into_iter().chain(shoot.high()).collect();
+            w.look(if page { &lit } else { &desk }, &shown, asked, finger);
         }
         if st.bed.held && bed.is_none() {
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
@@ -938,7 +1018,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             blind = None;
         }
         dirty = false;
-        if watch.is_some() && out == "/dev/null" {
+        if watch.is_some() && out == "/dev/null" && !shoot.ready() {
             continue;
         }
         // The screen: desktop, blind, bar, tip, then the pointer and caption.
@@ -952,6 +1032,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             screen.draw_canvas(0, strip as i32, pm, &pp, Transform::identity());
         }
         screen.draw_canvas(0, 0, &bar_pm, &pp, Transform::identity());
+        for (pm, x, y) in shoot.low() {
+            screen.draw_canvas(x, y, pm, &pp, Transform::identity());
+        }
         for h in gone.iter().chain(&panel).chain(&toasts).chain(&bed) {
             if let Some(pm) = &h.pm {
                 let (x, y) = h.origin();
@@ -969,6 +1052,14 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         }
         if let Some((_, cv)) = &lock {
             screen.draw_canvas(0, 0, &cv.pm, &pp, Transform::identity());
+        }
+        for (pm, x, y) in shoot.high() {
+            screen.draw_canvas(x, y, pm, &pp, Transform::identity());
+        }
+        shoot.held(&mut screen, px, py);
+        if shoot.ready() {
+            shoot.freeze(st, text, now, f, (gpu, late), screen.snapshot());
+            dirty = true;
         }
         if let Some((s, at)) = &caption {
             let age = ms.saturating_sub(*at);
@@ -1005,8 +1096,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 s.done(&format!("{file}.{end}"));
             }
         }
-        if let Some(s) = on_bed {
-            s.done(&format!("{file}.bed"));
+        for (s, end) in [(on_bed, "bed"), (on_print, "print"), (on_lattice, "frozen")] {
+            if let Some(s) = s {
+                s.done(&format!("{file}.{end}"));
+            }
         }
     }
     eprintln!("tour: {} frames", frames + 1);
@@ -1035,8 +1128,8 @@ fn drawn(with: crate::gfx::Backend, pm: &mut Canvas, f: impl FnOnce(&mut Canvas)
 }
 
 /// A layer surface as app.rs keeps it (Win, open() and render()).
-struct Hung {
-    view: Box<dyn View>,
+pub struct Hung {
+    pub view: Box<dyn View>,
     spec: Spec,
     asked: (u32, u32),
     size: (u32, u32),
@@ -1045,26 +1138,31 @@ struct Hung {
     with: (crate::gfx::Backend, u64),
     /// The frame the compositor's configure lands on.
     due: Option<u64>,
-    dirty: bool,
+    pub dirty: bool,
     /// The buffer on screen.
-    pm: Option<Canvas>,
+    pub pm: Option<Canvas>,
     /// A frame of it has been on screen; one has been sent since another
     /// was left there for it (App::hand_over).
     seen: bool,
-    sent: bool,
+    pub sent: bool,
 }
 
 impl Hung {
-    fn open(mut view: Box<dyn View>, cx: &mut Cx, f: u64, with: (crate::gfx::Backend, u64)) -> Hung {
+    pub fn open(mut view: Box<dyn View>, cx: &mut Cx, f: u64, with: (crate::gfx::Backend, u64)) -> Hung {
         let asked = view.size(cx);
         let spec = view.spec();
+        // (Stretched over all of it.)
+        let asked = if asked == (0, 0) { (W, H) } else { asked };
         Hung { view, spec, asked, size: (0, 0), configured: false, with, due: Some(f + with.1), dirty: true, pm: None, seen: false, sent: false }
     }
 
-    fn origin(&self) -> (i32, i32) {
+    pub fn origin(&self) -> (i32, i32) {
         // (The bar's exclusive zone pushes it down.)
         let (w, h) = self.pm.as_ref().map_or(self.asked, |p| (p.width(), p.height()));
         if self.spec.anchor == smithay_client_toolkit::shell::wlr_layer::Anchor::BOTTOM {
+            return place(&self.spec, w, h);
+        }
+        if self.spec.exclusive == -1 {
             return place(&self.spec, w, h);
         }
         let (x, y) = place(&self.spec, w, 0);
@@ -1072,7 +1170,7 @@ impl Hung {
     }
 
     /// The rectangles that take the pointer, on the screen.
-    fn reach(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+    pub fn reach(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
         let (x, y) = self.origin();
         let whole = self.pm.as_ref().map_or(vec![], |p| vec![(0, 0, p.width() as i32, p.height() as i32)]);
         let r = if self.pm.is_some() { self.view.input().unwrap_or(whole) } else { vec![] };
@@ -1092,7 +1190,7 @@ impl Hung {
         Some(((left + r.0) as f32, (left + r.0 + r.2) as f32, (top + r.1 + r.3) as f32))
     }
 
-    fn pointer(&mut self, cx: &mut Cx, e: Pointer) {
+    pub fn pointer(&mut self, cx: &mut Cx, e: Pointer) {
         let (ox, oy) = self.origin();
         let (ox, oy) = (ox as f32, oy as f32);
         let e = match e {
@@ -1108,7 +1206,7 @@ impl Hung {
         self.dirty = true;
     }
 
-    fn render(&mut self, cx: &mut Cx, f: u64, ms: u64, cost: Option<&mut std::io::BufWriter<std::fs::File>>) {
+    pub fn render(&mut self, cx: &mut Cx, f: u64, ms: u64, cost: Option<&mut std::io::BufWriter<std::fs::File>>) {
         if self.due.is_some_and(|d| f >= d) {
             self.due = None;
             self.size = self.asked;
@@ -1119,7 +1217,7 @@ impl Hung {
             return;
         }
         let t = Instant::now();
-        let want = self.view.size(cx);
+        let want = Some(self.view.size(cx)).filter(|s| *s != (0, 0)).unwrap_or(self.asked);
         self.spec = self.view.spec();
         if want != self.asked {
             self.asked = want;
