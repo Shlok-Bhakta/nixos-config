@@ -171,6 +171,8 @@ pub struct App {
     /// The print's picture, and the print while the pointer has it.
     pub png: Option<std::sync::Arc<crate::contact::hand::Png>>,
     pub lift: Option<crate::contact::hand::Lift>,
+    /// Dropped, on programs that are not done with it.
+    pub given: Vec<crate::contact::hand::Lift>,
     /// Hyprland says when the session locks.
     _lock: Option<crate::lock_notify::Notification>,
     /// The focus grab and the surface kind it closes when cleared.
@@ -244,6 +246,7 @@ impl App {
             hushed: None,
             png: None,
             lift: None,
+            given: vec![],
             _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
             grab: None,
             wins: vec![],

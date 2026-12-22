@@ -110,6 +110,11 @@ pub fn ask(app: &mut App, asker: UnixStream) {
     // been held for this), and what was closed and is fading.
     crate::keybed::off(app);
     app.unfade();
+    if crate::idle::locked() {
+        // (Nor is there one left from before the lock.)
+        super::purge(app);
+        return crate::ipc::reply(&asker, "ok");
+    }
     // Print once more: all of this screen.
     if app.shot.as_ref().is_some_and(|s| s.shown) {
         if let Some((m, cut)) = app.st.contact.sel.as_ref().and_then(|s| s.whole()) {
@@ -118,9 +123,9 @@ pub fn ask(app: &mut App, asker: UnixStream) {
     }
     // Dropped, and the program has not said that it has it: no reason to wait.
     if app.lift.as_ref().is_some_and(|l| l.dropped) {
-        super::hand::finished(app, None);
+        super::hand::set_aside(app);
     }
-    if app.asked.is_some() || app.shot.is_some() || app.lift.is_some() || crate::idle::locked() {
+    if app.asked.is_some() || app.shot.is_some() || app.lift.is_some() {
         return crate::ipc::reply(&asker, "ok");
     }
     if app.shooter.is_none() || app.viewporter.is_none() || !app.can_copy() {
@@ -350,7 +355,7 @@ pub fn uncover(app: &mut App, monitor: &str) {
         return app.dirty_kind(Kind::Select);
     }
     if let Some(a) = app.shot.take().and_then(|mut s| s.asker.take()) {
-        crate::ipc::reply(&a, "no picture");
+        crate::ipc::reply(&a, if crate::idle::locked() { "ok" } else { "no picture" });
     }
     app.st.contact.sel = None;
     if app.st.contact.print.is_none() {

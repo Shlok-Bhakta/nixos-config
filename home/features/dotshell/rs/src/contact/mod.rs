@@ -123,6 +123,9 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
     if app.st.contact.sel.as_ref().is_none_or(|s| s.over) {
         return;
     }
+    if crate::idle::locked() {
+        return purge(app);
+    }
     let Some(rgba) = app.shot.as_mut().and_then(|s| s.cut(monitor, cut)) else { return cancel(app) };
     // On the clipboard before anything else happens.
     let size = (cut[2], cut[3]);

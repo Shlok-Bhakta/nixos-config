@@ -27,7 +27,7 @@ use smithay_client_toolkit::{
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicU64, Ordering::SeqCst},
+    atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
     Arc, Condvar, Mutex,
 };
 use std::time::{Duration, Instant};
@@ -53,6 +53,8 @@ pub struct Png {
 /// Locks so far. A thread that makes a file for a drop looks at it after:
 /// what was made across a lock goes again.
 static LOCKS: AtomicU64 = AtomicU64::new(0);
+/// There may be files of drops.
+static MADE: AtomicBool = AtomicBool::new(false);
 /// Each picture's file has a folder of its own, so that the name can be the
 /// one you will read and still be nobody else's.
 static FILES: AtomicU64 = AtomicU64::new(0);
@@ -91,7 +93,10 @@ impl Png {
         let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
         let path = match file.take().filter(|f| f.0.exists()) {
             Some((p, _)) => p,
-            None => write(&dir.join(FILES.fetch_add(1, SeqCst).to_string()), &self.name, &data, 0o600).ok()?,
+            None => {
+                MADE.store(true, SeqCst);
+                write(&dir.join(FILES.fetch_add(1, SeqCst).to_string()), &self.name, &data, 0o600).ok()?
+            }
         };
         if LOCKS.load(SeqCst) != locks {
             unmake(&path);
@@ -280,7 +285,7 @@ pub fn send(app: &mut App, source: &WlDataSource, mime: String, mut fd: WritePip
         }
         Some((s, Copied::Picture(p))) if s.inner() == source => serve(p.clone(), mime, fd),
         _ => {
-            let Some(png) = app.lift.as_ref().filter(|l| l.source.inner() == source).map(|l| l.png.clone()) else { return };
+            let Some(png) = app.lift.iter().chain(&app.given).find(|l| l.source.inner() == source).map(|l| l.png.clone()) else { return };
             if mime == URIS {
                 // Whether it then takes the file or not.
                 expire(app, png.file.clone());
@@ -347,6 +352,7 @@ pub fn cancelled(app: &mut App, source: &WlDataSource) {
     if app.copied.as_ref().is_some_and(|(s, _)| s.inner() == source) {
         app.copied = None;
     }
+    app.given.retain(|l| l.source.inner() != source);
     if !holds(app, source) {
         return;
     }
@@ -374,6 +380,7 @@ pub fn dropped(app: &mut App, source: &WlDataSource) {
     }
     let id = source.id();
     let _ = app.lp.insert_source(Timer::from_duration(MUTE), move |_, _, app: &mut App| {
+        app.given.retain(|l| l.source.inner().id() != id);
         if app.lift.as_ref().is_some_and(|l| l.source.inner().id() == id) {
             finished(app, None);
         }
@@ -381,8 +388,18 @@ pub fn dropped(app: &mut App, source: &WlDataSource) {
     });
 }
 
+/// Another shot is wanted while a program still takes its time with what was
+/// dropped on it: the print is no more, the program gets it all the same.
+pub fn set_aside(app: &mut App) {
+    app.given.extend(app.lift.take());
+    super::end(app);
+}
+
 /// The program has it: the print is where it was going.
 pub fn finished(app: &mut App, source: Option<&WlDataSource>) {
+    if let Some(s) = source {
+        app.given.retain(|l| l.source.inner() != s);
+    }
     if source.is_some_and(|s| !holds(app, s)) {
         return;
     }
@@ -417,9 +434,9 @@ pub fn save(app: &mut App) {
     });
 }
 
-/// Whether there is still a print to be had.
+/// Whether there is still a print to be had, or a file of one.
 pub fn any(app: &App) -> bool {
-    app.png.is_some() || app.lift.is_some()
+    app.png.is_some() || app.lift.is_some() || !app.given.is_empty() || MADE.load(SeqCst)
 }
 
 /// The lock: the print is no more, nor are the files of its drops. (What was
@@ -429,9 +446,11 @@ pub fn purge(app: &mut App) {
     // (The clipboard has the same picture: only let go of here.)
     app.png = None;
     app.lift = None;
+    app.given.clear();
     // (Before the files go: a thread that makes one now sees it, or its file
     // is among them.)
     LOCKS.fetch_add(1, SeqCst);
+    MADE.store(false, SeqCst);
     if drops().exists() {
         wipe();
     }
