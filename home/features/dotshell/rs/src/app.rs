@@ -66,6 +66,8 @@ pub enum Kind {
     Blind,
     /// The keyboard that shows while Super is held (keybed/).
     Keybed,
+    /// The film of old clips while Super is held with V (clip/).
+    Strip,
     /// The lattice over a frozen screen, the print on its way from there,
     /// and in its corner (contact/).
     Select,
@@ -175,6 +177,9 @@ pub struct App {
     pub given: Vec<crate::contact::hand::Lift>,
     /// Hyprland says when the session locks.
     _lock: Option<crate::lock_notify::Notification>,
+    /// Super held with V, and what puts a clip on the clipboard (clip/).
+    pub hold: crate::clip::Hold,
+    pub strip: crate::clip::hand::Hand,
     /// The focus grab and the surface kind it closes when cleared.
     grab: Option<(grab::Grab, Kind)>,
     pub wins: Vec<Win>,
@@ -248,6 +253,8 @@ impl App {
             lift: None,
             given: vec![],
             _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
+            hold: Default::default(),
+            strip: crate::clip::hand::Hand::new(globals, &qh),
             grab: None,
             wins: vec![],
             dialogs: Default::default(),
@@ -262,6 +269,11 @@ impl App {
             qh,
             lp,
         }
+    }
+
+    /// The keyboard is on one of these surfaces, not on a window.
+    pub fn has_keys(&self) -> bool {
+        self.key_on.is_some()
     }
 
     pub fn monitor_of(&self, output: &wl_output::WlOutput) -> String {
@@ -280,6 +292,7 @@ impl App {
         }
         // Nor does the print stay beside them, or a screenshot half taken.
         if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
+            crate::clip::leave(self);
             crate::contact::send_off(self, true);
             crate::contact::cancel(self);
         }
@@ -411,7 +424,7 @@ impl App {
             self.st.blind.reset();
             self.dirty_all();
         }
-        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight) {
+        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Strip) {
             self.shrink();
         }
     }
@@ -683,6 +696,7 @@ impl App {
             self.close_kind(Kind::Toasts);
             self.st.notifs.hover(None, now);
         }
+        crate::clip::sweep(self);
         crate::contact::sweep(self);
         #[cfg(feature = "gpu")]
         if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
@@ -1018,7 +1032,10 @@ impl App {
                 }
             }
             // Before a screenshot (hyprland.lua).
-            ["keybed", "off"] => crate::keybed::off(self),
+            ["keybed", "off"] => {
+                crate::keybed::off(self);
+                crate::clip::off(self);
+            }
             // hypridle, just before it locks, and on any input after.
             ["idle", "warn"] => crate::idle::warn(self, 5),
             ["idle", "warn", secs] => crate::idle::warn(self, secs.parse().unwrap_or(5)),
@@ -1054,6 +1071,11 @@ impl App {
     /// `launcher toggle`, or `launcher mode <list>` to open straight into one
     /// list (a second press of the same key closes).
     fn launcher(&mut self, want: Option<&str>) {
+        // (Asked for by a key let go of after the screen locked. "ok" all the
+        // same: clipboard.sh would bring rofi otherwise.)
+        if crate::idle::locked() {
+            return;
+        }
         use crate::launcher::Mode;
         let open = self.wins.iter().any(|w| w.kind == Kind::Launcher);
         let mode = want.and_then(Mode::parse);

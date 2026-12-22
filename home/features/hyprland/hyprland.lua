@@ -283,7 +283,7 @@ end
 -- Apps and actions live on SUPER + CTRL so every plain letter stays free:
 --   SUPER + Space     launcher           SUPER + Return     terminal (Ghostty)
 --   SUPER + CTRL + B  browser            SUPER + CTRL + E   files
---   SUPER + CTRL + Y  VS Code            SUPER + V          clipboard
+--   SUPER + CTRL + Y  VS Code            SUPER + V          clipboard (V V: paste an older one)
 --   SUPER + CTRL + R  calculator         SUPER + CTRL + Space  emoji
 --   CTRL + ALT + Delete  power menu (the launcher's last list)
 --   SUPER + CTRL + S  screenshot         SUPER + CTRL + C   color picker
@@ -318,9 +318,152 @@ end
 -- (transparent) and under the lock (locked) too, so the keyboard cannot stay.
 hl.bind("SUPER_L", hl.dsp.event("keybed down"), { long_press = true, non_consuming = true, description = "Workspaces: Keyboard map" })
 hl.bind("SUPER_L", hl.dsp.event("keybed up"), { release = true, non_consuming = true, transparent = true, locked = true })
--- Once it is up, dragging or scrolling with SUPER puts it away.
+
+-- SUPER + V and let go: the clipboard list. Keep SUPER down and tap V again:
+-- dotshell's Clip Strip (src/clip) comes up on the clip before the newest one;
+-- V goes older, SHIFT + V newer, letting go of SUPER pastes, Escape or any
+-- other key backs out (and that other key does what it always does).
+--
+-- There is no submap in this, so none can stay on: a hold is only the table
+-- below, and what listens to the keys does so only while it is there. It ends,
+-- whatever dotshell does or does not do, with the first of these:
+--   * SUPER goes up (told here before any bind, submap or inhibitor, and under
+--     the lock too)
+--   * a key that is not V or SHIFT, or a click or scroll with SUPER
+--   * a look every second finds SUPER up (another VT or an unplugged keyboard
+--     took the key up with it)
+--   * nothing pressed for 30 s
+--   * the config is read again: all of this starts afresh
+-- dotshell hears of each step on the event socket; no process starts for a
+-- tap. It has its own ways out for when it hears nothing more.
+local SUPER_KEYS = { [133] = true, [134] = true } -- xkb codes: evdev's and 8
+local SHIFT_KEYS = { [50] = true, [62] = true }
+local V_KEY = 55 -- (kb_layout is us everywhere)
+local hold, keysHeard, holdClock
+
+local function clipEvent(what)
+  hl.dispatch(hl.dsp.event("clip " .. what))
+end
+
+local function superDown()
+  return hl.is_key_down(133) or hl.is_key_down(134)
+end
+
+local function clipList()
+  hl.exec_cmd(home .. "/.config/hypr/clipboard.sh")
+end
+
+-- On only during a hold: an application has these keys otherwise.
+local holdBinds = {}
+
+local function endHold()
+  hold = nil
+  for _, b in ipairs(holdBinds) do
+    b:set_enabled(false)
+  end
+  if holdClock then
+    holdClock:set_enabled(false)
+  end
+  if keysHeard then
+    keysHeard:remove()
+    keysHeard = nil
+  end
+end
+
+-- Backing out. What called it off may be Escape, whose bind comes after this:
+-- that one is still there for it, until the next key.
+local function callOff()
+  if hold and not hold.over then
+    hold.over = true
+    clipEvent("off")
+  end
+end
+
+local function heldKey(code, time, state)
+  if not hold or hold.over then
+    return endHold()
+  end
+  if state == 0 then
+    -- (The other SUPER may still be down.)
+    if SUPER_KEYS[code] and not hl.is_key_down(code == 133 and 134 or 133) then
+      local taps = hold.taps
+      endHold()
+      if taps > 1 and #hl.get_layers({ namespace = "dotshell-bar" }) > 0 then
+        clipEvent("paste " .. time)
+      else
+        clipList()
+      end
+    end
+  elseif code == V_KEY then
+    hold.at = time
+  elseif not SUPER_KEYS[code] and not SHIFT_KEYS[code] then
+    callOff()
+  end
+end
+
+local function holdTick()
+  if not hold or hold.over then
+    return endHold()
+  end
+  hold.ticks = hold.ticks + 1
+  if hold.ticks > 30 or not superDown() then
+    callOff()
+    return endHold()
+  end
+  clipEvent("held")
+end
+
+local function clipTap(newer)
+  if hold and not hold.over then
+    hold.taps = hold.taps + 1
+    hold.ticks = 0
+    clipEvent((newer and "newer " or "older ") .. hold.at)
+    return
+  end
+  -- (SUPER is on a key nobody knows: there will be no letting go of it.)
+  if not superDown() then
+    return clipList()
+  end
+  endHold()
+  hold = { taps = 1, ticks = 0, at = 0 }
+  keysHeard = hl.on("input.keyboard.key", heldKey)
+  for _, b in ipairs(holdBinds) do
+    b:set_enabled(true)
+  end
+  if holdClock then
+    holdClock:set_enabled(true)
+  else
+    holdClock = hl.timer(holdTick, { timeout = 1000, type = "repeat" })
+  end
+  clipEvent("ready")
+end
+
+bind(mod("V"), function()
+  clipTap(false)
+end, "Launch: Clipboard")
+
+holdBinds = {
+  -- (After the first V this is nobody's yet, and before it never seen here.)
+  hl.bind(mod("SHIFT + V"), function()
+    if hold and not hold.over and hold.taps > 1 then
+      clipTap(true)
+    end
+  end),
+  -- heldKey has called it off. This only keeps the key from the window.
+  hl.bind("Escape", function()
+    return { pass_event = not hold }
+  end, { ignore_mods = true }),
+}
+for _, b in ipairs(holdBinds) do
+  b:set_enabled(false)
+end
+
+-- Dragging or scrolling with SUPER puts either of them away.
 for _, key in ipairs({ "mouse:272", "mouse:273", "mouse_down", "mouse_up" }) do
-  hl.bind(mod(key), hl.dsp.event("keybed up"), { non_consuming = true })
+  hl.bind(mod(key), function()
+    hl.dispatch(hl.dsp.event("keybed up"))
+    callOff()
+  end, { non_consuming = true })
 end
 
 local directions = {
@@ -367,7 +510,6 @@ bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"), "Launch: 
 bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"), "Launch: Browser")
 bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"), "Launch: Files")
 bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"), "Launch: VS Code")
-bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"), "Launch: Clipboard")
 -- The launcher's other lists, opened straight to; the same keys close them.
 bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"), "Launch: Calculator")
 bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "Launch: Emoji")
@@ -452,7 +594,7 @@ hl.layer_rule({
 -- fade, a short one, for the dimming round them to come and go with.
 hl.layer_rule({
   name = "dotshell-no-anim",
-  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|frozen|shot|print)$" },
+  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|frozen|shot|print)$" },
   no_anim = true,
 })
 
