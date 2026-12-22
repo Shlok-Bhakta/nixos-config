@@ -76,14 +76,14 @@ pub struct Take {
 /// A box was let go of, or a window clicked: these pixels of this screen.
 pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
     let now = Instant::now();
-    let found = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| (f.px, f.size, f.full));
+    let found = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| (f.px, f.size));
     let at = app.output_named(monitor).and_then(|o| app.outputs.info(&o)?.logical_position);
     // The screens are live again, all of them, whatever comes of it.
     if let Some(s) = app.st.contact.sel.as_mut() {
         s.leave(None, now);
     }
     app.dirty_kind(Kind::Select);
-    let (Some((px, size, full)), Some(at)) = (found, at) else { return };
+    let (Some((px, size)), Some(at)) = (found, at) else { return };
     if app.st.take.reel.is_some() {
         return;
     }
@@ -104,7 +104,7 @@ pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
     if let Some(out) = app.output_named(monitor) {
         let sides = marks::sides(place, size);
         if sides.is_empty() {
-            app.st.take.marks.as_mut().map(|m| m.covered(full, now));
+            look(app);
             app.open(Kind::Marks, out.clone(), Box::new(LampView::new()));
         }
         for side in sides {
@@ -117,7 +117,8 @@ pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
 /// bar is covered, and its sign.
 pub fn look(app: &mut App) {
     let Some(r) = app.st.take.reel.as_ref().filter(|r| marks::sides(r.place, r.size).is_empty()) else { return };
-    let covered = contact::capture::windows().iter().any(|w| w.0 == r.monitor && w.2);
+    // (If nobody can say, it may be.)
+    let covered = contact::capture::windows().iter().find(|w| w.0 == r.monitor).is_none_or(|w| w.2);
     if let Some(m) = app.st.take.marks.as_mut() {
         m.covered(covered, Instant::now());
     }
@@ -207,7 +208,10 @@ pub fn happens(app: &mut App, id: u32, ev: Ev) {
             tick(app, id);
         }
         Do::Stop => {
-            fade(app, now);
+            // (The lamp goes with the recorder: there is no other sign.)
+            if !marks::sides(r.place, r.size).is_empty() {
+                fade(app, now);
+            }
             child::signal(app, libc::SIGINT);
             sign(app);
             after(app, STOP, id, move |app| {

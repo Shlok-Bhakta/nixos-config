@@ -101,6 +101,7 @@ pub fn start(app: &mut App, how: How) -> std::io::Result<()> {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut proc = tied(&mut c, libc::SIGINT).spawn()?;
     let err = proc.stderr.take().map(OwnedFd::from);
+    let pid = proc.id();
     let mut child = Child { proc, err: None, line: vec![], last: String::new(), begun: false };
     let added = (|| {
         let err = err?;
@@ -111,10 +112,10 @@ pub fn start(app: &mut App, how: How) -> std::io::Result<()> {
         child.err = Some(err.try_clone().ok()?.into());
         let ends = unsafe { libc::syscall(libc::SYS_pidfd_open, child.proc.id(), 0) } as i32;
         let ends = (ends >= 0).then(|| unsafe { OwnedFd::from_raw_fd(ends) })?;
-        let says = app.lp.insert_source(Generic::new(err, Interest::READ, Mode::Level), move |_, _, app: &mut App| Ok(if hear(app, id) { PostAction::Continue } else { PostAction::Remove }));
+        let says = app.lp.insert_source(Generic::new(err, Interest::READ, Mode::Level), move |_, _, app: &mut App| Ok(if hear(app, id, pid) { PostAction::Continue } else { PostAction::Remove }));
         let gone = app.lp.insert_source(Generic::new(ends, Interest::READ, Mode::Level), move |_, _, app: &mut App| {
             // (Its last words may say that it had begun.)
-            hear(app, id);
+            hear(app, id, pid);
             if let Some(mut c) = app.child.take_if(|_| app.st.take.reel.as_ref().is_some_and(|r| r.id == id)) {
                 if !c.proc.wait().is_ok_and(|s| s.success()) {
                     eprintln!("dotshell: the recorder ({how:?}) ended: {}", c.last);
@@ -134,12 +135,13 @@ pub fn start(app: &mut App, how: How) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Reads what the recorder has said. False: it will say no more.
-fn hear(app: &mut App, id: u32) -> bool {
+/// Reads what the recorder `pid` has said. False: it will say no more. (Its
+/// pipe may end after another has taken over from it.)
+fn hear(app: &mut App, id: u32, pid: u32) -> bool {
     let mut buf = [0u8; 4096];
     let mut begins = false;
     let more = loop {
-        let Some(c) = app.child.as_mut() else { break false };
+        let Some(c) = app.child.as_mut().filter(|c| c.proc.id() == pid) else { break false };
         let Some(err) = c.err.as_mut() else { break false };
         let n = match err.read(&mut buf) {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break true,
