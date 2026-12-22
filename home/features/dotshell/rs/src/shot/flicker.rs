@@ -251,11 +251,13 @@ impl Checker {
         }
         let finger = self.fingers.iter().any(|f| *f + 3 > self.n);
         let ways = (if finger { 3 } else { 1 }..=12).flat_map(|d| [(0, d), (0, -d), (d, 0), (-d, 0)]);
-        let of = |(dx, dy): (i32, i32)| off.iter().copied().filter(|t| self.moved(a, m, t.0, t.1, dx, dy)).collect::<Vec<_>>();
-        let most = ways.map(of).max_by_key(|hit| hit.len()).unwrap_or_default();
-        // (Called back on its way it was on that way before. And a row of dots
-        // that goes by looks the same again soon.)
-        let stood = most.iter().filter(|t| self.diff(w, a, t.0, t.1) <= SAME && !self.moving(n - 3, n - 1, t.0, t.1, false)).count();
+        let of = |(dx, dy): (i32, i32)| (off.iter().copied().filter(|t| self.moved(a, m, t.0, t.1, dx, dy)).collect::<Vec<_>>(), (dx, dy));
+        let (most, (dx, dy)) = ways.map(of).max_by_key(|hit| hit.0.len()).unwrap_or_default();
+        // (Called back on its way it was on that way before, there or where it
+        // came from. And a row of dots that goes by looks the same again soon.)
+        let still = |x: usize, y: usize| self.diff(w, a, x, y) <= SAME;
+        let from = |t: &(usize, usize)| ((t.0 as i32 - dx) as usize, (t.1 as i32 - dy) as usize);
+        let stood = most.iter().filter(|t| still(t.0, t.1) && still(from(t).0, from(t).1) && !self.moving(n - 3, n - 1, t.0, t.1, false)).count();
         if stood >= JUMP && 2 * stood > most.len() && 2 * most.len() > all {
             let f = self.find(&most, frame, 1, "it jumps");
             self.found.extend(f);
@@ -900,6 +902,31 @@ mod tests {
             c.push(&f, 160, 200, &[]);
         }
         assert!(c.found.iter().any(|f| f.frame == 12 && f.tiles > 0), "{:?}", c.found);
+    }
+
+    /// A lower edge on its way down and called back, into a row of tiles it
+    /// was not in before; out of the blue it is a jump.
+    #[test]
+    fn an_edge_called_back_is_no_jump() {
+        for (way, found) in [([176, 184, 191, 197, 191, 184], 0), ([191, 191, 191, 197, 191, 191], 1)] {
+            let mut c = Checker::default();
+            for k in 0..20 {
+                let edge = way[k.clamp(6, 11) - 6];
+                let px: Vec<u8> = (0..240 * 160).flat_map(|i| {
+                    let v = match (i / 160).cmp(&edge) {
+                        std::cmp::Ordering::Less => 18,
+                        std::cmp::Ordering::Equal => 55,
+                        std::cmp::Ordering::Greater => 26,
+                    };
+                    [v, v, v, 255]
+                }).collect();
+                if [6, 9].contains(&k) {
+                    c.asked();
+                }
+                c.push(&px, 160, 240, &[]);
+            }
+            assert_eq!(c.found.iter().filter(|f| f.what == "it jumps").count(), found, "{way:?} {:?}", c.found);
+        }
     }
 
     /// One thing goes, and what comes in its place is two frames late.
