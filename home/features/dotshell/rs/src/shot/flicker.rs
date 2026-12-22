@@ -15,7 +15,7 @@
 // Regions that glow or turn by design (`lively`) are only held to not
 // blinking: their light as a whole may not drop or leap for a frame or two.
 
-const T: usize = 16;
+pub const T: usize = 16;
 /// How different two tiles are (mean of the channels' differences, 0-255)
 /// to count as the same, and as another picture. A card's faint fill on the
 /// panel is about 8.
@@ -27,6 +27,9 @@ const REACH: i32 = 96;
 const LAST: usize = 3;
 /// And a hole between two things: longer, it is two separate things.
 const HOLE: u8 = 8;
+/// So many frames after it was asked to a surface may still go: its place is
+/// kept until another has it, and that one's size is agreed on first.
+const LATE: u64 = 6;
 /// How much light (an 8 px spot's mean, 0-255) a place may lose in a frame
 /// where it swells and fades: a swell of 0.9 s loses about 4 at its fastest,
 /// cut off it loses 14 to 70.
@@ -55,6 +58,8 @@ pub struct Checker {
     n: u64,
     /// The frames something was asked for on.
     asked: Vec<u64>,
+    /// The frames a finger (or a held button) took what is there along on.
+    fingers: Vec<u64>,
     pub found: Vec<Flash>,
     /// What was let pass because it was asked for: called back on its way,
     /// or two requests that close together; or as something that went by
@@ -62,6 +67,13 @@ pub struct Checker {
     pub excused: usize,
     /// What is there when nothing else is, as RGB, for the holes.
     pub ground: Option<Vec<u8>>,
+    /// The tiles of the next frame that a surface lies over: whatever it
+    /// shows there, it is no hole (a card's own ground is much like the
+    /// desktop's).
+    pub solid: Vec<bool>,
+    /// The frames a dropdown or the blind was asked to come or go on.
+    /// (and whether to come).
+    turned: Vec<(u64, bool)>,
     /// For how many frames each tile has shown just that, and whether there
     /// was something before.
     bare: Vec<(u8, bool)>,
@@ -82,6 +94,19 @@ impl Checker {
         self.asked.push(self.n);
     }
 
+    /// A dropdown, or the blind, was asked to `come` or to go just before
+    /// the next frame.
+    pub fn turned(&mut self, come: bool) {
+        self.turned.push((self.n, come));
+    }
+
+    /// A finger takes what is there along with the next frame: what goes the
+    /// other way by itself may then seem to go to and fro. (That it is the
+    /// same picture that does is still asked.)
+    pub fn finger(&mut self) {
+        self.fingers.push(self.n);
+    }
+
     /// A whole surface comes or goes with the next frame.
     pub fn swap(&mut self) {
         self.swaps.push(self.n);
@@ -97,6 +122,10 @@ impl Checker {
     /// Between frames `a` and `z` one thing was asked for, and then another.
     fn there_and_back(&self, a: usize, z: usize) -> bool {
         let from = self.n + 1 - (self.past.len() - 1 - a) as u64;
+        // (A dropdown opened and closed.)
+        if self.turned.iter().filter(|f| f.0 + LATE >= from && f.0 <= self.n).count() > 1 {
+            return true;
+        }
         self.asked_at(a + 1, 4) && self.asked_at(z, 4) && self.asked.iter().filter(|f| **f + 4 >= from).count() > 1
     }
 
@@ -194,10 +223,11 @@ impl Checker {
         bare.resize(self.w.div_ceil(T) * self.h.div_ceil(T), (u8::MAX, false));
         let mut hit: std::collections::BTreeMap<u8, Vec<(usize, usize)>> = Default::default();
         let mut tiles = bare.iter_mut();
+        let mut solid = std::mem::take(&mut self.solid).into_iter();
         for y in (0..self.h).step_by(T) {
             for x in (0..self.w).step_by(T) {
                 let Some(b) = tiles.next() else { continue };
-                if self.diff(&self.past[self.past.len() - 1], &ground, x, y) <= 2.0 * SAME {
+                if !solid.next().unwrap_or(false) && self.diff(&self.past[self.past.len() - 1], &ground, x, y) <= 2.0 * SAME {
                     b.0 = b.0.saturating_add(1);
                     continue;
                 }
@@ -211,9 +241,18 @@ impl Checker {
         self.ground = Some(ground);
         for (k, tiles) in hit {
             let from = self.n - k as u64;
-            // (All of a card; less is a gap going by.)
-            let Some(f) = self.find(&tiles, from, k as usize, "a hole between two things").filter(|f| f.tiles >= 90) else { continue };
-            if self.asked.iter().filter(|a| **a + 1 >= from && **a <= self.n).count() > 1 {
+            // (All of a card; a gap that goes by is thin.)
+            let core = tiles.iter().filter(|(x, y)| [y.wrapping_sub(T), y + T].iter().all(|yy| tiles.contains(&(*x, *yy)))).count();
+            let Some(f) = self.find(&tiles, from, k as usize, "a hole between two things").filter(|f| f.tiles >= 90 && core >= 40) else { continue };
+            // A dropdown asked for once has to come without one; closed and
+            // opened again it is what was asked for. So is what comes into a
+            // place that was free, or closed, before it was asked to come.
+            // Where no dropdown did it, two requests do: toasts come and go.
+            // (It goes up to LATE frames after it was asked to.)
+            let turned: Vec<_> = self.turned.iter().filter(|a| a.0 + LATE >= from && a.0 <= self.n).collect();
+            let later = |a: u64| a > from && a <= self.n;
+            let twice = turned.is_empty() && self.asked.iter().filter(|a| **a + LATE >= from && **a <= self.n).count() > 1;
+            if twice || turned.len() > 1 || turned.iter().any(|a| later(a.0)) || turned.iter().all(|a| !a.1) && self.asked.iter().any(|a| later(*a)) {
                 self.excused += 1;
             } else {
                 self.found.push(f);
@@ -287,7 +326,9 @@ impl Checker {
                 }
             }
         }
-        if let Some(h) = hit.first() {
+        // (A dot is on two at least; one alone is the edge of one that went
+        // into a brighter.)
+        if let Some(h) = hit.first().filter(|_| hit.len() > 1) {
             self.found.push(Flash { frame: self.n - 1, frames: 1, what: "a glow drops at once", at: (h.0, h.1, 8, 8), tiles: hit.len() });
         }
     }
@@ -365,6 +406,9 @@ impl Checker {
             let (a, z) = (n - 2 - k, n - 1);
             let mut hit: Vec<(usize, usize)> = vec![];
             let mut both = 0;
+            let from = self.n + 1 - (n - 1 - a) as u64;
+            let finger = self.fingers.iter().any(|f| *f >= from && *f <= self.n);
+            let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
             for y in (0..self.h).step_by(T) {
                 for x in (0..self.w).step_by(T) {
                     if inside(x, y) || self.diff(&self.past[a], &self.past[z], x, y) > SAME {
@@ -375,14 +419,13 @@ impl Checker {
                     }
                     // Over plain ground something may just be passing.
                     let plain = self.busy(&self.past[a], x, y) < 40.0;
-                    let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
                     // (Only what was on its way can be called back: what
                     // stood still and jumped, just then too, flashed.)
                     let back = called && (self.stirs(a, x, y) || self.there_and_back(a, z));
                     if (plain || back) && (self.passing(&self.past[a + 1], &self.past[a], &self.past[a], x, y) || self.passing(&self.past[z - 1], &self.past[z], &self.past[z], x, y)) {
                         continue;
                     }
-                    if self.moving(a, z, x, y, back) {
+                    if self.moving(a, z, x, y, back || finger) {
                         continue;
                     }
                     // On its way already when it was called back: what it had
@@ -411,12 +454,13 @@ impl Checker {
             }
             self.excused += usize::from(both >= 3);
             // Between things that cross at speed, before (or set off just
-            // then) and after, something went by: a spot no bigger than a few words, or a thin strip of
-            // bare card or panel.
+            // then) and after, something went by: a spot no bigger than a few
+            // words, or a thin strip of bare card or panel. (More of it while a
+            // finger or a request has things go against each other.)
             let low = hit.iter().map(|t| t.1).min().unwrap_or(0);
             let busy = hit.iter().all(|t| (self.asked_at(a + 1, 1) || self.stirs(a, t.0, t.1)) && self.stirs(z, t.0, t.1));
             let thin = hit.len() < 24 && hit.iter().all(|t| t.1 <= low + T && self.busy(&self.past[a], t.0, t.1) < 12.0);
-            if hit.len() >= 3 && busy && (hit.len() < 8 || thin) {
+            if hit.len() >= 3 && (busy || finger) && (hit.len() < if finger || called { 13 } else { 8 } || thin) {
                 self.excused += 1;
                 hit.clear();
             }
@@ -426,7 +470,6 @@ impl Checker {
             // (What was called back half-way may have grown and shrunk; it
             // may not have gone.)
             let whole = (0, 0, self.w, self.h);
-            let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
             let held = if called { (0.3, 3.0) } else if k == 1 { (0.94, 1.06) } else { (0.8, 1.25) };
             for (r, (low, high)) in lively.iter().map(|r| (r, if called { held } else { (0.75, 1.3) })).chain([(&whole, held)]) {
                 let light = |f: &[u8]| {
@@ -468,7 +511,8 @@ pub struct Edges {
 impl Edges {
     /// This frame's edges by name; `asked`: something was asked for since
     /// the last one (whatever turns, turns for that).
-    pub fn push(&mut self, asked: bool, edges: impl Iterator<Item = (String, f32)>) {
+    /// `finger`: one takes them along, while they may be on a way of their own.
+    pub fn push(&mut self, asked: bool, finger: bool, edges: impl Iterator<Item = (String, f32)>) {
         self.n += 1;
         if asked {
             self.asked = self.n;
@@ -483,7 +527,7 @@ impl Edges {
             // (An answer shows a frame after it was asked for, at most two.)
             let quiet = (self.n - self.asked).saturating_sub(1).min(7) as usize;
             let own = &past[past.len().saturating_sub(quiet)..];
-            if jitters(own) {
+            if if finger { own.len() == 7 && turns(own) > 3 } else { jitters(own) } {
                 self.found.push(Flash { frame: self.n - 1, frames: 1, what: "an edge jitters", at: (v as usize, own[own.len() - 2] as usize, 0, 0), tiles: 0 });
                 eprintln!("flicker: {name}: {own:?}");
                 past.clear();
@@ -492,6 +536,12 @@ impl Edges {
         }
         self.seen = next;
     }
+}
+
+/// How often that turns round.
+fn turns(at: &[f32]) -> usize {
+    let moves: Vec<f32> = at.windows(2).map(|w| w[1] - w[0]).filter(|s| *s != 0.0).collect();
+    moves.windows(2).filter(|w| w[0] * w[1] < 0.0).count()
 }
 
 fn jitters(at: &[f32]) -> bool {
@@ -580,7 +630,7 @@ impl Guard {
         // Over a dark desktop.
         let px: Vec<u8> = pm.pixmap().unwrap().data().chunks_exact(4).flat_map(|p| [0, 1, 2, 3].map(|c| p[c] + ([24, 24, 37, 255][c] * (255 - p[3] as u32) / 255) as u8)).collect();
         self.pixels.push(&px, pm.width() as usize, pm.height() as usize, lively);
-        self.edges.push(asked, edges(name, view).into_iter());
+        self.edges.push(asked, false, edges(name, view).into_iter());
         if let (false, Ok(dir)) = (self.pixels.found.is_empty(), std::env::var("DOTSHELL_FLICKER_SEEN")) {
             self.pixels.strip(&format!("{dir}/{name}.png"));
         }
@@ -758,12 +808,16 @@ mod tests {
     #[test]
     fn a_hole_between_two_different_things_is_found() {
         let flat = |v: u8| vec![v; 160 * 200 * 4];
-        for (hole, asks, found) in [(0, 1, 0), (2, 1, 1), (5, 1, 1), (2, 2, 0)] {
+        // (Asked to come twice, or closed first and then something came, it is
+        // what was asked for; and where a surface lies it is no hole.)
+        for (hole, asks, solid, found) in [(0, 1, false, 0), (2, 1, false, 1), (5, 1, false, 1), (2, 2, false, 0), (2, 1, true, 0)] {
             let mut c = Checker { ground: Some(vec![20; 160 * 200 * 3]), ..Default::default() };
             for k in 0..30 {
                 if (10..10 + asks).contains(&k) {
                     c.asked();
+                    c.turned(true);
                 }
+                c.solid = vec![solid; 10 * 13];
                 let px = if k < 10 { flat(60) } else if k < 10 + hole { flat(20) } else { frame(48).iter().map(|v| v + 25).collect() };
                 c.push(&px, 160, 200, &[]);
             }
@@ -781,8 +835,8 @@ mod tests {
                 let mut px = vec![20u8; 160 * 200 * 4];
                 let k = if cut.is_some_and(|c| k >= c) { 0 } else { k.min(54) };
                 let v = 90.0 + 80.0 * (0.5 - 0.5 * (k as f32 / 54.0 * std::f32::consts::TAU).cos());
-                for y in 40..50 {
-                    px[(y * 160 + 40) * 4..(y * 160 + 50) * 4].fill(v as u8);
+                for y in 43..53 {
+                    px[(y * 160 + 43) * 4..(y * 160 + 53) * 4].fill(v as u8);
                 }
                 c.push(&px, 160, 200, &[]);
                 c.glows(((32, 32, 72, 72), (60, 60, 8, 8)));

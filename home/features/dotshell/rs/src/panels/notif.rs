@@ -232,6 +232,11 @@ impl NotifPanel {
         self.flies.iter().any(|f| now < f.2 + Duration::from_millis(FLY_MS + LAND_MS))
     }
 
+    /// How far the list is scrolled as it is seen, on a whole pixel.
+    fn off(&self, now: Instant) -> f32 {
+        (self.scroll + self.push.get(now)).clamp(0.0, (self.deck.height(now) - self.view(now)).max(0.0)).round()
+    }
+
     /// How much of the list shows.
     fn view(&self, now: Instant) -> f32 {
         self.deck.height(now).min(LIST_MAX).round()
@@ -245,12 +250,12 @@ impl NotifPanel {
             let whole = self.deck.flow.busy(now);
             let base = self.deck.flow.base.as_ref().filter(|_| whole);
             let first = base.into_iter().chain(self.hold.iter()).filter_map(|k| self.stood.iter().find(|s| s.0 == *k)).chain(self.stood.iter());
-            // (While things move it stands on a whole pixel: half-way between
-            // two, what is around it would be rounded now up, now down.)
-            let at = |was: f32| if whole { was.round() } else { was };
-            let still = first.filter_map(|(k, was)| tops.iter().find(|t| t.0 == *k).map(|t| (k.clone(), t.1 - at(*was)))).next();
+            let still = first.filter_map(|(k, was)| tops.iter().find(|t| t.0 == *k).map(|t| (k.clone(), t.1 - *was))).next();
             if let Some((k, s)) = still {
-                self.scroll = s;
+                // (Where there is no way to go yet it gives way, for good: to
+                // catch up once there is would take it there and back.)
+                let way = if self.reveal.is_some() { f32::MAX } else { (self.deck.height(now) - LIST_MAX).max(0.0) };
+                self.scroll = s.min(way);
                 // (That one, until all of it rests.)
                 self.hold = Some(k);
             }
@@ -287,7 +292,9 @@ impl NotifPanel {
     fn scroll_by(&mut self, d: f32, now: Instant, ms: u64) {
         let most = (self.deck.height(now) - LIST_MAX).max(0.0);
         let shown = (self.scroll + self.push.get(now)).clamp(0.0, most);
-        self.scroll = (if ms > 0 { self.scroll } else { shown } + d).clamp(0.0, most);
+        // (In parts of a pixel that add up without a rest.)
+        let to = if ms > 0 { self.scroll } else { shown } + (d * 64.0).round() / 64.0;
+        self.scroll = to.clamp(0.0, most);
         self.push = Glide::still(if ms > 0 { shown - self.scroll } else { 0.0 });
         self.push.go(0.0, now, 0, ms, Curve::Out);
         self.stood.clear();
@@ -394,7 +401,7 @@ impl Panel for NotifPanel {
         let y0 = ui.y;
         let vis = self.view(now);
         let total = self.deck.height(now);
-        let off = (self.scroll + self.push.get(now)).clamp(0.0, (total - vis).max(0.0));
+        let off = self.off(now);
         ui.hit(x - PAD, y0, W, vis, "list");
         let ox = x - PAD;
         let pointer = ui.pointer.map(|(px, py)| (px - ox, py - y0)).filter(|p| p.1 >= 0.0 && p.1 < vis);
@@ -431,7 +438,8 @@ impl Panel for NotifPanel {
         match id {
             "quiet" => nf.quiet = !nf.quiet,
             "clear" if nf.clearable() => {
-                self.deck.sweep(self.scroll, LIST_MAX, cx.now, |n| n.id >= crate::notifs::DIALOG);
+                let shown = self.off(cx.now);
+                self.deck.sweep(shown, LIST_MAX, cx.now, |n| n.id >= crate::notifs::DIALOG);
                 self.scroll = 0.0;
                 self.push = Glide::still(0.0);
                 self.stood.clear();
@@ -953,8 +961,8 @@ mod tests {
             pan(&mut d, 0.4, -1.5, false);
         }
         assert_eq!(top(&d), from - 9.0);
-        pan(&mut d, 0.0, -10.5, false);
-        assert_eq!(top(&d), (from - 19.5).round());
+        pan(&mut d, 0.0, -10.4, false);
+        assert_eq!(top(&d), from - 19.0);
         pan(&mut d, 0.0, 0.0, true);
         // Aside it is the card that goes.
         let was = top(&d);
@@ -1153,6 +1161,24 @@ mod tests {
             let now = d.at("card:8").unwrap().1;
             assert!((now - y).abs() <= 1.0, "frame {k}: {y} to {now}");
         }
+    }
+
+    /// Pushed down while there was no way to scroll yet, it is not brought
+    /// back once there is.
+    #[test]
+    fn the_card_in_hand_never_goes_down_and_up_again() {
+        let mut d = Desk::new(vec![long(1, "Mail"), note(2, "Chat")]);
+        let more = d.view.hits().iter().find(|h| h.id.starts_with("more:")).unwrap().id.clone();
+        d.press(&more);
+        let mut tops = vec![];
+        for k in 0..60 {
+            if (1..5).contains(&k) {
+                d.st.notifs.incoming(long(10 + k, &format!("App {k}")), d.now);
+            }
+            d.frame();
+            tops.extend(d.at("card:1").map(|r| r.1));
+        }
+        assert!(tops.windows(2).all(|w| w[1] >= w[0]) && tops[tops.len() - 1] > tops[0] + 50.0, "{tops:?}");
     }
 
     #[test]

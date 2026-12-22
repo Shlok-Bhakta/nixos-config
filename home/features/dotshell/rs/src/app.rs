@@ -240,7 +240,10 @@ impl App {
     /// until the dropdown, or the toasts, that come in their place have been
     /// there for a frame (frame()), or it takes them longer than this.
     fn hand_over(&mut self, kind: Kind, mut waits: u32) {
-        self.wins.retain(|w| w.kind != Kind::Gone);
+        // (One that never got to show leaves nothing: what is there for it
+        // goes on being there for the next.)
+        let seen = self.wins.iter().any(|w| w.kind == kind && w.shown.is_some());
+        self.wins.retain(|w| w.kind != if seen { Kind::Gone } else { kind });
         for w in self.wins.iter_mut() {
             w.sent = false;
             if w.kind == kind {
@@ -251,7 +254,8 @@ impl App {
         // late than a hole.)
         let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(150)), move |_, _, app: &mut App| {
             waits -= 1;
-            if waits > 0 && app.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Toasts) && w.shown.is_none()) {
+            let next = if app.wins.iter().any(|w| w.kind == Kind::Panel) { Kind::Panel } else { Kind::Toasts };
+            if waits > 0 && app.wins.iter().any(|w| w.kind == next && w.shown.is_none()) {
                 return TimeoutAction::ToDuration(Duration::from_millis(150));
             }
             app.wins.retain(|w| w.kind != Kind::Gone);
@@ -267,15 +271,14 @@ impl App {
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
-        if kind == Kind::Panel {
-            self.wins.retain(|w| w.kind != Kind::Gone);
-        }
         let had = self.wins.iter().any(|w| w.kind == kind);
         if had && kind == Kind::Panel {
             self.st.open = None;
             // Toasts that come back do so in its place.
             if crate::toasts::wanted(&self.st) {
                 self.hand_over(kind, 2);
+            } else {
+                self.wins.retain(|w| w.kind != Kind::Gone);
             }
             self.dirty_all();
         }
@@ -693,8 +696,9 @@ impl App {
         let fresh = was.as_ref().map_or(true, |o| o.monitor != monitor);
         let Some(output) = self.output_named(monitor) else { return };
         self.hand_over(Kind::Panel, 10);
-        // In the place of toasts it is simply there too.
-        let fresh = fresh && !self.wins.iter().any(|w| w.kind == Kind::Toasts && w.monitor == monitor && w.seen);
+        // In the place of toasts it is simply there too, or in that of one
+        // closed just now that is still to be seen.
+        let fresh = fresh && !self.wins.iter().any(|w| w.monitor == monitor && (w.kind == Kind::Toasts && w.seen || w.kind == Kind::Gone));
         self.st.open = Some(Open { panel: name.clone(), monitor: monitor.to_string(), x, fresh });
         let Some(view) = crate::panels::make(&name, &mut self.st, fresh) else { return };
         if name == "Phone" {
@@ -971,10 +975,13 @@ impl CompositorHandler for App {
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
         let mut over = false;
+        // (A dropdown's place is for the next one, if one is coming: toasts
+        // that are there besides do not take it.)
+        let coming = self.wins.iter().any(|w| w.kind == Kind::Panel);
         if let Some(w) = self.wins.iter_mut().find(|w| w.layer.wl_surface() == surface) {
             w.frame_pending = false;
             w.seen |= w.sent;
-            over = w.sent && matches!(w.kind, Kind::Panel | Kind::Toasts);
+            over = w.sent && (w.kind == Kind::Panel || w.kind == Kind::Toasts && !coming);
         }
         if over {
             self.wins.retain(|w| w.kind != Kind::Gone);

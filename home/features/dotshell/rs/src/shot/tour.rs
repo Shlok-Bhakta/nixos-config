@@ -301,6 +301,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut swipes: Vec<(u64, i32)> = vec![];
     let mut wheel: Vec<(u64, i32)> = vec![];
     let mut pans: Vec<(u64, (f32, f32), bool)> = vec![];
+    let mut rolled = 0u64;
     let mut caption: Option<(String, u64)> = None;
     let mut next = 0usize;
     let mut dirty = true;
@@ -328,6 +329,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         // What was drawn last has been on screen now.
         for h in panel.iter_mut().chain(toasts.iter_mut()).filter(|h| h.sent) {
             h.seen = true;
+        }
+        if panel.as_ref().or(toasts.as_ref()).is_some_and(|h| h.sent) {
             gone = None;
         }
         // Inputs due by now, in order: what is under the pointer gets them.
@@ -491,6 +494,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             keyed.push(Key { code: 0, ch: Some(c), ctrl: false, shift: false, alt: false, logo: false });
             false
         });
+        if wheel.iter().any(|w| w.0 <= ms) {
+            rolled = ms + 120;
+        }
         wheel.retain(|&(at, dir)| {
             if at > ms {
                 return true;
@@ -499,6 +505,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             asked = true;
             false
         });
+        // (Or a held button, or the wheel, whose notches glide.)
+        let finger = ms < rolled || pans.iter().any(|p| p.0 <= ms + 50) || moved && held.is_some();
         pans.retain(|&(at, (dx, dy), lift)| {
             if at > ms {
                 return true;
@@ -661,7 +669,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         }
         if let Some(w) = watch.as_mut() {
             let shown: Vec<&Hung> = gone.iter().chain(&panel).chain(&toasts).collect();
-            w.look(&desk, &shown, st, asked);
+            w.look(&desk, &shown, st, asked, finger);
         }
         for name in stills.drain(..) {
             if let Some(pm) = panel.as_ref().or(toasts.as_ref()).and_then(|h| h.pm.as_ref()).and_then(|c| c.pixmap()) {
@@ -891,6 +899,8 @@ struct Watch {
     edges: super::flicker::Edges,
     /// The surfaces there the frame before.
     up: Vec<&'static str>,
+    /// The dropdown that was open then, and whether the blind was down.
+    hung: (Option<String>, bool),
     /// How to spoil frames, and which; those that were.
     spoil: (String, Vec<u64>),
     spoiled: Vec<u64>,
@@ -904,10 +914,10 @@ impl Watch {
     fn new(file: String) -> Watch {
         let (how, at) = super::flicker::spoilt();
         let spoil = (how, at.iter().map(|ms| ms * 60 / 1000).collect());
-        Watch { file, pixels: Default::default(), edges: Default::default(), up: vec![], spoil, spoiled: vec![], n: 0 }
+        Watch { file, pixels: Default::default(), edges: Default::default(), up: vec![], hung: (None, false), spoil, spoiled: vec![], n: 0 }
     }
 
-    fn look(&mut self, desk: &Canvas, shown: &[&Hung], st: &State, asked: bool) {
+    fn look(&mut self, desk: &Canvas, shown: &[&Hung], st: &State, asked: bool, finger: bool) {
         let (px, py, w, h) = PART;
         let Some(mut c) = Canvas::new(w as u32, h as u32) else { return };
         let pp = PixmapPaint::default();
@@ -945,8 +955,27 @@ impl Watch {
                 bare.draw_canvas(-(px as i32), -(py as i32), desk, &pp, Transform::identity());
                 self.pixels.ground = bare.pixmap().map(|p| p.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect());
             }
+            // (A page of the settings is no other dropdown.)
+            let open = st.open.as_ref().map(|o| crate::panels::settings_page(&o.panel).map_or(o.panel.as_str(), |_| "Settings").to_string());
+            let hung = (open, st.blind.stage > 0);
+            if hung != self.hung {
+                self.pixels.turned(hung.0.is_some() || hung.1);
+            }
+            self.hung = hung;
+            self.pixels.solid = (0..h.div_ceil(super::flicker::T) * w.div_ceil(super::flicker::T)).map(|k| {
+                let (x, y) = (k % w.div_ceil(super::flicker::T) * super::flicker::T, k / w.div_ceil(super::flicker::T) * super::flicker::T);
+                let on = |s: &&Hung| {
+                    let ((ox, oy), Some(p)) = (s.origin(), s.pm.as_ref().and_then(|c| c.pixmap())) else { return false };
+                    let at = |d: usize, e: usize| p.pixel((x + px + d) as u32 - ox as u32, (y + py + e) as u32 - oy as u32).is_some_and(|p| p.alpha() > 127);
+                    (x + px) as i32 >= ox && (y + py) as i32 >= oy && [(0, 0), (super::flicker::T - 1, 0), (0, super::flicker::T - 1), (super::flicker::T - 1, super::flicker::T - 1)].iter().all(|(d, e)| at(*d, *e))
+                };
+                shown.iter().any(on)
+            }).collect();
             if asked {
                 self.pixels.asked();
+            }
+            if finger {
+                self.pixels.finger();
             }
             let had = self.pixels.found.len();
             self.pixels.push(p.data(), w, h, &lively);
@@ -957,7 +986,7 @@ impl Watch {
                 self.pixels.strip(&format!("{dir}/{:05}.png", self.n));
             }
         }
-        self.edges.push(asked, edges.into_iter());
+        self.edges.push(asked, finger, edges.into_iter());
         self.n += 1;
     }
 
@@ -984,7 +1013,10 @@ type Desk<'a> = (&'a mut Option<Hung>, &'a mut Option<Hung>, &'a mut Option<Hung
 
 /// App::hand_over(Panel).
 fn hand_over((panel, toasts, gone): Desk) {
-    *gone = panel.take();
+    let left = panel.take();
+    if left.as_ref().is_some_and(|p| p.pm.is_some()) || gone.is_none() {
+        *gone = left;
+    }
     if let Some(t) = toasts {
         t.sent = false;
     }
@@ -995,6 +1027,8 @@ fn shut(st: &mut State, (panel, toasts, gone): Desk) {
     st.open = None;
     if crate::toasts::wanted(st) {
         hand_over((panel, toasts, gone));
+    } else {
+        *gone = None;
     }
     *panel = None;
 }
@@ -1015,8 +1049,8 @@ fn toggle(st: &mut State, text: &mut Text, (panel, toasts, gone): Desk, name: &s
         st.page = want;
         return;
     }
-    let fresh = was.is_none() && !toasts.as_ref().is_some_and(|t| t.seen);
     hand_over((panel, toasts, gone));
+    let fresh = was.is_none() && !toasts.as_ref().is_some_and(|t| t.seen) && gone.is_none();
     st.open = Some(crate::state::Open { panel: want.clone(), monitor: "DEMO".into(), x, fresh });
     let mut outs = vec![];
     *panel = make(&want, st, fresh).map(|v| Hung::open(v, &mut Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 }, f, with));

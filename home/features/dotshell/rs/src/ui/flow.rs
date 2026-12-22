@@ -451,6 +451,9 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
     /// Where everything is in a window that begins `off` down the column.
     /// (To the pixel.)
     pub fn spots(&self, now: Instant, off: f32) -> Vec<Spot> {
+        // (Once for all of them: rounded each by itself, those above the
+        // window and those in it would go different ways at a half.)
+        let off = off.round();
         let busy = self.clock.busy(now);
         let l = self.laid(now);
         let (tops, end) = (l.y.iter().map(|y| (y - off).round()).collect::<Vec<_>>(), (l.end - off).round());
@@ -512,6 +515,7 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
     /// room from here on, so its edge follows the fold from the start; the
     /// window is to be at 0 after this. (The next sync folds the room.)
     pub fn sweep(&mut self, top: f32, view: f32, now: Instant, goes: impl Fn(&T) -> bool) {
+        let top = top.round();
         let spots = self.spots(now, top);
         let l = self.laid(now);
         let mut n = 0;
@@ -637,6 +641,18 @@ mod tests {
     type F = Flow<u32, ()>;
     fn sync(f: &mut F, want: &[(u32, f32)], now: Instant) {
         f.sync(want.iter().map(|w| Want { key: w.0, val: (), tall: w.1, edge: 0.0, gap: 0.0 }).collect(), now, false, &[], |_| Enter::Arrive, |_, _| Leave::Slide, RESIZE);
+    }
+
+    /// Scrolled by halves of a pixel, all of them go the same way: no gap is
+    /// now one more, now one less.
+    #[test]
+    fn a_slow_scroll_leaves_the_gaps_as_they_are() {
+        let (t0, mut f) = (Instant::now(), F::default());
+        sync(&mut f, &[(1, 90.0), (2, 90.0), (3, 90.0)], t0);
+        for k in 0..200 {
+            let s = f.spots(t0 + ms(2000), k as f32 / 2.0);
+            assert!(s.windows(2).all(|w| w[1].y - w[0].y == 90.0), "{k}: {:?}", s.iter().map(|s| s.y).collect::<Vec<_>>());
+        }
     }
 
     #[test]

@@ -124,6 +124,11 @@ impl View for Toasts {
         let now = cx.now;
         let cut = self.cut(cx);
         let nf = &cx.st.notifs;
+        // (A dropdown's place they take at once, however far gone they were;
+        // from under the blind they fade back.)
+        if self.covered && nf.cover == Cover::None && self.hem.is_none() {
+            self.there = Glide::still(1.0);
+        }
         self.covered = nf.cover != Cover::None;
         // No age on a toast: it has only just come (the panel's cards keep theirs).
         // (Covered, they are the picture they were.)
@@ -150,7 +155,9 @@ impl View for Toasts {
             }
         }
         self.frames = self.deck.frames(now).into_iter().map(|f| (f.0, f.1 + SLACK, f.2, f.3, f.4)).collect();
-        self.moving = self.deck.busy(now) || self.there.busy(now);
+        // (Gone from sight, what still moves in them does not count.)
+        let gone = there <= 0.0 && self.there.end() <= 0.0;
+        self.moving = !gone && (self.deck.busy(now) || self.there.busy(now));
         self.bare = !self.moving && (self.frames.is_empty() || there <= 0.0);
         if self.covered {
             // Nothing of what is only on its way out takes the pointer.
@@ -236,6 +243,8 @@ pub fn turn(st: &mut State, now: Instant, up: bool, card: Option<(f32, f32, f32)
         _ if !covered => Cover::None,
         _ if st.open.is_none() => Cover::Blind,
         Some((from, to, foot)) => Cover::Card { from, to, foot },
+        // (One that takes the place of another: that one is still there.)
+        None if was != Cover::None => was,
         None => Cover::Coming,
     };
     let nf = &mut st.notifs;
@@ -477,6 +486,48 @@ mod tests {
             }
             assert!(whole > 20_000 && seen.len() >= 7, "{whole} {seen:?}");
             assert_eq!(seen.last(), Some(&0));
+        }
+    }
+
+    /// Another dropdown in the place of one: they do not show in between.
+    #[test]
+    fn they_stay_away_from_one_dropdown_to_the_next() {
+        let mut c = Corner::new(0);
+        c.st.notifs.incoming(Notif { id: 1, app: "Mail".into(), summary: "note".into(), critical: true, ..Default::default() }, c.now);
+        c.run(20);
+        open(&mut c, "Sound");
+        c.card = Some((1400.0, 1812.0, 90.0));
+        c.run(4);
+        let before = lit(&c.pm);
+        // The next has been asked for, and is not there yet.
+        open(&mut c, "Notif");
+        c.card = None;
+        for _ in 0..12 {
+            c.run(1);
+            assert!(c.view.is_none() || lit(&c.pm) <= before);
+        }
+        assert!(c.view.is_none());
+    }
+
+    /// A dropdown closed again before they had gone, or while one was still
+    /// moving in them: they stand there at once then too.
+    #[test]
+    fn a_dropdown_closed_at_once_gives_their_place_back_too() {
+        for frames in 1..14 {
+            let mut c = Corner::new(0);
+            for id in 1..=2 {
+                c.st.notifs.incoming(Notif { id, app: "Mail".into(), summary: "note".into(), timeout: 60_000, ..Default::default() }, c.now);
+            }
+            c.run(20);
+            c.st.notifs.incoming(Notif { id: 3, app: "Mail".into(), summary: "note".into(), timeout: 60_000, ..Default::default() }, c.now);
+            c.run(2);
+            open(&mut c, "Sound");
+            c.card = Some((1400.0, 1812.0, 90.0));
+            c.run(frames);
+            (c.st.open, c.card) = (None, None);
+            c.run(1);
+            let full = c.pm.pixmap().unwrap().pixels().iter().filter(|p| p.alpha() > 250).count();
+            assert!(full > 40_000, "{frames}: {full}");
         }
     }
 
