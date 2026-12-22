@@ -500,8 +500,8 @@ end, "Launch: Clipboard, V V for older")
 
 -- The windows. Told to dotshell, by their stable ids (which are what their
 -- pictures are asked for by):
---   ready <ms> <id> <id> ...   ALT + Tab: these, the first the one in the gate
---                              now, the rest from the last used on (it too)
+--   ready <id> <id> <id> ...   ALT + Tab: the one in the gate, then all of
+--                              them from the last used on
 --   older|newer <id> <ms>      this one is in the gate; if it was before, that
 --                              was the end of the film
 --   list <id> <id> ...         one was closed: the same as ready, no tap
@@ -572,7 +572,7 @@ function cut.begin(h, newer)
   closeHeard = hl.on("window.close", function(w)
     cut.closed(w)
   end)
-  tell(cut, "ready " .. h.at .. " " .. reel(h))
+  tell(cut, "ready " .. reel(h))
 end
 
 function cut.step(h, newer)

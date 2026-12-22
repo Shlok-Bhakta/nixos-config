@@ -236,6 +236,11 @@ impl Pilot {
         out
     }
 
+    /// What this window is lit for, whatever else is lit on its workspace.
+    pub fn light(&self, window: &str) -> Option<Light> {
+        self.jobs.iter().filter(|j| j.window == window && matches!(j.space, Some(Some(_)))).filter_map(|j| j.light).max()
+    }
+
     /// For --shot and the tour: a job whose window is known, `ago` seconds old.
     pub fn demo(&mut self, shell: u32, space: i64, ago: u64, now: Instant) {
         self.jobs.retain(|j| j.shell != shell);

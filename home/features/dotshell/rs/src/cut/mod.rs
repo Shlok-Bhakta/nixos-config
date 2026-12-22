@@ -9,8 +9,8 @@
 // gate, and switches by itself as Alt goes up, whether this program runs or
 // not. It says so on the event socket, windows by their stable ids, and this
 // shows what it is told and decides nothing:
-//   ready <ms> <gate> <id>...   Tab went down with Alt (then, by the key's
-//                               clock): these windows, the last used first
+//   ready <gate> <id>...        Tab went down with Alt: these windows, the
+//                               last used first, and which is in the gate
 //   older, newer <gate> <ms>    another Tab, or Shift+Tab; the gate it was
 //                               already means the film's end
 //   list <gate> <id>...         a window closed
@@ -32,9 +32,9 @@ mod pics;
 mod tests;
 
 use crate::app::{App, Kind};
-use crate::clip::since;
+use crate::clip::{clock, since};
 use crate::film::{self, near, Named, Phase};
-use crate::pilot::Light;
+use crate::pilot::{Light, Pilot};
 pub use face::{FilmView, Windows, FH, FW};
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use pics::small;
@@ -48,10 +48,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tiny_skia::Pixmap;
 
-/// Alt is held for so long, from the first Tab on, before anything shows
-/// (ms). Alt+Tab as one stroke is over in 60 to 110; from 150 on a film that
-/// is waited for feels late.
-pub const HOLD: u32 = 120;
+/// Alt is held for so long, from the first Tab on, before anything shows.
+/// Meant to be longer than Alt+Tab as one stroke, and no longer than it has
+/// to be. (Nobody's strokes have been timed for it: a guess to be tried.)
+const HOLD: Duration = Duration::from_millis(120);
 /// Not a word from Hyprland for so long, which has one every second.
 const LOST: Duration = Duration::from_secs(3);
 /// So long after the key nobody is looking for where it went any more (ms).
@@ -110,10 +110,15 @@ fn trace(what: &str, key: u32) {
 /// Hyprland's `custom` events that are for this.
 pub fn event(app: &mut App, arg: &str) {
     let words: Vec<&str> = arg.split_whitespace().collect();
+    // (The compositor says when the session locks. This is for one that
+    // does not.)
+    if app.cut.on && crate::idle::locked() {
+        return off(app);
+    }
     let ms = |w: &str| w.parse().unwrap_or(0);
     let all = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     match words[..] {
-        ["cut", "ready", key, gate, ref ids @ ..] => ready(app, ms(key), gate, all(ids)),
+        ["cut", "ready", gate, ref ids @ ..] => ready(app, gate, all(ids)),
         ["cut", way @ ("older" | "newer"), gate, key] => tap(app, if way == "older" { 1 } else { -1 }, gate, ms(key)),
         ["cut", "list", gate, ref ids @ ..] => list(app, gate, all(ids)),
         ["cut", "held"] if app.cut.on => wait(app),
@@ -129,7 +134,7 @@ fn barred(app: &App) -> bool {
 }
 
 /// The first Tab. Nothing is done yet but to wait.
-fn ready(app: &mut App, key: u32, gate: &str, ids: Vec<String>) {
+fn ready(app: &mut App, gate: &str, ids: Vec<String>) {
     leave(app);
     if crate::idle::locked() {
         return;
@@ -141,9 +146,8 @@ fn ready(app: &mut App, key: u32, gate: &str, ids: Vec<String>) {
     app.cut.on = true;
     app.cut.gate = gate.into();
     app.cut.ids = ids;
-    app.cut.tapped = Some(key);
-    let left = HOLD.saturating_sub(since(key).unwrap_or(0));
-    let t = app.lp.insert_source(Timer::from_duration(Duration::from_millis(left as u64)), |_, _, app: &mut App| {
+    app.cut.tapped = Some(clock());
+    let t = app.lp.insert_source(Timer::from_duration(HOLD), |_, _, app: &mut App| {
         app.cut.come = None;
         come(app);
         TimeoutAction::Drop
@@ -159,7 +163,7 @@ fn come(app: &mut App) {
     }
     let focused = app.st.bar.focused.clone();
     let Some(out) = app.output_named(&focused).or_else(|| app.outputs.outputs().next()) else { return };
-    let windows = crate::sources::hypr("j/clients").and_then(|t| serde_json::from_str(&t).ok()).map(|v| read(&v, &app.cut.ids)).unwrap_or_default();
+    let windows = crate::sources::hypr("j/clients").and_then(|t| serde_json::from_str(&t).ok()).map(|v| read(&v, &app.cut.ids, &app.st.pilot)).unwrap_or_default();
     // (One it does not know: rather no film than one without the window
     // that Alt leads to.)
     let Some(gate) = windows.iter().position(|w| w.id == app.cut.gate) else { return };
@@ -178,7 +182,7 @@ fn come(app: &mut App) {
 }
 
 /// These windows, in this order, from Hyprland's list of all of them.
-fn read(clients: &serde_json::Value, ids: &[String]) -> Vec<Window> {
+fn read(clients: &serde_json::Value, ids: &[String], pilot: &Pilot) -> Vec<Window> {
     let all: Vec<&serde_json::Value> = clients.as_array().into_iter().flatten().collect();
     let one = |id: &String| {
         let w = all.iter().find(|w| w["stableId"].as_str() == Some(id))?;
@@ -187,7 +191,7 @@ fn read(clients: &serde_json::Value, ids: &[String]) -> Vec<Window> {
             id: id.clone(),
             class: w["class"].as_str().unwrap_or("").into(),
             key: crate::keybed::key_of(crate::sources::id_of(&w["workspace"])),
-            light: None,
+            light: w["address"].as_str().and_then(|a| pilot.light(a.trim_start_matches("0x"))),
             // (1 is maximised: the bar is still there.)
             full: w["fullscreen"].as_i64().is_some_and(|f| f >= 2),
             middle: (n("at", 0) + n("size", 0) / 2.0, n("at", 1) + n("size", 1) / 2.0),

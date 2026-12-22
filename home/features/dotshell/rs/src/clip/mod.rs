@@ -127,7 +127,7 @@ pub struct Hold {
 }
 
 /// CLOCK_MONOTONIC in ms, as the keys' times are.
-fn clock() -> u32 {
+pub fn clock() -> u32 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
     (t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000) as u32

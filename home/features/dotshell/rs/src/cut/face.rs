@@ -95,15 +95,17 @@ fn icon(st: &State, pm: &mut Canvas, w: &Window) {
     }
 }
 
-/// The workspace's key, on a corner of the film's own black.
+/// The workspace's key, in a corner cut out of the frame: the film's own
+/// black.
 fn key(pm: &mut Canvas, k: char, c: Rgba) {
     let rows = crate::art::small_glyph(k);
-    let wide = rows[0].len() as f32;
-    let (w, h) = ((wide - 1.0) * PITCH + 2.0 * R + 14.0, 6.0 * PITCH + 2.0 * R + 14.0);
-    crate::ui::rrect(pm, 6.0, FH as f32 - 6.0 - h, w, h, 5.0, CRUST.a(0.82));
+    let wide = (rows[0].len() - 1) as f32 * PITCH + 2.0 * R;
+    let high = 6.0 * PITCH + 2.0 * R;
+    let (w, h) = (wide + 16.0, high + 14.0);
+    crate::ui::rrect(pm, -8.0, FH as f32 - h, w + 8.0, h + 8.0, 5.0, CRUST);
     for (y, row) in rows.iter().enumerate() {
         for (x, _) in row.bytes().enumerate().filter(|(_, b)| *b == b'#') {
-            dot(pm, 13.0 + R + x as f32 * PITCH, FH as f32 - 6.0 - h + 7.0 + R + y as f32 * PITCH, R, c);
+            dot(pm, 8.0 + R + x as f32 * PITCH, FH as f32 - h + 8.0 + R + y as f32 * PITCH, R, c);
         }
     }
 }

@@ -241,15 +241,24 @@ fn nothing_flickers() {
 
 #[test]
 fn reads_the_windows_it_is_told() {
-    let w = |id: &str, space: serde_json::Value, full: i32| serde_json::json!({"stableId": id, "class": "kitty", "title": "secret", "at": [100, 36], "size": [800, 600], "workspace": space, "fullscreen": full});
+    let w = |id: &str, space: serde_json::Value, full: i32| serde_json::json!({"stableId": id, "address": format!("0x{}", &id[7..]), "class": "kitty", "title": "secret", "at": [100, 36], "size": [800, 600], "workspace": space, "fullscreen": full});
     let all = serde_json::json!([w("18000001", serde_json::json!({"id": 3, "name": "3"}), 0), w("18000002", serde_json::json!({"id": 13, "name": "C"}), 2), w("18000003", serde_json::json!({"id": -99, "name": "special:magic"}), 1)]);
     let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     // In the order told, not the one they are listed in; and none that is
     // not there.
-    let got = read(&all, &ids(&["18000003", "18000001", "1800000f", "18000002"]));
+    // The second's command failed; that of another on its workspace did not.
+    let (now, mut pilot) = (Instant::now(), crate::pilot::Pilot::default());
+    for (shell, code) in [(2, 1), (4, 0)] {
+        pilot.demo(shell, 13, 90, now);
+        pilot.demo_end(shell, code, &[3], now);
+    }
+    pilot.demo(1, 3, 90, now);
+    let got = read(&all, &ids(&["18000003", "18000001", "1800000f", "18000002"]), &pilot);
+    assert_eq!(got.iter().map(|w| w.light).collect::<Vec<_>>(), [None, None, Some(Light::Failed)]);
+    assert_eq!(pilot.light("4"), Some(Light::Done));
     assert_eq!(got.iter().map(|w| (w.id.as_str(), w.key, w.full)).collect::<Vec<_>>(), [("18000003", None, false), ("18000001", Some('3'), false), ("18000002", Some('C'), true)]);
     assert_eq!(got[1].middle, (500.0, 336.0));
-    assert!(read(&serde_json::json!({}), &ids(&["1"])).is_empty());
+    assert!(read(&serde_json::json!({}), &ids(&["1"]), &pilot).is_empty());
 }
 
 #[test]
