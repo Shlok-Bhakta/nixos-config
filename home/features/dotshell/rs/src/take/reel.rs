@@ -116,7 +116,7 @@ impl Reel {
 }
 
 /// Encoders take no less than this, in pixels.
-const LEAST: i32 = 64;
+pub const LEAST: i32 = 64;
 
 /// What to ask a recorder for, so that it films the pixels `cut` (x, y,
 /// width, height) of a screen: they are told in the compositor's units, whole

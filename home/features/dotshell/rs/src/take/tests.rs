@@ -179,6 +179,12 @@ fn the_box_shows_what_will_be_filmed() {
     let line = one.cut((300.0, 400.0), (499.0, 411.0));
     assert_eq!(promise(&one, line, false), ([300.0, 400.0, 500.0, 412.0], (200, 12)));
     assert_eq!(promise(&one, line, true), ([300.0, 374.0, 500.0, 438.0], (200, 64)));
+    // Dragged, it stays where it was begun, whichever way it goes.
+    assert_eq!(promise(&one, one.strip((300.0, 400.0), (310.0, 402.0)), true).0, [300.0, 400.0, 364.0, 464.0]);
+    assert_eq!(promise(&one, one.strip((300.0, 400.0), (290.0, 398.0)), true).0, [237.0, 337.0, 301.0, 401.0]);
+    assert_eq!(promise(&one, one.strip((300.0, 400.0), (500.0, 600.0)), true).0, promise(&one, one.cut((300.0, 400.0), (500.0, 600.0)), true).0);
+    // (At the screen's end there is only one way.)
+    assert_eq!(promise(&one, one.strip((1900.0, 400.0), (1910.0, 402.0)), true).0, [1856.0, 400.0, 1920.0, 464.0]);
     // For any box on any screen it is what the recorder is asked for.
     for f in [one, f((1280.0, 720.0), (1920, 1080))] {
         for i in 0..400u32 {

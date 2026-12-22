@@ -67,6 +67,17 @@ impl Field {
         [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
     }
 
+    /// The same for a film, which has a least size: a smaller box grows from
+    /// where it was begun, the way it is pulled.
+    pub fn strip(&self, a: (f32, f32), b: (f32, f32)) -> [u32; 4] {
+        let k = self.scale();
+        let far = |a: f32, b: f32, k: f32| {
+            let least = (crate::take::reel::LEAST as f32 - 1.0) / k;
+            if b < a { b.min(a - least) } else { b.max(a + least) }
+        };
+        self.cut(a, (far(a.0, b.0, k.0), far(a.1, b.1, k.1)))
+    }
+
     /// The window at a point, or the whole screen.
     fn aim(&self, x: f32, y: f32) -> Option<Rect> {
         self.aims.iter().copied().find(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
@@ -143,7 +154,8 @@ impl Sel {
     /// The box on this screen, in its pixels, once there is one.
     pub fn boxed(&self, monitor: &str) -> Option<[u32; 4]> {
         let d = self.drag.as_ref().filter(|d| d.moved && d.monitor == monitor)?;
-        Some(self.field(monitor)?.cut(d.from, d.to))
+        let f = self.field(monitor)?;
+        Some(if self.film { f.strip(d.from, d.to) } else { f.cut(d.from, d.to) })
     }
 
     /// The window that would be taken on this screen.
@@ -426,7 +438,7 @@ impl View for SelectView {
                 d.to = p;
                 let (moved, from) = (d.moved, d.from);
                 let Some(f) = sel.field(&self.monitor) else { return };
-                let cut = if moved { f.cut(from, p) } else { f.click(from.0, from.1) };
+                let cut = if moved && sel.film { f.strip(from, p) } else if moved { f.cut(from, p) } else { f.click(from.0, from.1) };
                 cx.out.push(Out::Contact(Ask::Take { monitor: self.monitor.clone(), cut }));
             }
             _ => {}
