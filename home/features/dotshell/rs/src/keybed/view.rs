@@ -95,6 +95,8 @@ struct Flyer {
     /// As Dot's.
     base: f32,
     to: usize,
+    /// There is another one for the same place: it fades on its way.
+    spare: bool,
 }
 
 struct Hop {
@@ -221,7 +223,8 @@ fn covers(at: [f32; 4]) -> (std::ops::Range<i32>, std::ops::Range<i32>) {
 }
 
 /// Which dot goes where when a block turns into another: each to about the
-/// same place in it. All of both have a part, so some share one.
+/// same place in it. All of both have a part, so some share one: the ones
+/// after the first `to.len()` are spare.
 fn pair(from: &[[f32; 2]], to: &[[f32; 2]]) -> Vec<(usize, usize)> {
     let in_box = |v: &[[f32; 2]]| {
         let side = |k: usize| v.iter().map(|p| p[k]).fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p), b.max(p)));
@@ -336,7 +339,7 @@ impl BedView {
                 let lit = |base, wait| level(self.open, ms, base, wait);
                 // From the grid, or from where they are if they still fly.
                 let from: Vec<([f32; 2], Ink, f32)> = match hops.iter().position(|h| h.window == window) {
-                    Some(i) => hops.swap_remove(i).dots.iter().map(|f| (f.pos.get(now), f.ink.get(now), lit(f.base, self.dots[f.to].wait))).collect(),
+                    Some(i) => hops.swap_remove(i).dots.iter().filter(|f| !f.spare).map(|f| (f.pos.get(now), f.ink.get(now), lit(f.base, self.dots[f.to].wait))).collect(),
                     None => {
                         off.push(window);
                         self.dots.iter().filter(|d| d.of == Some(window)).map(|d| ([d.x as f32, d.y as f32], d.ink.get(now), lit(d.base, d.wait))).collect()
@@ -345,14 +348,18 @@ impl BedView {
                 if from.is_empty() {
                     continue;
                 }
-                let dots = pair(&from.iter().map(|f| f.0).collect::<Vec<_>>(), &to.iter().map(|i| [self.dots[*i].x as f32, self.dots[*i].y as f32]).collect::<Vec<_>>()).into_iter().map(|(i, j)| {
-                    let ((at, c, lit), to) = (from[i], to[j]);
+                let dots = pair(&from.iter().map(|f| f.0).collect::<Vec<_>>(), &to.iter().map(|i| [self.dots[*i].x as f32, self.dots[*i].y as f32]).collect::<Vec<_>>()).into_iter().enumerate().map(|(n, (i, j))| {
+                    let ((at, c, lit), spare, to) = (from[i], n >= to.len(), to[j]);
                     let (mut pos, mut col) = (Fade::at(at, now), Fade::at(c, now));
                     pos.send([self.dots[to].x as f32, self.dots[to].y as f32], now, 0, HOP);
-                    col.send(plan[to].0, now, 0, SOFT);
+                    if spare {
+                        col.send([c[0], c[1], c[2], 0.0], now, 0, HOP);
+                    } else {
+                        col.send(plan[to].0, now, 0, SOFT);
+                    }
                     // (Lit as the grid is from here on.)
                     let base = if self.open { let w = out_cubic((ms - self.dots[to].wait) / LIT); if w < 1.0 { ((lit - w) / (1.0 - w)).clamp(0.0, 1.0) } else { 1.0 } } else { let w = 1.0 - out_cubic(ms / GO); if w > 0.0 { (lit / w).min(1.0) } else { 0.0 } };
-                    Flyer { pos, ink: col, base, to }
+                    Flyer { pos, ink: col, base, to, spare }
                 }).collect();
                 hops.push(Hop { window, at: now, dots });
             }
@@ -370,13 +377,27 @@ impl BedView {
             }
             if h.at != now {
                 let left = HOP.saturating_sub(now.saturating_duration_since(h.at).as_millis() as u32);
-                let n = h.dots.len();
-                for (i, f) in h.dots.iter_mut().enumerate() {
-                    f.to = to[i * to.len() / n];
-                    let d = &self.dots[f.to];
-                    f.pos.send([d.x as f32, d.y as f32], now, 0, left);
-                    f.ink.send(plan[f.to].0, now, 0, SOFT);
+                let (spare, mut own): (Vec<_>, Vec<_>) = std::mem::take(&mut h.dots).into_iter().partition(|f| f.spare);
+                let same = own.len() == to.len() && own.iter().all(|f| to.contains(&f.to));
+                if !same {
+                    // Its block there has another shape now.
+                    let at = |i: &usize| [self.dots[*i].x as f32, self.dots[*i].y as f32];
+                    let ends = to.iter().map(at).collect::<Vec<_>>();
+                    own = pair(&own.iter().map(|f| f.pos.get(now)).collect::<Vec<_>>(), &ends).into_iter().enumerate().map(|(n, (i, j))| {
+                        let mut f = Flyer { to: to[j], spare: n >= to.len(), ..own[i] };
+                        f.pos.send(ends[j], now, 0, left);
+                        if f.spare {
+                            let c = f.ink.get(now);
+                            f.ink.send([c[0], c[1], c[2], 0.0], now, 0, left);
+                        }
+                        f
+                    }).collect();
                 }
+                for f in own.iter_mut().filter(|f| !f.spare) {
+                    f.ink.send(plan[f.to].0, now, 0, SOFT.min(left));
+                }
+                own.extend(spare);
+                h.dots = own;
             }
         }
         for (d, (c, of)) in self.dots.iter_mut().zip(&plan) {
@@ -419,7 +440,7 @@ impl BedView {
             if now < h.at + soft {
                 return true;
             }
-            for f in &h.dots {
+            for f in h.dots.iter().filter(|f| !f.spare) {
                 let d = &mut dots[f.to];
                 if d.of == Some(h.window) {
                     d.ink = f.ink;
@@ -673,6 +694,49 @@ mod tests {
             fresh.rest();
             assert!(whole(&d) == whole(&fresh), "to {to}");
         }
+    }
+
+    /// Sent on in mid-flight, and with other things changing meanwhile, a
+    /// window stays a block: its dots keep their order across and down.
+    #[test]
+    fn a_window_under_way_keeps_its_shape() {
+        let mut d = Desk::new();
+        d.frame(true);
+        d.rest();
+        let mut seen = 0;
+        for k in 0..60 {
+            let asked = k % 3 == 0 && k < 30;
+            if asked {
+                match k % 9 {
+                    0 => d.st.bed.map.here = 5,
+                    // (On the key it is on its way to: it makes room.)
+                    3 => d.st.bed.map.demo_open(format!("{:x}", 100 + k), [1, 2, 3][k / 9 % 3], SKY),
+                    _ => {
+                        d.st.bed.map.here = [1, 2, 3, 6][k / 9 % 4];
+                        let to = [2, 3, 6, 21][k / 9 % 4];
+                        d.st.bed.map.demo_move(to);
+                        d.st.bed.map.here = to;
+                    }
+                }
+            }
+            d.frame(asked);
+            for h in d.bed.hops.iter().filter(|h| h.window != CLOSED) {
+                let own: Vec<_> = h.dots.iter().filter(|f| !f.spare).collect();
+                let ends: std::collections::HashSet<_> = own.iter().map(|f| f.to).collect();
+                assert_eq!(ends.len(), own.len(), "one for each place");
+                for (a, b) in own.iter().flat_map(|a| own.iter().map(move |b| (a, b))) {
+                    let (p, q) = (a.pos.get(d.now), b.pos.get(d.now));
+                    let (e, f) = (&d.bed.dots[a.to], &d.bed.dots[b.to]);
+                    for (p, q, e, f) in [(p[0], q[0], e.x, f.x), (p[1], q[1], e.y, f.y)] {
+                        assert!(e >= f || p <= q + 2.0 * PITCH as f32, "frame {k}: {p} {q} for {e} {f}");
+                    }
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen > 20, "{seen}");
+        d.rest();
+        assert!(d.bed.hops.is_empty());
     }
 
     /// The ring: each dot lights once and fades, never by a leap, and the
