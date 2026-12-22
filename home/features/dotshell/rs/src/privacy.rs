@@ -202,7 +202,7 @@ struct Cameras {
     net: HashMap<i32, i32>,
     /// The last of them, if there was one since the last look.
     heard: Option<Instant>,
-    /// The first since then.
+    /// The first of those that came without a rest between them.
     first: Option<Instant>,
     looked: Option<Instant>,
 }
@@ -258,8 +258,11 @@ impl Cameras {
             } else {
                 *self.net.entry(wd).or_default() -= 1;
             }
+            // (After a rest it is another matter.)
+            if self.heard.is_none_or(|t| now.saturating_duration_since(t) > SETTLE) {
+                self.first = Some(now);
+            }
             self.heard = Some(now);
-            self.first.get_or_insert(now);
         }
         new
     }
@@ -299,6 +302,7 @@ fn watch_videos(fd: i32) {
 
 /// Processes with a /dev/video* open, by name, PipeWire's own left out.
 fn holders() -> Vec<String> {
+    let pw = |c: &str| ["pipewire", "wireplumber"].iter().any(|n| c.to_lowercase().contains(n));
     let mut out: Vec<String> = vec![];
     let Ok(procs) = std::fs::read_dir("/proc") else { return out };
     for p in procs.flatten() {
@@ -315,7 +319,7 @@ fn holders() -> Vec<String> {
         // "helium" as "Helium", like the names PipeWire gives.
         let mut cs = comm.chars();
         let comm = cs.next().map_or(String::new(), |c| c.to_uppercase().chain(cs).collect());
-        if comm.is_empty() || comm.contains("pipewire") || comm.contains("wireplumber") || out.contains(&comm) {
+        if comm.is_empty() || pw(&comm) || out.contains(&comm) {
             continue;
         }
         out.push(comm);
@@ -410,6 +414,13 @@ mod tests {
             c.note(&[ev(4, open, ""), ev(4, close, "")].concat(), t);
             assert!(waited <= 1000);
         }
+        c.looked(t);
+        // Tried now and again: never while one of them is still going on.
+        c.note(&[ev(4, open, ""), ev(4, close, "")].concat(), t);
+        t += ms(1600);
+        c.note(&ev(4, open, ""), t);
+        assert_eq!(c.due(t), Some(SETTLE));
+        c.note(&ev(4, close, ""), t);
         c.looked(t);
         // Something else in /dev is none of it; a new camera is.
         assert!(!c.note(&ev(1, libc::IN_CREATE, "nvme0n1p9"), t) && c.due(t).is_none());

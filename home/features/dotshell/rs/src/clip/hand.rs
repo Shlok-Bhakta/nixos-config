@@ -51,6 +51,9 @@ pub struct Hand {
 pub struct Landed {
     pub n: u32,
     pub key: u32,
+    /// The second answer. The first may have waited here while somebody else
+    /// copied something; word of that is in before this one.
+    pub sure: bool,
 }
 
 /// The notification of the lock that is this module's (contact/ has its own).

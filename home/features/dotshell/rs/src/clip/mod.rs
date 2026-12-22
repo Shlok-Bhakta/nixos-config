@@ -401,13 +401,16 @@ fn give(app: &mut App, key: u32) {
         return leave(app);
     }
     let n = app.hold.n;
-    app.strip.tell(&app.shm, &app.qh, hand::Landed { n, key });
+    app.strip.tell(&app.shm, &app.qh, hand::Landed { n, key, sure: false });
 }
 
 /// The compositor has the clip: every window that asks now gets it.
 pub fn landed(app: &mut App, l: &hand::Landed) {
     if app.hold.n != l.n || !app.hold.on {
         return;
+    }
+    if !l.sure {
+        return app.strip.tell(&app.shm, &app.qh, hand::Landed { n: l.n, key: l.key, sure: true });
     }
     // Somebody else has copied something since: that is not what was meant.
     if !app.strip.holds() || crate::idle::locked() {
