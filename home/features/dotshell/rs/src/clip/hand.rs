@@ -51,9 +51,11 @@ pub struct Hand {
 pub struct Landed {
     pub n: u32,
     pub key: u32,
-    /// The second answer. The first may have waited here while somebody else
-    /// copied something; word of that is in before this one.
+    /// The window has been looked at; only the answer is waited for.
     pub sure: bool,
+    /// When it was asked. An answer that has lain here for a while says nothing
+    /// of what is on the clipboard now.
+    pub asked: std::time::Instant,
 }
 
 /// The notification of the lock that is this module's (contact/ has its own).

@@ -44,7 +44,7 @@ use smithay_client_toolkit::reexports::calloop::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 /// Not a word from Hyprland for so long, which has one every second: Super
@@ -56,6 +56,8 @@ const STALE: u32 = 1000;
 const OWED: Duration = Duration::from_millis(600);
 /// Later than this after the key, nobody expects it any more (ms).
 const LATE: u32 = 1200;
+/// The compositor answers at once, unless this program was held up.
+const FRESH: Duration = Duration::from_millis(50);
 /// Frames read on either side of the gate: the two in sight, and one.
 const NEAR: usize = 3;
 
@@ -401,7 +403,7 @@ fn give(app: &mut App, key: u32) {
         return leave(app);
     }
     let n = app.hold.n;
-    app.strip.tell(&app.shm, &app.qh, hand::Landed { n, key, sure: false });
+    app.strip.tell(&app.shm, &app.qh, hand::Landed { n, key, sure: false, asked: Instant::now() });
 }
 
 /// The compositor has the clip: every window that asks now gets it.
@@ -409,17 +411,21 @@ pub fn landed(app: &mut App, l: &hand::Landed) {
     if app.hold.n != l.n || !app.hold.on {
         return;
     }
-    if !l.sure {
-        return app.strip.tell(&app.shm, &app.qh, hand::Landed { n: l.n, key: l.key, sure: true });
+    // Only into the window it was meant for, and only if that one still has
+    // the keyboard. Otherwise it is on the clipboard, and that is all.
+    let fresh = l.sure && l.asked.elapsed() < FRESH;
+    let there = |app: &App, t: &Target| since(l.key).is_some_and(|ms| ms < LATE) && !barred(app) && !app.has_keys() && (fresh || target().is_some_and(|now| now.address == t.address));
+    let to = app.hold.target.take().filter(|t| there(app, t));
+    if let (false, Some(_)) = (fresh, &to) {
+        // (That took a moment. Last of all: is it still there?)
+        app.hold.target = to;
+        return app.strip.tell(&app.shm, &app.qh, hand::Landed { n: l.n, key: l.key, sure: true, asked: Instant::now() });
     }
     // Somebody else has copied something since: that is not what was meant.
     if !app.strip.holds() || crate::idle::locked() {
         return leave(app);
     }
-    // Only into the window it was meant for, and only if that one still has
-    // the keyboard. Otherwise it is on the clipboard, and that is all.
-    let there = app.hold.target.take().filter(|t| since(l.key).is_some_and(|ms| ms < LATE) && !barred(app) && !app.has_keys() && target().is_some_and(|now| now.address == t.address));
-    if let Some(t) = there {
+    if let Some(t) = to {
         // (Its own modifiers, not the ones that are down: Super was a moment
         // ago, Shift may still be.)
         crate::sources::dispatch(&format!("hl.dsp.send_shortcut({{ mods = \"{}\", key = \"V\", window = \"address:{}\" }})", chord(&t.class), t.address));
