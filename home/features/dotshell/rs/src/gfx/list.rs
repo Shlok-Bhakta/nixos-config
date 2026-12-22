@@ -205,12 +205,12 @@ impl List {
         self.push(Cmd::Layer { src: src.d.clone(), x, y, t: tf(t), opacity: pp.opacity, smooth, clip });
     }
 
-    pub fn image(&mut self, img: &Pixmap, x: i32, y: i32, pp: &PixmapPaint, t: Transform, clip: Option<(f32, f32, f32, f32, f32)>) {
+    pub fn image(&mut self, img: &impl super::Picture, x: i32, y: i32, pp: &PixmapPaint, t: Transform, clip: Option<(f32, f32, f32, f32, f32)>) {
         if pp.opacity <= 0.0 {
             return;
         }
         let smooth = pp.quality != tiny_skia::FilterQuality::Nearest;
-        let key = image_key(img);
+        let (key, img) = (img.key(), img.pixels());
         let data = (!super::gpu::has_image(key)).then(|| Rc::new(img.clone()));
         let img = Img { key, w: img.width(), h: img.height(), data };
         let clip = clip.map(|c| [c.0, c.1, c.2, c.3, c.4]);
@@ -321,9 +321,11 @@ fn hash_cmd(c: &Cmd, h: &mut impl Hasher) {
     }
 }
 
-/// A picture's identity: where it lives, its size and a sample of its
-/// pixels (a new picture in a freed allocation would differ there).
-pub fn image_key(p: &Pixmap) -> u64 {
+/// The key of pixels that have no number of their own (`Pic` has): where they
+/// live, their size and a sample of them. Good for one that stays, like the
+/// lock's wallpaper; where pictures come and go, a new one in the place of
+/// another can look the same to it.
+pub fn sampled_key(p: &Pixmap) -> u64 {
     let mut h = Quick::default();
     (p.data().as_ptr() as usize, p.width(), p.height()).hash(&mut h);
     let d = p.data();
@@ -376,4 +378,32 @@ fn path_mask(p: &Path, stroke: Option<f32>) -> Option<Rc<MaskImg>> {
         ms.insert(key, m.clone());
     });
     Some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::Pic;
+
+    #[test]
+    fn a_picture_in_the_place_of_another_is_not_taken_for_it() {
+        let pp = PixmapPaint::default();
+        let frame = |p: &Pic| {
+            let mut l = List::new(240, 150);
+            l.image(p, 0, 0, &pp, Transform::identity(), None);
+            l.digest()
+        };
+        let a = Pic::new(Pixmap::new(240, 150).unwrap());
+        let (at, was) = (a.data().as_ptr(), frame(&a));
+        // The same one, drawn again or handed on, is the same.
+        assert_eq!(was, frame(&a));
+        assert_eq!(was, frame(&a.clone()));
+        // One dot apart, and where the first was (the pixels are moved, so
+        // that this does not hang on what the allocator does).
+        let mut px = a.into_inner();
+        px.data_mut()[4 * 1001] = 9;
+        let b = Pic::new(px);
+        assert_eq!(at, b.data().as_ptr());
+        assert_ne!(was, frame(&b));
+    }
 }

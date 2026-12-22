@@ -25,6 +25,7 @@ use smithay_client_toolkit::{
     shell::WaylandSurface,
 };
 use std::io::Write;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
@@ -209,9 +210,7 @@ fn uri(p: &std::path::Path) -> String {
 }
 
 /// All of `data` into a pipe whose reader may be slow, or never come.
-fn pour(fd: WritePipe, data: &[u8]) {
-    use std::os::fd::{AsRawFd, OwnedFd};
-    let fd: OwnedFd = fd.into();
+pub fn pour(fd: OwnedFd, data: &[u8]) {
     let raw = fd.as_raw_fd();
     let mut at = 0;
     unsafe {
@@ -238,10 +237,10 @@ fn serve(png: Arc<Png>, mime: String, fd: WritePipe) {
     let _ = std::thread::Builder::new().name("give".into()).spawn(move || {
         if mime == URIS {
             if let Some(p) = png.drop_file(&drops(), locks) {
-                pour(fd, format!("{}\r\n", uri(&p)).as_bytes());
+                pour(fd.into(), format!("{}\r\n", uri(&p)).as_bytes());
             }
         } else if let Some(data) = png.get() {
-            pour(fd, &data);
+            pour(fd.into(), &data);
         }
     });
 }

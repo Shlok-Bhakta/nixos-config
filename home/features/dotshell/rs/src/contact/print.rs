@@ -11,7 +11,7 @@
 // from the other they draw the same.
 use super::select::{Rect, Scrim};
 use super::{put, Ask};
-use crate::gfx::Canvas;
+use crate::gfx::{Canvas, Pic};
 use crate::osd::paint::Masks;
 use crate::theme::*;
 use crate::ui::draw::Rgba;
@@ -74,7 +74,7 @@ pub struct Print {
     /// On the screen.
     pub card: Rect,
     photo_at: (f32, f32),
-    photo: Pixmap,
+    photo: Pic,
     grains: Vec<Grain>,
     /// The lattice as it was let go of, which fades while the print flies.
     scrim: Scrim,
@@ -112,7 +112,7 @@ impl Print {
         let (w, h) = (from[2] - from[0], from[3] - from[1]);
         let k = (MOST.0 / w).min(MOST.1 / h).min(1.0);
         let (pw, ph) = ((w * k).round().max(3.0), (h * k).round().max(3.0));
-        let photo = shrink(pw as u32, ph as u32);
+        let photo = Pic::new(shrink(pw as u32, ph as u32));
         let (iw, ih) = (pw.max(LEAST.0), ph.max(LEAST.1));
         let (cw, ch) = (iw + 2.0 * PAD, PAD + ih + PAD + 3.0 + PAD);
         let (x, y) = (screen.0 - EDGE - cw, screen.1 - EDGE - ch);

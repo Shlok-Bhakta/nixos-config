@@ -56,6 +56,68 @@ pub fn wanted() -> Backend {
     }
 }
 
+/// A finished picture: pixels that do not change any more, with a number of
+/// their own, which is how the GPU's copy of them is found again.
+#[derive(Clone)]
+pub struct Pic {
+    px: Pixmap,
+    #[cfg(feature = "gpu")]
+    key: u64,
+}
+
+impl Pic {
+    pub fn new(px: Pixmap) -> Pic {
+        #[cfg(feature = "gpu")]
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Pic {
+            px,
+            #[cfg(feature = "gpu")]
+            key: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    #[cfg(all(test, feature = "gpu"))]
+    pub fn into_inner(self) -> Pixmap {
+        self.px
+    }
+}
+
+impl std::ops::Deref for Pic {
+    type Target = Pixmap;
+    fn deref(&self) -> &Pixmap {
+        &self.px
+    }
+}
+
+/// What can be laid on a canvas as it is.
+pub trait Picture {
+    fn pixels(&self) -> &Pixmap;
+    #[cfg(feature = "gpu")]
+    fn key(&self) -> u64;
+}
+
+impl Picture for Pic {
+    fn pixels(&self) -> &Pixmap {
+        &self.px
+    }
+    #[cfg(feature = "gpu")]
+    fn key(&self) -> u64 {
+        self.key
+    }
+}
+
+/// (For the lock's wallpaper, which stays: a picture that is let go of for
+/// another has to be a `Pic`.)
+impl Picture for Pixmap {
+    fn pixels(&self) -> &Pixmap {
+        self
+    }
+    #[cfg(feature = "gpu")]
+    fn key(&self) -> u64 {
+        list::sampled_key(self)
+    }
+}
+
 pub enum Canvas {
     Cpu(Pixmap),
     #[cfg(feature = "gpu")]
@@ -197,16 +259,16 @@ impl Canvas {
     }
 
     /// A picture (decoded pixels: art, icons, the wallpaper) laid on.
-    pub fn draw_image(&mut self, x: i32, y: i32, img: &Pixmap, pp: &PixmapPaint, t: Transform) {
+    pub fn draw_image(&mut self, x: i32, y: i32, img: &impl Picture, pp: &PixmapPaint, t: Transform) {
         match self {
-            Canvas::Cpu(pm) => pm.draw_pixmap(x, y, img.as_ref(), pp, t, None),
+            Canvas::Cpu(pm) => pm.draw_pixmap(x, y, img.pixels().as_ref(), pp, t, None),
             #[cfg(feature = "gpu")]
             Canvas::Gpu(l) => l.image(img, x, y, pp, t, None),
         }
     }
 
     /// A picture clipped to a rounded rectangle (x, y, w, h, r).
-    pub fn draw_image_clipped(&mut self, img: &Pixmap, pp: &PixmapPaint, t: Transform, clip: (f32, f32, f32, f32, f32)) {
+    pub fn draw_image_clipped(&mut self, img: &impl Picture, pp: &PixmapPaint, t: Transform, clip: (f32, f32, f32, f32, f32)) {
         match self {
             Canvas::Cpu(pm) => {
                 let (x, y, w, h, r) = clip;
@@ -215,10 +277,27 @@ impl Canvas {
                     m.fill_path(&p, FillRule::Winding, true, Transform::identity());
                     Some(m)
                 });
-                pm.draw_pixmap(0, 0, img.as_ref(), pp, t, mask.as_ref());
+                pm.draw_pixmap(0, 0, img.pixels().as_ref(), pp, t, mask.as_ref());
             }
             #[cfg(feature = "gpu")]
             Canvas::Gpu(l) => l.image(img, 0, 0, pp, t, Some(clip)),
+        }
+    }
+
+    /// A picture as it is with its left top at (x, y), and of it what is in
+    /// `part` of the canvas (left, top, right, bottom).
+    pub fn draw_part(&mut self, img: &Pic, x: i32, y: i32, part: [i32; 4], opacity: f32) {
+        if opacity <= 0.0 || part[0] >= part[2] || part[1] >= part[3] {
+            return;
+        }
+        match self {
+            Canvas::Cpu(pm) => over_rows(pm, img, x, y, part, opacity),
+            #[cfg(feature = "gpu")]
+            Canvas::Gpu(l) => {
+                let pp = PixmapPaint { opacity, ..Default::default() };
+                let [x0, y0, x1, y1] = part.map(|v| v as f32);
+                l.image(img, 0, 0, &pp, Transform::from_translate(x as f32, y as f32), Some((x0, y0, x1 - x0, y1 - y0, 0.0)));
+            }
         }
     }
 

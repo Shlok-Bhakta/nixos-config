@@ -11,7 +11,7 @@ pub mod text;
 use draw::Rgba;
 use text::{Style, Text};
 pub use crate::gfx::Canvas;
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
+use tiny_skia::{FillRule, Paint, PathBuilder, PixmapPaint, Rect, Stroke, Transform};
 
 // ---- shapes --------------------------------------------------------------------
 
@@ -85,7 +85,7 @@ pub fn fill(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
 }
 
 /// An image scaled to cover (w, h), clipped to a rounded rectangle.
-pub fn image(pm: &mut Canvas, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
+pub fn image(pm: &mut Canvas, img: &crate::gfx::Pic, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
     let s = (w / img.width() as f32).max(h / img.height() as f32);
     let (iw, ih) = (img.width() as f32 * s, img.height() as f32 * s);
     let t = Transform::from_row(s, 0.0, 0.0, s, x + (w - iw) / 2.0, y + (h - ih) / 2.0);

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use crate::gfx::Pic;
 use tiny_skia::Pixmap;
 
 #[derive(Clone, Debug)]
@@ -52,9 +53,9 @@ pub enum Fact {
     Apps(Vec<Entry>),
     Clips(Vec<Clip>),
     /// Ids whose picture is complete on disk, and newly decoded row pictures.
-    Thumbs { ready: Vec<String>, new: Vec<(String, Pixmap)> },
+    Thumbs { ready: Vec<String>, new: Vec<(String, Pic)> },
     Peek(String, String),
-    Look(String, Pixmap),
+    Look(String, Pic),
     Windows(Vec<super::Window>),
     Dirs(Vec<String>),
 }
@@ -107,7 +108,7 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 Ask::Look(id) => {
                     std::thread::spawn(move || {
                         if let Some(p) = picture(&thumb_dir().join(format!("{id}.img")), Fit::Within(576.0, 1020.0)) {
-                            report(Fact::Look(id, p));
+                            report(Fact::Look(id, Pic::new(p)));
                         }
                     });
                 }
@@ -239,7 +240,7 @@ fn clips(report: &dyn Fn(Fact), held: &[String]) {
             ready.push(id.clone());
         }
     }
-    let new = ready.iter().filter(|id| !held.contains(id)).filter_map(|id| picture(&dir.join(format!("{id}.img")), Fit::Height(68.0)).map(|p| (id.clone(), p))).collect();
+    let new = ready.iter().filter(|id| !held.contains(id)).filter_map(|id| picture(&dir.join(format!("{id}.img")), Fit::Height(68.0)).map(|p| (id.clone(), Pic::new(p)))).collect();
     report(Fact::Thumbs { ready, new });
 }
 

@@ -25,7 +25,6 @@ use smithay_client_toolkit::{
     seat::SeatState,
     shm::Shm,
 };
-use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, OnceLock};
 
 const PNG: &str = "image/png";
@@ -129,28 +128,6 @@ impl Gift {
     }
 }
 
-/// All of `data` into a pipe whose reader may be slow, or never come.
-fn pour(fd: OwnedFd, data: &[u8]) {
-    let raw = fd.as_raw_fd();
-    let mut at = 0;
-    unsafe {
-        let flags = libc::fcntl(raw, libc::F_GETFL);
-        libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        while at < data.len() {
-            let mut p = libc::pollfd { fd: raw, events: libc::POLLOUT, revents: 0 };
-            if libc::poll(&mut p, 1, 10_000) <= 0 {
-                return;
-            }
-            let n = libc::write(raw, data[at..].as_ptr() as *const _, data.len() - at);
-            if n > 0 {
-                at += n as usize;
-            } else if !matches!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
-                return;
-            }
-        }
-    }
-}
-
 impl Dispatch<Source, ()> for App {
     fn event(app: &mut Self, s: &Source, event: source::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let Some((_, gift)) = app.strip.given.as_ref().filter(|(g, _)| g == s) else { return };
@@ -159,7 +136,7 @@ impl Dispatch<Source, ()> for App {
                 let gift = gift.clone();
                 let _ = std::thread::Builder::new().name("give".into()).spawn(move || {
                     if let Some(data) = gift.as_mime(&mime_type) {
-                        pour(fd, data);
+                        crate::contact::hand::pour(fd, data);
                     }
                 });
             }

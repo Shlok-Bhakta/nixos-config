@@ -7,7 +7,7 @@
 // The surface has its size from the start: the film, and above it the room
 // the grains need as they go.
 use super::{Frame, Phase};
-use crate::gfx::Canvas;
+use crate::gfx::{Canvas, Pic};
 use crate::osd::paint::{stamp, Masks};
 use crate::theme::*;
 use crate::ui::anim::Fade;
@@ -58,7 +58,7 @@ const SOFT: u64 = 100;
 
 /// What is on a frame, drawn once.
 struct Cel {
-    pic: Canvas,
+    pic: Pic,
     /// It was not there when its frame came into sight.
     since: Option<Instant>,
 }
@@ -82,8 +82,8 @@ pub struct FilmView {
     nudge: Glide,
     level: Fade<1>,
     /// The film, and a frame, with nothing on them.
-    film: Option<Canvas>,
-    ground: Option<Canvas>,
+    film: Option<Pic>,
+    ground: Option<Pic>,
     cels: HashMap<String, Cel>,
     /// Those that have been seen with nothing on them yet.
     bare: HashSet<String>,
@@ -214,6 +214,13 @@ fn write(text: &mut Text, pm: &mut Canvas, s: &str, c: Rgba) {
     }
 }
 
+/// What was drawn on the CPU, as a picture.
+#[allow(irrefutable_let_patterns)]
+fn done(pm: Canvas) -> Option<Pic> {
+    let Canvas::Cpu(p) = pm else { return None };
+    Some(Pic::new(p))
+}
+
 /// An empty frame.
 fn blank() -> Option<Canvas> {
     let mut pm = Canvas::Cpu(Pixmap::new(FW as u32, FH as u32)?);
@@ -224,15 +231,15 @@ fn blank() -> Option<Canvas> {
 }
 
 /// The film with nothing on it.
-fn bare() -> Option<Canvas> {
+fn bare() -> Option<Pic> {
     let mut pm = Canvas::Cpu(Pixmap::new(W as u32, FILM as u32)?);
     crate::ui::rrect(&mut pm, 0.0, 0.0, W as f32, FILM as f32, 14.0, CRUST);
     crate::ui::rrect_border(&mut pm, 0.5, 0.5, W as f32 - 1.0, FILM as f32 - 1.0, 13.5, TEXT.a(0.09));
-    Some(pm)
+    done(pm)
 }
 
 /// What a clip looks like, once there is something to see of it.
-fn cel(text: &mut Text, preview: &str, f: &Frame) -> Option<Canvas> {
+fn cel(text: &mut Text, preview: &str, f: &Frame) -> Option<Pic> {
     if f.mime.is_some() && f.pic.is_none() && !f.blind {
         return None;
     }
@@ -240,29 +247,19 @@ fn cel(text: &mut Text, preview: &str, f: &Frame) -> Option<Canvas> {
     match (&f.pic, std::str::from_utf8(&f.data)) {
         (Some(p), _) => {
             let (x, y) = ((FW - p.width() as i32) / 2, (FH - p.height() as i32) / 2);
-            pm.draw_image_clipped(p, &PixmapPaint::default(), Transform::from_translate(x as f32, y as f32), (0.0, 0.0, FW as f32, FH as f32, 5.0));
+            pm.draw_image_clipped(p.as_ref(), &PixmapPaint::default(), Transform::from_translate(x as f32, y as f32), (0.0, 0.0, FW as f32, FH as f32, 5.0));
         }
         (None, Ok(s)) => write(text, &mut pm, &tidy(s), TEXT),
         // Neither a picture nor text: what cliphist has to say of it.
         (None, Err(_)) => write(text, &mut pm, preview.trim_start_matches("[[ ").trim_end_matches(" ]]"), SUBTEXT0),
     }
-    Some(pm)
+    done(pm)
 }
 
 /// A picture with its left top at (x, y), and of it what is in `part` of the
 /// surface (left, top, right, bottom).
-fn lay(pm: &mut Canvas, src: &Canvas, x: i32, y: i32, part: [i32; 4], opacity: f32) {
-    let part = [part[0].max(0), part[1], part[2].min(W), part[3]];
-    if opacity <= 0.0 || part[0] >= part[2] || part[1] >= part[3] {
-        return;
-    }
-    let pp = PixmapPaint { opacity: opacity.min(1.0), ..Default::default() };
-    let t = Transform::from_translate(x as f32, y as f32);
-    match (&mut *pm, src) {
-        #[cfg(feature = "gpu")]
-        (Canvas::Gpu(_), Canvas::Cpu(p)) => pm.draw_image_clipped(p, &pp, t, (part[0] as f32, part[1] as f32, (part[2] - part[0]) as f32, (part[3] - part[1]) as f32, 0.0)),
-        _ => pm.draw_canvas_clipped(src, &pp, t, part),
-    }
+fn lay(pm: &mut Canvas, src: &Pic, x: i32, y: i32, part: [i32; 4], opacity: f32) {
+    pm.draw_part(src, x, y, [part[0].max(0), part[1], part[2].min(W), part[3]], opacity.min(1.0));
 }
 
 fn smooth(t: f32) -> f32 {
@@ -337,7 +334,7 @@ impl FilmView {
             if reel.phase == Phase::Given {
                 self.burst = Some(now);
                 let x = self.left(self.gate, now);
-                if let Some(Canvas::Cpu(p)) = reel.in_gate().and_then(|id| self.cels.get(id)).map(|c| &c.pic) {
+                if let Some(p) = reel.in_gate().and_then(|id| self.cels.get(id)).map(|c| &c.pic) {
                     self.grains = grains(p, (x as f32, (AIR + EDGE) as f32), reel.toward);
                 }
             }
@@ -396,7 +393,7 @@ impl View for FilmView {
             return;
         }
         if self.film.is_none() {
-            (self.film, self.ground) = (bare(), blank());
+            (self.film, self.ground) = (bare(), blank().and_then(done));
         }
         let (Some(film), Some(ground)) = (&self.film, &self.ground) else { return };
 

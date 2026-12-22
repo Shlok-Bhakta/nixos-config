@@ -17,6 +17,7 @@ pub use view::LauncherView;
 use service::Clip;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use crate::gfx::Pic;
 use tiny_skia::Pixmap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -98,14 +99,14 @@ pub struct Data {
     /// Ids whose picture is decoded and complete on disk.
     pub ready: HashSet<String>,
     /// Row-sized pictures of the ready ids.
-    pub thumbs: HashMap<String, Pixmap>,
+    pub thumbs: HashMap<String, Pic>,
     /// The text clip asked for in full, and the last one that came back.
     pub peek_want: String,
     pub peek_for: String,
     pub peek_text: String,
     /// The picture clip asked for at size, and the last one that came back.
     pub look_want: String,
-    pub look: Option<(String, Pixmap)>,
+    pub look: Option<(String, Pic)>,
     pub emoji: emoji::Uses,
     /// Open windows, read when their list is entered.
     pub windows: Vec<Window>,
@@ -221,10 +222,10 @@ impl Data {
             for id in ["170", "167"] {
                 let s = 68.0 / art.height() as f32;
                 if let Some(p) = scaled(&art, s) {
-                    thumbs.insert(id.to_string(), p);
+                    thumbs.insert(id.to_string(), Pic::new(p));
                 }
             }
-            look = scaled(&art, (576.0 / art.width() as f32).min(1020.0 / art.height() as f32).min(1.0)).map(|p| ("170".to_string(), p));
+            look = scaled(&art, (576.0 / art.width() as f32).min(1020.0 / art.height() as f32).min(1.0)).map(|p| ("170".to_string(), Pic::new(p)));
         }
         let win = |address: &str, class: &str, title: &str, workspace: &str, focus| Window { address: address.into(), class: class.into(), title: title.into(), workspace: workspace.into(), focus };
         let windows = vec![

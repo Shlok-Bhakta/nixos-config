@@ -17,7 +17,7 @@ use crate::view::{keys, out_cubic, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::sync::OnceLock;
 use std::time::Instant;
-use crate::gfx::Canvas;
+use crate::gfx::{Canvas, Pic};
 use tiny_skia::{FillRule, Pixmap, PixmapPaint, Transform};
 
 const SHEET_H: f32 = 576.0;
@@ -1022,8 +1022,8 @@ pub fn art_source() -> Option<Pixmap> {
 
 /// Art.qml, solid, for the left pane: the picture covering it with a dot
 /// lattice cut into it, darkened over its top half, the left corners round.
-fn art_pane() -> Option<&'static Pixmap> {
-    static ART: OnceLock<Option<Pixmap>> = OnceLock::new();
+fn art_pane() -> Option<&'static Pic> {
+    static ART: OnceLock<Option<Pic>> = OnceLock::new();
     ART.get_or_init(|| {
         let (w, h) = (SIDE_W, SHEET_H - 2.0);
         let src = art_source()?;
@@ -1065,7 +1065,7 @@ fn art_pane() -> Option<&'static Pixmap> {
             mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
         }
         pm.apply_mask(&mask);
-        Some(pm)
+        Some(Pic::new(pm))
     })
     .as_ref()
 }
