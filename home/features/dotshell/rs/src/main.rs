@@ -448,7 +448,7 @@ fn main() {
         }
         // A running timer rides on this check rather than waking on its own.
         timer::tick(app);
-        // A lock nobody told us of (no lock-notify): no picture outlives it.
+        // A lock nobody told us of (no lock-notify): no print outlives it.
         if contact::hand::any(app) && idle::locked() {
             contact::purge(app);
         }

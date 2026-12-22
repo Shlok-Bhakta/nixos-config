@@ -48,7 +48,7 @@ pub struct Png {
 enum Is {
     Coming,
     There(Arc<Vec<u8>>),
-    /// The session locked, or it could not be made.
+    /// It could not be made.
     Gone,
 }
 
@@ -66,16 +66,7 @@ impl Png {
     }
 
     fn put(&self, data: Option<Vec<u8>>) {
-        let mut is = self.is.lock().unwrap_or_else(|e| e.into_inner());
-        // (Forgotten meanwhile: it stays so.)
-        if matches!(*is, Is::Coming) {
-            *is = data.map_or(Is::Gone, |d| Is::There(Arc::new(d)));
-        }
-        self.there.notify_all();
-    }
-
-    fn forget(&self) {
-        *self.is.lock().unwrap_or_else(|e| e.into_inner()) = Is::Gone;
+        *self.is.lock().unwrap_or_else(|e| e.into_inner()) = data.map_or(Is::Gone, |d| Is::There(Arc::new(d)));
         self.there.notify_all();
     }
 }
@@ -377,24 +368,18 @@ pub fn save(app: &mut App) {
     });
 }
 
-/// Whether any picture is still here to be had.
+/// Whether there is still a print to be had.
 pub fn any(app: &App) -> bool {
-    app.png.is_some() || app.lift.is_some() || matches!(app.copied, Some((_, Copied::Picture(_))))
+    app.png.is_some() || app.lift.is_some()
 }
 
-/// The lock: nothing is kept, and nothing given.
+/// The lock: the print is no more, nor are the files of its drops. (What was
+/// copied stays copied, as text does: the clipboard's history has it too, and
+/// nobody can paste on the lock.)
 pub fn purge(app: &mut App) {
-    if let Some(p) = app.png.take() {
-        p.forget();
-    }
-    if let Some(l) = app.lift.take() {
-        l.png.forget();
-    }
-    if let Some((_, Copied::Picture(p))) = &app.copied {
-        p.forget();
-        // (Dropping its source takes it off the clipboard.)
-        app.copied = None;
-    }
+    // (The clipboard has the same picture: only let go of here.)
+    app.png = None;
+    app.lift = None;
     if drops().exists() {
         wipe();
     }
@@ -435,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn the_png_is_the_picture_and_the_lock_forgets_it() {
+    fn the_png_is_the_picture_and_whoever_waits_hears() {
         let rgba: Vec<u8> = (0..31 * 17u32).flat_map(|i| [i as u8, (i / 3) as u8, (i * 7) as u8, 255]).collect();
         let p = encode(Arc::new(rgba.clone()), (31, 17));
         let back = image::load_from_memory(&p.get().unwrap()).unwrap().to_rgba8();
@@ -443,14 +428,11 @@ mod tests {
         assert_eq!(back.as_raw(), &rgba);
         let n = &p.name;
         assert!(n.len() == "2026-12-04-162100_dotshell.png".len() && n.ends_with("_dotshell.png"), "{n}");
-        p.forget();
-        assert!(p.get().is_none());
-        // Locked while it is made: whoever waits is told, and it stays gone.
+        // It could not be made: whoever waits is told.
         let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: String::new() });
         let q = p.clone();
         let waits = std::thread::spawn(move || q.get().is_none());
-        p.forget();
-        p.put(Some(vec![1]));
+        p.put(None);
         assert!(waits.join().unwrap() && p.get().is_none());
     }
 }

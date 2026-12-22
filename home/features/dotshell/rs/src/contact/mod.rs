@@ -11,8 +11,8 @@
 //   print.rs    the flight and the print
 //   hand.rs     what is given away: the clipboard, a drag, a file
 //
-// The lock ends all of it: no picture outlives it here, on a surface, in
-// memory or on the clipboard.
+// The lock ends all of it but the clipboard: what you copied you can still
+// paste when you are back.
 pub mod capture;
 pub mod hand;
 mod print;
@@ -208,7 +208,7 @@ pub fn look(app: &mut App) {
     }
 }
 
-/// The session locks: nothing of a picture stays, here or on the clipboard.
+/// The session locks: the frozen screens go, and the print.
 pub fn purge(app: &mut App) {
     app.shot = None;
     app.st.contact = Contact::default();
