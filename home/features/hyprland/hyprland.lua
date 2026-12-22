@@ -193,10 +193,6 @@ hl.device({
   sensitivity = -0.5,
 })
 
--- Swiping walks letters, then 1, 2, 3... without wrapping. The default goes
--- round the open workspaces, so a lone letter swiped its windows away to itself.
-hl.config({ gestures = { workspace_swipe_use_r = true } })
-
 if profile.gestures then
   for _, gesture in ipairs(profile.gestures) do
     hl.gesture(gesture)
@@ -300,14 +296,12 @@ for letter in ("ABCDEFGIMNOPQRSTUWXYZ"):gmatch(".") do
   table.insert(workspaceKeys, letter)
 end
 
-for _, key in ipairs(workspaceKeys) do
-  local workspace
-  if key == "0" then
-    workspace = 10
-  elseif key:match("%d") then
-    workspace = tonumber(key)
-  else
-    workspace = "name:" .. key
+-- A key's workspace is its place in that list, so letters are 11 and up, only
+-- shown as letters. Hyprland orders, slides and swipes numbers alone the way
+-- the bar shows them: named workspaces come before 1 and wrap round.
+for workspace, key in ipairs(workspaceKeys) do
+  if workspace > 10 then
+    hl.workspace_rule({ workspace = tostring(workspace), default_name = key })
   end
   bind(mod(key), hl.dsp.focus({ workspace = workspace }), "Workspaces: Go to workspace")
   bind(mod("SHIFT + " .. key), hl.dsp.window.move({ workspace = workspace }), "Workspaces: Move window there")

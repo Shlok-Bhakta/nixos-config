@@ -28,11 +28,17 @@ pub fn dispatch(what: &str) {
     let _ = hypr(&format!("dispatch {what}"));
 }
 
-/// A workspace's id, from its name. Hyprland 0.57 no longer sends workspace or
-/// monitor ids (an "address", the name, instead); windows still carry one. So
-/// every id here comes from the name, the same way: a numbered workspace is
-/// its number, a named one a stable negative made from the name (as Hyprland's
-/// own named ids are negative).
+/// A workspace's id. Hyprland 0.57 sends one for numbered workspaces only, and
+/// those may show a name (the letters, 11 and up); see `space_id` for the rest.
+fn id_of(w: &serde_json::Value) -> i64 {
+    match w["id"].as_i64().or_else(|| w["address"].as_str()?.parse().ok()) {
+        Some(n) if n > 0 => n,
+        _ => space_id(w["name"].as_str().unwrap_or("")),
+    }
+}
+
+/// A workspace's id from its name alone: a number is itself, a named one a
+/// stable negative made from the name (as Hyprland's own named ids are).
 pub fn space_id(name: &str) -> i64 {
     match name.parse::<i64>() {
         Ok(n) if n > 0 => n,
@@ -49,7 +55,7 @@ pub fn workspaces(urgent: &[i64]) -> (Vec<Ws>, Vec<(String, i64)>, String) {
             if name.starts_with("special") {
                 continue;
             }
-            let id = space_id(&name);
+            let id = id_of(&w);
             ws.push(Ws { id, name, monitor: w["monitor"].as_str().unwrap_or("").into(), urgent: urgent.contains(&id) });
         }
     }
@@ -63,7 +69,7 @@ pub fn workspaces(urgent: &[i64]) -> (Vec<Ws>, Vec<(String, i64)>, String) {
     if let Some(Ok(serde_json::Value::Array(list))) = hypr("j/monitors").map(|t| serde_json::from_str(&t)) {
         for m in list {
             let name = m["name"].as_str().unwrap_or("").to_string();
-            active.push((name.clone(), space_id(m["activeWorkspace"]["name"].as_str().unwrap_or(""))));
+            active.push((name.clone(), id_of(&m["activeWorkspace"])));
             if m["focused"].as_bool() == Some(true) {
                 focused = name;
             }
@@ -96,7 +102,7 @@ pub fn gaps_out() -> Option<[i32; 4]> {
 pub fn window_space(addr: &str) -> Option<i64> {
     let list: serde_json::Value = serde_json::from_str(&hypr("j/clients")?).ok()?;
     let want = format!("0x{addr}");
-    list.as_array()?.iter().find(|c| c["address"].as_str() == Some(&want))?["workspace"]["name"].as_str().map(space_id)
+    list.as_array()?.iter().find(|c| c["address"].as_str() == Some(&want)).map(|c| id_of(&c["workspace"]))
 }
 
 // ---- clock ------------------------------------------------------------------
@@ -227,4 +233,21 @@ pub fn spawn(cmd: &[&str]) {
     std::thread::spawn(move || {
         let _ = Command::new(&cmd[0]).args(&cmd[1..]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     });
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    /// A lettered workspace goes by its number, so it sorts, matches and
+    /// is focused as one; a truly named one keeps its negative id.
+    #[test]
+    fn letters_are_numbers() {
+        let v = |t: &str| id_of(&serde_json::from_str(t).unwrap());
+        assert_eq!(v(r#"{"address":"22","id":22,"name":"P"}"#), 22);
+        assert_eq!(v(r#"{"address":"22","name":"P"}"#), 22);
+        assert_eq!(v(r#"{"address":"3","id":3,"name":"3"}"#), 3);
+        assert_eq!(v(r#"{"address":"P","name":"P"}"#), space_id("P"));
+        assert!(space_id("P") < 0);
+    }
 }
