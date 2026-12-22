@@ -473,7 +473,8 @@ fn main() {
     // only looks in now and then, and the bar draws nothing between events.
     h.insert_source(Timer::from_duration(Duration::from_millis(150)), |_, _, app: &mut App| {
         let b = &app.st.bar;
-        if !(b.charging || b.battery < 0.0) {
+        // (Nor behind the lock.)
+        if !(b.charging || b.battery < 0.0) || idle::locked() {
             return TimeoutAction::ToDuration(Duration::from_secs(5));
         }
         for w in app.wins.iter_mut().filter(|w| w.kind == app::Kind::Bar) {

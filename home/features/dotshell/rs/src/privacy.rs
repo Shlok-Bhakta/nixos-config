@@ -7,8 +7,17 @@
 // While the screen is shared, Quiet is on (no toasts on a call), and goes
 // back to how it was when the share ends.
 use crate::app::App;
-use smithay_client_toolkit::reexports::calloop::{channel, generic::Generic, Interest, LoopHandle, Mode, PostAction};
+use smithay_client_toolkit::reexports::calloop::{
+    channel,
+    generic::Generic,
+    timer::{TimeoutAction, Timer},
+    Interest, LoopHandle, Mode, PostAction, RegistrationToken,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Privacy {
@@ -75,29 +84,43 @@ pub fn start(h: &LoopHandle<'static, App>) {
         }
     })
     .ok();
-    if let Some(fd) = video_watch() {
-        // Someone may have a camera open already.
-        let held = holders();
-        h.insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, fd, app: &mut App| {
-            let mut buf = [0u8; 4096];
-            while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len()) } > 0 {}
-            // A camera plugged in since: watch it too.
-            watch_videos(fd.as_raw_fd());
-            let now = holders();
-            if now != app.st.privacy.direct {
-                app.st.privacy.direct = now;
-                apply(app);
-            }
+    if let Some((fd, cams)) = Cameras::watch() {
+        let cams = Rc::new(RefCell::new(cams));
+        look_when_due(h, cams.clone(), Rc::default());
+        let (lp, timer) = (h.clone(), Rc::default());
+        h.insert_source(Generic::new(fd, Interest::READ, Mode::Level), move |_, fd, _: &mut App| {
+            cams.borrow_mut().hear(fd.as_raw_fd());
+            look_when_due(&lp, cams.clone(), Rc::clone(&timer));
             Ok(PostAction::Continue)
         })
         .ok();
-        if !held.is_empty() {
-            h.insert_idle(move |app: &mut App| {
-                app.st.privacy.direct = held;
-                apply(app);
-            });
-        }
     }
+}
+
+/// Reads who holds a camera once there is reason to, by one timer.
+fn look_when_due(h: &LoopHandle<'static, App>, cams: Rc<RefCell<Cameras>>, timer: Rc<Cell<Option<RegistrationToken>>>) {
+    if let Some(t) = timer.take() {
+        h.remove(t);
+    }
+    let Some(first) = cams.borrow().due(Instant::now()) else { return };
+    let mine = timer.clone();
+    let t = h.insert_source(Timer::from_duration(first), move |_, _, app: &mut App| {
+        match cams.borrow().due(Instant::now()) {
+            Some(d) if !d.is_zero() => return TimeoutAction::ToDuration(d),
+            None => {}
+            Some(_) => {
+                let now = holders();
+                if now != app.st.privacy.direct {
+                    app.st.privacy.direct = now;
+                    apply(app);
+                }
+            }
+        }
+        cams.borrow_mut().looked(Instant::now());
+        mine.set(None);
+        TimeoutAction::Drop
+    });
+    timer.set(t.ok());
 }
 
 /// The facts changed: the bar's dots, and Quiet while sharing the screen.
@@ -129,17 +152,19 @@ pub fn watch() {
         let _ = t.send((Some(c), None));
     });
     std::thread::spawn(move || {
-        let Some(fd) = video_watch() else { return };
-        let _ = tx.send((None, Some(holders())));
-        let mut buf = [0u8; 4096];
+        let Some((fd, mut cams)) = Cameras::watch() else { return };
         loop {
+            let due = cams.due(Instant::now());
+            if due.is_some_and(|d| d.is_zero()) {
+                let _ = tx.send((None, Some(holders())));
+                cams.looked(Instant::now());
+                continue;
+            }
             let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
+            if unsafe { libc::poll(&mut p, 1, due.map_or(-1, |d| d.as_millis() as i32 + 1)) } < 0 {
                 return;
             }
-            while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len()) } > 0 {}
-            watch_videos(fd.as_raw_fd());
-            let _ = tx.send((None, Some(holders())));
+            cams.hear(fd.as_raw_fd());
         }
     });
     let mut p = Privacy::default();
@@ -159,16 +184,97 @@ pub fn watch() {
     }
 }
 
-fn video_watch() -> Option<OwnedFd> {
-    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    if fd < 0 {
-        return None;
+/// Opened and closed again within this is nobody's.
+const SETTLE: Duration = Duration::from_millis(250);
+/// Two events alike in a row can reach us as one, so the count may miss
+/// somebody: for as long as cameras are opened, this often it is made sure.
+const SURE: Duration = Duration::from_secs(30);
+
+/// Whether the cameras have to be looked for in /proc, from their opens and
+/// closes. Some programs open every camera to see whether it is there, all
+/// day (Discord, each 1.6 s), and going through every process for each of
+/// those cost a hundredth of a core: as many closes as opens, and nothing
+/// has changed.
+struct Cameras {
+    /// Opens less closes since the last look, per device.
+    net: HashMap<i32, i32>,
+    /// The last of them, if there was one since the last look.
+    heard: Option<Instant>,
+    looked: Option<Instant>,
+}
+
+impl Cameras {
+    fn watch() -> Option<(OwnedFd, Cameras)> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        // New device nodes (a USB camera plugged in).
+        unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c"/dev".as_ptr(), libc::IN_CREATE) };
+        watch_videos(fd.as_raw_fd());
+        // (Someone may have a camera open already: the first look is due.)
+        Some((fd, Cameras { net: HashMap::new(), heard: None, looked: None }))
     }
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    // New device nodes (a USB camera plugged in).
-    unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c"/dev".as_ptr(), libc::IN_CREATE) };
-    watch_videos(fd.as_raw_fd());
-    Some(fd)
+
+    fn hear(&mut self, fd: i32) {
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut _, buf.len()) };
+            if n <= 0 {
+                return;
+            }
+            if self.note(&buf[..n as usize], Instant::now()) {
+                watch_videos(fd);
+            }
+        }
+    }
+
+    /// Counts these inotify events; true if there is a new camera to watch.
+    fn note(&mut self, mut buf: &[u8], now: Instant) -> bool {
+        let mut new = false;
+        while buf.len() >= 16 {
+            let word = |i: usize| u32::from_ne_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+            let (wd, mask, len) = (word(0) as i32, word(4), word(12) as usize);
+            let end = (16 + len).min(buf.len());
+            let name = &buf[16..end];
+            buf = &buf[end..];
+            if mask & libc::IN_CREATE != 0 {
+                // (All kinds of things come and go in /dev.)
+                if !name.starts_with(b"video") {
+                    continue;
+                }
+                new = true;
+                self.looked = None;
+            } else if mask & (libc::IN_Q_OVERFLOW | libc::IN_IGNORED) != 0 {
+                // Lost count, or the camera was pulled out.
+                self.looked = None;
+            } else if mask & libc::IN_OPEN != 0 {
+                *self.net.entry(wd).or_default() += 1;
+            } else {
+                *self.net.entry(wd).or_default() -= 1;
+            }
+            self.heard = Some(now);
+        }
+        new
+    }
+
+    /// How long until it has to be looked, if at all.
+    fn due(&self, now: Instant) -> Option<Duration> {
+        let left = |since: Instant, all: Duration| all.saturating_sub(now.saturating_duration_since(since));
+        let settled = self.heard.map_or(Duration::ZERO, |t| left(t, SETTLE));
+        match self.looked {
+            None => Some(settled),
+            Some(_) if self.net.values().any(|n| *n != 0) => Some(settled),
+            Some(t) => self.heard.map(|_| settled.max(left(t, SURE))),
+        }
+    }
+
+    fn looked(&mut self, now: Instant) {
+        self.net.clear();
+        self.heard = None;
+        self.looked = Some(now);
+    }
 }
 
 /// Opens and closes of every /dev/video*. Watching one again is harmless.
@@ -250,6 +356,50 @@ pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camera_that_is_only_tried_is_nobodys() {
+        let ms = Duration::from_millis;
+        let ev = |wd: i32, mask: u32, name: &str| {
+            let mut name = name.as_bytes().to_vec();
+            name.resize(name.len().div_ceil(16) * 16, 0);
+            [&wd.to_ne_bytes()[..], &mask.to_ne_bytes(), &0u32.to_ne_bytes(), &(name.len() as u32).to_ne_bytes(), &name].concat()
+        };
+        let (open, close) = (libc::IN_OPEN, libc::IN_CLOSE_NOWRITE);
+        let t0 = Instant::now();
+        let mut c = Cameras { net: HashMap::new(), heard: None, looked: None };
+        assert_eq!(c.due(t0), Some(ms(0)), "one may be open already");
+        c.looked(t0);
+        assert_eq!(c.due(t0), None);
+        // Tried every 1.6 s, for a minute: looked at twice, to be sure.
+        let (mut t, mut looks) = (t0, 0);
+        for _ in 0..37 {
+            t += ms(1600);
+            for wd in 2..6 {
+                assert!(!c.note(&[ev(wd, open, ""), ev(wd, close, "")].concat(), t));
+            }
+            if c.due(t + ms(300)) == Some(ms(0)) {
+                looks += 1;
+                c.looked(t + ms(300));
+            }
+        }
+        assert!(looks == 1 || looks == 2, "{looks}");
+        // Kept open: seen as soon as it has settled, tried or not; so is its end.
+        c.looked(t);
+        for mask in [open, close] {
+            c.note(&ev(3, mask, ""), t);
+            c.note(&[ev(4, open, ""), ev(4, close, "")].concat(), t + ms(100));
+            assert_eq!(c.due(t + ms(100)), Some(SETTLE));
+            assert_eq!(c.due(t + ms(400)), Some(ms(0)));
+            t += ms(400);
+            c.looked(t);
+            assert_eq!(c.due(t), None);
+        }
+        // Something else in /dev is none of it; a new camera is.
+        assert!(!c.note(&ev(1, libc::IN_CREATE, "nvme0n1p9"), t) && c.due(t).is_none());
+        assert!(c.note(&ev(1, libc::IN_CREATE, "video7"), t));
+        assert_eq!(c.due(t + ms(250)), Some(ms(0)));
+    }
 
     #[test]
     fn the_tip_groups_an_app_holding_several() {
