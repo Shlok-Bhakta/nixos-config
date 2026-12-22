@@ -36,6 +36,9 @@ pub struct NotifPanel {
     slid: f32,
     /// The card the keyboard went to is brought into sight until then.
     reveal: Option<Instant>,
+    /// Where that ends the list goes by itself: nothing is held until
+    /// something else changes.
+    led: bool,
     /// The keyboard is on the header: on one of HEADER.
     head: Option<usize>,
     /// When it first showed: the ring comes on from there.
@@ -70,6 +73,7 @@ impl NotifPanel {
             hold: None,
             slid: 0.0,
             reveal: None,
+            led: false,
             head: None,
             boot: None,
             count: Glide::still(0.0),
@@ -336,10 +340,17 @@ impl Panel for NotifPanel {
         // its top.)
         let held = self.free && self.deck.end().max(self.deck.height(now)) > LIST_MAX;
         let hold: Vec<CardKey> = if held && self.scroll > 0.0 || self.hold.is_some() { self.hold.iter().chain(self.stood.iter().map(|s| &s.0)).cloned().collect() } else { vec![] };
-        // (As far as it has come, and on from there for what is new.)
-        self.scroll = (self.scroll + self.deck.flow.slid(now) - self.slid).max(0.0);
+        // (As far as it has come, and on from there for what is new. While a
+        // card is brought into sight that alone says how far.)
+        self.led = self.reveal.is_some() || self.led && self.deck.flow.busy(now);
+        if !self.led {
+            self.scroll = (self.scroll + self.deck.flow.slid(now) - self.slid).max(0.0);
+        }
+        let hold = if self.reveal.is_some() { vec![] } else { hold };
         self.deck.window(self.scroll, LIST_MAX);
+        let runs = self.deck.flow.runs;
         self.deck.sync(cx.text, list, Some(EMPTY), &hold, now);
+        self.led &= self.reveal.is_some() || self.deck.flow.runs == runs;
         self.slid = self.deck.flow.slid(now);
         self.anchor(now);
         if self.boot.is_none() {
@@ -757,14 +768,14 @@ mod tests {
                     }
                 }
             }
-            let asked = asked || fingers.0 > 0;
+            g.finger = fingers.0 > 0 || glides > 0;
             if fingers.0 > 0 {
                 fingers.0 -= 1;
                 let lift = fingers.0 == 0;
                 d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x: 200.0, y: 300.0, dx: 0.0, dy: if lift { 0.0 } else { fingers.1 }, lift }));
             }
             d.frame();
-            g.look(&d.pm, "dotshell-panel", d.view.as_ref(), &lively("Notif", 0, 0), asked || glides > 0);
+            g.look(&d.pm, "dotshell-panel", d.view.as_ref(), &lively("Notif", 0, 0), asked);
             g.ring(crate::shot::flicker::ring(0, 0));
         }
         assert!(id > 5);

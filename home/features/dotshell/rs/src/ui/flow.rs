@@ -240,11 +240,13 @@ pub struct Flow<K, T> {
     /// What `base` gives way by on the way: at an end of the column it
     /// cannot quite stay where it is.
     give: f32,
+    /// How many times it set off.
+    pub runs: u32,
 }
 
 impl<K, T> Default for Flow<K, T> {
     fn default() -> Self {
-        Flow { items: vec![], end: Way(0.0, 0.0), clock: Glide::still(1.0), begun: false, base: None, view: (0.0, f32::MAX), give: 0.0 }
+        Flow { items: vec![], end: Way(0.0, 0.0), clock: Glide::still(1.0), begun: false, base: None, view: (0.0, f32::MAX), give: 0.0, runs: 0 }
     }
 }
 
@@ -262,6 +264,8 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
         // Where it all is now, should it have to start again from there.
         let l = self.laid(now);
         let here: Vec<(K, [f32; 3])> = self.items.iter().enumerate().map(|(n, i)| (i.key.clone(), [l.y[self.host(i).unwrap_or(n)], l.tall[n], l.whole[n] - l.tall[n]])).collect();
+        // Those that still come from behind another: how far they stick out.
+        let peep: Vec<(K, f32)> = self.items.iter().zip(self.spots(now, 0.0)).filter(|(i, s)| s.under && i.coming && s.room < s.whole).map(|(i, s)| (i.key.clone(), s.room - s.whole)).collect();
         // Where each one ends on screen now, the space under it included.
         let ended: Vec<(K, f32)> = self.items.iter().zip(self.spots(now, 0.0)).map(|(i, s)| (i.key.clone(), if s.room < 1.0 { s.y } else { s.y + s.room + i.gap })).collect();
         if !moving {
@@ -388,9 +392,17 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
                 if let Some((_, h)) = here.iter().find(|h| h.0 == i.key) {
                     (i.y.0, i.tall.0, i.edge.0) = (h[0], h[1], h[2]);
                 }
+                // (One that also grows from here on goes on from where it is
+                // seen: lined up with an end that moves as its own height
+                // does, it would shake by a pixel.)
+                if let Some((_, up)) = peep.iter().find(|p| p.0 == i.key).filter(|_| i.tall.0 != t.1) {
+                    i.y.0 += up;
+                    (i.coming, i.under) = (false, false);
+                }
                 (i.y.1, i.tall.1, i.edge.1) = *t;
             }
             self.end = Way(l.end, end);
+            self.runs += 1;
             self.clock = Glide::still(0.0);
             self.clock.go(1.0, now, if moving { 0 } else { settle.0 }, settle.1, Curve::Out);
         }

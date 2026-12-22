@@ -30,6 +30,8 @@ const HOLE: u8 = 8;
 /// So many frames after it was asked to a surface may still go: its place is
 /// kept until another has it, and that one's size is agreed on first.
 const LATE: u64 = 6;
+/// So many frames after it was asked for a fold may begin.
+const WAIT: u64 = 8;
 /// How much light (an 8 px spot's mean, 0-255) a place may lose in a frame
 /// where it swells and fades: a swell of 0.9 s loses about 4 at its fastest,
 /// cut off it loses 14 to 70.
@@ -126,7 +128,8 @@ impl Checker {
         if self.turned.iter().filter(|f| f.0 + LATE >= from && f.0 <= self.n).count() > 1 {
             return true;
         }
-        self.asked_at(a + 1, 4) && self.asked_at(z, 4) && self.asked.iter().filter(|f| **f + 4 >= from).count() > 1
+        // (What is put away fades first: the rest follows up to WAIT later.)
+        self.asked_at(a + 1, WAIT) && self.asked_at(z, 4) && self.asked.iter().filter(|f| **f + WAIT >= from).count() > 1
     }
 
     /// Whether the picture `from`, moved by this much, is what `to` shows
@@ -420,6 +423,7 @@ impl Checker {
             let from = self.n + 1 - (n - 1 - a) as u64;
             let finger = self.fingers.iter().any(|f| *f >= from && *f <= self.n);
             let called = (a + 1..=z).any(|i| self.asked_at(i, 1));
+            let soon = (a + 1..=z).any(|i| self.asked_at(i, 4));
             for y in (0..self.h).step_by(T) {
                 for x in (0..self.w).step_by(T) {
                     if inside(x, y) || self.diff(&self.past[a], &self.past[z], x, y) > SAME {
@@ -471,9 +475,11 @@ impl Checker {
             let low = hit.iter().map(|t| t.1).min().unwrap_or(0);
             let busy = hit.iter().all(|t| (self.asked_at(a + 1, 1) || self.stirs(a, t.0, t.1)) && self.stirs(z, t.0, t.1));
             let thin = hit.len() < 24 && hit.iter().all(|t| t.1 <= low + T && self.busy(&self.past[a], t.0, t.1) < 12.0);
-            // (Or it came with a dropdown and moved off a bare spot at once.)
-            let off = hit.len() < 8 && hit.iter().all(|t| self.busy(&self.past[a], t.0, t.1) < 12.0 && self.stirs(z, t.0, t.1));
-            if hit.len() >= 3 && (busy || finger || off) && (hit.len() < if finger || called { 13 } else { 8 } || thin) {
+            // (Or it came with a dropdown and moved off a bare spot at once;
+            // or it was a line in what set off for something asked a little
+            // before: a card fades before its room folds.)
+            let off = hit.len() < 8 && hit.iter().all(|t| (self.asked_at(a + 1, 6) || self.busy(&self.past[a], t.0, t.1) < 12.0) && self.stirs(z, t.0, t.1));
+            if hit.len() >= 3 && (busy || finger || off) && (hit.len() < if finger || soon { 13 } else { 8 } || thin) {
                 self.excused += 1;
                 hit.clear();
             }
@@ -632,6 +638,8 @@ pub struct Guard {
     pixels: Checker,
     edges: Edges,
     seed: u32,
+    /// Something takes the list along with the next frame (Checker::finger).
+    pub finger: bool,
 }
 
 #[cfg(test)]
@@ -648,10 +656,13 @@ impl Guard {
         if asked {
             self.pixels.asked();
         }
+        if self.finger {
+            self.pixels.finger();
+        }
         // Over a dark desktop.
         let px: Vec<u8> = pm.pixmap().unwrap().data().chunks_exact(4).flat_map(|p| [0, 1, 2, 3].map(|c| p[c] + ([24, 24, 37, 255][c] * (255 - p[3] as u32) / 255) as u8)).collect();
         self.pixels.push(&px, pm.width() as usize, pm.height() as usize, lively);
-        self.edges.push(asked, false, edges(name, view).into_iter());
+        self.edges.push(asked, self.finger, edges(name, view).into_iter());
         if let (false, Ok(dir)) = (self.pixels.found.is_empty(), std::env::var("DOTSHELL_FLICKER_SEEN")) {
             self.pixels.strip(&format!("{dir}/{name}.png"));
         }
