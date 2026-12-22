@@ -193,6 +193,10 @@ hl.device({
   sensitivity = -0.5,
 })
 
+-- Swiping walks letters, then 1, 2, 3... without wrapping. The default goes
+-- round the open workspaces, so a lone letter swiped its windows away to itself.
+hl.config({ gestures = { workspace_swipe_use_r = true } })
+
 if profile.gestures then
   for _, gesture in ipairs(profile.gestures) do
     hl.gesture(gesture)
