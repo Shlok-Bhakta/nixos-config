@@ -539,7 +539,9 @@ impl Deck {
                     let old = was_top[k].clone();
                     if known.contains(k) { Enter::Under(old) } else { Enter::Over(old) }
                 }
-                None => Enter::Appear(settle.0),
+                // (After a clear all, as soon as the top card is gone: the
+                // list is never bare.)
+                None => Enter::Appear(if swept { 70 } else { settle.0 }),
                 Some(n) if known.contains(k) && *n > 0 => Enter::Fan(n - 1),
                 Some(_) if known.contains(k) => Enter::Appear(settle.0),
                 Some(_) => Enter::Arrive,

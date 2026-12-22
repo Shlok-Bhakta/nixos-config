@@ -141,7 +141,8 @@ pub fn draw(cv: &mut Canvas, x: f32, y: f32, cloud: &[Dot]) {
     }
 }
 /// The dial around the matrix: a tick per percent, lit to the value, and
-/// the knob. `show` (0-1) sweeps the ticks in from 0; `breath` is the glow.
+/// the knob. `show` (0-1) sweeps the ticks in from 0, where the knob comes
+/// and goes; `breath` is the glow.
 pub fn rim(pm: &mut Canvas, cx: f32, cy: f32, rad: f32, v: f32, show: f32, breath: f32) {
     let mut marks = Vec::new();
     for i in 0..=100 {
@@ -170,8 +171,9 @@ pub fn rim(pm: &mut Canvas, cx: f32, cy: f32, rad: f32, v: f32, show: f32, breat
     draw(pm, 0., 0., &marks);
     let a = (2. * v.min(show) - 1.) * 2.4;
     let p = (cx + a.sin() * (rad - 6.), cy - a.cos() * (rad - 6.));
-    crate::ui::draw::halo(pm, p.0, p.1, GOLD, 0.75 * breath, 6.5);
-    draw(pm, 0., 0., &[pt(p.0, p.1, 8., INK), pt(p.0, p.1, 5.5, GOLD)]);
+    let k = (show / 0.15).min(1.);
+    crate::ui::draw::halo(pm, p.0, p.1, GOLD, 0.75 * breath * k, 6.5);
+    draw(pm, 0., 0., &[pt(p.0, p.1, 8. * k, INK), pt(p.0, p.1, 5.5 * k, GOLD)]);
 }
 pub fn level(s: &State, mode: &str) -> f32 {
     (if mode == "Light" {
