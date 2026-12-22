@@ -351,6 +351,7 @@ fn main() {
                         if take::end(app) {
                             ipc::reply(&stream, "ok");
                         } else {
+                            take::hush(app);
                             contact::capture::ask(app, stream, true);
                         }
                         continue;

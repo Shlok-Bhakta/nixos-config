@@ -184,6 +184,13 @@ fn no_film_takes_the_place_of_another() {
     let c = super::child::fresh(&d);
     assert!(c != a && c != b);
     assert!([&a, &b, &c].iter().all(|p| p.to_string_lossy().ends_with("_dotshell.mkv")));
+    // One that ended before its first picture is no film.
+    std::fs::write(&c, b"\x1a\x45\xdf\xa3 matroska and no more").unwrap();
+    assert!(!super::child::begun(&c));
+    std::fs::write(&c, b"\x1a\x45\xdf\xa3 matroska \x1f\x43\xb6\x75").unwrap();
+    assert!(super::child::begun(&c));
+    std::fs::remove_file(&c).unwrap();
+    assert!(!super::child::begun(&c));
     // Into the trash and out of it, twice under one name.
     let film = d.join("a film.mp4");
     let data = d.join("share");

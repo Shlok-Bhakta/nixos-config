@@ -228,8 +228,8 @@ fn ffmpeg() -> Command {
 /// A recorder's file as an mp4 that plays before all of it is there, `long`
 /// at least: nothing is encoded, but the last picture stays for as long as it
 /// was on the screen (a recorder writes one when something changes).
-/// `how` it was made: wf-recorder's colours are what we asked of it, but it
-/// says nothing of them, or something else.
+/// `how` it was made: neither recorder says what its colours are, or it says
+/// something else.
 pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>) -> Option<PathBuf> {
     let (part, film) = (raw.with_extension("mp4.part"), raw.with_extension("mp4"));
     let size = std::fs::metadata(raw).map_or(0, |m| m.len());
@@ -238,7 +238,10 @@ pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>) -> Option<Pa
     }
     // (Matroska counts in milliseconds.)
     let last = long.map_or(0, |d| d.as_millis());
-    let colours = if how == Some(How::Cpu) { ":colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1" } else { "" };
+    // (The GPU's makes its colours BT.601's, whatever the size. Unsaid, a
+    // browser takes them for BT.709's, and pink is orange.)
+    let matrix = if how == Some(How::Cpu) { 1 } else { 6 };
+    let colours = format!(":colour_primaries=1:transfer_characteristics=1:matrix_coefficients={matrix}");
     let filter = format!("setts=duration='if(eq(NEXT_PTS,NOPTS),max(DURATION,{last}-PTS),NEXT_PTS-PTS)',h264_metadata=level=4.2:video_full_range_flag=0{colours}");
     let done = ffmpeg().arg("-i").arg(raw).args(["-map", "0:v:0", "-c", "copy", "-bsf:v", &filter, "-movflags", "+faststart", "-video_track_timescale", "60000", "-f", "mp4"]).arg(&part).status();
     if done.is_ok_and(|s| s.success()) && std::fs::rename(&part, &film).is_ok() {
@@ -246,6 +249,18 @@ pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>) -> Option<Pa
     }
     let _ = std::fs::remove_file(&part);
     None
+}
+
+/// Is there a picture in a recorder's file? What comes before the first
+/// (a "cluster" of them) is some hundreds of bytes.
+pub fn begun(raw: &Path) -> bool {
+    use std::io::Read;
+    let mut b = Vec::new();
+    match std::fs::File::open(raw).and_then(|f| f.take(64 << 10).read_to_end(&mut b)) {
+        Ok(_) => b.windows(4).any(|w| w == [0x1f, 0x43, 0xb6, 0x75]),
+        // (There may be, and it is not to be thrown away.)
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// All that is to be done to a recorder's file: the film, and pictures of it.
@@ -289,8 +304,7 @@ pub fn leftovers() {
         // (One may be at its last pictures still.)
         std::thread::sleep(Duration::from_secs(3));
         left.iter().for_each(|p| {
-            if std::fs::metadata(p).is_ok_and(|m| m.len() == 0) {
-                // (It had not begun.)
+            if !begun(p) {
                 let _ = std::fs::remove_file(p);
                 return;
             }

@@ -279,14 +279,16 @@ fn develop(app: &mut App, r: Reel, broke: bool) {
 }
 
 fn developed(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixmap>, broke: bool) {
+    let none = film.extension().is_some_and(|e| e == "mkv") && !child::begun(&film);
+    if none {
+        let _ = std::fs::remove_file(&film);
+    }
     // (Nothing on the lock; it is in its folder.)
     if crate::idle::locked() {
         return;
     }
-    let empty = std::fs::metadata(&film).map_or(true, |m| m.len() == 0);
-    if empty {
-        let _ = std::fs::remove_file(&film);
-        return say(app, false, "Not recorded", "The recorder left no file.");
+    if none {
+        return say(app, false, "Not recorded", "It ended before its first picture was saved.");
     }
     if broke {
         say(app, false, "Recording broke off", "What there is of it is in the videos folder.");
@@ -328,6 +330,16 @@ pub fn toss(app: &mut App) {
         }
     }
     app.dirty_kind(Kind::Print);
+}
+
+/// What was wrong with the last one is not to be in the next one's film.
+pub fn hush(app: &mut App) {
+    use crate::notifs::{DIALOG, DISMISSED, TAKE};
+    let old: Vec<u32> = app.st.notifs.tracked.iter().map(|n| n.id).filter(|id| (TAKE..DIALOG).contains(id)).collect();
+    if !old.is_empty() {
+        old.into_iter().for_each(|id| app.st.notifs.close(id, DISMISSED));
+        app.dirty_all();
+    }
 }
 
 /// Something is wrong, or `well`: there is just no print to say it.
