@@ -436,8 +436,9 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
         let key = if rows.iter().all(|r| *r == rows[0]) { format!("t{label}{:?}{g}{n}", rows[0]) } else { format!("t{label}{rows:?}{g}{n}") };
         sp.put_fx(pm, key, lx, ly, lw, LED_H, fx, |p, ox, oy| led_rows(p, ox, oy, &label, &rows, g, n));
         if let Some(k) = looks.get(&ws.id) {
+            // (On the edge they lie still, whatever the number does.)
             for (i, up, c) in k.beads(now) {
-                bead(pm, sp, lx + js_round((lw - 5.0 * PITCH + LED_GAP) / 2.0) + i as f32 * PITCH + fx.0, BEADS - (BEADS - ly - LED_H + LED_DOT) * up + fx.1, c);
+                bead(pm, sp, lx + js_round((lw - 5.0 * PITCH + LED_GAP) / 2.0) + i as f32 * PITCH + fx.0 * up, BEADS - (BEADS - ly - LED_H + LED_DOT) * up + fx.1 * up, c);
             }
         }
         if a_bar >= 0.5 {
