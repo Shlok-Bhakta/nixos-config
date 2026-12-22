@@ -134,7 +134,8 @@ pub fn part(hit: &str) -> Option<(u32, Part)> {
 pub enum Act {
     /// What a click on the card means to its sender.
     Default(u32),
-    Button(u32, String),
+    /// A button: its action, and what it said.
+    Button(u32, (String, String)),
     Dismiss(Vec<u32>),
     /// The list under the pointer goes this far down.
     Scroll(f32),
@@ -144,8 +145,8 @@ pub enum Act {
 pub fn carry_out(nf: &mut crate::notifs::Notifs, acts: &[Act]) -> bool {
     for a in acts {
         match a {
-            Act::Default(id) => nf.act(*id, "default"),
-            Act::Button(id, b) => nf.press(*id, b),
+            Act::Default(id) => nf.press(*id, "default", None),
+            Act::Button(id, b) => nf.press(*id, &b.0, Some(&b.1)),
             Act::Dismiss(ids) => ids.iter().for_each(|id| nf.dismiss(*id)),
             Act::Scroll(_) => {}
         }
@@ -802,7 +803,7 @@ impl Deck {
         let Some(f) = self.face(k) else { return vec![] };
         let id = f.c.n.id;
         match p {
-            Part::Button(b) => return f.c.n.buttons().nth(b).map(|a| Act::Button(id, a.0.clone())).into_iter().collect(),
+            Part::Button(b) => return f.c.n.buttons().nth(b).map(|a| Act::Button(id, a.clone())).into_iter().collect(),
             Part::Close => return vec![Act::Dismiss(f.ids.clone())],
             Part::Card if does(&f.c.n) => return vec![Act::Default(id)],
             Part::Card | Part::More => {

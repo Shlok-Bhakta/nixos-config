@@ -340,7 +340,7 @@ fn main() {
                         Err(_) => return Ok(PostAction::Remove),
                     }
                 }
-                let (mut changed, mut moved, mut stirred) = (false, false, false);
+                let (mut changed, mut moved, mut stirred, mut filled) = (false, false, false, false);
                 while let Some(i) = pending.find('\n') {
                     let line: String = pending.drain(..=i).collect();
                     let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
@@ -364,6 +364,8 @@ fn main() {
                             app.st.gaps_out = sources::gaps_out().unwrap_or(app.st.gaps_out);
                             changed = true;
                         }
+                        // A dropdown would stay over it, and the bar does not.
+                        "fullscreen" => filled |= arg == "1",
                         "activewindowv2" | "movewindowv2" | "closewindow" => pilot::event(app, ev, arg),
                         e if e.starts_with("createworkspace") || e.starts_with("destroyworkspace") || e.starts_with("moveworkspace")
                             || e.starts_with("renameworkspace") || e.starts_with("monitoradded") || e.starts_with("monitorremoved") => changed = true,
@@ -379,8 +381,10 @@ fn main() {
                     keybed::refresh(app);
                 }
                 // Leaving the workspace closes the dropdown and rolls the blind up.
-                if moved {
+                if moved || filled {
                     app.close_kind(app::Kind::Panel);
+                }
+                if moved {
                     app.roll_up();
                 }
                 Ok(PostAction::Continue)

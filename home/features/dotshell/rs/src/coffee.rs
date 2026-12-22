@@ -25,7 +25,7 @@ pub fn purple(d: &Data, now: Instant) -> f32 {
 /// How fast it follows that (ms): closely while held, and let go of too
 /// soon it goes back gently.
 pub fn ease(d: &Data) -> u64 {
-    if d.hold.is_some() { 90 } else { 320 }
+    if d.hold.is_some() { 60 } else { 300 }
 }
 
 /// Super, or just asked to be.

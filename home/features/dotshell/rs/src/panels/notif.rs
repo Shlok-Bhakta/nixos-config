@@ -1259,7 +1259,20 @@ mod tests {
         e.cx(|v, cx| v.pointer(cx, &Pointer::Press { x, y, button: BTN_LEFT }));
         e.st.notifs.incoming(call("accept", "Accept"), e.now);
         e.run(20);
-        for d in [&mut d, &mut e] {
+        // The same action by another name, and one that a click on the card did.
+        let mut same = Desk::new(vec![call("answer", "Decline")]);
+        same.run(20);
+        same.cx(|v, cx| v.pointer(cx, &Pointer::Press { x, y, button: BTN_LEFT }));
+        same.st.notifs.incoming(call("answer", "Accept"), same.now);
+        let mut gone = Desk::new(vec![call("default", "")]);
+        gone.run(20);
+        let (cx0, cy0) = gone.mid("card:1");
+        gone.cx(|v, cx| v.pointer(cx, &Pointer::Press { x: cx0, y: cy0, button: BTN_LEFT }));
+        gone.st.notifs.incoming(note(1, "Phone"), gone.now);
+        gone.cx(|v, cx| v.pointer(cx, &Pointer::Release { x: cx0, y: cy0, button: BTN_LEFT }));
+        gone.run(20);
+        assert!(!gone.told.iter().any(|t| matches!(t, Ask::Action(..))), "{:?}", gone.told);
+        for d in [&mut d, &mut e, &mut same] {
             d.cx(|v, cx| v.pointer(cx, &Pointer::Release { x, y, button: BTN_LEFT }));
             d.run(20);
             assert!(!d.told.iter().any(|t| matches!(t, Ask::Action(..))), "{:?}", d.told);

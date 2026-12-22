@@ -411,9 +411,10 @@ impl Notifs {
         }
     }
 
-    /// One of a card's buttons, if its sender has not just taken it back.
-    pub fn press(&mut self, id: u32, key: &str) {
-        if self.get(id).is_some_and(|n| n.actions.iter().any(|a| a.0 == key)) {
+    /// Pressed on its card: that action, if its sender has not just taken it
+    /// back or (`says`, a button's words) made another of it.
+    pub fn press(&mut self, id: u32, key: &str, says: Option<&str>) {
+        if self.get(id).is_some_and(|n| n.actions.iter().any(|a| a.0 == key && says.is_none_or(|s| a.1 == s))) {
             self.act(id, key);
         }
     }

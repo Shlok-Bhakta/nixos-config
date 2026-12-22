@@ -158,11 +158,13 @@ fn awake_marker() -> Option<std::path::PathBuf> {
 
 /// On mains power? Unplugged only counts after five seconds, so a charger
 /// that drops out for a moment doesn't end super caffeinate.
-async fn plugged(c: Connection) -> Option<Fact> {
+async fn plugged(c: Connection, tell: impl Fn(Fact)) -> Option<Fact> {
     const UP: &str = "org.freedesktop.UPower";
     let read = || get::<bool>(&c, UP, "/org/freedesktop/UPower", UP, "OnBattery");
     let mut battery = read().await?;
     if battery {
+        // (The bar hears at once: no hold begins, or goes on, without it.)
+        tell(Fact::Plugged(false));
         async_io::Timer::after(std::time::Duration::from_secs(5)).await;
         battery = read().await?;
     }
@@ -189,12 +191,13 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                 let s = send.clone();
                 ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice")], move |f| s(f), battery)).detach();
                 let t = own.clone();
+                let tell = send.clone();
                 let on_plug = move |f| {
                     if let Fact::Plugged(p) = f {
                         let _ = t.try_send(Ask::Plugged(p));
                     }
                 };
-                ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower")], on_plug, plugged)).detach();
+                ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower")], on_plug, move |c| plugged(c, tell.clone()))).detach();
             }
             // Asks from the bar. Coffee outlives a restart of the shell (an
             // update restarts it) through a marker in the runtime directory,

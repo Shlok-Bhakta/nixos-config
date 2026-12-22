@@ -780,7 +780,7 @@ impl View for BarView {
         let real = cx.st.bar.clone();
         self.notice(&real, now);
         let mut d = real.clone();
-        d.purple = self.tweens.get("purple", crate::coffee::purple(&d, now), now, crate::coffee::ease(&d)).clamp(0.0, 1.0);
+        d.purple = self.tweens.soft("purple", crate::coffee::purple(&d, now), now, crate::coffee::ease(&d)).clamp(0.0, 1.0);
         // On AC the live things breathe (main.rs ticks the bar a few times a
         // second for it); on battery the bar is still between events.
         if d.charging || d.battery < 0.0 {
@@ -918,10 +918,10 @@ impl View for BarView {
                     cx.out.push(Out::Tip(None));
                 }
             }
-            Pointer::Release { x, .. } if self.cup_down.is_some() => {
+            Pointer::Release { x, y, .. } if self.cup_down.is_some() => {
                 let (centre, holding) = self.cup_down.take().unwrap_or_default();
                 // (Let go somewhere else: never mind.)
-                let on = matches!(self.at(x), Some(Act::Cup));
+                let on = (0.0..STRIP as f32).contains(&y) && matches!(self.at(x), Some(Act::Cup));
                 if let Some(to) = crate::coffee::release(&mut cx.st.bar, holding).filter(|_| on) {
                     // A parting line for a moment, as caffeinate says goodbye.
                     self.tipping = false;

@@ -966,7 +966,7 @@ impl Settings {
                 // Held down (plugged in) it fills purple: super caffeinate.
                 let (bx, by) = (x + COL - 108., mid - 17.);
                 kit::button(ui, bx, by, 108., "Caffeinate", "tile:awake", b.awake);
-                let k = ui.ease("purple", crate::coffee::purple(b, ui.now), crate::coffee::ease(b)).clamp(0., 1.);
+                let k = ui.soft("purple", crate::coffee::purple(b, ui.now), crate::coffee::ease(b)).clamp(0., 1.);
                 if k > 0. {
                     // (One picture over the other: words cannot be drawn faint.)
                     ui.paint(|pm, text| {

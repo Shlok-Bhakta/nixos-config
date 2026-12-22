@@ -52,11 +52,14 @@ struct Tw {
     to: f32,
     at: Instant,
     ms: u64,
+    /// Light and colour: no rush at first, and no overshoot.
+    soft: bool,
 }
 
 impl Tw {
     fn value(&self, now: Instant) -> f32 {
-        self.from + (self.to - self.from) * hypr(t(self.at, now, self.ms))
+        let t = t(self.at, now, self.ms);
+        self.from + (self.to - self.from) * if self.soft { crate::view::out_cubic(t) } else { hypr(t) }
     }
     fn done(&self, now: Instant) -> bool {
         t(self.at, now, self.ms) >= 1.0
@@ -71,15 +74,22 @@ pub struct Tweens {
 impl Tweens {
     /// The value for `key` easing to `target` over `ms`; the first ask jumps.
     pub fn get(&mut self, key: &str, target: f32, now: Instant, ms: u64) -> f32 {
+        self.ease(key, target, now, ms, false)
+    }
+    /// The same for light and colour.
+    pub fn soft(&mut self, key: &str, target: f32, now: Instant, ms: u64) -> f32 {
+        self.ease(key, target, now, ms, true)
+    }
+    fn ease(&mut self, key: &str, target: f32, now: Instant, ms: u64, soft: bool) -> f32 {
         match self.map.get_mut(key) {
             None => {
-                self.map.insert(key.to_string(), Tw { from: target, to: target, at: now, ms });
+                self.map.insert(key.to_string(), Tw { from: target, to: target, at: now, ms, soft });
                 target
             }
             Some(tw) => {
                 if (tw.to - target).abs() > f32::EPSILON {
                     let from = tw.value(now);
-                    *tw = Tw { from, to: target, at: now, ms };
+                    *tw = Tw { from, to: target, at: now, ms, soft };
                 }
                 tw.value(now)
             }

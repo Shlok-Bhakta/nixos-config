@@ -980,7 +980,7 @@ impl View for BlindView {
 
     fn pulls(&self, x: f32, y: f32) -> bool {
         // (In hand it stays that, wherever the pointer goes.)
-        self.grip.is_some_and(|g| (x - g.0).abs() <= thread::GRIP && y >= g.1 && y < g.2)
+        self.threading.is_some() || self.grip.is_some_and(|g| (x - g.0).abs() <= thread::GRIP && y >= g.1 && y < g.2)
     }
 
     fn animating(&self, now: Instant) -> bool {
@@ -1024,6 +1024,10 @@ impl View for BlindView {
                 // (A pointer that is held does not leave: it was taken away.)
                 if self.threading.take().is_some() {
                     cx.st.blind.thread.drop();
+                    cx.out.push(Out::Changed);
+                }
+                if std::mem::take(&mut self.dragging) {
+                    cx.st.blind.let_be();
                     cx.out.push(Out::Changed);
                 }
             }
