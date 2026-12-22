@@ -74,6 +74,12 @@ impl Checker {
         self.asked.iter().any(|a| *a <= f && a + ago >= f)
     }
 
+    /// Between frames `a` and `z` one thing was asked for, and then another.
+    fn there_and_back(&self, a: usize, z: usize) -> bool {
+        let from = self.n + 1 - (self.past.len() - 1 - a) as u64;
+        self.asked_at(a + 1, 4) && self.asked_at(z, 4) && self.asked.iter().filter(|f| **f + 4 >= from).count() > 1
+    }
+
     /// Whether the picture `from`, moved by this much, is what `to` shows
     /// in a tile.
     fn moved(&self, from: &[u8], to: &[u8], x: usize, y: usize, dx: i32, dy: i32) -> bool {
@@ -252,7 +258,7 @@ impl Checker {
                     }
                     // Both ways for the asking: two requests a few frames
                     // apart (what arrives shows up to four later).
-                    if self.asked_at(a + 1, 4) && self.asked_at(z, 4) && self.asked.iter().filter(|f| **f + 4 >= self.n + 1 - (n - 1 - a) as u64).count() > 1 {
+                    if self.there_and_back(a, z) {
                         both += 1;
                         continue;
                     }
@@ -294,7 +300,11 @@ impl Checker {
                 };
                 let (la, lz) = (light(&self.past[a]), light(&self.past[z]));
                 let mids: Vec<f32> = (a + 1..z).map(|m| light(&self.past[m])).collect();
-                if mids.iter().all(|m| *m < low * la.min(lz)) || mids.iter().all(|m| *m > high * la.max(lz)) {
+                let blinks = mids.iter().all(|m| *m < low * la.min(lz)) || mids.iter().all(|m| *m > high * la.max(lz));
+                // (A dropdown opened over another and closed again at once.)
+                if blinks && *r != whole && self.there_and_back(a, z) {
+                    self.excused += 1;
+                } else if blinks {
                     self.found.push(Flash { frame: self.n + 1 - z as u64 + a as u64, frames: k, what: if *r == whole { "all of it blinks" } else { "its light blinks" }, at: *r, tiles: 0 });
                 }
             }

@@ -121,6 +121,9 @@ pub struct Settings {
     /// What the keyboard is on (only after a key), what it can go to, and
     /// what it was on before the details opened.
     focus: Option<String>,
+    /// The pointer has not moved since: what it happens to be on does not
+    /// light up beside that.
+    aside: bool,
     stops: Vec<Stop>,
     before: Option<String>,
 
@@ -161,6 +164,7 @@ impl Settings {
             sweep: Glide::still(0.),
             grab: None,
             focus: None,
+            aside: false,
             stops: vec![],
             before: None,
             shown: page,
@@ -1065,6 +1069,7 @@ impl Settings {
 
     /// The keyboard on to something: it is brought into sight.
     fn focus_on(&mut self, stop: &Stop) {
+        self.aside = true;
         self.focus = Some(stop.id.clone());
         let (y, h, cur) = (stop.y, stop.h, self.page_now);
         if let Some(s) = self.scrolled(cur).filter(|_| stop.zone == 1) {
@@ -1205,6 +1210,10 @@ impl Panel for Settings {
             self.before = None;
             self.grab = None;
             self.shown = page;
+            // Its list from the top again: what is in use is there.
+            if let Some(p) = self.at(page) {
+                p.list.off = 0.;
+            }
         }
         self.ensure(page, cx.st)
     }
@@ -1280,7 +1289,7 @@ impl Panel for Settings {
         if let Some(mut pane) = Canvas::new(412, H as u32) {
             // (Those to come, while others go, only say where the keyboard
             // can go.)
-            let pointer = ui.pointer.map(|(px, py)| (px - x + 16., py - y)).filter(|_| here);
+            let pointer = ui.pointer.map(|(px, py)| (px - x + 16., py - y)).filter(|_| here && !(self.aside && self.focus.is_some()));
             let mut sub = Ui::new(Some(&mut pane), ui.text, 16., 0., COL, pointer);
             sub.now = now;
             sub.anim = ui.anim.as_deref_mut().filter(|_| here);
@@ -1365,6 +1374,9 @@ impl Panel for Settings {
         }
     }
     fn pointer(&mut self, ev: &Pointer, _: Option<&str>, _: &mut Cx) -> bool {
+        if let Pointer::Enter(..) | Pointer::Motion(..) = ev {
+            self.aside = false;
+        }
         // Whoever points no longer goes by the keyboard.
         if let Pointer::Press { button: BTN_LEFT, .. } = ev {
             self.focus = None;
