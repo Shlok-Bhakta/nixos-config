@@ -390,7 +390,7 @@ bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("brightnessctl --class backlight set
 bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl --class backlight set 5%-"), "Media: Brightness", mediaRepeat)
 bind("XF86Display", hl.dsp.exec_cmd("wdisplays"), "Media: Displays", mediaOnce)
 bind("XF86WLAN", hl.dsp.exec_cmd("bash " .. fnKeys .. " wifi"), "Media: Wi-Fi", mediaOnce)
-bind("XF86Tools", hl.dsp.exec_cmd("bash " .. fnKeys .. " settings"), "Media: Settings", mediaOnce)
+bind("XF86Tools", hl.dsp.exec_cmd("dotshell msg panel toggle Settings"), "Media: Settings")
 bind("XF86Bluetooth", hl.dsp.exec_cmd("bash " .. fnKeys .. " bluetooth"), "Media: Bluetooth", mediaOnce)
 bind("XF86Keyboard", hl.dsp.exec_cmd("bash " .. fnKeys .. " kbd-backlight"), "Media: Keyboard light", mediaOnce)
 bind("XF86Search", hl.dsp.exec_cmd("dotshell msg launcher toggle"), "Launch: Launcher", mediaOnce)
