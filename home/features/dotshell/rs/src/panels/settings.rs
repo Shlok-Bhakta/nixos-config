@@ -652,7 +652,11 @@ fn number(ui: &mut Ui, x: f32, y: f32, v: f32, alpha: f32) {
     let tw = text_sized_w(&txt, 4.5, 1.35);
     let left = x - (tw + 22.) / 2.;
     ui.paint(|pm, _| text_sized(pm, left, y, &txt, 4.5, 1.35, FG.a(alpha), 1.3, 1));
-    label(ui, left + tw + 5., y + 18., 24., "%", 18., MUT.a(alpha), false);
+    ui.paint(|pm, text| {
+        let Some(mut c) = Canvas::new(24, 24) else { return };
+        text.draw(&mut c, 0., 0., "%", crate::ui::text::Style::new(18., MUT), None);
+        crate::cards::lay(pm, &c, left + tw + 5., y + 18., alpha);
+    });
 }
 /// The music card's still part: what plays, the buttons.
 fn deck(ui: &mut Ui, s: &State, x: f32, y: f32) {
@@ -1465,7 +1469,7 @@ impl Panel for Settings {
             let (pb, there) = (ms(boot, now) / BOOT_MS, if ip > 0. { 1. - ip / GONE } else { 1. });
             // (The last dots shrink away, the first come out of nothing:
             // turned back just then, none is there for a frame.)
-            let few = (there * 2.).min(1.).powi(2);
+            let few = there * there;
             ui.paint(|pm, _| glyph::paint(pm, x + MX, my, &frame, &|i, j| glyph::boot(pb, i, j).min(if there < 1. { few * glyph::boot(there, i, j).min(1.) } else { 2. }), breath));
             self.last = frame;
         }
@@ -1861,39 +1865,72 @@ mod tests {
 
     #[test]
     fn a_number_still_there_does_not_start_again() {
-        let mut d = Desk::new("Light");
+        let mut d = Desk::new("Sound");
         d.settle();
-        let number = |d: &Desk| d.light(150, 380 + lower("Light") as u32, 90, 34);
-        let whole = number(&d);
-        d.press("tab:Sound");
-        d.run(2);
-        d.press("tab:Light");
-        for k in 0..40 {
-            d.frame();
-            // (The words had begun to go, and the dial to go up a little.)
-            assert!(number(&d) > 0.6 * whole, "frame {k}: {whole} to {}", number(&d));
+        // Which columns its digits are in: other digits, other columns.
+        let digits = |d: &Desk| {
+            let col: Vec<f32> = (160..232).map(|x| (376..422).map(|y| d.light(x, y, 1, 1)).fold(0., f32::max)).collect();
+            let most = col.iter().copied().fold(0., f32::max);
+            col.iter().map(|v| if *v > most / 2. { '#' } else { '.' }).collect::<String>()
+        };
+        let whole = digits(&d);
+        // (After that it is gone, and what comes back counts up.)
+        for frames in 1..5 {
+            d.press("tab:Wifi");
+            d.run(frames);
+            d.press("tab:Sound");
+            for k in 0..40 {
+                d.frame();
+                // (A dot's soft edge may be in or out.)
+                let is = digits(&d);
+                let off = is.bytes().zip(whole.bytes()).filter(|(a, b)| a != b).count();
+                assert!(off < 5, "{frames}: frame {k}\n{is}\n{whole}");
+            }
         }
+    }
+
+    /// The % goes with its number, not at once after it.
+    #[test]
+    fn the_percent_sign_fades_with_the_digits() {
+        let mut d = Desk::new("Sound");
+        d.settle();
+        let sign = |d: &Desk| d.light(MX as u32 + 48, 398, 18, 20);
+        d.press("tab:Sys");
+        let mut seen = vec![sign(&d)];
+        for _ in 0..12 {
+            d.frame();
+            seen.push(sign(&d));
+        }
+        let all = seen[0] - seen[12];
+        assert!(all > 5., "{seen:?}");
+        let most = seen.windows(2).map(|w| w[0] - w[1]).fold(0., f32::max);
+        assert!(most < 0.5 * all, "{seen:?}");
     }
 
     /// Turned back when only its middle would be there, the matrix is not.
     #[test]
     fn no_dot_is_there_for_a_frame() {
         let mut d = Desk::new("Sys");
+        // (Its middle dot, where the details have nothing.)
+        let middle = |d: &Desk| d.light(MX as u32 + 14, MY as u32 + 12, 4, 4);
+        assert!(middle(&d) > 60.);
         d.press("details");
         d.settle();
-        let middle = |d: &Desk| d.light(MX as u32 - 6, MY as u32 + 8, 12, 12);
         let dark = middle(&d);
-        for frames in 1..9 {
+        assert!(dark < 20., "{dark}");
+        for frames in 1..12 {
             d.key(keys::ESC);
             d.run(frames);
-            let up = middle(&d) - dark;
+            let mut seen = vec![middle(&d) - dark];
             d.key(keys::ENTER);
-            let on = middle(&d) - dark;
-            d.settle();
-            // The first frame that has any of it has next to nothing.
-            if up > 0.5 && on < 0.5 * up {
-                assert!(up < 6., "{frames}: {up} for a frame");
+            for _ in 0..12 {
+                seen.push(middle(&d) - dark);
+                d.frame();
             }
+            d.settle();
+            // It is 70 bright; it never gets there, or goes, in a frame or two.
+            let most = seen.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0., f32::max);
+            assert!(most < 30., "{frames}: {seen:?}");
         }
     }
 
