@@ -12,6 +12,17 @@ pub fn path() -> PathBuf {
 
 /// Sends one command and prints the reply. Exit status 1 if nothing listens.
 pub fn send(words: &[String]) -> i32 {
+    let mut words = words.to_vec();
+    // A tool that waits for an answer: in which shell, the shell says.
+    if words == ["job", "waiting"] {
+        match std::env::var("DOTSHELL_JOB") {
+            Ok(shell) => words.push(shell),
+            Err(_) => {
+                eprintln!("no shell that dotshell knows of (DOTSHELL_JOB is not set)");
+                return 1;
+            }
+        }
+    }
     let Ok(mut s) = UnixStream::connect(path()) else {
         eprintln!("dotshell is not running");
         return 1;

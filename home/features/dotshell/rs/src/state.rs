@@ -48,6 +48,8 @@ pub struct State {
     pub privacy: crate::privacy::Privacy,
     /// The volume/brightness pill while it shows.
     pub osd: crate::osd::Osd,
+    /// The long commands that run in terminals, for the bar's Pilot Lights.
+    pub pilot: crate::pilot::Pilot,
     /// The pre-lock countdown while it runs.
     pub idle: crate::idle::Idle,
 }

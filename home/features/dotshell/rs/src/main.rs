@@ -42,6 +42,7 @@ mod lock;
 mod messages;
 mod panels;
 mod phone;
+mod pilot;
 mod privacy;
 mod pw;
 mod shot;
@@ -215,6 +216,7 @@ fn main() {
     app.st.bar.time = sources::clock().0;
     app.st.bar.brightness = sys.brightness();
     hypr_spaces(&mut app);
+    pilot::begin(&mut app);
     app.st.gaps_out = sources::gaps_out().unwrap_or_default();
     // Fetch the forecast now so the clock's blind has it the first time it opens.
     weather::refresh(&mut app.st);
@@ -358,6 +360,7 @@ fn main() {
                             app.st.gaps_out = sources::gaps_out().unwrap_or(app.st.gaps_out);
                             changed = true;
                         }
+                        "activewindowv2" | "movewindowv2" | "closewindow" => pilot::event(app, ev, arg),
                         e if e.starts_with("createworkspace") || e.starts_with("destroyworkspace") || e.starts_with("moveworkspace")
                             || e.starts_with("renameworkspace") || e.starts_with("monitoradded") || e.starts_with("monitorremoved") => changed = true,
                         _ => {}
@@ -365,6 +368,7 @@ fn main() {
                 }
                 if changed {
                     hypr_spaces(app);
+                    pilot::refresh(app);
                     app.dirty_all();
                 }
                 // Leaving the workspace closes the dropdown and rolls the blind up.

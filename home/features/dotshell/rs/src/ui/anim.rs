@@ -91,3 +91,66 @@ impl Tweens {
         self.map.values().any(|tw| !tw.done(now))
     }
 }
+
+/// Values that go together from where they are to where they were last sent,
+/// after a wait, easing out with no overshoot (light and colour: `hypr`'s
+/// little overshoot is for things that move). Sent somewhere else on the
+/// way, they carry on from what they are then.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Fade<const N: usize> {
+    from: [f32; N],
+    to: [f32; N],
+    at: Instant,
+    wait: u32,
+    ms: u32,
+}
+
+impl<const N: usize> Fade<N> {
+    /// At rest.
+    pub fn at(v: [f32; N], now: Instant) -> Self {
+        Fade { from: v, to: v, at: now, wait: 0, ms: 0 }
+    }
+    pub fn get(&self, now: Instant) -> [f32; N] {
+        let t = now.saturating_duration_since(self.at).as_secs_f32() * 1000.0 - self.wait as f32;
+        if t >= self.ms as f32 {
+            return self.to;
+        }
+        let k = crate::view::out_cubic(t / self.ms as f32);
+        std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * k)
+    }
+    /// Off to `to`, `wait` ms from now, over `ms`; if that is where it is
+    /// going already, nothing changes.
+    pub fn send(&mut self, to: [f32; N], now: Instant, wait: u32, ms: u32) {
+        if to != self.to {
+            *self = Fade { from: self.get(now), to, at: now, wait, ms };
+        }
+    }
+    pub fn busy(&self, now: Instant) -> bool {
+        self.from != self.to && now.saturating_duration_since(self.at).as_secs_f32() * 1000.0 < (self.wait + self.ms) as f32
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn carries_on_from_where_it_is() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut f = Fade::at([0.0], t0);
+        assert!(!f.busy(t0));
+        f.send([1.0], t0, 50, 100);
+        assert_eq!(f.get(at(50)), [0.0]);
+        assert!(f.busy(at(149)) && !f.busy(at(150)));
+        let half = f.get(at(80))[0];
+        assert!(half > 0.0 && half < 1.0);
+        // Asked again for the same: it goes on as it was.
+        f.send([1.0], at(80), 0, 500);
+        assert_eq!(f.get(at(150)), [1.0]);
+        f.send([0.0], at(80), 0, 100);
+        assert_eq!(f.get(at(80)), [half]);
+        assert_eq!(f.get(at(180)), [0.0]);
+    }
+}

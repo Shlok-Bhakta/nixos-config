@@ -107,6 +107,27 @@ pub fn led_text(pm: &mut Canvas, ox: f32, oy: f32, s: &str, c: Rgba, glow: f32, 
     dots(pm, &cells, LED_DOT, c, glow, passes);
 }
 
+/// As led_text, each row in its own colour: rows of one colour next to each
+/// other are drawn as one, so a text all in one is led_text's to the pixel.
+pub fn led_rows(pm: &mut Canvas, ox: f32, oy: f32, s: &str, rows: &[Rgba; LED_ROWS], glow: f32, passes: u32) {
+    let pitch = LED_DOT + LED_GAP;
+    let glyphs = led_layout(s).0;
+    let mut y = 0;
+    while y < LED_ROWS {
+        let c = rows[y];
+        // (In led_text's order: glyph by glyph.)
+        let end = (y..LED_ROWS).find(|k| rows[*k] != c).unwrap_or(LED_ROWS);
+        let mut cells = vec![];
+        for (col, g) in &glyphs {
+            for (k, row) in g.iter().enumerate().take(end).skip(y) {
+                cells.extend(row.chars().enumerate().filter(|(_, m)| *m == '#').map(|(x, _)| (ox + (col + x) as f32 * pitch, oy + k as f32 * pitch)));
+            }
+        }
+        dots(pm, &cells, LED_DOT, c, glow, passes);
+        y = end;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cell {
     Lit(Rgba),

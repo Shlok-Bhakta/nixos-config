@@ -69,6 +69,10 @@
                 prefix + [          Enter copy mode (use vim keys)
                 prefix + ?          Show all keybindings"'';
     };
+
+    # The bar's Pilot Lights: long commands show on their workspace's number.
+    initContent = builtins.readFile ./pilot.zsh;
+
     history = {
       size = 10000;
       path = "${config.xdg.dataHome}/zsh/history";

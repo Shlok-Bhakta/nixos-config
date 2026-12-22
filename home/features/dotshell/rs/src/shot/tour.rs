@@ -37,7 +37,13 @@
 //                                  devices (how many), failed (services),
 //                                  switching (a power profile on its way),
 //                                  misprofile (it did not take), scanning,
-//                                  battery and level (percent)
+//                                  battery, charging and level (percent)
+//   <ms> spaces <id> [<id>...]     the workspaces there are, and those with
+//                                  a letter (11 and up)
+//   <ms> go <id>                   to that workspace
+//   <ms> job start <n> <id> [<secs ago>]   a long command in window n on
+//                                  workspace id, found to be there
+//   <ms> job end <n> <exit code> | job waiting <n>
 //   <ms> still <name>              the dropdown (or the toasts) as it is then,
 //                                  to DOTSHELL_TOUR_STILLS/<name>.png
 //   <ms> end
@@ -51,7 +57,8 @@
 // GPU renderer (read back). DOTSHELL_TOUR_FLICKER=<file> checks every frame of
 // them, without the pointer and the captions, for flicker (flicker.rs);
 // DOTSHELL_FLICKER_BREAK=blank|jump:<ms>[,<ms>...] spoils a frame at each of
-// those times first, and counts those found.
+// those times first, and counts those found. The bar's workspaces are
+// checked too, each a report of its own after that (Small).
 // DOTSHELL_TOUR_LOG=<file> gets every input with its time, what the
 // notification server was told and what the shell was asked for.
 use super::desktop;
@@ -98,7 +105,18 @@ enum Do {
     Close(u32),
     Set(String, f32),
     Still(String),
+    Spaces(Vec<i64>),
+    Go(i64),
+    JobStart(u32, i64, u64),
+    JobEnd(u32, i32),
+    JobWaits(u32),
     End,
+}
+
+/// A workspace's label, as hyprland.lua names them: numbers, then letters.
+fn space_name(id: i64) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGIMNOPQRSTUWXYZ";
+    usize::try_from(id - 11).ok().and_then(|i| LETTERS.get(i)).map_or_else(|| id.to_string(), |c| (*c as char).to_string())
 }
 
 fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
@@ -221,6 +239,19 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
             "close" => v.push((at, Do::Close(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
             "set" => v.push((at, Do::Set(it.next().ok_or_else(bad)?.to_string(), num(it.next()).unwrap_or(1.0)))),
             "still" => v.push((at, Do::Still(it.next().ok_or_else(bad)?.to_string()))),
+            "spaces" => v.push((at, Do::Spaces(it.map(|s| s.parse().map_err(|_| bad())).collect::<Result<_, _>>()?))),
+            "go" => v.push((at, Do::Go(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
+            "job" => {
+                let what = it.next().ok_or_else(bad)?;
+                let n = it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+                let mut num = || it.next().and_then(|s| s.parse::<i64>().ok());
+                v.push((at, match what {
+                    "start" => Do::JobStart(n, num().ok_or_else(bad)?, num().unwrap_or(0) as u64),
+                    "end" => Do::JobEnd(n, num().ok_or_else(bad)? as i32),
+                    "waiting" => Do::JobWaits(n),
+                    _ => return Err(bad()),
+                }));
+            }
             "end" => v.push((at, Do::End)),
             _ => return Err(bad()),
         }
@@ -285,6 +316,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     crate::gfx::set_backend(crate::gfx::Backend::Cpu);
     let late = std::env::var("DOTSHELL_TOUR_CONFIGURE").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let mut watch = std::env::var("DOTSHELL_TOUR_FLICKER").ok().map(Watch::new);
+    // (A dot is 3 px: four times the size, one that blinks is seen.)
+    let mut on_bar = watch.is_some().then(|| Small::new("the bar's workspaces", (0, 0, 480, crate::bar::HEIGHT as usize), 4));
     st.blind.floor = crate::blind::view::floor_for(H as f32);
     let today = sky::day_of(crate::when::now(st));
     let mut bar = crate::bar::BarView::new("DEMO".into());
@@ -484,6 +517,28 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     lock = crate::lock::face::Screen::new(W, H, wall.as_ref(), now).map(|s| (face, s));
                 }
                 Do::Still(name) => stills.push(name.clone()),
+                Do::Spaces(ids) => {
+                    st.bar.ws = ids.iter().map(|&id| crate::bar::Ws { id, name: space_name(id), monitor: "DEMO".into(), urgent: false }).collect();
+                    dirty = true;
+                }
+                Do::Go(id) => {
+                    caption = Some((format!("to workspace {}", space_name(*id)), ms));
+                    tell(ms, &format!("to workspace {}", space_name(*id)));
+                    st.bar.active = vec![("DEMO".into(), *id)];
+                    dirty = true;
+                }
+                Do::JobStart(n, id, ago) => {
+                    tell(ms, &format!("a command runs in window {n} on {}, {ago} s so far", space_name(*id)));
+                    st.pilot.demo(*n, *id, *ago, now);
+                }
+                Do::JobEnd(n, code) => {
+                    tell(ms, &format!("the command in window {n} ends with {code}"));
+                    st.pilot.demo_end(*n, *code, &[st.bar.active[0].1], now);
+                }
+                Do::JobWaits(n) => {
+                    tell(ms, &format!("the command in window {n} waits for an answer"));
+                    st.pilot.demo_wait(*n, &[st.bar.active[0].1]);
+                }
                 Do::End => {}
             }
         }
@@ -613,6 +668,18 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     shut(st, (&mut panel, &mut toasts, &mut gone));
                 }
                 Out::Spawn(cmd) => tell(ms, &format!("runs {}", cmd.join(" "))),
+                // The bar's asks: a workspace, or the window one is lit for.
+                Out::Hypr(cmd) => {
+                    tell(ms, &format!("dispatches {cmd}"));
+                    let of = |k: &str| cmd.split_once(k).map(|c| c.1.chars().take_while(|c| c.is_ascii_hexdigit()).collect::<String>());
+                    let to = of("workspace = ").and_then(|n| n.parse().ok()).or_else(|| {
+                        let w = of("address:0x")?;
+                        st.bar.lamps.iter().find(|l| l.window == w).map(|l| l.space)
+                    });
+                    if let Some(id) = to {
+                        st.bar.active = vec![("DEMO".into(), id)];
+                    }
+                }
                 o @ (Out::Audio(_) | Out::Net(_) | Out::Bt(_) | Out::Media(_) | Out::Phone(_) | Out::Bus(_)) => {
                     tell(ms, &format!("asks {o:?}"));
                     demo_answer(st, o);
@@ -630,6 +697,16 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         if wakes.iter().any(|&w| w <= ms) {
             wakes.retain(|&w| w > ms);
             dirty = true;
+        }
+        // What the numbers show (pilot::refresh).
+        {
+            let seen = [st.bar.active[0].1];
+            st.pilot.demo_seen(&seen);
+            let lamps = st.pilot.lamps(&seen, now);
+            if lamps != st.bar.lamps {
+                st.bar.lamps = lamps;
+                dirty = true;
+            }
         }
         // The shell's turn of the loop: toasts' clocks, the server told.
         {
@@ -680,8 +757,15 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         {
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
             if dirty || cx.st.blind.bar_busy(now) || bar.animating(now) {
+                let t = Instant::now();
                 bar_pm.clear();
                 bar.draw(&mut cx, &mut bar_pm);
+                if let Some(c) = cost.as_mut() {
+                    let _ = writeln!(c, "{ms},dotshell-bar,{W},{},{:.3}", crate::bar::HEIGHT, t.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            if let Some(w) = on_bar.as_mut() {
+                w.look(&desk, &[(&bar_pm, 0, 0)], asked, finger);
             }
             if let Some((v, pm)) = blind.as_mut() {
                 let (_, h) = v.size(&mut cx);
@@ -772,7 +856,11 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     }
     let _ = sink.flush();
     if let Some(w) = watch {
+        let file = w.file.clone();
         w.done();
+        if let Some(s) = on_bar {
+            s.done(&format!("{file}.bar"));
+        }
     }
     eprintln!("tour: {} frames", frames + 1);
     0
@@ -1008,6 +1096,70 @@ impl Watch {
     }
 }
 
+/// A small part of the screen, looked over at a few times its size: the
+/// checker looks at tiles of 16 px, and these are dots of three.
+struct Small {
+    name: &'static str,
+    /// x, y, width, height on the screen.
+    part: (i32, i32, usize, usize),
+    times: usize,
+    pixels: super::flicker::Checker,
+    spoil: (String, Vec<u64>),
+    spoiled: Vec<u64>,
+    n: u64,
+}
+
+impl Small {
+    fn new(name: &'static str, part: (i32, i32, usize, usize), times: usize) -> Small {
+        let (how, at) = super::flicker::spoilt();
+        Small { name, part, times, pixels: Default::default(), spoil: (how, at.iter().map(|ms| ms * 60 / 1000).collect()), spoiled: vec![], n: 0 }
+    }
+
+    /// The next frame: these surfaces, at x and y on the screen, over the desktop.
+    fn look(&mut self, desk: &Canvas, shown: &[(&Canvas, i32, i32)], asked: usize, finger: bool) {
+        let ((px, py, w, h), k) = (self.part, self.times);
+        let Some(mut c) = Canvas::new(w as u32, h as u32) else { return };
+        for (pm, x, y) in [(desk, 0, 0)].iter().chain(shown) {
+            c.draw_canvas(x - px, y - py, pm, &PixmapPaint::default(), Transform::identity());
+        }
+        let Some(p) = c.pixmap_mut() else { return };
+        if self.spoil.1.contains(&self.n) {
+            super::flicker::broken(p.data_mut(), w, &self.spoil.0);
+            self.spoiled.push(self.n);
+        }
+        let mut big = Vec::with_capacity(w * h * k * k * 4);
+        for row in p.data().chunks_exact(w * 4) {
+            let wide: Vec<u8> = row.chunks_exact(4).flat_map(|p| std::iter::repeat_n(p, k).flatten()).copied().collect();
+            (0..k).for_each(|_| big.extend_from_slice(&wide));
+        }
+        (0..asked).for_each(|_| self.pixels.asked());
+        if finger {
+            self.pixels.finger();
+        }
+        let had = self.pixels.found.len() + self.pixels.pops.len();
+        self.pixels.push(&big, w * k, h * k, &[]);
+        if let (true, Ok(dir)) = (self.pixels.found.len() + self.pixels.pops.len() > had, std::env::var("DOTSHELL_FLICKER_SEEN")) {
+            self.pixels.strip(&format!("{dir}/{}-{:05}.png", self.name.replace([' ', '\''], "-"), self.n));
+        }
+        self.n += 1;
+    }
+
+    fn done(self, file: &str) {
+        let found = &self.pixels.found;
+        let mut s = format!("{} at {} times the size: {} frames, {} flashes ({} more were asked for)\n", self.name, self.times, self.n, found.len(), self.pixels.excused);
+        if !self.spoiled.is_empty() {
+            let missed: Vec<_> = self.spoiled.iter().filter(|n| !found.iter().any(|f| (f.frame..f.frame + f.frames as u64).contains(n))).map(|n| n * 1000 / 60).collect();
+            s += &format!("{} frames spoiled ({}), {} found; not at {missed:?} ms\n", self.spoiled.len(), self.spoil.0, self.spoiled.len() - missed.len());
+        }
+        for f in found.iter().chain(&self.pixels.pops) {
+            s += &super::flicker::line(f);
+            s.push('\n');
+        }
+        let _ = std::fs::write(file, &s);
+        eprint!("flicker: {s}");
+    }
+}
+
 /// The dropdown, the toasts, and what is left there for one of them.
 type Desk<'a> = (&'a mut Option<Hung>, &'a mut Option<Hung>, &'a mut Option<Hung>);
 
@@ -1122,6 +1274,7 @@ fn news(st: &mut State, what: &str, n: f32, now: Instant) {
         }
         "scanning" => st.bt.scanning = n > 0.0,
         "battery" => st.bar.battery = n / 100.0,
+        "charging" => st.bar.charging = n > 0.0,
         "level" => {
             st.bar.volume = n / 100.0;
             st.sound.volume = n / 100.0;

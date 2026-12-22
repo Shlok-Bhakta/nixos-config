@@ -5,7 +5,7 @@
 // it shows changes.
 use crate::art;
 use crate::ui::draw::Rgba;
-use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H};
+use crate::ui::dots::{grid, icon_sized_size, icon_slots, js_round, led_rows, led_text, led_text_w, Cell, LED_DOT, LED_GAP, LED_H, LED_ROWS};
 use crate::ui::draw::dots;
 use std::collections::HashMap;
 use crate::gfx::Canvas;
@@ -103,6 +103,7 @@ fn icon_size(rows: &[&str]) -> (f32, f32) {
 }
 
 
+use crate::pilot::{Lamp, Look};
 use crate::theme::*;
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -163,6 +164,8 @@ pub struct Data {
     pub soon: Option<Rgba>,
     /// The neon breath (0-1) while on AC; None on battery (still).
     pub breath: Option<f32>,
+    /// Workspaces out of sight where a long command runs or has ended (pilot.rs).
+    pub lamps: Vec<Lamp>,
 }
 
 impl Default for Data {
@@ -202,6 +205,7 @@ impl Default for Data {
             privacy: [false; 3],
             soon: None,
             breath: None,
+            lamps: vec![],
         }
     }
 }
@@ -378,6 +382,17 @@ fn timer_row(pm: &mut Canvas, sp: &mut Sprites, x: f32, s: f32, t: &crate::timer
     tx + lw
 }
 
+/// Where the dots under a workspace's number sit (their top).
+const BEADS: f32 = 35.0;
+
+/// One of them, at any height: a dot with its light, in a sprite of its own.
+fn bead(pm: &mut Canvas, sp: &mut Sprites, x: f32, y: f32, c: Rgba) {
+    let was = sp.alpha;
+    sp.alpha *= c.3;
+    sp.put_fx(pm, format!("bead{:?}", c.a(1.0)), x, y.floor(), LED_DOT, LED_DOT, (0.0, y.fract(), 0.0), |p, ox, oy| dots(p, &[(ox, oy)], LED_DOT, c.a(1.0), 3.6, 1));
+    sp.alpha = was;
+}
+
 /// The bar turned into today (the clock's blind, blind/): its picture, how
 /// far the bar has turned (eased, 0-1), and the spark's brightness and clock.
 pub struct RulerLook<'a> {
@@ -387,7 +402,7 @@ pub struct RulerLook<'a> {
     pub t: f32,
 }
 
-pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, monitor: &str, fx: Fx, ruler: Option<RulerLook>) -> Vec<Hit> {
+pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, monitor: &str, fx: Fx, ruler: Option<RulerLook>, (looks, now): (&HashMap<i64, Look>, Instant)) -> Vec<Hit> {
     pm.clear();
     let w = pm.width() as f32;
     let s = STRIP as f32;
@@ -415,7 +430,16 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
         // Every workspace a soft neon; the one you're on brighter, wider.
         let (g, n) = if hot { (7.0, 2) } else if current { (4.6, 1) } else { (3.6, 1) };
         let act = Act::Space(ws.id, ws.name.clone());
-        sp.put_fx(pm, format!("t{label}{c:?}{g}{n}"), x + js_round((cw - lw) / 2.0), js_round((s - LED_H) / 2.0), lw, LED_H, fx(&act), |p, ox, oy| led_text(p, ox, oy, &label, c, g, n));
+        let (lx, ly, fx) = (x + js_round((cw - lw) / 2.0), js_round((s - LED_H) / 2.0), fx(&act));
+        // What runs there (pilot.rs) colours the number, a row at a time.
+        let rows: [Rgba; LED_ROWS] = std::array::from_fn(|y| looks.get(&ws.id).map_or(c, |k| k.row(y, c, now)));
+        let key = if rows.iter().all(|r| *r == rows[0]) { format!("t{label}{:?}{g}{n}", rows[0]) } else { format!("t{label}{rows:?}{g}{n}") };
+        sp.put_fx(pm, key, lx, ly, lw, LED_H, fx, |p, ox, oy| led_rows(p, ox, oy, &label, &rows, g, n));
+        if let Some(k) = looks.get(&ws.id) {
+            for (i, up, c) in k.beads(now) {
+                bead(pm, sp, lx + js_round((lw - 5.0 * PITCH + LED_GAP) / 2.0) + i as f32 * PITCH + fx.0, BEADS - (BEADS - ly - LED_H + LED_DOT) * up + fx.1, c);
+            }
+        }
         if a_bar >= 0.5 {
             hits.push(Hit { x0: x, x1: x + cw, act });
         }
@@ -567,6 +591,8 @@ pub struct BarView {
     pulling: bool,
     /// The strip and its weave, kept as a layer.
     cloth: Cloth,
+    /// How each workspace's number stands with what runs there (pilot.rs).
+    looks: HashMap<i64, Look>,
 }
 
 use std::time::Instant;
@@ -595,6 +621,7 @@ impl BarView {
             ruler: Default::default(),
             pulling: false,
             cloth: Cloth::default(),
+            looks: HashMap::new(),
         }
     }
 
@@ -618,6 +645,13 @@ impl BarView {
         }
         self.awake = d.awake;
         self.lid = d.lid;
+        // A number that has just come shows what it should at once.
+        let still = !d.charging && d.battery >= 0.0;
+        self.looks.retain(|id, _| d.ws.iter().any(|w| w.id == *id && w.monitor == self.monitor));
+        for w in d.ws.iter().filter(|w| w.monitor == self.monitor) {
+            let lamp = d.lamps.iter().find(|l| l.space == w.id);
+            self.looks.entry(w.id).or_insert_with(|| Look::new(lamp, now)).set(lamp, still, now);
+        }
     }
 
     fn motion(&self, a: &Act, now: Instant, jolt: Option<(usize, Instant)>, index: &[(Act, usize)], hover: &dyn Fn(&Act) -> f32) -> (f32, f32, f32) {
@@ -671,6 +705,7 @@ impl BarView {
     fn moving(&self, now: Instant, jolt: Option<(usize, Instant)>) -> bool {
         use crate::ui::anim::t;
         self.tweens.busy(now)
+            || self.looks.values().any(|k| k.busy(now))
             || self.space_at.map_or(false, |(_, at)| t(at, now, 260) < 1.0)
             || self.bell_at.map_or(false, |at| t(at, now, 560) < 1.0)
             || self.cup_at.map_or(false, |at| t(at, now, 700) < 1.0)
@@ -761,7 +796,7 @@ impl View for BarView {
             let me = &*self;
             let fx = |a: &Act| me.motion(a, now, jolt, &index, &hover);
             let look = ruler_on.then(|| RulerLook { ruler: &me.ruler, morph: b.morph(), live: b.live(now), t: crate::blind::view::clock(now) });
-            render(pm, &mut sprites, &mut cloth, &d, &me.monitor, &fx, look)
+            render(pm, &mut sprites, &mut cloth, &d, &me.monitor, &fx, look, (&me.looks, now))
         };
         self.sprites = sprites;
         self.cloth = cloth;
@@ -846,7 +881,11 @@ impl View for BarView {
                 let Some(a) = self.at(x).cloned() else { return };
                 let centre = self.screen_x(self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).map(|h| (h.x0 + h.x1) / 2.0).unwrap_or(x));
                 match a {
-                    Act::Space(id, name) => cx.out.push(Out::Hypr(focus_space(id, &name))),
+                    // Lit: to the very window it is lit for.
+                    Act::Space(id, name) => cx.out.push(Out::Hypr(match cx.st.bar.lamps.iter().find(|l| l.space == id && l.light.is_some()) {
+                        Some(l) => format!("hl.dsp.focus({{ window = \"address:0x{}\" }})", l.window),
+                        None => focus_space(id, &name),
+                    })),
                     Act::Panel("Notif") if button == BTN_MIDDLE => {
                         cx.st.notifs.quiet = !cx.st.notifs.quiet;
                         cx.out.push(Out::Changed);
@@ -928,11 +967,143 @@ pub fn bench() {
     let mut sp = Sprites::default();
     let mut cloth = Cloth::default();
     let still = |_: &Act| (0.0, 0.0, 0.0);
-    render(&mut pm, &mut sp, &mut cloth, &d, "M", &still, None);
+    let looks = HashMap::new();
+    render(&mut pm, &mut sp, &mut cloth, &d, "M", &still, None, (&looks, Instant::now()));
     let t = std::time::Instant::now();
     for i in 0..200 {
         d.cores[0] = (i % 2) as u8;
-        render(&mut pm, &mut sp, &mut cloth, &d, "M", &still, None);
+        render(&mut pm, &mut sp, &mut cloth, &d, "M", &still, None, (&looks, t));
     }
     println!("render: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pilot::Light;
+    use crate::shot::flicker::Guard;
+    use crate::state::State;
+    use std::time::Duration;
+
+    const W: u32 = 1000;
+    /// How much of the bar is looked at, and how many times its size.
+    const PART: (u32, u32) = (170, 4);
+
+    /// The bar as the shell draws it, a frame at a time.
+    struct Desk {
+        st: State,
+        text: crate::ui::text::Text,
+        bar: BarView,
+        pm: Canvas,
+        now: Instant,
+        frames: u32,
+    }
+
+    impl Desk {
+        fn new() -> Desk {
+            let mut st = State::demo();
+            st.bar.charging = false;
+            let mut d = Desk { st, text: Default::default(), bar: BarView::new("DEMO".into()), pm: Canvas::new(W, HEIGHT).unwrap(), now: Instant::now(), frames: 0 };
+            d.draw();
+            d
+        }
+        fn draw(&mut self) {
+            let mut outs = vec![];
+            let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut outs, now: self.now, screen_w: W as f32, screen_h: 1080.0 };
+            self.pm.clear();
+            self.bar.draw(&mut cx, &mut self.pm);
+            self.frames += 1;
+        }
+        fn frame(&mut self, asked: bool) {
+            self.now += Duration::from_micros(16_667);
+            if asked || self.bar.animating(self.now) {
+                self.draw();
+            }
+        }
+        fn lamp(&mut self, space: i64, dots: u8, light: Option<Light>) {
+            self.st.bar.lamps.retain(|l| l.space != space);
+            if dots > 0 || light.is_some() {
+                self.st.bar.lamps.push(Lamp { space, dots, light, window: "a".into() });
+            }
+        }
+        /// Only the workspaces, big enough for the checker to see one dot.
+        fn big(&self) -> Canvas {
+            let (w, k) = PART;
+            let src = self.pm.pixmap().unwrap();
+            let mut out = tiny_skia::Pixmap::new(w * k, HEIGHT * k).unwrap();
+            for y in 0..HEIGHT * k {
+                for x in 0..w * k {
+                    out.pixels_mut()[(y * w * k + x) as usize] = src.pixel(x / k, y / k).unwrap();
+                }
+            }
+            Canvas::Cpu(out)
+        }
+    }
+
+    /// Commands starting, ending and waiting on random workspaces while you
+    /// go from one to the next, at any moment of each other's motion.
+    #[test]
+    fn pilot_lights_do_not_flicker() {
+        for mut g in Guard::each() {
+            let mut d = Desk::new();
+            let mut wait = 0;
+            for _ in 0..900 {
+                let asked = wait == 0;
+                if asked {
+                    // Often within a few frames of the last, now and then at rest.
+                    wait = if g.dice(6) == 0 { 40 } else { g.dice(14) };
+                    let id = 1 + g.dice(4) as i64;
+                    let here = d.st.bar.active[0].1;
+                    match g.dice(5) {
+                        0 | 1 => {
+                            d.st.bar.active[0].1 = id;
+                            d.lamp(id, 0, None);
+                        }
+                        2 if id != here => d.lamp(id, 1 + g.dice(5) as u8, None),
+                        n if id != here => d.lamp(id, 0, Some([Light::Done, Light::Failed, Light::Waiting][(n as usize + g.dice(2) as usize) % 3])),
+                        _ => {}
+                    }
+                } else {
+                    wait -= 1;
+                }
+                d.frame(asked);
+                g.look(&d.big(), "bar", &d.bar, &[], asked);
+            }
+        }
+    }
+
+    /// A frame's biggest step of one pixel's one channel.
+    fn step(a: &Canvas, b: &Canvas) -> u8 {
+        a.pixmap().unwrap().data().iter().zip(b.pixmap().unwrap().data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    /// The light fills the number within half a second, and its end is not
+    /// to be seen (rows drawn one by one, then the number as one again).
+    #[test]
+    fn a_light_settles_and_rests() {
+        let mut d = Desk::new();
+        // (What can be hovered is known, and eased, from the second frame on.)
+        d.frame(true);
+        (0..60).for_each(|_| d.frame(false));
+        d.lamp(3, 5, None);
+        // On battery a dot is one redraw.
+        d.frame(true);
+        let n = d.frames;
+        for _ in 0..200 {
+            d.frame(false);
+        }
+        assert_eq!(d.frames, n);
+        d.lamp(3, 0, Some(Light::Done));
+        d.frame(true);
+        let (mut was, mut last) = (d.big(), vec![]);
+        for _ in 0..60 {
+            d.frame(false);
+            let now = d.big();
+            last.push(step(&was, &now));
+            was = now;
+        }
+        assert!(d.frames - n <= 31, "{} frames", d.frames - n);
+        let end = last.iter().rposition(|s| *s > 0).unwrap();
+        assert!(last[end] <= 24, "ends with a jump: {last:?}");
+    }
 }

@@ -217,6 +217,15 @@ pub fn run(what: &str, out: &str) -> i32 {
             st.bar.charging = true;
             Box::new(crate::bar::BarView::new("DEMO".into()))
         }
+        // Workspaces with what runs there: one to five dots, then the lights.
+        Some(("bar", "pilot")) => {
+            use crate::pilot::{Lamp, Light};
+            st.bar.ws = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 18].iter().map(|&id| crate::bar::Ws { id, name: match id { 11 => "A".into(), 18 => "I".into(), n => n.to_string() }, monitor: "DEMO".into(), urgent: false }).collect();
+            let lamp = |space, dots, light| Lamp { space, dots, light, window: String::new() };
+            st.bar.lamps = (1..=5).map(|n| lamp(n + 1, n as u8, None)).collect();
+            st.bar.lamps.extend([lamp(7, 0, Some(Light::Done)), lamp(8, 0, Some(Light::Failed)), lamp(10, 0, Some(Light::Waiting)), lamp(11, 1, None), lamp(18, 5, None)]);
+            Box::new(crate::bar::BarView::new("DEMO".into()))
+        }
         Some(("bar", "low")) => {
             st.bar.battery = 0.12;
             Box::new(crate::bar::BarView::new("DEMO".into()))

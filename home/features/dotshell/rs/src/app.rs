@@ -866,6 +866,12 @@ impl App {
                 };
                 let _ = self.services.bus.try_send(Ask::Awake(to));
             }
+            // A shell's hooks: a command starts, ends, or waits (pilot.rs).
+            ["job", rest @ ..] => {
+                if let Err(e) = crate::pilot::command(self, rest) {
+                    return e;
+                }
+            }
             // hypridle, just before it locks, and on any input after.
             ["idle", "warn"] => crate::idle::warn(self, 5),
             ["idle", "warn", secs] => crate::idle::warn(self, secs.parse().unwrap_or(5)),
