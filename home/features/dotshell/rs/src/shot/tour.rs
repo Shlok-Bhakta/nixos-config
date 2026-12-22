@@ -29,7 +29,7 @@
 //                                  `id` (or the first id starting so); on the
 //                                  bar, a dropdown's icon
 //   <ms> scroll up|down [events] [gap ms]       the wheel, where the pointer is
-//   <ms> pan left|right <px> [dur ms]          two fingers sideways, then off
+//   <ms> pan left|right|up|down <px> [dur ms]  two fingers that way, then off
 //   <ms> middle | right            that button, pressed and let go
 //   <ms> type <text>               letters, one every 60 ms
 //   <ms> close <id>                the sender takes its notification back
@@ -92,7 +92,7 @@ enum Do {
     Notify(Box<crate::notify::Notif>),
     Point(String, String, u64),
     Scroll(i32, u32, u64),
-    Pan(f32, u64),
+    Pan(f32, f32, u64),
     Tap(u32, &'static str),
     Type(String),
     Close(u32),
@@ -205,12 +205,15 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                 v.push((at, Do::Scroll(dir, num(it.next()).unwrap_or(1.0) as u32, num(it.next()).unwrap_or(60.0) as u64)));
             }
             "pan" => {
-                let dir = match it.next() {
-                    Some("left") => -1.0,
-                    Some("right") => 1.0,
+                let (dx, dy) = match it.next() {
+                    Some("left") => (-1.0, 0.0),
+                    Some("right") => (1.0, 0.0),
+                    Some("up") => (0.0, -1.0),
+                    Some("down") => (0.0, 1.0),
                     _ => return Err(bad()),
                 };
-                v.push((at, Do::Pan(dir * num(it.next()).ok_or_else(bad)?, num(it.next()).unwrap_or(200.0) as u64)));
+                let far = num(it.next()).ok_or_else(bad)?;
+                v.push((at, Do::Pan(dx * far, dy * far, num(it.next()).unwrap_or(200.0) as u64)));
             }
             "middle" => v.push((at, Do::Tap(BTN_MIDDLE, "middle click"))),
             "right" => v.push((at, Do::Tap(0x111, "right click"))),
@@ -297,7 +300,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut held: Option<Surf> = None;
     let mut swipes: Vec<(u64, i32)> = vec![];
     let mut wheel: Vec<(u64, i32)> = vec![];
-    let mut pans: Vec<(u64, f32, bool)> = vec![];
+    let mut pans: Vec<(u64, (f32, f32), bool)> = vec![];
     let mut caption: Option<(String, u64)> = None;
     let mut next = 0usize;
     let mut dirty = true;
@@ -412,13 +415,13 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                         wheel.push((at + i * gap, *dir));
                     }
                 }
-                Do::Pan(px, dur) => {
-                    let side = if *px > 0.0 { "right →" } else { "left ←" };
+                Do::Pan(dx, dy, dur) => {
+                    let side = if *dx > 0.0 { "right →" } else if *dx < 0.0 { "left ←" } else if *dy < 0.0 { "up ↑" } else { "down ↓" };
                     caption = Some((format!("two fingers {side}"), ms));
-                    tell(ms, &format!("two fingers {side}, {} px in {dur} ms", px.abs()));
+                    tell(ms, &format!("two fingers {side}, {} px in {dur} ms", (dx + dy).abs()));
                     let n = (dur / 16).max(1);
-                    pans.extend((0..n).map(|i| (at + i * 16, px / n as f32, false)));
-                    pans.push((at + n * 16, 0.0, true));
+                    pans.extend((0..n).map(|i| (at + i * 16, (dx / n as f32, dy / n as f32), false)));
+                    pans.push((at + n * 16, (0.0, 0.0), true));
                 }
                 Do::Tap(button, name) => {
                     caption = Some((name.to_string(), ms));
@@ -496,11 +499,11 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             asked = true;
             false
         });
-        pans.retain(|&(at, dx, lift)| {
+        pans.retain(|&(at, (dx, dy), lift)| {
             if at > ms {
                 return true;
             }
-            evs.push((under(px, py), Pointer::Pan { x: px, y: py, dx, dy: 0.0, lift }));
+            evs.push((under(px, py), Pointer::Pan { x: px, y: py, dx, dy, lift }));
             false
         });
         if moved {
@@ -1070,6 +1073,19 @@ fn news(st: &mut State, what: &str, n: f32, now: Instant) {
             st.machine.profile_want = None;
             st.machine.profile_failed = Some((Profile::Performance, now));
         }
+        "joined" => {
+            let on = st.net.joining.take();
+            st.net.networks.iter_mut().filter(|_| on.is_some()).for_each(|n| {
+                n.active = Some(&n.ssid) == on.as_ref();
+                n.known |= n.active;
+            });
+        }
+        "refused" => st.net.refused = st.net.joining.take().map(|ssid| crate::join::Refused { ssid, at: now, ask: true }),
+        // The strengths change places, as they do.
+        "signals" => {
+            st.net.networks.iter_mut().skip(1).for_each(|n| n.signal = 20 + (n.signal * 7 + 13 * k as i32) % 60);
+            st.net.networks.sort_by(|a, b| b.active.cmp(&a.active).then(b.signal.cmp(&a.signal)));
+        }
         "scanning" => st.bt.scanning = n > 0.0,
         "battery" => st.bar.battery = n / 100.0,
         "level" => {
@@ -1103,7 +1119,9 @@ fn demo_answer(st: &mut State, o: Out) {
             use crate::net::Ask::*;
             match a {
                 ToggleWifi => st.net.wifi_on = !st.net.wifi_on,
-                Connect(ssid, _) => st.net.networks.iter_mut().for_each(|n| {
+                // (`set joined` or `set refused` says how that went.)
+                Connect(ssid, Some(_)) => st.net.joining = Some(ssid),
+                Connect(ssid, None) => st.net.networks.iter_mut().for_each(|n| {
                     n.active = n.ssid == ssid;
                     n.known |= n.active;
                 }),

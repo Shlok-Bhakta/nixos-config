@@ -132,6 +132,8 @@ pub fn make(name: &str, st: &mut State, fresh: bool) -> Option<Box<dyn View>> {
 const NECK: f32 = 12.0;
 const TOP: f32 = 2.0;
 const PAD: f32 = 16.0;
+/// So far do two fingers go for what a wheel does in a notch.
+const NOTCH: f32 = 10.0;
 
 pub struct PanelView {
     panel: Box<dyn Panel>,
@@ -154,11 +156,13 @@ pub struct PanelView {
     hits: Vec<Hit>,
     pointer: Option<(f32, f32)>,
     pressed: Option<String>,
+    /// Two fingers' way that is no whole notch yet.
+    turned: f32,
 }
 
 impl PanelView {
     fn new(panel: Box<dyn Panel>, fresh: bool) -> PanelView {
-        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, placed: false, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None }
+        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, placed: false, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None, turned: 0.0 }
     }
 
     /// Where it hangs, once: a layer surface that changes its size or
@@ -311,6 +315,19 @@ impl View for PanelView {
                         self.panel.click(&id, cx);
                         cx.out.push(Out::Changed);
                     }
+                }
+            }
+            // Nothing there goes with the fingers: by the notch, then.
+            Pointer::Pan { dy, lift, .. } => {
+                self.turned += dy;
+                while self.turned.abs() >= NOTCH {
+                    let d = self.turned.signum();
+                    self.turned -= NOTCH * d;
+                    self.panel.scroll(id.as_deref().unwrap_or_default(), d as i32, cx);
+                    cx.out.push(Out::Changed);
+                }
+                if lift {
+                    self.turned = 0.0;
                 }
             }
             Pointer::Scroll { dir, .. } => {

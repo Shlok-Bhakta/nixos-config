@@ -35,6 +35,7 @@ mod machine;
 mod notifs;
 mod notify;
 mod osd;
+mod join;
 mod launcher;
 mod lock;
 mod messages;

@@ -147,6 +147,7 @@ fn demo_net() -> crate::net::Net {
         // counters and demo mode never reads them, so the reference shows 0.
         down: 0.0,
         up: 0.0,
+        ..Default::default()
     }
 }
 

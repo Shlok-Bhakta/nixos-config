@@ -26,15 +26,16 @@ pub(super) fn outputs(sinks: &[Device]) -> Vec<usize> {
     show
 }
 
-fn device(ui: &mut Ui, id: &str, d: &Device) {
-    kit::row(ui, &Row { id, name: &d.label, on: d.active, ..Default::default() });
+/// `glyph`: what it is, where it does not go without saying.
+fn device(ui: &mut Ui, id: &str, d: &Device, glyph: Option<&[&str]>) {
+    kit::row(ui, &Row { id, glyph, name: &d.label, on: d.active, ..Default::default() });
 }
 
 impl Part for Sound {
     /// The outputs, under the dial.
     fn list(&mut self, ui: &mut Ui, st: &State) {
         for i in outputs(&st.sound.sinks) {
-            device(ui, &format!("sink{i}"), &st.sound.sinks[i]);
+            device(ui, &format!("sink{i}"), &st.sound.sinks[i], None);
         }
     }
 }
@@ -52,7 +53,7 @@ impl Panel for Sound {
         ui.advance(32.0);
         kit::slider(ui, "mic", level);
         for (i, d) in snd.sources.iter().enumerate() {
-            device(ui, &format!("source{i}"), d);
+            device(ui, &format!("source{i}"), d, None);
         }
         if busy {
             kit::rule(ui);
@@ -64,7 +65,7 @@ impl Panel for Sound {
         if shown.len() < snd.sinks.len() {
             kit::rule(ui);
             for (i, d) in snd.sinks.iter().enumerate().filter(|(i, _)| !shown.contains(i)) {
-                device(ui, &format!("sink{i}"), d);
+                device(ui, &format!("sink{i}"), d, Some(art::SPEAKER));
             }
         }
     }

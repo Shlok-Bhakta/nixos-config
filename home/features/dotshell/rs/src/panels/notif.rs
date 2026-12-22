@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub struct NotifPanel {
     deck: Deck,
     /// How far the list is scrolled, and what is left of the way there
-    /// (keys glide it; the wheel and a finger have it at once).
+    /// (keys and the wheel glide it; a finger has it at once).
     scroll: f32,
     push: Glide,
     /// How far the scroll thumb has come on (there is more than shows).
@@ -283,10 +283,14 @@ impl NotifPanel {
         }
     }
 
-    fn scroll_by(&mut self, d: f32) {
-        self.scroll += d;
+    /// The list goes by `d`: at once with a finger, over `ms` for a notch.
+    fn scroll_by(&mut self, d: f32, now: Instant, ms: u64) {
+        let most = (self.deck.height(now) - LIST_MAX).max(0.0);
+        let shown = (self.scroll + self.push.get(now)).clamp(0.0, most);
+        self.scroll = (if ms > 0 { self.scroll } else { shown } + d).clamp(0.0, most);
+        self.push = Glide::still(if ms > 0 { shown - self.scroll } else { 0.0 });
+        self.push.go(0.0, now, 0, ms, Curve::Out);
         self.stood.clear();
-        self.push = Glide::still(0.0);
         // (Whoever scrolls has the say, not the card the keyboard is on.)
         self.reveal = None;
     }
@@ -295,7 +299,7 @@ impl NotifPanel {
     fn act(&mut self, acts: Vec<cards::Act>, cx: &mut Cx) {
         for a in &acts {
             if let cards::Act::Scroll(d) = a {
-                self.scroll_by(*d);
+                self.scroll_by(*d, cx.now, 0);
             }
         }
         carry_out(&mut cx.st.notifs, &acts);
@@ -404,7 +408,7 @@ impl Panel for NotifPanel {
                 }
             }
             kit::thumb(&mut v, W - 9.0, 0.0, vis, total, off, self.thumb.get(now));
-            ui.paint(|pm, _| cards::lay(pm, &v, ox, y0, 1.0));
+            ui.paint(|pm, _| kit::soft(pm, &v, ox, y0, off, total - vis - off));
         }
         self.stood = self.deck.tops(now).into_iter().map(|(k, y)| (k, y - self.scroll)).collect();
         // Those above the window last: they are no measure of what shows.
@@ -459,9 +463,9 @@ impl Panel for NotifPanel {
         id == "list" || self.deck.inert(id)
     }
 
-    fn scroll(&mut self, id: &str, dir: i32, _: &mut Cx) {
+    fn scroll(&mut self, id: &str, dir: i32, cx: &mut Cx) {
         if id == "list" || cards::part(id).is_some() {
-            self.scroll_by(dir as f32 * -60.0);
+            self.scroll_by(dir as f32 * -60.0, cx.now, kit::NOTCH_MS);
         }
     }
 
@@ -689,6 +693,7 @@ mod tests {
         for mut g in Guard::each() {
         let mut d = Desk::new(vec![]);
         let (mut id, mut next, mut glides) = (0, 0, 0i32);
+        let mut fingers = (0u32, 0.0f32);
         for f in 0..450 {
             // Something every 1 to 14 frames: most of it lands mid-motion.
             let asked = f >= next && f < 420;
@@ -701,7 +706,7 @@ mod tests {
                     let all: Vec<String> = d.view.hits().iter().filter(|h| h.id.starts_with(what)).map(|h| h.id.clone()).collect();
                     (!all.is_empty()).then(|| all[g.dice(all.len() as u32) as usize].clone())
                 };
-                let what = ["in", "in", "in", "in", "stack:", "stack:", "more:", "dismiss:", "dismiss:", "key", "key", "wheel", "clear", "again", "again"][g.dice(15) as usize];
+                let what = ["in", "in", "in", "in", "stack:", "stack:", "more:", "dismiss:", "dismiss:", "key", "key", "wheel", "clear", "again", "again", "fingers", "fingers"][g.dice(17) as usize];
                 match what {
                     "in" => {
                         id += 1;
@@ -722,7 +727,10 @@ mod tests {
                         let code = [keys::DOWN, keys::UP, keys::RIGHT, keys::LEFT, keys::DELETE][g.dice(5) as usize];
                         d.cx(|v, cx| v.key(cx, &Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false }));
                     }
+                    // Two fingers, a few frames on end from here.
+                    "fingers" => fingers = (1 + g.dice(12), [-14.0, -3.0, 5.0, 20.0][g.dice(4) as usize]),
                     "wheel" => {
+                        glides = 8;
                         let dir = if g.dice(2) == 0 { 1 } else { -1 };
                         d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x: 200.0, y: 300.0, dir }));
                     }
@@ -733,11 +741,17 @@ mod tests {
                     }
                 }
             }
+            let asked = asked || fingers.0 > 0;
+            if fingers.0 > 0 {
+                fingers.0 -= 1;
+                let lift = fingers.0 == 0;
+                d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x: 200.0, y: 300.0, dx: 0.0, dy: if lift { 0.0 } else { fingers.1 }, lift }));
+            }
             d.frame();
             g.look(&d.pm, "dotshell-panel", d.view.as_ref(), &lively("Notif", 0, 0), asked || glides > 0);
             g.ring(crate::shot::flicker::ring(0, 0));
         }
-        assert!(id > 8);
+        assert!(id > 5);
         }
     }
 
@@ -923,6 +937,117 @@ mod tests {
         assert!(d.told.is_empty());
         swipe(&mut d, 14.0, 1.0, 14);
         assert_eq!(d.told, [Ask::Closed(1, 2)]);
+    }
+
+    #[test]
+    fn the_list_goes_with_two_fingers_to_the_pixel() {
+        let mut d = Desk::new((1..=12).map(|i| note(i, &format!("App {i}"))).collect());
+        let (x, y) = d.mid("card:9");
+        let top = |d: &Desk| d.at("card:8").unwrap().1;
+        let from = top(&d);
+        let pan = |d: &mut Desk, dx: f32, dy: f32, lift: bool| {
+            d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x, y, dx, dy, lift }));
+            d.frame();
+        };
+        for _ in 0..6 {
+            pan(&mut d, 0.4, -1.5, false);
+        }
+        assert_eq!(top(&d), from - 9.0);
+        pan(&mut d, 0.0, -10.5, false);
+        assert_eq!(top(&d), (from - 19.5).round());
+        pan(&mut d, 0.0, 0.0, true);
+        // Aside it is the card that goes.
+        let was = top(&d);
+        for _ in 0..10 {
+            pan(&mut d, 3.0, -1.0, false);
+        }
+        assert_eq!(top(&d), was);
+        assert!(d.view.hits().iter().any(|h| h.id.starts_with("card:") && h.x > PAD));
+        pan(&mut d, 0.0, 0.0, true);
+    }
+
+    #[test]
+    fn a_notch_glides() {
+        let mut d = Desk::new((1..=12).map(|i| note(i, &format!("App {i}"))).collect());
+        let (x, y) = d.mid("card:9");
+        let top = |d: &Desk| d.at("card:8").unwrap().1;
+        let from = top(&d);
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x, y, dir: -1 }));
+        let mut last = from;
+        for k in 0..5 {
+            d.frame();
+            assert!(top(&d) < last && last - top(&d) < 34.0, "{k}: {last} to {}", top(&d));
+            last = top(&d);
+        }
+        d.run(4);
+        assert_eq!(top(&d), from - 60.0);
+        // Against the end it stops there, and turns at once.
+        (0..40).for_each(|_| d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x, y, dir: -1 })));
+        d.run(20);
+        let end = d.at("card:2").unwrap().1;
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x, y, dir: 1 }));
+        d.run(3);
+        assert!(d.at("card:2").unwrap().1 > end + 20.0);
+    }
+
+    #[test]
+    fn a_card_is_not_left_aside_when_the_pointer_goes() {
+        let mut d = Desk::new(vec![note(1, "Mail"), note(2, "Chat")]);
+        let (x, y) = d.mid("card:1");
+        for _ in 0..10 {
+            d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x, y, dx: 6.0, dy: 0.0, lift: false }));
+            d.frame();
+        }
+        assert!(d.at("card:1").unwrap().0 > PAD + 20.0);
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Leave));
+        d.run(20);
+        assert_eq!(d.at("card:1").unwrap().0, PAD);
+        assert!(d.told.is_empty());
+    }
+
+    #[test]
+    fn a_key_does_nothing_to_a_card_that_does_not_look_chosen() {
+        for code in [keys::DELETE, keys::ENTER, keys::RIGHT, keys::DOWN] {
+            let mut d = Desk::new(vec![note(1, "A"), acting(2, "B"), note(3, "C"), note(4, "C")]);
+            let shown = [1, 2, 3, 4];
+            // On 2; then a click elsewhere, on one that does nothing.
+            d.key(keys::DOWN);
+            d.key(keys::DOWN);
+            d.press("card:1");
+            d.run(20);
+            let off = d.pm.pixmap().unwrap().data().to_vec();
+            d.key(code);
+            assert!(d.told.is_empty() && d.cards(&shown) == [4, 2, 1], "{code}");
+            assert!(d.pm.pixmap().unwrap().data() != off, "{code}: nothing to see");
+            // Now that it shows, it is meant.
+            d.key(keys::DELETE);
+            assert_eq!(d.told, [Ask::Closed(2, 2)], "{code}");
+        }
+    }
+
+    #[test]
+    fn the_windows_edge_goes_soft_only_where_there_is_more() {
+        let mut d = Desk::new((1..=12).map(|i| note(i, &format!("App {i}"))).collect());
+        d.run(200);
+        // How sharp the step is from the last row of the window to under it,
+        // and at its top.
+        let (_, y, _, h) = d.at("list").unwrap();
+        let light = |d: &Desk, y: f32| d.light(PAD as u32 + 20, y as u32, 300, 1);
+        let under = light(&d, y + h + 3.0);
+        assert!((light(&d, y + h - 1.0) - under).abs() < 2.0);
+        let (first, over) = (light(&d, y + 6.0), light(&d, y - 3.0));
+        assert!((first - over).abs() > 4.0, "{first} {over}");
+        // A pixel at a time: no row changes much at once.
+        let (x, my) = d.mid("card:9");
+        let mut last = light(&d, y);
+        for k in 0..60 {
+            d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x, y: my, dx: 0.0, dy: -1.0, lift: false }));
+            d.frame();
+            let l = light(&d, y);
+            assert!((l - last).abs() < 14.0, "{k}: {last} to {l}");
+            last = l;
+        }
+        assert!((light(&d, y) - over).abs() < 2.0);
     }
 
     #[test]

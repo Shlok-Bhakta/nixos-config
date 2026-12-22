@@ -292,7 +292,8 @@ fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit
             let (inset, y) = (4.0 + 9.0 * k as f32, (h + l.edge * k as f32 / 2.0).round() - 1.5);
             let m = ((w - 2.0 * inset) / 6.0).floor();
             let x0 = (w - m * 6.0) / 2.0;
-            let c = tint.a(if k == 1 { 0.5 } else { 0.28 });
+            // (Folding away they go, not all at once with the last of it.)
+            let c = tint.a(if k == 1 { 0.5 } else { 0.28 } * (l.edge / EDGES).min(1.0));
             let row: Vec<_> = (0..=m as i32).map(|i| crate::panels::phase::pt(x0 + i as f32 * 6.0, y, 1.1, c)).collect();
             crate::panels::phase::draw(&mut pm, 0.0, 0.0, &row);
         }
@@ -494,8 +495,9 @@ pub struct Deck {
     long: HashSet<Key>,
     open: HashSet<String>,
     grip: Option<Grip>,
-    /// Two fingers on the touchpad: how far they went, and which way that is.
-    pan: Option<(Key, (f32, f32), Way)>,
+    /// Two fingers on the touchpad: the card they began on (if any), how far
+    /// they went, and which way that is.
+    pan: Option<(Option<Key>, (f32, f32), Way)>,
     pull: Pull,
     /// Where the keyboard is, and whether that shows (not once the pointer
     /// has taken over).
@@ -746,7 +748,7 @@ impl Deck {
     /// The card a finger has hold of.
     fn held(&self) -> Option<Key> {
         let grip = self.grip.as_ref().filter(|g| g.way == Way::Aside).and_then(|g| g.on.as_ref()).map(|o| o.0.clone());
-        grip.or_else(|| self.pan.as_ref().filter(|p| p.2 == Way::Aside).map(|p| p.0.clone()))
+        grip.or_else(|| self.pan.as_ref().filter(|p| p.2 == Way::Aside).and_then(|p| p.0.clone()))
     }
 
     /// Whether a click there does nothing (no hand over it).
@@ -876,12 +878,12 @@ impl Deck {
                 })
             }
             Pointer::Leave => {
-                self.pan = None;
-                if let Some(k) = self.held() {
-                    self.grip = None;
+                // (Asked while both still know what they have hold of.)
+                let held = self.held();
+                (self.grip, self.pan) = (None, None);
+                if let Some(k) = held {
                     self.let_go(&k, true, now);
                 }
-                self.grip = None;
                 None
             }
             Pointer::Pan { dx, dy, lift, .. } => {
@@ -889,29 +891,34 @@ impl Deck {
                     return Some(vec![]);
                 }
                 if self.pan.is_none() && !lift {
-                    if let Some((k, ..)) = on(self) {
+                    let on = on(self).map(|o| o.0);
+                    if on.is_some() || hit == Some("list") {
                         self.pull = Pull::default();
-                        self.pan = Some((k, (0.0, 0.0), Way::Open));
+                        self.pan = Some((on, (0.0, 0.0), Way::Open));
                     }
                 }
                 let (k, at, way) = self.pan.as_mut()?;
                 *at = (at.0 + dx, at.1 + dy);
+                // Until it is clear which way they go the list follows them
+                // too, if they go more along it: no way is lost.
+                let along = *way == Way::Along || *way == Way::Open && at.1.abs() >= at.0.abs();
                 if *way == Way::Open && at.0.abs().max(at.1.abs()) > INTENT {
-                    *way = if at.0.abs() > at.1.abs() { Way::Aside } else { Way::Along };
+                    *way = if k.is_some() && at.0.abs() > at.1.abs() { Way::Aside } else { Way::Along };
                     at.0 = 0.0;
                 }
                 let (k, x, aside) = (k.clone(), at.0, *way == Way::Aside);
                 if lift {
                     self.pan = None;
                 }
-                if !aside {
-                    return None;
-                }
-                if !lift {
-                    self.follow(&k, x, now);
-                    return Some(vec![]);
-                }
-                Some(self.let_go(&k, false, now))
+                Some(match k {
+                    Some(k) if aside && lift => self.let_go(&k, false, now),
+                    Some(k) if aside => {
+                        self.follow(&k, x, now);
+                        vec![]
+                    }
+                    _ if along && dy != 0.0 => vec![Act::Scroll(-dy)],
+                    _ => vec![],
+                })
             }
             // Fingers taking a card aside are not scrolling.
             Pointer::Scroll { .. } if self.held().is_some() => Some(vec![]),
@@ -936,8 +943,13 @@ impl Deck {
         if n == 0 {
             return None;
         }
-        // The first key only shows where one is.
+        // The first key only shows where one is: nothing is done to a card
+        // that does not look chosen.
         let was = std::mem::replace(&mut self.keyed, true);
+        let moves = [keys::DOWN, keys::UP, keys::HOME, keys::END, keys::TAB, keys::RIGHT, keys::LEFT, keys::ENTER, keys::KPENTER, keys::DELETE];
+        if !was && self.focus.is_some() && moves.contains(&k.code) {
+            return Some(vec![]);
+        }
         let (at, part) = match &self.focus {
             Some((f, p)) => (self.shown.iter().position(|s| s == f).unwrap_or(0), *p),
             None => {

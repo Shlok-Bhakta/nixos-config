@@ -1038,7 +1038,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button, .. } => Pointer::Release { x, y, button },
                 PointerEventKind::Axis { vertical, horizontal, source, .. } => {
-                    // Two fingers sideways: cards and toasts go with them.
+                    // Two fingers: cards, toasts and lists go with them, to the pixel.
                     // (Scrolling is the other way about: what is under the
                     // pointer moves by minus the axis.)
                     let kind = self.wins[i].kind;
@@ -1047,6 +1047,7 @@ impl PointerHandler for App {
                     if matches!(kind, Kind::Panel | Kind::Toasts) && (finger || lift) {
                         let (dx, dy) = (-horizontal.absolute as f32, -vertical.absolute as f32);
                         self.to_view(i, |v, cx| v.pointer(cx, &Pointer::Pan { x, y, dx, dy, lift }));
+                        continue;
                     }
                     // One step per wheel notch, however the device chops it up.
                     // Qt's angleDelta: a notch is 120, a continuous step of 10 is a notch too.

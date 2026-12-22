@@ -4,6 +4,7 @@
 // connections) is read only while the Wi-Fi dropdown is open, as are the
 // traffic counters in /proc/net/dev.
 use crate::dbus::{get, get_all, prop, Props};
+use crate::join::{Heard, Joins, Manager, Refused, Secret};
 use futures_lite::future::{or, pending};
 use futures_lite::StreamExt;
 use std::collections::HashMap;
@@ -35,7 +36,7 @@ pub struct Vpn {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
     pub wifi_on: bool,
-    /// One row per SSID, active first then strongest, at most 6.
+    /// One row per SSID, active first then strongest.
     pub networks: Vec<Network>,
     pub vpns: Vec<Vpn>,
     pub wired: bool,
@@ -45,15 +46,22 @@ pub struct Net {
     /// Bytes per second across real interfaces (only while watched).
     pub down: f64,
     pub up: f64,
+    /// The network being joined, and the last one that would not be.
+    pub joining: Option<String>,
+    pub refused: Option<Refused>,
 }
+
+/// So many networks and no more: the rest are too weak to be of use.
+const MOST: usize = 24;
 
 #[derive(Clone, Debug)]
 pub enum Ask {
     /// The Wi-Fi dropdown opened (rescan, read everything, count traffic) or closed.
     Watch(bool),
     ToggleWifi,
-    /// Join a network by SSID; a new secured one brings its password.
-    Connect(String, Option<String>),
+    /// Join a network by SSID; a new secured one brings its password, and so
+    /// does one whose saved password no longer does.
+    Connect(String, Option<Secret>),
     ToggleVpn(String),
 }
 
@@ -75,6 +83,57 @@ struct Ap {
     flags: u32,
 }
 
+impl Ap {
+    fn mgmt(&self) -> &'static str {
+        if self.flags & KEY_MGMT_SAE != 0 && self.flags & KEY_MGMT_PSK == 0 { "sae" } else { "wpa-psk" }
+    }
+}
+
+/// NetworkManager, for one access point.
+struct Nm<'a> {
+    c: &'a Connection,
+    ap: Option<Ap>,
+}
+
+const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+
+impl Manager for Nm<'_> {
+    async fn add(&mut self, password: Option<&Secret>) -> Option<(OwnedObjectPath, OwnedObjectPath)> {
+        let ap = self.ap.as_ref()?;
+        // It fills in the rest from the access point.
+        let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
+        if let Some(Secret(psk)) = password {
+            settings.insert("802-11-wireless-security", HashMap::from([("key-mgmt", Value::from(ap.mgmt())), ("psk", Value::from(psk.as_str()))]));
+        }
+        call(self.c, NM_PATH, NM, "AddAndActivateConnection", &(settings, &ap.device, &ap.path)).await?.body().deserialize().ok()
+    }
+
+    async fn start(&mut self, profile: &OwnedObjectPath) -> Option<OwnedObjectPath> {
+        let ap = self.ap.as_ref()?;
+        call(self.c, NM_PATH, NM, "ActivateConnection", &(profile, &ap.device, &ap.path)).await?.body().deserialize().ok()
+    }
+
+    async fn set_password(&mut self, profile: &OwnedObjectPath, Secret(psk): &Secret) -> bool {
+        let (Some(ap), Some(m)) = (&self.ap, call(self.c, profile.as_str(), SETTINGS, "GetSettings", &()).await) else { return false };
+        let body = m.body();
+        let Ok(mut s) = body.deserialize::<HashMap<String, HashMap<String, Value>>>() else { return false };
+        let sec = s.entry("802-11-wireless-security".into()).or_default();
+        sec.entry("key-mgmt".into()).or_insert(Value::from(ap.mgmt()));
+        sec.insert("psk".into(), Value::from(psk.as_str()));
+        // Kept with the profile, whoever kept the last one.
+        sec.insert("psk-flags".into(), Value::from(0u32));
+        call(self.c, profile.as_str(), SETTINGS, "Update", &(s,)).await.is_some()
+    }
+
+    async fn delete(&mut self, profile: &OwnedObjectPath) {
+        call(self.c, profile.as_str(), SETTINGS, "Delete", &()).await;
+    }
+
+    async fn state(&mut self, running: &OwnedObjectPath) -> Option<u32> {
+        get(self.c, NM, running.as_str(), ACTIVE, "State").await
+    }
+}
+
 #[derive(Default)]
 struct Svc {
     net: Net,
@@ -86,6 +145,7 @@ struct Svc {
     vpns: HashMap<String, (OwnedObjectPath, Option<OwnedObjectPath>)>,
     wifi_devices: Vec<OwnedObjectPath>,
     last: Option<(Instant, u64, u64)>,
+    joins: Joins,
 }
 
 async fn call<B: zbus::export::serde::ser::Serialize + zbus::zvariant::DynamicType>(c: &Connection, path: &str, iface: &str, method: &str, body: &B) -> Option<zbus::Message> {
@@ -148,7 +208,7 @@ impl Svc {
         self.vpns.clear();
         let mut vpns = vec![];
         for path in list {
-            let Some(m) = call(c, path.as_str(), "org.freedesktop.NetworkManager.Settings.Connection", "GetSettings", &()).await else { continue };
+            let Some(m) = call(c, path.as_str(), SETTINGS, "GetSettings", &()).await else { continue };
             let Ok(s) = m.body().deserialize::<HashMap<String, Props>>() else { continue };
             let Some(conn) = s.get("connection") else { continue };
             let id = prop::<String>(conn, "id").unwrap_or_default();
@@ -160,7 +220,9 @@ impl Svc {
                 }
                 Some("802-11-wireless") => {
                     let ssid = s.get("802-11-wireless").and_then(|w| prop::<Vec<u8>>(w, "ssid")).map(|b| ssid_of(&b)).unwrap_or(id);
-                    self.saved.insert(ssid, path);
+                    if !self.joins.trying(&path) {
+                        self.saved.insert(ssid, path);
+                    }
                 }
                 _ => {}
             }
@@ -193,7 +255,7 @@ impl Svc {
                     signal: prop::<u8>(&p, "Strength").unwrap_or(0) as i32,
                     secure: privacy || flags != 0,
                     enterprise: flags & KEY_MGMT_802_1X != 0 && flags & (KEY_MGMT_PSK | KEY_MGMT_SAE) == 0,
-                    active: using.as_ref() == Some(&ap),
+                    active: using.as_ref() == Some(&ap) && self.joins.joining() != Some(&ssid),
                     known: self.saved.contains_key(&ssid),
                 };
                 // One row per SSID: the active access point, else the strongest.
@@ -209,8 +271,17 @@ impl Svc {
         }
         let mut list: Vec<Network> = nets.into_values().collect();
         list.sort_by(|a, b| b.active.cmp(&a.active).then(b.signal.cmp(&a.signal)));
-        list.truncate(6);
+        list.truncate(MOST);
         self.net.networks = list;
+    }
+
+    /// What is being joined, for the page.
+    fn told(&mut self) {
+        self.net.joining = self.joins.joining().map(String::from);
+        self.net.refused = self.joins.refused().cloned();
+        if let Some(n) = self.net.networks.iter_mut().find(|n| Some(&n.ssid) == self.net.joining.as_ref()) {
+            n.active = false;
+        }
     }
 
     async fn rescan(&self, c: &Connection) {
@@ -265,18 +336,10 @@ impl Svc {
             }
             Ask::Connect(ssid, password) => {
                 let Some(ap) = self.aps.get(&ssid).cloned() else { return };
-                if let Some(conn) = self.saved.get(&ssid) {
-                    let _ = call(c, NM_PATH, NM, "ActivateConnection", &(conn, &ap.device, &ap.path)).await;
-                    return;
-                }
-                // NetworkManager fills in the rest from the access point.
-                let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
-                if let Some(psk) = password {
-                    let mgmt = if ap.flags & KEY_MGMT_SAE != 0 && ap.flags & KEY_MGMT_PSK == 0 { "sae" } else { "wpa-psk" };
-                    let sec = HashMap::from([("key-mgmt", Value::from(mgmt)), ("psk", Value::from(psk))]);
-                    settings.insert("802-11-wireless-security", sec);
-                }
-                let _ = call(c, NM_PATH, NM, "AddAndActivateConnection", &(settings, &ap.device, &ap.path)).await;
+                let secure = self.net.networks.iter().any(|n| n.ssid == ssid && n.secure);
+                let device = ap.device.clone();
+                self.joins.join(&mut Nm { c, ap: Some(ap) }, &ssid, secure, &device, self.saved.get(&ssid), password.as_ref(), Instant::now()).await;
+                self.told();
             }
             Ask::ToggleVpn(name) => {
                 let Some((conn, act)) = self.vpns.get(&name).cloned() else { return };
@@ -296,7 +359,7 @@ impl Svc {
 
 enum Ev {
     /// A signal; true when it only moves strength or bitrate.
-    Signal(bool),
+    Signal(bool, Option<Heard>),
     Ask(Ask),
     Tick,
     Stale,
@@ -312,6 +375,21 @@ fn minor(m: &zbus::Result<zbus::Message>) -> bool {
     }
     let Ok((_, changed, gone)) = m.body().deserialize::<(String, HashMap<String, zbus::zvariant::OwnedValue>, Vec<String>)>() else { return false };
     gone.is_empty() && changed.keys().all(|k| matches!(k.as_str(), "Strength" | "Bitrate" | "LastSeen"))
+}
+
+/// A device's state, or that of what runs on it.
+fn heard(m: &zbus::Result<zbus::Message>) -> Option<Heard> {
+    let m = m.as_ref().ok()?;
+    let h = m.header();
+    if h.member()?.as_str() != "StateChanged" {
+        return None;
+    }
+    let path = h.path()?.to_string();
+    match h.interface()?.as_str() {
+        "org.freedesktop.NetworkManager.Device" => m.body().deserialize::<(u32, u32, u32)>().ok().map(|(state, _, reason)| Heard::Device { path, state, reason }),
+        ACTIVE => m.body().deserialize::<(u32, u32)>().ok().map(|(_, reason)| Heard::Running { path, reason }),
+        _ => None,
+    }
 }
 
 /// Starts the network thread. Every change goes to `send`.
@@ -331,7 +409,7 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
             let mut stale: Option<Instant> = None;
             loop {
                 let ev = or(
-                    or(async { signals.next().await.map_or(Ev::Gone, |m| Ev::Signal(minor(&m))) }, async { rx.recv().await.map_or(Ev::Gone, Ev::Ask) }),
+                    or(async { signals.next().await.map_or(Ev::Gone, |m| Ev::Signal(minor(&m), heard(&m))) }, async { rx.recv().await.map_or(Ev::Gone, Ev::Ask) }),
                     or(
                         async {
                             match tick {
@@ -343,7 +421,8 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
                             }
                         },
                         async {
-                            match stale {
+                            // (Or it is time to give up on a network.)
+                            match stale.into_iter().chain(svc.joins.until()).min() {
                                 Some(at) => {
                                     async_io::Timer::at(at).await;
                                     Ev::Stale
@@ -357,13 +436,16 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
                 let before = svc.net.clone();
                 match ev {
                     Ev::Gone => return,
-                    Ev::Signal(true) if !svc.watched => {
+                    Ev::Signal(true, _) if !svc.watched => {
                         stale.get_or_insert(Instant::now() + Duration::from_secs(30));
                     }
-                    Ev::Signal(_) => {
+                    Ev::Signal(_, first) => {
                         // A reconnect is a burst of signals: read once it settles.
                         async_io::Timer::after(Duration::from_millis(250)).await;
-                        while futures_lite::future::poll_once(signals.next()).await.flatten().is_some() {}
+                        first.iter().for_each(|h| svc.joins.heard(h));
+                        while let Some(m) = futures_lite::future::poll_once(signals.next()).await.flatten() {
+                            heard(&m).iter().for_each(|h| svc.joins.heard(h));
+                        }
                         svc.read(&c).await;
                         stale = None;
                     }
@@ -374,6 +456,10 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
                     Ev::Ask(a) => svc.ask(&c, a).await,
                     Ev::Tick => svc.traffic(),
                 }
+                if svc.joins.look(&mut Nm { c: &c, ap: None }, Instant::now()).await {
+                    svc.read(&c).await;
+                }
+                svc.told();
                 // Counters every 2 s, only while the dropdown is open.
                 if !svc.watched {
                     tick = None;

@@ -13,7 +13,6 @@ use crate::ui::draw::Rgba;
 use crate::ui::flow::{Curve, Glide};
 use super::glyph::{self, Frame};
 use crate::gfx::Canvas;
-use tiny_skia::{PixmapPaint, Transform};
 
 use crate::ui::{fill, rrect, Hit, Ui};
 use crate::view::{keys, Cx, Key, Out, Pointer, BTN_LEFT};
@@ -35,10 +34,26 @@ pub(super) trait Part: Panel {
     fn typing(&self, _st: &State) -> bool {
         false
     }
+    /// Someone is on its list: the order it is in stays.
+    fn hold(&mut self, _on: bool) {}
+    /// The page is turned, or its details open: nothing is being typed.
+    fn away(&mut self) {}
     /// What of its list is to be in sight now: where, and how tall.
     fn sight(&self, _st: &State) -> Option<(f32, f32)> {
         None
     }
+}
+
+/// The order to show `items` in, by index: as they come, or while `held` as
+/// they were (`was`: their names, top to bottom), new ones under those.
+pub(super) fn order<'a>(was: &mut Vec<String>, items: impl Iterator<Item = &'a str>, held: bool) -> Vec<usize> {
+    let names: Vec<&str> = items.collect();
+    let mut all: Vec<usize> = (0..names.len()).collect();
+    if held {
+        all.sort_by_key(|i| was.iter().position(|w| w == names[*i]).unwrap_or(usize::MAX));
+    }
+    *was = all.iter().map(|i| names[*i].to_string()).collect();
+    all
 }
 
 /// A page's own part, and the prefix its ids go by.
@@ -69,23 +84,65 @@ struct Page {
     /// Its list on the main page and its details, each where it was left.
     list: Scroll,
     inside: Scroll,
+    /// The list as last drawn: switched off, it goes from there.
+    last: Option<Shown>,
+    /// How far it is there: what goes goes first, evenly.
+    there: Option<Glide>,
+}
+
+/// What scrolls, as it is in its window.
+struct Shown {
+    canvas: Canvas,
+    at: (f32, f32),
+    total: f32,
+    off: f32,
+}
+
+impl Shown {
+    fn lay(&self, pm: &mut Canvas, a: f32) {
+        let ((x, y), w, h) = (self.at, self.canvas.width() as f32, self.canvas.height() as f32);
+        crate::cards::lay(pm, &self.canvas, x, y, a);
+        kit::thumb(pm, x + w + 7., y, h, self.total, self.off, a);
+    }
 }
 
 /// How far something is scrolled, and how far it goes; and the window it
 /// showed through last (top, height).
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Scroll {
     off: f32,
+    /// What is left of the way there.
+    push: Glide,
     limit: f32,
     window: (f32, f32),
 }
 
+impl Default for Scroll {
+    fn default() -> Scroll {
+        Scroll { off: 0., push: Glide::still(0.), limit: 0., window: (0., 0.) }
+    }
+}
+
 impl Scroll {
-    fn by(&mut self, d: f32) {
+    /// How far it is now, on a whole pixel.
+    fn at(&self, now: Instant) -> f32 {
+        (self.off + self.push.get(now)).clamp(0., self.limit).round()
+    }
+    /// With a finger: at once.
+    fn follow(&mut self, d: f32) {
+        self.push = Glide::still(0.);
         self.off = (self.off + d).clamp(0., self.limit);
+    }
+    /// A notch, or a key.
+    fn by(&mut self, d: f32, now: Instant) {
+        let shown = self.at(now);
+        self.off = (self.off + d).clamp(0., self.limit);
+        self.push = Glide::still(shown - self.off);
+        self.push.go(0., now, 0, kit::NOTCH_MS, Curve::Out);
     }
     /// Enough to have this much of it in sight.
     fn show(&mut self, y: f32, h: f32) {
+        self.follow(0.);
         self.off = self.off.min(y).max(y + h - self.window.1).max(0.);
     }
 }
@@ -117,6 +174,9 @@ pub struct Settings {
     /// Those as last drawn, to go out by.
     picture: Option<Canvas>,
     grab: Option<(f32, f32, f32, bool)>,
+    /// Two fingers are on the touchpad, and whether for what scrolls: as it
+    /// was under them when they began.
+    fingers: Option<bool>,
 
     /// What the keyboard is on (only after a key), what it can go to, and
     /// what it was on before the details opened.
@@ -141,6 +201,8 @@ pub struct Settings {
     /// dial round it there is.
     down: Glide,
     sweep: Glide,
+    /// The page whose toy that is, and whether it is switched on.
+    on: (&'static str, bool),
     /// The matrix as last drawn.
     last: Frame,
     /// Values on their way to where the state says (levels, loads).
@@ -165,6 +227,7 @@ impl Settings {
             picture: None,
             sweep: Glide::still(0.),
             grab: None,
+            fingers: None,
             focus: None,
             aside: false,
             stops: vec![],
@@ -175,6 +238,7 @@ impl Settings {
             turn: None,
             down: Glide::still(lower(page)),
             last: Frame::default(),
+            on: ("", true),
             eased: vec![],
             loads: vec![],
             tick: None,
@@ -188,7 +252,7 @@ impl Settings {
     fn ensure(&mut self, page: &'static str, st: &mut State) {
         if !self.pages.iter().any(|p| p.name == page) {
             let part = build(page, st);
-            self.pages.push(Page { name: page, part, list: Default::default(), inside: Default::default() });
+            self.pages.push(Page { name: page, part, list: Default::default(), inside: Default::default(), last: None, there: None });
         }
     }
 
@@ -206,10 +270,16 @@ impl Settings {
         self.at(page).map(|p| if details { &mut p.inside } else { &mut p.list })
     }
 
+    /// Whoever was typing is not any more.
+    fn away(&mut self) {
+        self.pages.iter_mut().filter_map(|p| p.part.as_mut()).for_each(|p| p.1.away());
+    }
+
     /// Behind the page, or back. By the keyboard it finds its place again.
     fn go(&mut self, details: bool) {
         if details != self.details {
             self.details = details;
+            self.away();
             self.focus = if details {
                 self.before = self.focus.take();
                 None
@@ -269,13 +339,12 @@ fn on(pm: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
 }
 
 /// Draws what scrolls through a window: a column `w` wide, its hits cut to
-/// what shows and its places for the keyboard all noted.
+/// what shows and its places for the keyboard all noted. To be laid down.
 #[allow(clippy::too_many_arguments)]
-fn window(ui: &mut Ui, (x, y, w, h): (f32, f32, f32, f32), scroll: &mut Scroll, stops: &mut Vec<Stop>, focus: Option<&str>, prefix: &str, f: &mut dyn FnMut(&mut Ui)) {
-    let Some(mut canvas) = Canvas::new(w as u32, h as u32) else { return };
+fn window(ui: &mut Ui, (x, y, w, h): (f32, f32, f32, f32), scroll: &mut Scroll, stops: &mut Vec<Stop>, focus: Option<&str>, prefix: &str, f: &mut dyn FnMut(&mut Ui)) -> Option<Shown> {
+    let mut canvas = Canvas::new(w as u32, h as u32)?;
     let (off, hits) = loop {
-        let off = scroll.off.min(scroll.limit).max(0.).round();
-        scroll.off = off;
+        let off = scroll.at(ui.now);
         let pointer = ui.pointer.map(|(px, py)| (px - x, py - y)).filter(|p| p.1 >= 0. && p.1 < h);
         let mut sub = Ui::new(Some(&mut canvas), ui.text, 0., -off, w, pointer);
         sub.spacing = kit::STEP - kit::ROW;
@@ -293,7 +362,7 @@ fn window(ui: &mut Ui, (x, y, w, h): (f32, f32, f32, f32), scroll: &mut Scroll, 
             break (off, hits);
         }
         // The list shrank. Repeat with the new bottom in the window.
-        scroll.off = scroll.limit;
+        scroll.follow(0.);
         canvas.clear();
     };
     for mut hit in hits {
@@ -307,11 +376,7 @@ fn window(ui: &mut Ui, (x, y, w, h): (f32, f32, f32, f32), scroll: &mut Scroll, 
             ui.hits.push(hit);
         }
     }
-    let total = h + scroll.limit;
-    ui.paint(|pm, _| {
-        pm.draw_canvas(x as i32, y as i32, &canvas, &PixmapPaint::default(), Transform::identity());
-        kit::thumb(pm, x + w + 7., y, h, total, off, 1.);
-    });
+    Some(Shown { canvas, at: (x, y), total: h + scroll.limit, off })
 }
 
 const W: f32 = 680.;
@@ -776,9 +841,9 @@ fn staged(ui: &mut Ui, ox: f32, oy: f32, w: f32, h: f32, reveal: &dyn Fn(f32) ->
 
 /// A network's place on the radar: stable per name, nudged off its
 /// neighbours.
-fn blips(s: &State, hot: Option<usize>) -> Vec<glyph::Blip> {
+fn blips(s: &State, hot: Option<&str>) -> Vec<glyph::Blip> {
     let mut out: Vec<glyph::Blip> = vec![];
-    for (i, n) in s.net.networks.iter().take(4).enumerate() {
+    for n in s.net.networks.iter().take(4) {
         let mut angle = glyph::hash_str(&n.ssid) * std::f32::consts::TAU;
         while out.iter().any(|b| {
             let d = (b.angle - angle).rem_euclid(std::f32::consts::TAU);
@@ -786,7 +851,7 @@ fn blips(s: &State, hot: Option<usize>) -> Vec<glyph::Blip> {
         }) {
             angle += 0.6;
         }
-        out.push(glyph::Blip { angle, signal: n.signal as f32 / 100., known: n.known, active: n.active, hot: hot == Some(i) });
+        out.push(glyph::Blip { angle, signal: n.signal as f32 / 100., known: n.known, active: n.active, hot: hot.and_then(|h| h.strip_prefix("w/net:")) == Some(&n.ssid) });
     }
     out
 }
@@ -838,6 +903,8 @@ impl Settings {
         let foot = y + FOOT;
         let mid = y + 28.;
         let more = |ui: &mut Ui, s: &str| kit::button(ui, x, foot, COL, s, "details", false);
+        // How far a list that is switched on and off has come.
+        let mut listed = 1.;
         match cur {
             "Light" => {
                 if b.brightness < 0. {
@@ -859,15 +926,30 @@ impl Settings {
                 let bt = cur == "Bt";
                 let on = if bt { s.bt.on } else { s.net.wifi_on };
                 let none = if bt { s.bt.devices.is_empty() } else { s.net.networks.is_empty() };
+                // First what was there goes, then what is there comes.
+                let to = if on && !none { 1. } else { 0. };
+                let now = ui.now;
+                let k = self.at(cur).map_or(to, |p| {
+                    let g = p.there.get_or_insert(Glide::still(to));
+                    if g.end() != to {
+                        g.go(to, now, 0, 200, Curve::Even);
+                    }
+                    g.get(now)
+                });
+                listed = (2. * k - 1.).clamp(0., 1.);
                 if !on || none {
                     let why = if !on { "Off" } else if bt { "No devices" } else if s.net.wired { "Wired" } else { "No networks" };
-                    centred(ui, x + MX, y + LIST_Y + 30., 300., why, 15., MUT, false);
+                    ui.paint(|pm, text| {
+                        let Some(mut c) = Canvas::new(300, 24) else { return };
+                        text.draw(&mut c, 0., 0., why, crate::ui::text::Style::new(15., MUT).phase(false).center(), Some(300.));
+                        crate::cards::lay(pm, &c, x + MX - 150., y + LIST_Y + 30., (1. - 2. * k).clamp(0., 1.));
+                    });
                 } else if !bt {
                     // The blips are buttons too.
-                    for (i, bl) in blips(s, None).iter().enumerate() {
+                    for (n, bl) in s.net.networks.iter().zip(&blips(s, None)) {
                         let (u, w) = glyph::blip_at(bl);
                         let (bx, by) = (x + MX + u * glyph::PITCH, y + MY + w * glyph::PITCH);
-                        ui.hit(bx - 12., by - 12., 24., 24., format!("w/net{i}"));
+                        ui.hit(bx - 12., by - 12., 24., 24., format!("w/net:{}", n.ssid));
                     }
                 }
                 ui.toggle(if bt { "b/power" } else { "w/wifi" }, x + RIGHT - 34., mid - 9., on);
@@ -961,7 +1043,7 @@ impl Settings {
         // The page's own: beside the switch, and under the matrix.
         let focus = self.focus.clone();
         let mut stops = std::mem::take(&mut self.stops);
-        if let Some(Page { part: Some((prefix, part)), list, .. }) = self.at(cur) {
+        if let Some(Page { part: Some((prefix, part)), list, last, .. }) = self.at(cur) {
             let start = ui.hits.len();
             let (ux, uy) = (ui.x, ui.y);
             (ui.x, ui.y) = (x + RIGHT - 58., mid);
@@ -976,11 +1058,16 @@ impl Settings {
                 _ => None,
             };
             if let Some((from, to)) = area {
+                let over = ui.pointer.is_some_and(|(px, py)| px >= x && px < x + COL && py >= y + from && py < y + to);
+                part.hold(over || focus.as_ref().is_some_and(|f| ["w/net:", "b/dev:"].iter().any(|p| f.starts_with(p))));
                 // (While it opens, so does the room for it.)
                 if let Some((y, h)) = part.sight(s).filter(|_| part.animating(ui.now)) {
                     list.show(y, h);
                 }
-                window(ui, (x, y + from, COL, to - from), list, &mut stops, focus.as_deref(), prefix, &mut |ui| part.list(ui, s));
+                *last = window(ui, (x, y + from, COL, to - from), list, &mut stops, focus.as_deref(), prefix, &mut |ui| part.list(ui, s));
+            }
+            if let Some(w) = last.as_ref().filter(|_| listed > 0.) {
+                ui.paint(|pm, _| w.lay(pm, listed));
             }
         }
         self.stops = stops;
@@ -1034,7 +1121,9 @@ impl Settings {
         if let Some(Page { part: Some((prefix, part)), inside, .. }) = self.at(cur) {
             let mut whole = Scroll::default();
             let scroll = if conversation { &mut whole } else { inside };
-            window(ui, (x, y + head, COL, if conversation { CHAT_HEIGHT } else { H - head - 13. }), scroll, &mut stops, focus.as_deref(), prefix, &mut |ui| part.ui(ui, st));
+            if let Some(w) = window(ui, (x, y + head, COL, if conversation { CHAT_HEIGHT } else { H - head - 13. }), scroll, &mut stops, focus.as_deref(), prefix, &mut |ui| part.ui(ui, st)) {
+                ui.paint(|pm, _| w.lay(pm, 1.));
+            }
         }
         self.stops = stops;
     }
@@ -1058,16 +1147,15 @@ impl Settings {
         }
     }
 
-    /// Which row of the page's list the pointer is on, by the number in
-    /// its id.
-    fn row_under(&mut self, pointer: Option<(f32, f32)>) -> Option<usize> {
+    /// Which row of the page's list the pointer is on.
+    fn row_under(&mut self, pointer: Option<(f32, f32)>, now: Instant) -> Option<String> {
         let (px, py) = pointer?;
         let cur = self.page_now;
         let list = self.at(cur)?.list;
         let inside = py >= list.window.0 && py < list.window.0 + list.window.1;
-        let y = py - list.window.0 + list.off;
+        let y = py - list.window.0 + list.at(now);
         let s = self.stops.iter().find(|s| inside && s.zone == 1 && px >= s.x && px < s.x + s.w && y >= s.y && y < s.y + s.h)?;
-        s.id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+        Some(s.id.clone())
     }
 
     /// The keyboard on to something: it is brought into sight.
@@ -1132,7 +1220,7 @@ impl Settings {
 
     /// The page's toy at `t` seconds since opening.
     #[allow(clippy::too_many_arguments)]
-    fn toy(&mut self, s: &State, cur: &str, t: f32, dt: f32, count: f32, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Frame {
+    fn toy(&mut self, s: &State, cur: &str, now: Instant, t: f32, dt: f32, count: f32, pointer: Option<(f32, f32)>, x: f32, y: f32) -> Frame {
         let b = &s.bar;
         match cur {
             "Light" => {
@@ -1149,18 +1237,17 @@ impl Settings {
                 glyph::rings(v, hush, pulse, t)
             }
             "Wifi" => {
-                let hot = self.row_under(pointer);
-                glyph::radar(&blips(s, hot), s.net.wifi_on, t)
+                let hot = self.row_under(pointer, now);
+                glyph::radar(&blips(s, hot.as_deref()), s.net.wifi_on, t)
             }
             "Bt" => {
-                let hot = self.row_under(pointer);
+                let hot = self.row_under(pointer, now);
                 let moons: Vec<_> = s
                     .bt
                     .devices
                     .iter()
                     .take(4)
-                    .enumerate()
-                    .map(|(i, d)| glyph::Moon { connected: d.connected, battery: d.battery, hot: hot == Some(i) })
+                    .map(|d| glyph::Moon { connected: d.connected, battery: d.battery, hot: hot.as_ref().is_some_and(|h| h.strip_prefix("b/dev:") == Some(&d.path)) })
                     .collect();
                 glyph::orbit(&moons, s.bt.on, t)
             }
@@ -1209,13 +1296,15 @@ impl Panel for Settings {
         let page = current(cx.st);
         if self.shown != page {
             self.details = false;
+            self.away();
             self.focus = None;
             self.before = None;
             self.grab = None;
             self.shown = page;
             // Its list from the top again: what is in use is there.
             if let Some(p) = self.at(page) {
-                p.list.off = 0.;
+                p.there = None;
+                p.list = Scroll::default();
             }
         }
         self.ensure(page, cx.st)
@@ -1358,13 +1447,18 @@ impl Panel for Settings {
         ui.paint(|pm, _| deck_live(pm, st, x + 9., y + H, t, breath));
         let ip = self.inside.get(now);
         let cur = self.page_now;
+        // Switched on or off, its toy goes over as from one page to another.
+        let on = (cur, match cur { "Wifi" => st.net.wifi_on, "Bt" => st.bt.on, _ => true });
+        if std::mem::replace(&mut self.on, on) == (cur, !on.1) {
+            self.turn = Some((now, self.last.clone()));
+        }
         let tp = self.turn.as_ref().map_or(1., |t| ms(t.0, now) / TURN_MS);
         // Numbers count up on opening, and again on a turn.
         let count = out(ms(self.turn.as_ref().map_or(boot, |t| t.0), now) / COUNT_MS);
         let my = y + MY + self.down.get(now).round();
         // Going behind, the matrix goes out from its rim in, as it came.
         if ip < GONE {
-            let mut frame = self.toy(st, cur, t, dt, count, ui.pointer, x, y);
+            let mut frame = self.toy(st, cur, now, t, dt, count, ui.pointer, x, y);
             if let Some((_, from)) = self.turn.as_ref().filter(|_| tp < 1.) {
                 frame = glyph::dissolve(from, &frame, tp);
             }
@@ -1394,9 +1488,22 @@ impl Panel for Settings {
             number(ui, x + MX, my + NUM_Y - MY, v * out(ms(self.counted.unwrap_or(boot), now) / COUNT_MS), rows(self.words.get(now), NUM_Y));
         }
     }
-    fn pointer(&mut self, ev: &Pointer, _: Option<&str>, _: &mut Cx) -> bool {
+    fn pointer(&mut self, ev: &Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
         if let Pointer::Enter(..) | Pointer::Motion(..) = ev {
             self.aside = false;
+        }
+        // Two fingers: what there is to scroll goes with them. (Not over a
+        // level, or the conversation: those take it by the notch.)
+        if let Pointer::Pan { dy, lift, .. } = *ev {
+            let lists = *self.fingers.get_or_insert(!id.is_some_and(|i| ["drag:", "tab:", "f/msgs", "f/newest"].iter().any(|p| i.starts_with(p))));
+            if lift {
+                self.fingers = None;
+            }
+            if let (true, Some(s)) = (lists, self.scrolled(current(cx.st))) {
+                s.follow(-dy);
+                cx.out.push(Out::Changed);
+                return true;
+            }
         }
         // Whoever points no longer goes by the keyboard.
         if let Pointer::Press { button: BTN_LEFT, .. } = ev {
@@ -1452,7 +1559,7 @@ impl Panel for Settings {
         if let Some(page) = self.at(current(cx.st)) {
             // The phone's settings, its link page and back: each from the top.
             if matches!(id, "f/link" | "f/power") {
-                page.inside.off = 0.;
+                page.inside = Scroll::default();
             }
             if let Some((_, p)) = page.part.as_mut().filter(|p| p.0 == prefix) {
                 p.click(&rest, cx)
@@ -1486,7 +1593,7 @@ impl Panel for Settings {
                 p.scroll(&rest, dir, cx);
             }
         } else if let Some(s) = self.scrolled(cur) {
-            s.by(dir as f32 * -54.);
+            s.by(dir as f32 * -54., cx.now);
         }
     }
     fn drag_xy(&mut self, id: &str, x: f32, y: f32, start: bool, cx: &mut Cx) {
@@ -1581,7 +1688,7 @@ impl Panel for Settings {
                     if let Some(s) = self.stops.iter().find(|s| s.zone == 1).cloned() {
                         self.focus_on(&s);
                     } else if let Some(s) = self.scrolled(cur) {
-                        s.by(54. * d as f32);
+                        s.by(54. * d as f32, cx.now);
                     }
                 } else {
                     let i = PAGES.iter().position(|p| *p == cur).unwrap_or(0) as i32 + d;
@@ -1631,6 +1738,7 @@ impl Panel for Settings {
             || [&self.inside, &self.words, &self.down].iter().any(|g| g.busy(now))
             || self.said != (self.page_now, self.inside.end() > 0.)
             || self.failing
+            || self.pages.iter().any(|p| p.name == self.shown && (p.list.push.busy(now) || p.inside.push.busy(now) || p.there.is_some_and(|g| g.busy(now))))
             // (The phone rings only behind its page.)
             || self.pages.iter().find(|p| p.name == self.shown && (self.details || p.name != "Phone")).and_then(|p| p.part.as_ref()).is_some_and(|p| p.1.animating(now))
     }
@@ -1697,7 +1805,7 @@ mod tests {
         }
         /// The keyboard is on this: it is lit there, and Enter would press it.
         fn focus_is(&mut self, id: &str) -> bool {
-            let Some((x, y, w, _)) = crate::panels::find_hit(self.view.hits(), id) else { return false };
+            let Some((x, y, w)) = self.view.hits().iter().rfind(|h| h.id == id).map(|h| (h.x, h.y, h.w)) else { return false };
             let px = self.pm.pixmap().unwrap();
             let p = px.pixel((x + w / 2.) as u32, y as u32).unwrap();
             p.red() > 200 && p.blue() < 170
@@ -1823,7 +1931,7 @@ mod tests {
             if d.has("w/wifi") {
                 break;
             }
-            assert!(!d.has("s/mute") && !d.has("w/net0"));
+            assert!(!d.has("s/mute") && !d.has("w/net:Lanternhouse 5G"));
             let (x, y, button) = (mute.0 + mute.2 / 2., mute.1 + mute.3 / 2., BTN_LEFT);
             d.cx(|v, cx| {
                 v.pointer(cx, &Pointer::Press { x, y, button });
@@ -1845,8 +1953,8 @@ mod tests {
         for (page, main, behind) in [
             ("Light", &["drag:level"][..], &[][..]),
             ("Sound", &["drag:level", "s/mute", "s/sink0", "s/sink1", "s/sink2", "details"], &["s/micmute", "drag:s/mic", "s/source0", "s/source1", "s/sink3", "s/sink4"]),
-            ("Wifi", &["w/wifi", "w/net0", "w/net3", "details"], &["w/vpn0", "w/vpn1"]),
-            ("Bt", &["b/power", "b/scan", "b/dev0", "b/dev3"], &[]),
+            ("Wifi", &["w/wifi", "w/net:Lanternhouse 5G", "w/net:eduroam", "details"], &["w/vpn0", "w/vpn1"]),
+            ("Bt", &["b/power", "b/scan", "b/dev:Headphones", "b/dev:Phone"], &[]),
             ("Power", &["tile:awake", "mode:0", "mode:1", "mode:2", "mode:3"], &[]),
             ("Sys", &["failed", "details"], &[]),
             ("Phone", &["f/thread0", "f/thread2", "f/allchats", "details"], &["f/link", "f/dismiss0", "f/file0", "f/mirror", "f/share"]),
@@ -1870,7 +1978,7 @@ mod tests {
                     assert!(d.has(id), "behind {page}: no {id}");
                 }
                 // Not a second list of what the page has.
-                assert!(!d.has("f/thread0") && !d.has("w/net0") && !d.has("s/sink0"));
+                assert!(!d.has("f/thread0") && !d.has("w/net:Lanternhouse 5G") && !d.has("s/sink0"));
             }
         }
         // The phone's link page.
@@ -1927,12 +2035,12 @@ mod tests {
         d.cx(|v, _| v.invalidate());
         d.settle();
         // (A list longer than its window: only what shows can be clicked.)
-        assert!(d.has("w/net3") && !d.has("w/net4") && d.focus() == 0);
+        assert!(d.has("w/net:eduroam") && !d.has("w/net:more 0") && d.focus() == 0);
         d.key(keys::TAB);
         assert!(d.focus() > 0);
         // Down past the end of the window brings the rest into it.
         (0..10).for_each(|_| d.key(keys::DOWN));
-        assert!(d.has("w/net9") && !d.has("w/net4"));
+        assert!(d.has("w/net:more 5") && !d.has("w/net:more 0"));
         d.asked();
         d.key(keys::ENTER);
         d.settle();
@@ -1942,7 +2050,7 @@ mod tests {
             d.cx(|v, cx| v.key(cx, &Key { code: 0, ch: Some(c), ctrl: false, shift: false, alt: false, logo: false }));
         }
         d.key(keys::ENTER);
-        assert_eq!(d.asked(), ["Net(Connect(\"more 5\", Some(\"hi \")))"]);
+        assert_eq!(d.asked(), ["Net(Connect(\"more 5\", Some((typed))))"]);
         d.settle();
         // Escape backs out a step at a time.
         d.key(keys::DOWN);
@@ -1964,9 +2072,181 @@ mod tests {
         assert_eq!(d.asked(), ["ClosePanel"]);
         // The pointer takes over.
         d.key(keys::TAB);
-        d.press("w/net9");
+        d.press("w/net:more 5");
         d.frame();
         assert_eq!(d.focus(), 0);
+    }
+
+    fn network(ssid: &str, signal: i32) -> crate::net::Network {
+        crate::net::Network { ssid: ssid.into(), signal, secure: true, enterprise: false, active: false, known: false }
+    }
+
+    impl Desk {
+        /// (The row, not the network's blip on the radar.)
+        fn hit(&self, id: &str) -> (f32, f32, f32, f32) {
+            self.view.hits().iter().rfind(|h| h.id == id).map(|h| (h.x, h.y, h.w, h.h)).unwrap_or_else(|| panic!("no {id}"))
+        }
+        fn type_in(&mut self, s: &str) {
+            for c in s.chars() {
+                self.cx(|v, cx| v.key(cx, &Key { code: 0, ch: Some(c), ctrl: false, shift: false, alt: false, logo: false }));
+            }
+        }
+        fn changed(&mut self, f: impl FnOnce(&mut State)) {
+            f(&mut self.st);
+            self.view.invalidate();
+        }
+    }
+
+    #[test]
+    fn what_is_typed_has_all_the_keys_until_it_is_out_of_sight() {
+        let mut d = Desk::new("Wifi");
+        d.changed(|st| st.net.networks.push(network("new", 20)));
+        d.settle();
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x: 200., y: 500., dir: -1 }));
+        d.settle();
+        d.press("w/net:new");
+        d.settle();
+        d.type_in("secret");
+        for code in [keys::UP, keys::DOWN, keys::TAB, keys::LEFT, keys::RIGHT] {
+            d.key(code);
+            assert!(d.page() == "Wifi" && d.has("w/pw") && d.focus() == 0, "{code}");
+        }
+        d.asked();
+        d.key(keys::ENTER);
+        assert_eq!(d.asked(), ["Net(Connect(\"new\", Some((typed))))"]);
+        // Behind the page, or on another, it is over.
+        for away in ["details", "tab:Bt"] {
+            d.press("w/net:new");
+            d.settle();
+            d.type_in("sec");
+            d.press(away);
+            d.settle();
+            d.type_in("ret");
+            d.key(keys::ENTER);
+            assert!(!d.asked().iter().any(|a| a.contains("Connect")), "{away}");
+            d.press(if away == "details" { "return" } else { "tab:Wifi" });
+            d.settle();
+            assert!(!d.has("w/pw"), "{away}");
+            d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x: 200., y: 500., dir: -1 }));
+            d.settle();
+        }
+    }
+
+    #[test]
+    fn a_row_stays_under_the_pointer_and_the_keyboard() {
+        let mut d = Desk::new("Wifi");
+        d.settle();
+        let sort = |st: &mut State| st.net.networks.reverse();
+        // Pressed on one; the list is read anew; let go: still that one.
+        let (x, y, w, h) = d.hit("w/net:Lanternhouse");
+        let (px, py) = (x + w - 20., y + h / 2.);
+        if d.st.net.networks[1].ssid != "Lanternhouse" {
+            panic!();
+        }
+        d.cx(|v, cx| {
+            v.pointer(cx, &Pointer::Motion(px, py));
+            v.pointer(cx, &Pointer::Press { x: px, y: py, button: BTN_LEFT })
+        });
+        d.changed(sort);
+        d.settle();
+        d.asked();
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Release { x: px, y: py, button: BTN_LEFT }));
+        assert_eq!(d.asked(), ["Net(Connect(\"Lanternhouse\", None))"]);
+        // Off the list it is as it should be.
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Motion(560., 300.)));
+        d.settle();
+        assert_ne!(d.hit("w/net:Lanternhouse").1, y);
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Leave));
+        // By the keyboard: it is on the same one, in the same place.
+        while !d.focus_is("w/net:riverside-guest") {
+            d.key(keys::TAB);
+        }
+        let at = d.hit("w/net:riverside-guest");
+        d.changed(sort);
+        d.settle();
+        assert!(d.focus_is("w/net:riverside-guest") && d.hit("w/net:riverside-guest") == at);
+        d.asked();
+        d.key(keys::ENTER);
+        assert_eq!(d.asked(), ["Net(Connect(\"riverside-guest\", None))"]);
+        // So with Bluetooth's.
+        let mut d = Desk::new("Bt");
+        d.settle();
+        let (x, y, w, h) = d.hit("b/dev:Mouse");
+        let (px, py) = (x + w - 20., y + h / 2.);
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Motion(px, py)));
+        d.changed(|st| st.bt.devices.reverse());
+        d.settle();
+        assert_eq!(d.hit("b/dev:Mouse"), (x, y, w, h));
+    }
+
+    #[test]
+    fn a_network_that_would_not_be_joined_asks_again() {
+        let mut d = Desk::new("Wifi");
+        d.settle();
+        let (x, y, _, h) = d.hit("w/net:Lanternhouse");
+        let row = |d: &Desk| d.light(x as u32 + 25, y as u32, 90, h as u32) - d.light(x as u32 + 180, y as u32, 60, h as u32);
+        let red = |d: &Desk| d.pm.pixmap().unwrap().pixel(x as u32 + 60, y as u32 + 1).map(|p| p.red() as i32 - p.blue() as i32).unwrap();
+        let whole = row(&d);
+        d.changed(|st| st.net.joining = Some("Lanternhouse".into()));
+        d.settle();
+        assert!(row(&d) < 0.7 * whole, "{whole} {}", row(&d));
+        // No frames for it beyond the toy's: a click there does nothing.
+        d.asked();
+        d.press("w/net:Lanternhouse");
+        assert!(d.asked().is_empty());
+        let now = d.now;
+        d.changed(|st| {
+            st.net.joining = None;
+            st.net.refused = Some(crate::join::Refused { ssid: "Lanternhouse".into(), at: now, ask: true });
+        });
+        d.run(8);
+        assert!(red(&d) > 8, "{}", red(&d));
+        d.settle();
+        assert!(red(&d) < 0 && d.has("w/pw"));
+        d.type_in("another");
+        d.key(keys::ENTER);
+        assert_eq!(d.asked(), ["Net(Connect(\"Lanternhouse\", Some((typed))))"]);
+        d.settle();
+        // Said once: it does not open by itself later on.
+        d.press("tab:Bt");
+        d.settle();
+        d.press("tab:Wifi");
+        d.settle();
+        assert!(!d.has("w/pw"));
+    }
+
+    #[test]
+    fn a_list_goes_with_two_fingers_and_glides_with_the_wheel() {
+        let mut d = Desk::new("Wifi");
+        d.changed(|st| (0..9).for_each(|i| st.net.networks.push(network(&format!("more {i}"), 20 - i))));
+        d.settle();
+        let (x, y) = (200., 500.);
+        let top = |d: &Desk| d.hit("w/net:riverside-guest").1;
+        let from = top(&d);
+        // To the pixel, and what is less than one adds up.
+        for dy in [-3.0, -0.4, -0.4, -0.4, -0.4, -0.4] {
+            d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x, y, dx: 0.5, dy, lift: false }));
+            d.frame();
+        }
+        assert_eq!(top(&d), from - 5.);
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x, y, dx: 0., dy: 0., lift: true }));
+        d.settle();
+        assert_eq!(top(&d), from - 5.);
+        // A notch takes its time, and is there in the end.
+        let was = top(&d);
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Scroll { x, y, dir: -1 }));
+        let steps: Vec<f32> = (0..10).map(|_| { d.frame(); d.hit("w/net:eduroam").1 }).collect();
+        assert!(steps.windows(2).filter(|s| s[0] != s[1]).count() >= 3, "{steps:?}");
+        d.settle();
+        assert_eq!(was - top(&d), 54.);
+        // Over a dial two fingers are a wheel.
+        let mut d = Desk::new("Sound");
+        d.settle();
+        d.asked();
+        for _ in 0..5 {
+            d.cx(|v, cx| v.pointer(cx, &Pointer::Pan { x: 190., y: 250., dx: 0., dy: 5., lift: false }));
+        }
+        assert_eq!(d.asked(), ["Audio(Step(0.03))", "Audio(Step(0.03))"]);
     }
 
     #[test]
@@ -2057,6 +2337,24 @@ mod tests {
                 let page = d.page().to_string();
                 g.look(&d.pm, "dotshell-panel", d.view.as_ref(), &lively(&page, 0, 0), asked);
             }
+        }
+    }
+
+    /// Switched off, the list goes and then the word comes; and back.
+    #[test]
+    fn a_switch_takes_its_list_along() {
+        let mut d = Desk::new("Wifi");
+        d.settle();
+        let (x, y, w, h) = d.hit("w/net:Lanternhouse 5G");
+        let at = |d: &Desk| d.light(x as u32 + 20, y as u32, w as u32 - 20, h as u32);
+        for on in [false, true] {
+            d.changed(|st| st.net.wifi_on = on);
+            let mut all = vec![at(&d)];
+            (0..16).for_each(|_| { d.frame(); all.push(at(&d)) });
+            // Down to nothing (no two things through each other), then up.
+            let low = all.iter().copied().fold(f32::MAX, f32::min);
+            assert!(all.windows(2).all(|s| (s[1] - s[0]).abs() < 0.35 * (all[0].max(all[16]) - low)), "{all:?}");
+            assert_eq!(d.has("w/net:Lanternhouse"), on);
         }
     }
 

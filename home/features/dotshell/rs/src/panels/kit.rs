@@ -10,6 +10,7 @@ use crate::ui::dots::{grid, icon_sized, icon_sized_size, meter, Cell};
 use crate::ui::draw::Rgba;
 use crate::ui::text::{Style, Text};
 use crate::ui::{fill, rrect, rrect_border, Ui};
+use tiny_skia::{PixmapPaint, Transform};
 
 pub use super::phase::{mix, DIM, FG, GOLD, LILAC, MUT};
 
@@ -20,6 +21,8 @@ pub const PANEL_R: f32 = 12.0;
 pub const GLASS: Rgba = Rgba::hex(0x12111c);
 /// A hover comes on over so long.
 pub const HOVER_MS: u64 = 120;
+/// A wheel's notch goes over this long.
+pub const NOTCH_MS: u64 = 100;
 /// A row, and from one to the next.
 pub const ROW: f32 = 38.0;
 pub const STEP: f32 = ROW + 2.0;
@@ -111,6 +114,34 @@ pub fn press(ui: &mut Ui, id: &str, x: f32, y: f32, rows: &[&str], pitch: f32, c
     ui.hit(x - w / 2.0, y - h / 2.0, w, h, id);
 }
 
+/// How deep the soft edge of a list's window is.
+const SOFT: i32 = 10;
+
+/// Lays a list's window on `pm` at (x, y): where there is more of it above
+/// or below (so many pixels) its last few rows there go soft, instead of a
+/// line through what is written. No deeper than what is hidden, so that
+/// nothing jumps as the scrolling begins or ends.
+pub fn soft(pm: &mut Canvas, list: &Canvas, x: f32, y: f32, above: f32, below: f32) {
+    let (x, y, h) = (x.round() as i32, y.round() as i32, list.height() as i32);
+    let deep = |v: f32| (v.round() as i32).clamp(0, SOFT.min(h / 2));
+    let (a, b) = (deep(above), deep(below));
+    let (from, to) = (y + a, y + h - b);
+    pm.draw_canvas_clipped(list, &PixmapPaint::default(), Transform::from_translate(x as f32, y as f32), [x, from, x + list.width() as i32, to]);
+    if a + b > 0 {
+        let edge = |r: f32| {
+            let r = r as i32;
+            if r < a {
+                (r as f32 + 0.5) / a as f32
+            } else if r >= h - b {
+                ((h - r) as f32 - 0.5) / b as f32
+            } else {
+                0.0
+            }
+        };
+        pm.lay_rows(list, x, y, &edge, 0.0);
+    }
+}
+
 /// How far a list is scrolled: `off` of `total`, `view` of it in sight.
 pub fn thumb(pm: &mut Canvas, x: f32, y: f32, view: f32, total: f32, off: f32, k: f32) {
     if total > view + 0.5 && k > 0.0 {
@@ -125,6 +156,8 @@ pub fn thumb(pm: &mut Canvas, x: f32, y: f32, view: f32, total: f32, off: f32, k
 pub struct Row<'a> {
     pub id: &'a str,
     pub mark: Option<(Rgba, bool)>,
+    /// A small picture in its place.
+    pub glyph: Option<&'a [&'a str]>,
     pub name: &'a str,
     pub sub: &'a str,
     pub value: &'a str,
@@ -157,6 +190,11 @@ fn words(ui: &mut Ui, x: f32, y: f32, w: f32, r: &Row) {
             super::phase::draw(pm, 0.0, 0.0, &[super::phase::pt(nx + 4.0, y + ROW / 2.0, 3.6, c)]);
         });
         nx += 18.0;
+    }
+    if let Some(rows) = r.glyph {
+        let (gw, gh) = icon_sized_size(rows, 2.0, 1.0);
+        ui.paint(|pm, _| icon_sized(pm, nx, y + ((ROW - gh) / 2.0).round(), rows, 2.0, 1.0, MUT, 0.0));
+        nx += gw + 10.0;
     }
     let mut right = x + w - INSET - r.tail;
     if !r.value.is_empty() {

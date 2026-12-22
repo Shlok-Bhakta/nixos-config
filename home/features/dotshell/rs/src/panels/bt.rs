@@ -1,7 +1,7 @@
 // The Bluetooth page's own: every device worth listing, and the search that
 // breathes while the adapter looks for more.
 use super::kit::{self, Row, FG, GOLD, LILAC, MUT};
-use super::settings::Part;
+use super::settings::{order, Part};
 use super::Panel;
 use crate::art;
 use crate::bt::Ask;
@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 pub struct Bt {
     /// When breathing started, and when it ends once the search stops.
     pulse: Option<(Instant, Option<Instant>)>,
+    /// The devices as shown, and whether someone is on them.
+    order: Vec<String>,
+    held: bool,
 }
 
 const BREATH_MS: f32 = 1200.0;
@@ -25,11 +28,16 @@ fn breath(ms: f32) -> f32 {
 
 impl Part for Bt {
     fn list(&mut self, ui: &mut Ui, st: &State) {
-        for (i, d) in st.bt.devices.iter().enumerate() {
+        for i in order(&mut self.order, st.bt.devices.iter().map(|d| d.path.as_str()), self.held) {
+            let d = &st.bt.devices[i];
             let value = if d.battery >= 0.0 { format!("{:.0}%", 100.0 * d.battery) } else { String::new() };
             let mark = if d.connected { (FG, true) } else { (LILAC.a(0.6), false) };
-            kit::row(ui, &Row { id: &format!("dev{i}"), mark: Some(mark), name: &d.name, value: &value, on: d.connected, ..Default::default() });
+            kit::row(ui, &Row { id: &format!("dev:{}", d.path), mark: Some(mark), name: &d.name, value: &value, on: d.connected, ..Default::default() });
         }
+    }
+
+    fn hold(&mut self, on: bool) {
+        self.held = on;
     }
 
     /// The search.
@@ -65,7 +73,7 @@ impl Panel for Bt {
         let ask = match id {
             "power" => Some(Ask::TogglePower),
             "scan" => Some(Ask::ToggleScan),
-            _ => id.strip_prefix("dev").and_then(|i| i.parse::<usize>().ok()).and_then(|i| cx.st.bt.devices.get(i)).map(|d| Ask::Toggle(d.path.clone())),
+            _ => id.strip_prefix("dev:").and_then(|p| cx.st.bt.devices.iter().find(|d| d.path == p)).map(|d| Ask::Toggle(d.path.clone())),
         };
         if let Some(a) = ask {
             cx.out.push(Out::Bt(a));

@@ -2,10 +2,11 @@
 // password right under its row), and in the details the VPNs and the traffic.
 use super::kit::{self, Row, FG, GOLD, LILAC, MUT, STEP};
 use super::phase::{icon, label};
-use super::settings::Part;
+use super::settings::{order, Part};
 use super::Panel;
 use crate::art;
 use crate::gfx::Canvas;
+use crate::join::Secret;
 use crate::net::Ask;
 use crate::state::State;
 use crate::ui::dots::{icon_sized, icon_sized_size};
@@ -13,7 +14,7 @@ use crate::ui::flow::{Curve, Glide};
 use crate::ui::text::Style;
 use crate::ui::{fill, rrect, rrect_border, Ui};
 use crate::view::{keys, Cx, Key, Out};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tiny_skia::{PixmapPaint, Transform};
 
 #[derive(Default)]
@@ -23,6 +24,11 @@ pub struct Wifi {
     /// The password lines under their networks: how long what was typed
     /// is, and how far each has opened (or has left to fold).
     lines: Vec<(String, usize, Glide)>,
+    /// The networks as shown, and whether someone is on them.
+    order: Vec<String>,
+    held: bool,
+    /// When the last one that would not be joined said so.
+    failed: Option<Instant>,
 }
 
 /// Both speeds in one unit, megabytes once either is past 100 KB/s.
@@ -53,6 +59,15 @@ fn password(ui: &mut Ui, x: f32, y: f32, w: f32, typed: usize) {
 impl Part for Wifi {
     fn list(&mut self, ui: &mut Ui, st: &State) {
         let now = ui.now;
+        // One that would not have us: its password again, and it says so in
+        // red. (Only as it happens, and not over another being typed.)
+        let refused = st.net.refused.as_ref().filter(|r| now < r.at + Duration::from_millis(kit::FAIL_MS));
+        if let Some(r) = refused.filter(|r| self.failed != Some(r.at)) {
+            self.failed = Some(r.at);
+            if r.ask && self.asking.is_none() {
+                self.asking = Some((r.ssid.clone(), String::new()));
+            }
+        }
         // The line being typed opens; any other folds.
         for l in self.lines.iter_mut() {
             let typed = self.asking.as_ref().filter(|a| a.0 == l.0).map(|a| a.1.chars().count());
@@ -65,9 +80,19 @@ impl Part for Wifi {
             open.go(1.0, now, 0, 160, Curve::Out);
             self.lines.push((ssid.clone(), typed.chars().count(), open));
         }
-        for (i, n) in st.net.networks.iter().enumerate() {
+        let held = self.held || self.asking.is_some();
+        for i in order(&mut self.order, st.net.networks.iter().map(|n| n.ssid.as_str()), held) {
+            let n = &st.net.networks[i];
             let mark = if n.active { GOLD } else if n.known { FG } else { LILAC };
-            kit::row(ui, &Row { id: &format!("net{i}"), mark: Some((mark, n.active)), name: &n.ssid, sub: if n.secure { "" } else { "Open" }, value: &format!("{}%", n.signal), on: n.active, ..Default::default() });
+            let (x, y, w, h) = kit::row(ui, &Row { id: &format!("net:{}", n.ssid), mark: Some((mark, n.active)), name: &n.ssid, sub: if n.secure { "" } else { "Open" }, value: &format!("{}%", n.signal), on: n.active, ..Default::default() });
+            // Dim while it is being joined.
+            let dim = ui.ease(&format!("join:{}", n.ssid), if st.net.joining.as_ref() == Some(&n.ssid) { 1.0 } else { 0.0 }, kit::HOVER_MS).clamp(0.0, 1.0);
+            if dim > 0.0 {
+                ui.paint(|pm, _| rrect(pm, x, y, w, h, kit::ROW_R, kit::GLASS.a(0.5 * dim)));
+            }
+            if let Some(r) = refused.filter(|r| r.ssid == n.ssid) {
+                kit::failed(ui, x, y, w, h, r.at);
+            }
             for (_, typed, open) in self.lines.iter().filter(|l| l.0 == n.ssid) {
                 let (x, y, w, room) = (ui.x, ui.y + ui.spacing, ui.w, (STEP * open.get(now)).round());
                 if let Some(mut c) = Canvas::new(w as u32, kit::ROW as u32).filter(|_| ui.pm.is_some()) {
@@ -81,13 +106,24 @@ impl Part for Wifi {
         }
     }
 
-    fn typing(&self, _: &State) -> bool {
-        self.asking.is_some()
+    /// (Only where it shows.)
+    fn typing(&self, st: &State) -> bool {
+        let n = &st.net;
+        n.wifi_on && self.asking.as_ref().is_some_and(|a| n.networks.iter().any(|n| n.ssid == a.0))
     }
 
-    fn sight(&self, st: &State) -> Option<(f32, f32)> {
+    fn hold(&mut self, on: bool) {
+        self.held = on;
+    }
+
+    fn away(&mut self) {
+        self.asking = None;
+        self.lines.clear();
+    }
+
+    fn sight(&self, _: &State) -> Option<(f32, f32)> {
         let (ssid, _) = self.asking.as_ref()?;
-        let i = st.net.networks.iter().position(|n| n.ssid == *ssid)?;
+        let i = self.order.iter().position(|n| n == ssid)?;
         Some((STEP * i as f32, STEP + kit::ROW))
     }
 }
@@ -119,8 +155,8 @@ impl Panel for Wifi {
         let nth = |s: &str| id.strip_prefix(s).and_then(|i| i.parse::<usize>().ok());
         if id == "wifi" {
             cx.out.push(Out::Net(Ask::ToggleWifi));
-        } else if let Some(net) = nth("net").and_then(|i| n.networks.get(i)) {
-            if net.active {
+        } else if let Some(net) = id.strip_prefix("net:").and_then(|s| n.networks.iter().find(|n| n.ssid == s)) {
+            if net.active || n.joining.as_ref() == Some(&net.ssid) {
                 return;
             }
             if net.known || !net.secure {
@@ -137,11 +173,12 @@ impl Panel for Wifi {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.lines.iter().any(|l| l.2.busy(now))
+        self.lines.iter().any(|l| l.2.busy(now)) || self.failed.is_some_and(|at| now < at + Duration::from_millis(kit::FAIL_MS))
     }
 
-    fn paste(&mut self, text: &str, _cx: &mut Cx) {
-        if let Some((_, typed)) = self.asking.as_mut() {
+    fn paste(&mut self, text: &str, cx: &mut Cx) {
+        let typing = self.typing(cx.st);
+        if let Some((_, typed)) = self.asking.as_mut().filter(|_| typing) {
             typed.extend(text.chars().filter(|c| !c.is_control()));
         }
     }
@@ -152,7 +189,7 @@ impl Panel for Wifi {
             keys::ESC => self.asking = None,
             keys::ENTER | keys::KPENTER => {
                 if !typed.is_empty() {
-                    cx.out.push(Out::Net(Ask::Connect(ssid.clone(), Some(std::mem::take(typed)))));
+                    cx.out.push(Out::Net(Ask::Connect(ssid.clone(), Some(Secret(std::mem::take(typed))))));
                     self.asking = None;
                 }
             }
@@ -165,7 +202,8 @@ impl Panel for Wifi {
             }
             _ => match k.ch {
                 Some(c) if !c.is_control() && !k.ctrl && !k.logo => typed.push(c),
-                _ => return false,
+                // Whatever else a key does here, not while typing.
+                _ => return !k.ctrl && !k.logo || matches!(k.code, keys::UP | keys::DOWN | keys::LEFT | keys::RIGHT | keys::TAB),
             },
         }
         cx.out.push(Out::Changed);
