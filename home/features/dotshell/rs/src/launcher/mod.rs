@@ -10,6 +10,7 @@ pub mod calc;
 pub mod emoji;
 pub mod service;
 mod view;
+pub use view::{app_of, emblem_cells};
 
 pub use service::{Ask, Fact};
 pub use view::LauncherView;

@@ -1,4 +1,4 @@
-use super::film::{FilmView, FH, FW, H, W};
+use super::film::{FilmView, FH, FW};
 use super::*;
 use crate::gfx::Canvas;
 use crate::shot::clip::{demo, Reeler};
@@ -6,6 +6,9 @@ use crate::shot::flicker::Guard;
 use crate::state::State;
 use crate::view::{Cx, View};
 use std::time::Instant;
+
+const W: i32 = FilmView::W;
+const H: i32 = FilmView::H;
 
 /// The strip as the shell draws it, a frame at a time.
 struct Desk {

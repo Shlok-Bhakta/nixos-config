@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use crate::gfx::Canvas;
 
 pub mod clip;
+pub mod cut;
 pub mod flicker;
 mod contact;
 mod tour;
@@ -91,6 +92,17 @@ fn clip_view(st: &mut State, n: &str) -> Box<dyn View> {
     st.reel.show(clips, frames, &vec![1; n.parse().unwrap_or(1)]);
     st.reel.toward = (-300.0, -500.0);
     Box::new(crate::clip::FilmView::default())
+}
+
+fn cut_view(st: &mut State, n: &str) -> Box<dyn View> {
+    // cut:3 has the third window in the gate, cut:3i no pictures yet.
+    let bare = n.ends_with('i');
+    let (windows, shots) = cut::demo(8);
+    let frames = if bare { Default::default() } else { windows.iter().map(|w| w.id.clone()).zip(shots).collect() };
+    let gate = n.trim_end_matches('i').parse::<usize>().unwrap_or(2).clamp(1, 8) - 1;
+    st.cut.wind(windows, frames, gate);
+    st.cut.toward = (-300.0, -500.0);
+    Box::new(crate::cut::FilmView::default())
 }
 
 pub fn run(what: &str, out: &str) -> i32 {
@@ -273,6 +285,9 @@ pub fn run(what: &str, out: &str) -> i32 {
         // The film of old clips, its gate on the nth (clip:3).
         None if what == "clip" => clip_view(&mut st, "1"),
         Some(("clip", n)) => clip_view(&mut st, n),
+        // The film of windows, its gate on the nth (cut:3).
+        None if what == "cut" => cut_view(&mut st, "2"),
+        Some(("cut", n)) => cut_view(&mut st, n),
         // The note under the privacy dots on hover.
         Some(("tip", "privacy")) => {
             st.privacy.pw = crate::pw::Capture { mic: vec!["Firefox".into()], camera: vec![], screen: vec!["Helium".into()] };

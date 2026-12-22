@@ -46,6 +46,12 @@
 //                                  comes with the first), Super let go of,
 //                                  Escape
 //   <ms> clips <ms>                a clip is read that long after it is wanted
+//   <ms> cut older|newer|land|off  Tab, Shift+Tab with Alt held (the film of
+//                                  windows comes with the first), Alt let go
+//                                  of, Escape
+//   <ms> cut close|close-newer|close-older   a window closes: the one in the
+//                                  gate, the one after it, the one before
+//   <ms> cuts <ms>                 a window's picture takes that long
 //   <ms> send <id>                 the window you are in goes to that
 //                                  workspace, and you with it (Super+Shift+key)
 //   <ms> window open <n> <id> | window close   one opens on workspace id, or
@@ -131,6 +137,8 @@ enum Do {
     Super(bool),
     Clip(String),
     Clips(u64),
+    Cut(String),
+    Cuts(u64),
     Send(i64),
     Opens(u32, i64),
     Closes,
@@ -278,6 +286,8 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
             "super" => v.push((at, Do::Super(it.next() == Some("down")))),
             "clip" => v.push((at, Do::Clip(it.next().ok_or_else(bad)?.to_string()))),
             "clips" => v.push((at, Do::Clips(num(it.next()).ok_or_else(bad)? as u64))),
+            "cut" => v.push((at, Do::Cut(it.next().ok_or_else(bad)?.to_string()))),
+            "cuts" => v.push((at, Do::Cuts(num(it.next()).ok_or_else(bad)? as u64))),
             "send" => v.push((at, Do::Send(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
             "window" => match it.next() {
                 Some("open") => v.push((at, Do::Opens(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?, it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
@@ -418,6 +428,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut reeler = super::clip::Reeler::default();
     let mut film: Option<Hung> = None;
     let mut on_film = watch.is_some().then(|| Small::new("the clip strip", (400, 780, 1120, 290), 2));
+    // The film of windows.
+    let mut cutter = super::cut::Cutter::default();
+    let mut away: Option<Hung> = None;
+    let mut on_away = watch.is_some().then(|| Small::new("the film of windows", (280, 760, 1360, 310), 2));
     // Screenshots. (The corner the print stands in, and a part of the
     // screen boxes are drawn over.)
     let mut shoot = super::contact::Shoot::default();
@@ -637,6 +651,20 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     dirty = true;
                 }
                 Do::Clips(n) => reeler.slow = *n,
+                Do::Cut(word) => {
+                    let said = match word.as_str() {
+                        "older" => "Tab",
+                        "newer" => "Shift+Tab",
+                        "land" => "Alt let go",
+                        "off" => "Escape",
+                        _ => "a window closes",
+                    };
+                    caption = Some((said.into(), ms));
+                    tell(ms, &format!("cut {word}"));
+                    cutter.say(st, word, ms);
+                    dirty = true;
+                }
+                Do::Cuts(n) => cutter.slow = *n,
                 Do::Send(id) => {
                     caption = Some((format!("Super+Shift+{}: the window goes there", space_name(*id)), ms));
                     tell(ms, &format!("the window goes to {}", space_name(*id)));
@@ -1007,6 +1035,29 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             }
             w.look(&desk, &shown, asked, finger);
         }
+        let up = st.cut.phase == crate::film::Phase::Up;
+        dirty |= cutter.tick(st, ms);
+        if up && away.is_none() {
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            away = Some(Hung::open(Box::new(crate::cut::FilmView::default()), &mut cx, f, (gpu, late)));
+        }
+        if let Some(h) = away.as_mut() {
+            h.dirty |= dirty;
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            h.render(&mut cx, f, ms, cost.as_mut());
+        }
+        if away.as_ref().is_some_and(|h| h.view.done() || !up && !h.sent) {
+            away = None;
+            st.cut.clear();
+        }
+        if let Some(w) = on_away.as_mut() {
+            let at = away.as_ref().map(Hung::origin).unwrap_or_default();
+            let shown: Vec<_> = away.iter().filter_map(|h| Some((h.pm.as_ref()?, at.0, at.1))).collect();
+            if let Some(h) = away.as_ref().filter(|h| h.pm.is_some()) {
+                super::flicker::flying(h.view.as_ref()).for_each(|r| w.flies((r.0 + at.0 as usize, r.1 + at.1 as usize, r.2, r.3)));
+            }
+            w.look(&desk, &shown, asked, finger);
+        }
         if toasts.as_ref().is_some_and(|h| h.view.done()) {
             toasts = None;
             st.notifs.hover(None, now);
@@ -1098,7 +1149,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         for (pm, x, y) in shoot.low() {
             screen.draw_canvas(x, y, pm, &pp, Transform::identity());
         }
-        for h in stacked(&gone, &panel, &toasts).into_iter().chain(&bed).chain(&film) {
+        for h in stacked(&gone, &panel, &toasts).into_iter().chain(&bed).chain(&film).chain(&away) {
             if let Some(pm) = &h.pm {
                 let (x, y) = h.origin();
                 screen.draw_canvas(x, y, pm, &pp, Transform::identity());
@@ -1159,7 +1210,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 s.done(&format!("{file}.{end}"));
             }
         }
-        for (s, end) in [(on_bed, "bed"), (on_film, "film"), (on_print, "print"), (on_lattice, "frozen")] {
+        for (s, end) in [(on_bed, "bed"), (on_film, "film"), (on_away, "cut"), (on_print, "print"), (on_lattice, "frozen")] {
             if let Some(s) = s {
                 s.done(&format!("{file}.{end}"));
             }

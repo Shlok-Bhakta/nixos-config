@@ -54,6 +54,8 @@ pub struct State {
     pub bed: crate::keybed::Bed,
     /// The film of old clips, while Super is held with V.
     pub reel: crate::clip::Reel,
+    /// The film of windows, while Alt is held with Tab.
+    pub cut: crate::cut::Reel,
     /// The screenshot being taken, and the print of the last one.
     pub contact: crate::contact::Contact,
     /// The pre-lock countdown while it runs.

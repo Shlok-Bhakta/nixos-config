@@ -3,7 +3,7 @@
 // letting go of Super pastes what is in the gate into the window you are in.
 // V once and let go is the clipboard list, as ever.
 //
-//   film.rs   the strip, and how it moves
+//   film.rs   what is on its frames (the film itself is ../film.rs)
 //   load.rs   the clips themselves, from cliphist, only those in sight
 //   hand.rs   what is given away: the clipboard, the keys pressed for you
 //
@@ -34,6 +34,8 @@ mod load;
 mod tests;
 
 use crate::app::{App, Kind};
+pub use crate::film::{near, Phase};
+use crate::film::Named;
 use crate::launcher::service::Clip;
 pub use film::FilmView;
 use load::{Got, Loader};
@@ -58,22 +60,6 @@ const OWED: Duration = Duration::from_millis(600);
 const LATE: u32 = 1200;
 /// The compositor answers at once, unless this program was held up.
 const FRESH: Duration = Duration::from_millis(50);
-/// Frames read on either side of the gate: the two in sight, and one.
-const NEAR: usize = 3;
-
-/// How the strip is there, or goes.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub enum Phase {
-    #[default]
-    Off,
-    Up,
-    /// Backed out: it fades.
-    Left,
-    /// Pasted: the frame in the gate falls to grains.
-    Given,
-    /// Copied, but there is nowhere to paste it: all of the holes light up.
-    Kept,
-}
 
 /// A clip that has been read.
 #[derive(Clone)]
@@ -88,21 +74,12 @@ pub struct Frame {
 }
 
 /// What the strip shows.
-#[derive(Default)]
-pub struct Reel {
-    pub phase: Phase,
-    pub clips: Vec<Clip>,
-    /// The clip in the gate; 0 is the newest.
-    pub gate: usize,
-    pub frames: HashMap<String, Frame>,
-    /// How often the film ran into its end, and which one (1: the oldest).
-    pub bumps: (u32, i32),
-    /// Counts the times it came up, so that one is told from the next.
-    pub round: u32,
-    /// Where the window that gets the clip is from here (its middle).
-    pub toward: (f32, f32),
-    /// The round, the gate and the bumps last drawn, for the trace.
-    pub drawn: (u32, usize, u32),
+pub type Reel = crate::film::Reel<Clip, Frame>;
+
+impl Named for Clip {
+    fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 impl Reel {
@@ -113,49 +90,10 @@ impl Reel {
             return false;
         }
         // (One by one: at an end a tap is a nudge, and not owed.)
-        self.gate = taps.iter().fold(0, |g, by| (g + *by as isize).clamp(0, clips.len() as isize - 1)) as usize;
-        self.clips = clips;
-        self.frames = frames;
-        self.bumps = (0, 0);
-        self.round = self.round.wrapping_add(1);
-        self.phase = Phase::Up;
+        let gate = taps.iter().fold(0, |g, by| (g + *by as isize).clamp(0, clips.len() as isize - 1)) as usize;
+        self.wind(clips, frames, gate);
         true
     }
-
-    /// One frame older (1) or newer (-1), or a nudge at the end of the film.
-    pub fn step(&mut self, by: i32) {
-        if self.phase != Phase::Up {
-            return;
-        }
-        match self.gate.checked_add_signed(by as isize).filter(|g| *g < self.clips.len()) {
-            Some(g) => self.gate = g,
-            None => self.bumps = (self.bumps.0.wrapping_add(1), by),
-        }
-    }
-
-    pub fn leave(&mut self, how: Phase) {
-        if self.phase == Phase::Up {
-            self.phase = how;
-        }
-    }
-
-    pub fn in_gate(&self) -> Option<&str> {
-        self.clips.get(self.gate).map(|c| c.id.as_str())
-    }
-
-    pub fn now(&self) -> (u32, usize, u32) {
-        (self.round, self.gate, self.bumps.0)
-    }
-
-    pub fn clear(&mut self) {
-        *self = Reel { round: self.round, ..Default::default() };
-    }
-}
-
-/// The clips to have with this one in the gate: that first, then outwards.
-pub fn near(clips: &[Clip], gate: usize) -> Vec<String> {
-    let at = std::iter::once(Some(gate)).chain((1..=NEAR).flat_map(|d| [gate.checked_add(d), gate.checked_sub(d)]));
-    at.flatten().filter_map(|i| clips.get(i)).map(|c| c.id.clone()).collect()
 }
 
 /// The window that had the keyboard as the strip came.
@@ -196,7 +134,7 @@ fn clock() -> u32 {
 }
 
 /// How long ago a key was, if it tells the time as we do.
-fn since(key: u32) -> Option<u32> {
+pub fn since(key: u32) -> Option<u32> {
     Some(clock().wrapping_sub(key)).filter(|ms| key != 0 && *ms < 60_000)
 }
 
@@ -326,7 +264,7 @@ fn come(app: &mut App) {
     let (clips, frames) = (app.hold.clips.take().unwrap_or_default(), std::mem::take(&mut app.hold.early));
     app.st.reel.show(clips, frames, &std::mem::take(&mut app.hold.taps));
     app.st.reel.toward = match (&app.hold.target, at) {
-        (Some(t), Some(((x, y), (w, h)))) => (t.middle.0 - (x + w / 2) as f32, t.middle.1 - (y + h) as f32 + film::MIDDLE),
+        (Some(t), Some(((x, y), (w, h)))) => (t.middle.0 - (x + w / 2) as f32, t.middle.1 - (y + h) as f32 + FilmView::MIDDLE),
         _ => (0.0, -1.0),
     };
     want(app);
@@ -450,15 +388,7 @@ pub fn leave(app: &mut App) {
     for t in [h.feed, h.lost].into_iter().flatten() {
         app.lp.remove(t);
     }
-    app.st.reel.leave(Phase::Left);
-    if app.wins.iter().any(|w| w.kind == Kind::Strip && !w.sent()) {
-        // Not on screen yet: nothing to fade.
-        app.close_kind(Kind::Strip);
-    }
-    if !app.wins.iter().any(|w| w.kind == Kind::Strip) {
-        app.st.reel.clear();
-    }
-    app.dirty_kind(Kind::Strip);
+    crate::film::leave::<film::Strip>(app, Kind::Strip);
 }
 
 /// Off the screen at once: the session locks, or a picture is taken.
@@ -476,14 +406,10 @@ pub fn any(app: &App) -> bool {
 /// After every round of drawing: once it has faded, it and its clips go.
 pub fn sweep(app: &mut App) {
     shown(app);
-    // Its screen was unplugged, and took it along.
-    if app.st.reel.phase != Phase::Off && !app.wins.iter().any(|w| w.kind == Kind::Strip) {
+    if crate::film::orphan::<film::Strip>(app, Kind::Strip) {
         leave(app);
     }
-    if app.wins.iter().any(|w| w.kind == Kind::Strip && w.view.done()) {
-        app.close_kind(Kind::Strip);
-        app.st.reel.clear();
-    }
+    crate::film::sweep::<film::Strip>(app, Kind::Strip);
 }
 
 fn wait(app: &mut App) {

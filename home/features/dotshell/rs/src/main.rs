@@ -22,8 +22,10 @@ mod cheats;
 mod clip;
 mod coffee;
 mod contact;
+mod cut;
 mod body;
 mod dbus;
+mod film;
 mod github;
 mod gfx;
 mod grab;
@@ -336,6 +338,7 @@ fn main() {
                     // So does a screenshot: once the screens are frozen.
                     if line == "shot" {
                         clip::off(app);
+                        cut::off(app);
                         contact::capture::ask(app, stream);
                         continue;
                     }
@@ -374,6 +377,7 @@ fn main() {
                         "custom" => {
                             keybed::event(app, ev, arg);
                             clip::event(app, arg);
+                            cut::event(app, arg);
                         }
                         "urgent" => {
                             if let Some(id) = sources::window_space(arg) {
@@ -393,6 +397,7 @@ fn main() {
                             changed = true;
                             // (It knows of no key held any more.)
                             clip::leave(app);
+                            cut::leave(app);
                         }
                         // A dropdown would stay over it, and the bar does not.
                         "fullscreen" => filled |= arg == "1",
@@ -476,6 +481,9 @@ fn main() {
         }
         if clip::any(app) && idle::locked() {
             clip::off(app);
+        }
+        if cut::any(app) && idle::locked() {
+            cut::off(app);
         }
         // So do calendar fetches (every 15 minutes) and the bar's soon dot.
         calendar::tick(app);

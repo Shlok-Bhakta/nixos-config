@@ -61,6 +61,12 @@ impl Glide {
         self.from + (self.to - self.from) * e
     }
 
+    /// What it counts from has moved: the same way, so much further on.
+    pub fn shift(&mut self, by: f32) {
+        self.from += by;
+        self.to += by;
+    }
+
     /// Where it is going (or is).
     pub fn end(&self) -> f32 {
         self.to

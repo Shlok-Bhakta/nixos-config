@@ -374,7 +374,7 @@ pub fn covers_wait(app: &mut App) {
 
 /// As `f`, but nothing shines through: what the screen's alpha holds is no
 /// part of the picture.
-fn solid(f: wl_shm::Format) -> wl_shm::Format {
+pub fn solid(f: wl_shm::Format) -> wl_shm::Format {
     use wl_shm::Format as F;
     match f {
         F::Argb8888 => F::Xrgb8888,
@@ -388,7 +388,7 @@ fn solid(f: wl_shm::Format) -> wl_shm::Format {
 }
 
 /// A pixel's red, green and blue; None for a format that is not known.
-fn colors(f: wl_shm::Format) -> Option<fn([u8; 4]) -> [u8; 3]> {
+pub fn colors(f: wl_shm::Format) -> Option<fn([u8; 4]) -> [u8; 3]> {
     use wl_shm::Format as F;
     // Ten bits to eight, to the nearest.
     fn ten(v: u32) -> u8 {
@@ -583,6 +583,7 @@ impl Dispatch<crate::lock_notify::Notification, ()> for App {
     fn event(app: &mut Self, _: &crate::lock_notify::Notification, event: crate::lock_notify::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if matches!(event, crate::lock_notify::Event::Locked) {
             super::purge(app);
+            crate::cut::off(app);
         }
     }
 }

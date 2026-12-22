@@ -156,7 +156,7 @@ fn accent_of(mode: Mode, tint: Rgba) -> Rgba {
 }
 
 /// The desktop entry a window's class belongs to, for its emblem.
-fn app_of(list: &[apps::Entry], class: &str) -> Option<usize> {
+pub fn app_of(list: &[apps::Entry], class: &str) -> Option<usize> {
     let c = class.to_lowercase();
     if c.is_empty() {
         return None;
@@ -969,7 +969,7 @@ fn icon_tinted(pm: &mut Canvas, x: f32, y: f32, rows: &[&str], dot: f32, gap: f3
     draw::dots(pm, &tinted, dot, slot.1, glow, 1);
 }
 
-fn emblem_cells(e: &apps::Entry) -> std::sync::Arc<Vec<(f32, i8)>> {
+pub fn emblem_cells(e: &apps::Entry) -> std::sync::Arc<Vec<(f32, i8)>> {
     e.cells.clone().unwrap_or_else(|| std::sync::Arc::new(apps::identicon(&e.name, EMBLEM_N, 10)))
 }
 

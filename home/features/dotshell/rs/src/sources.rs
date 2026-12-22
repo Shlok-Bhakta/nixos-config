@@ -30,7 +30,7 @@ pub fn dispatch(what: &str) {
 
 /// A workspace's id. Hyprland 0.57 sends one for numbered workspaces only, and
 /// those may show a name (the letters, 11 and up); see `space_id` for the rest.
-fn id_of(w: &serde_json::Value) -> i64 {
+pub fn id_of(w: &serde_json::Value) -> i64 {
     match w["id"].as_i64().or_else(|| w["address"].as_str()?.parse().ok()) {
         Some(n) if n > 0 => n,
         _ => space_id(w["name"].as_str().unwrap_or("")),

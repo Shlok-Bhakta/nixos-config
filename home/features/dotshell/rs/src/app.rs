@@ -68,6 +68,8 @@ pub enum Kind {
     Keybed,
     /// The film of old clips while Super is held with V (clip/).
     Strip,
+    /// The film of windows while Alt is held with Tab (cut/).
+    Cut,
     /// The lattice over a frozen screen, the print on its way from there,
     /// and in its corner (contact/).
     Select,
@@ -180,6 +182,8 @@ pub struct App {
     /// Super held with V, and what puts a clip on the clipboard (clip/).
     pub hold: crate::clip::Hold,
     pub strip: crate::clip::hand::Hand,
+    /// Alt held with Tab (cut/).
+    pub cut: crate::cut::Hold,
     /// The focus grab and the surface kind it closes when cleared.
     grab: Option<(grab::Grab, Kind)>,
     pub wins: Vec<Win>,
@@ -255,6 +259,7 @@ impl App {
             _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
             hold: Default::default(),
             strip: crate::clip::hand::Hand::new(globals, &qh),
+            cut: Default::default(),
             grab: None,
             wins: vec![],
             dialogs: Default::default(),
@@ -293,6 +298,7 @@ impl App {
         // Nor does the print stay beside them, or a screenshot half taken.
         if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
             crate::clip::leave(self);
+            crate::cut::leave(self);
             crate::contact::send_off(self, true);
             crate::contact::cancel(self);
         }
@@ -424,7 +430,7 @@ impl App {
             self.st.blind.reset();
             self.dirty_all();
         }
-        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Strip) {
+        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Strip | Kind::Cut) {
             self.shrink();
         }
     }
@@ -697,6 +703,7 @@ impl App {
             self.st.notifs.hover(None, now);
         }
         crate::clip::sweep(self);
+        crate::cut::sweep(self);
         crate::contact::sweep(self);
         #[cfg(feature = "gpu")]
         if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
@@ -1035,6 +1042,7 @@ impl App {
             ["keybed", "off"] => {
                 crate::keybed::off(self);
                 crate::clip::off(self);
+                crate::cut::off(self);
             }
             // hypridle, just before it locks, and on any input after.
             ["idle", "warn"] => crate::idle::warn(self, 5),

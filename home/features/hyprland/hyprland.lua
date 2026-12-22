@@ -274,6 +274,7 @@ end
 --   SUPER + H J K L / arrows            focus window in that direction
 --   SUPER + SHIFT + H J K L / arrows    move window in that direction
 --   SUPER + Tab                         back to previous workspace
+--   ALT + Tab                           back to the last used window (hold ALT: any of them)
 --   SUPER + SHIFT + Tab                 send current workspace to next monitor
 --   SUPER + SHIFT + /                   flip split direction
 --   SUPER + ,                           toggle tabbed group (accordion)
@@ -319,54 +320,73 @@ end
 hl.bind("SUPER_L", hl.dsp.event("keybed down"), { long_press = true, non_consuming = true, description = "Workspaces: Keyboard map" })
 hl.bind("SUPER_L", hl.dsp.event("keybed up"), { release = true, non_consuming = true, transparent = true, locked = true })
 
--- SUPER + V and let go: the clipboard list. Keep SUPER down and tap V again:
--- dotshell's Clip Strip (src/clip) comes up on the clip before the newest one;
--- V goes older, SHIFT + V newer, letting go of SUPER pastes, Escape or any
--- other key backs out (and that other key does what it always does).
+-- Two things are shown for as long as a modifier is held, and one key steps
+-- through them:
+--
+--   SUPER + V  and let go: the clipboard list. Keep SUPER down and tap V again:
+--              dotshell's Clip Strip (src/clip) comes up on the clip before the
+--              newest one; V goes older, SHIFT + V newer, letting go of SUPER
+--              pastes.
+--   ALT + Tab  the windows as they were last used (src/cut). Tab goes older,
+--              SHIFT + Tab newer, letting go of ALT focuses the one in the gate.
+--              Which windows, in which order, and which one is in the gate is
+--              kept here and dotshell is told: it only shows it. So the switch
+--              needs no dotshell, and takes no time to wait for it.
+--
+-- Escape or any other key backs out (and that other key does what it always
+-- does).
 --
 -- There is no submap in this, so none can stay on: a hold is only the table
 -- below, and what listens to the keys does so only while it is there. It ends,
 -- whatever dotshell does or does not do, with the first of these:
---   * SUPER goes up (told here before any bind, submap or inhibitor, and under
---     the lock too)
---   * a key that is not V or SHIFT, or a click or scroll
---   * a look every second finds SUPER up (another VT or an unplugged keyboard
---     took the key up with it)
+--   * the modifier goes up (told here before any bind, submap or inhibitor,
+--     and under the lock too)
+--   * a key that is neither its own nor SHIFT, a click or scroll, the lid
+--   * a look every second finds the modifier up (another VT or an unplugged
+--     keyboard took the key up with it)
 --   * nothing pressed for 30 s
 --   * the config is read again: all of this starts afresh
 -- dotshell hears of each step on the event socket; no process starts for a
 -- tap. It has its own ways out for when it hears nothing more.
-local SUPER_KEYS = { [133] = true, [134] = true } -- xkb codes: evdev's and 8
-local SHIFT_KEYS = { [50] = true, [62] = true }
-local V_KEY = 55 -- (kb_layout is us everywhere)
-local hold, keysHeard, holdClock
-
-local function clipEvent(what)
-  hl.dispatch(hl.dsp.event("clip " .. what))
-end
-
-local function superDown()
-  return hl.is_key_down(133) or hl.is_key_down(134)
-end
-
-local function clipList()
-  hl.exec_cmd(home .. "/.config/hypr/clipboard.sh")
-end
+local SHIFT_KEYS = { [50] = true, [62] = true } -- xkb codes: evdev's and 8
+local hold, keysHeard, closeHeard, holdClock
 
 -- On only during a hold: an application has these keys otherwise.
 local holdBinds = {}
 
-local function endHold()
-  hold = nil
+local function tell(of, what)
+  hl.dispatch(hl.dsp.event(of.name .. " " .. what))
+end
+
+-- Whether its modifier is down, on either side (but for the key `but`).
+local function heldDown(of, but)
+  for code in pairs(of.mods) do
+    if code ~= but and hl.is_key_down(code) then
+      return true
+    end
+  end
+  return false
+end
+
+local function quiet()
   for _, b in ipairs(holdBinds) do
     b:set_enabled(false)
   end
+end
+
+local function endHold()
+  hold = nil
+  quiet()
   if holdClock then
     holdClock:set_enabled(false)
   end
   if keysHeard then
     keysHeard:remove()
     keysHeard = nil
+  end
+  if closeHeard then
+    closeHeard:remove()
+    closeHeard = nil
   end
 end
 
@@ -375,57 +395,70 @@ end
 local function callOff()
   if hold and not hold.over then
     hold.over = true
-    clipEvent("off")
+    tell(hold.of, "off")
   end
 end
 
 local function heldKey(code, time, state)
-  if not hold or hold.over then
+  local h = hold
+  if not h or h.over and not h.of.after then
     return endHold()
   end
-  if state == 0 then
-    -- (The other SUPER may still be down.)
-    if SUPER_KEYS[code] and not hl.is_key_down(code == 133 and 134 or 133) then
-      local taps = hold.taps
-      endHold()
-      if taps > 1 and #hl.get_layers({ namespace = "dotshell-bar" }) > 0 then
-        clipEvent("paste " .. time)
-      else
-        clipList()
-      end
+  if state == 0 and h.of.mods[code] and not heldDown(h.of, code) then
+    endHold()
+    if not h.over then
+      h.of.up(h, time)
     end
-  elseif code == V_KEY then
-    hold.at = time
-  elseif not SUPER_KEYS[code] and not SHIFT_KEYS[code] then
-    callOff()
+    if h.of.after then
+      h.of.after(h)
+    end
+  elseif h.over then
+    quiet()
+  elseif state ~= 0 then
+    if code == h.of.key then
+      h.at = time
+    elseif not h.of.mods[code] and not SHIFT_KEYS[code] then
+      callOff()
+    end
   end
 end
 
 local function holdTick()
-  if not hold or hold.over then
+  if not hold or hold.over and not hold.of.after then
     return endHold()
   end
-  hold.ticks = hold.ticks + 1
-  if hold.ticks > 30 or not superDown() then
+  if not heldDown(hold.of) then
     callOff()
     return endHold()
   end
-  clipEvent("held")
-end
-
-local function clipTap(newer)
-  if hold and not hold.over then
-    hold.taps = hold.taps + 1
-    hold.ticks = 0
-    clipEvent((newer and "newer " or "older ") .. hold.at)
+  if hold.over then
     return
   end
-  -- (SUPER is on a key nobody knows: there will be no letting go of it.)
-  if not superDown() then
-    return clipList()
+  hold.ticks = hold.ticks + 1
+  if hold.ticks > 30 then
+    callOff()
+    quiet()
+    if not hold.of.after then
+      endHold()
+    end
+    return
+  end
+  tell(hold.of, "held")
+end
+
+-- A tap of its key: the first begins the hold, those after it are steps.
+local function heldTap(of, newer)
+  if hold and not hold.over and hold.of == of then
+    hold.taps = hold.taps + 1
+    hold.ticks = 0
+    return of.step(hold, newer)
+  end
+  -- (The modifier is on a key nobody knows: there will be no letting go of it.)
+  if not heldDown(of) then
+    return of.alone()
   end
   endHold()
-  hold = { taps = 1, ticks = 0, at = 0 }
+  hold = { of = of, taps = 1, ticks = 0, at = 0 }
   keysHeard = hl.on("input.keyboard.key", heldKey)
   for _, b in ipairs(holdBinds) do
     b:set_enabled(true)
@@ -435,32 +468,192 @@ local function clipTap(newer)
   else
     holdClock = hl.timer(holdTick, { timeout = 1000, type = "repeat" })
   end
-  clipEvent("ready")
+  of.begin(hold, newer)
+end
+
+-- (kb_layout is us everywhere: V is 55.)
+local clip = { name = "clip", mods = { [133] = true, [134] = true }, key = 55 }
+
+function clip.alone()
+  hl.exec_cmd(home .. "/.config/hypr/clipboard.sh")
+end
+
+function clip.begin()
+  tell(clip, "ready")
+end
+
+function clip.step(h, newer)
+  tell(clip, (newer and "newer " or "older ") .. h.at)
+end
+
+function clip.up(h, time)
+  if h.taps > 1 and #hl.get_layers({ namespace = "dotshell-bar" }) > 0 then
+    tell(clip, "paste " .. time)
+  else
+    clip.alone()
+  end
 end
 
 bind(mod("V"), function()
-  clipTap(false)
+  heldTap(clip, false)
 end, "Launch: Clipboard, V V for older")
+
+-- The windows. Told to dotshell, by their stable ids (which are what their
+-- pictures are asked for by):
+--   ready <ms> <id> <id> ...   ALT + Tab: these, the first the one in the gate
+--                              now, the rest from the last used on (it too)
+--   older|newer <id> <ms>      this one is in the gate; if it was before, that
+--                              was the end of the film
+--   list <id> <id> ...         one was closed: the same as ready, no tap
+--   land <id> <ms>             ALT is up and this one has the focus
+--   off, held                  as above
+local cut = { name = "cut", mods = { [64] = true, [108] = true }, key = 23 }
+
+-- An event is at most 1024 characters long.
+local MOST = 60
+
+local function same(a, b)
+  return a and b and a.stable_id ~= nil and a.stable_id == b.stable_id
+end
+
+-- Windows from the last used on. Those one could not be taken to are left
+-- out: swallowed ones, and those on a scratchpad that is put away (it has a
+-- key for that). Tabs of a group are windows like any other.
+local function lastUsed()
+  local list = {}
+  for _, w in ipairs(hl.get_windows()) do
+    local space = w.workspace
+    if space and w.focus_history_id >= 0 and (w.group or not w.hidden) and (space.visible or not space.special) then
+      table.insert(list, { w = w, n = w.focus_history_id })
+    end
+  end
+  table.sort(list, function(a, b)
+    return a.n < b.n
+  end)
+  for i, e in ipairs(list) do
+    list[i] = i <= MOST and e.w or nil
+  end
+  return list
+end
+
+-- Something has the keyboard to itself (the launcher, a prompt): no window
+-- would get it.
+local function keyboardTaken()
+  for _, l in ipairs(hl.get_layers()) do
+    if l.mapped and l.keyboard_interactivity == 1 and l.layer >= 2 then
+      return true
+    end
+  end
+  return false
+end
+
+local function reel(h)
+  local ids = { h.list[h.gate].stable_id }
+  for _, w in ipairs(h.list) do
+    table.insert(ids, w.stable_id)
+  end
+  return table.concat(ids, " ")
+end
+
+function cut.alone() end
+
+function cut.begin(h, newer)
+  h.from = hl.get_active_window()
+  h.list = keyboardTaken() and {} or lastUsed()
+  -- (One that has the focus may not be the first of them: the focus can be
+  -- nowhere, on an empty workspace, and then the last used is what is wanted.)
+  local first = same(h.list[1], h.from)
+  h.gate = (first and not newer) and 2 or 1
+  if #h.list < (first and 2 or 1) then
+    -- Nowhere to go. (The hold is there still, for ALT: see `after`.)
+    h.list = nil
+    return
+  end
+  closeHeard = hl.on("window.close", function(w)
+    cut.closed(w)
+  end)
+  tell(cut, "ready " .. h.at .. " " .. reel(h))
+end
+
+function cut.step(h, newer)
+  if not h.list then
+    return
+  end
+  h.gate = math.max(1, math.min(#h.list, h.gate + (newer and -1 or 1)))
+  tell(cut, (newer and "newer " or "older ") .. h.list[h.gate].stable_id .. " " .. h.at)
+end
+
+-- What was in the gate stays there; if that is the one, the next older.
+function cut.closed(w)
+  local h = hold
+  if not h or h.over or not h.list then
+    return
+  end
+  for i, one in ipairs(h.list) do
+    if same(one, w) then
+      table.remove(h.list, i)
+      if #h.list == 0 then
+        h.list = nil
+        return tell(cut, "off")
+      end
+      if i < h.gate or h.gate > #h.list then
+        h.gate = h.gate - 1
+      end
+      return tell(cut, "list " .. reel(h))
+    end
+  end
+end
+
+function cut.up(h, time)
+  local to = h.list and h.list[h.gate]
+  if not to then
+    return
+  end
+  if to.mapped and not same(to, hl.get_active_window()) then
+    hl.dispatch(hl.dsp.focus({ window = to }))
+    -- (It can be refused: a window behind its own dialog, the lock.)
+    if same(to, hl.get_active_window()) then
+      return tell(cut, "land " .. to.stable_id .. " " .. time)
+    end
+  end
+  tell(cut, "off")
+end
+
+-- The window that had the focus saw ALT go down and, if it still has it, will
+-- see it come up, with nothing in between: that opens a menu bar. So it gets a
+-- tap of Control first, which means nothing to anyone.
+function cut.after(h)
+  if same(h.from, hl.get_active_window()) then
+    hl.dispatch(hl.dsp.send_key_state({ mods = "ALT", key = "Control_L", state = "down" }))
+    hl.dispatch(hl.dsp.send_key_state({ mods = "ALT", key = "Control_L", state = "up" }))
+  end
+end
+
+bind("ALT + Tab", function()
+  heldTap(cut, false)
+end, "Windows: Last used, Tab for older")
+bind("ALT + SHIFT + Tab", function()
+  heldTap(cut, true)
+end)
 
 holdBinds = {
   -- (After the first V this is nobody's yet, and before it never seen here.)
   hl.bind(mod("SHIFT + V"), function()
-    if hold and not hold.over and hold.taps > 1 then
-      clipTap(true)
+    if hold and not hold.over and hold.of == clip and hold.taps > 1 then
+      heldTap(clip, true)
     end
   end),
   -- heldKey has called it off. This only keeps the key from the window.
   hl.bind("Escape", function()
     return { pass_event = not hold }
   end, { ignore_mods = true }),
+  hl.bind("switch:on:Lid Switch", callOff, { locked = true, non_consuming = true }),
 }
 -- Any button, whatever else is held, and the window or bind still gets it.
 for _, key in ipairs({ "mouse:272", "mouse:273", "mouse:274", "mouse:275", "mouse:276", "mouse_down", "mouse_up", "mouse_left", "mouse_right" }) do
   table.insert(holdBinds, hl.bind(key, callOff, { ignore_mods = true, non_consuming = true }))
 end
-for _, b in ipairs(holdBinds) do
-  b:set_enabled(false)
-end
+quiet()
 
 -- Clicking or scrolling with SUPER puts the keyboard map away too.
 for _, key in ipairs({ "mouse:272", "mouse:273", "mouse:274", "mouse_down", "mouse_up" }) do
@@ -597,7 +790,7 @@ hl.layer_rule({
 -- fade, a short one, for the dimming round them to come and go with.
 hl.layer_rule({
   name = "dotshell-no-anim",
-  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|frozen|shot|print)$" },
+  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|cut|frozen|shot|print)$" },
   no_anim = true,
 })
 
