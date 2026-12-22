@@ -177,7 +177,7 @@ fn come(app: &mut App) {
     if !app.wins.iter().any(|w| w.kind == Kind::Cut) {
         app.open(Kind::Cut, out, Box::new(FilmView::default()));
     }
-    want(app);
+    want(app, film::COMES, Some(app.cut.gate.clone()));
     app.dirty_kind(Kind::Cut);
 }
 
@@ -227,7 +227,7 @@ fn aim(app: &mut App) {
         // (Never yet: but it does not show one window and mean another.)
         None => return leave(app),
     }
-    want(app);
+    want(app, film::MOVES, None);
 }
 
 /// A window closed: these are left.
@@ -246,8 +246,9 @@ fn list(app: &mut App, gate: &str, ids: Vec<String>) {
     app.dirty_kind(Kind::Cut);
 }
 
-/// Has the pictures taken that are in sight or next to it, each once.
-fn want(app: &mut App) {
+/// Has the pictures taken that are in sight or next to it, each once, as soon
+/// as the film has moved for so long; `now` at once.
+fn want(app: &mut App, moves: Duration, now: Option<String>) {
     let reel = &app.st.cut;
     let ids = near(&reel.clips, reel.gate).into_iter().filter(|id| !reel.frames.contains_key(id)).collect();
     if app.cut.taker.is_none() {
@@ -262,7 +263,7 @@ fn want(app: &mut App) {
         }
     }
     if let Some(t) = &app.cut.taker {
-        t.want(app.cut.n, ids);
+        t.want(app.cut.n, ids, moves, now);
     }
 }
 
@@ -307,7 +308,7 @@ pub fn leave(app: &mut App) {
         app.lp.remove(t);
     }
     if let (true, Some(t)) = (h.on, &app.cut.taker) {
-        t.want(app.cut.n, vec![]);
+        t.want(app.cut.n, vec![], Duration::ZERO, None);
     }
     film::leave::<Windows>(app, Kind::Cut);
 }

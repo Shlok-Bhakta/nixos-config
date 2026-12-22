@@ -14,8 +14,11 @@
 // and does no more than to note it.
 //
 // One picture at a time, the one in the gate first: Hyprland reads the whole
-// window back from the GPU for each, in the frame it draws next. What has
-// gone out of sight before its turn is not taken. The memory a window's
+// window back from the GPU for each, in the frame it draws next, and draws
+// nothing until that is done (20 to 50 ms on the laptop). So none is begun
+// while the film moves, but for the first one's as it comes: that is over
+// about when the film is there. What has gone out of sight before its turn is
+// not taken. The memory a window's
 // pixels are in goes with the picture that is made of them.
 use super::{Shot, FH, FW};
 use crate::contact::capture::{colors, solid};
@@ -71,6 +74,18 @@ pub struct Got {
 struct Want {
     n: u32,
     ids: Vec<String>,
+    /// None is begun before this, but for one of them.
+    rest: Option<Instant>,
+    now: Option<String>,
+}
+
+impl Want {
+    /// How long until the next may be begun, if that is not now.
+    fn early(&self) -> Option<Duration> {
+        let next = self.ids.first()?;
+        let left = self.rest?.saturating_duration_since(Instant::now());
+        (!left.is_zero() && self.now.as_ref() != Some(next)).then_some(left)
+    }
 }
 
 pub struct Taker {
@@ -88,9 +103,10 @@ impl Taker {
         Some(Taker { want, bell })
     }
 
-    /// These are wanted now, in this order, and no others; none: that is all.
-    pub fn want(&self, n: u32, ids: Vec<String>) {
-        *self.want.lock().unwrap_or_else(|e| e.into_inner()) = Want { n, ids };
+    /// These are wanted, in this order, and no others; none: that is all. The
+    /// film moves for so long; `now` is to be begun all the same.
+    pub fn want(&self, n: u32, ids: Vec<String>, moves: Duration, now: Option<String>) {
+        *self.want.lock().unwrap_or_else(|e| e.into_inner()) = Want { n, ids, rest: Some(Instant::now() + moves), now };
         unsafe { libc::write(self.bell.as_raw_fd(), (&1u64 as *const u64).cast(), 8) };
     }
 }
@@ -134,7 +150,7 @@ fn run(want: &Mutex<Want>, bell: &OwnedFd, tell: &dyn Fn(Got)) {
             wait(&[bell.as_raw_fd()], None);
             continue;
         };
-        if l.turn(&mut todo, tell).and_then(|_| l.wait(bell)).is_none() {
+        if l.turn(&mut todo, tell).and_then(|_| l.wait(bell, &todo)).is_none() {
             // Most likely a window that was gone by then. All that is still
             // wanted is asked for on a new one.
             trace(format_args!("the pictures' connection ended"));
@@ -254,7 +270,7 @@ impl Line {
                 tell(Got { n: todo.n, id, shot: shot.map(Arc::new) });
                 self.eyes.job = None;
             }
-            let Some(id) = todo.ids.first().cloned() else { break };
+            let Some(id) = todo.ids.first().filter(|_| todo.early().is_none()).cloned() else { break };
             match self.eyes.list.iter().find(|h| h.1 == id) {
                 Some((handle, _)) => {
                     let source = self.eyes.sources.create_source(handle, &qh, ());
@@ -271,11 +287,11 @@ impl Line {
         Some(())
     }
 
-    /// Until the compositor says something, the bell rings, or the window
-    /// that is being taken has had its time.
+    /// Until the compositor says something, the bell rings, the window that is
+    /// being taken has had its time, or the next may be begun.
     /// None if the connection ended.
-    fn wait(&mut self, bell: &OwnedFd) -> Option<()> {
-        let long = self.eyes.job.as_ref().map(|j| LONG.saturating_sub(j.since.elapsed()));
+    fn wait(&mut self, bell: &OwnedFd, todo: &Want) -> Option<()> {
+        let long = self.eyes.job.as_ref().map_or_else(|| todo.early(), |j| Some(LONG.saturating_sub(j.since.elapsed())));
         // (None: there is something to be handled already.)
         let Some(guard) = self.conn.prepare_read() else { return Some(()) };
         wait(&[guard.connection_fd().as_raw_fd(), bell.as_raw_fd()], long);

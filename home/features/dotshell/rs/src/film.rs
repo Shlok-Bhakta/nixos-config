@@ -23,7 +23,7 @@ use crate::ui::Hit;
 use crate::view::{Cx, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 /// The holes' edge above and below the frames.
@@ -39,6 +39,9 @@ pub const R: f32 = 1.5;
 const HOLES: i32 = 12;
 
 const TAP: u64 = 120;
+/// How long it moves for a tap, and as it comes.
+pub const MOVES: Duration = Duration::from_millis(TAP);
+pub const COMES: Duration = Duration::from_millis(TAP + 40);
 const COME: u32 = 90;
 const GO: u32 = 110;
 /// The holes are alight for this long before, if it was only copied.

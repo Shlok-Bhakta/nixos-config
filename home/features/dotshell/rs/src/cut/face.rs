@@ -58,15 +58,15 @@ fn face(w: &Window, on: impl FnOnce(&mut Canvas)) -> Option<Pic> {
     done(pm)
 }
 
-/// A white page beside the gate would outshine a terminal in it, and that
-/// one, as dark, could not be seen beside it.
+/// A white page beside the gate would outshine a terminal in it; a terminal
+/// that lost as much could not be seen beside it.
 fn dim(p: &Pixmap) -> f32 {
     let (mut sum, mut n) = (0u32, 0u32);
     for c in p.pixels().iter().step_by(7) {
         sum += (c.red() as u32 * 2 + c.green() as u32 * 5 + c.blue() as u32) / 8;
         n += 1;
     }
-    0.46 + 0.32 * sum as f32 / (n.max(1) * 255) as f32
+    0.24 + 0.48 * sum as f32 / (n.max(1) * 255) as f32
 }
 
 /// (On the frame's own ground a window as dark would have no edges.)
@@ -75,6 +75,7 @@ fn lay(pm: &mut Canvas, p: &Pixmap) {
     let (w, h) = (p.width() as i32, p.height() as i32);
     let (x, y) = (((FW - w) / 2) as f32, ((FH - h) / 2) as f32);
     pm.draw_image_clipped(p, &PixmapPaint::default(), Transform::from_translate(x, y), (x, y, w as f32, h as f32, 5.0));
+    crate::ui::rrect_border(pm, x + 0.5, y + 0.5, w as f32 - 1.0, h as f32 - 1.0, 4.5, TEXT.a(0.09));
 }
 
 fn dot(pm: &mut Canvas, x: f32, y: f32, r: f32, c: Rgba) {
