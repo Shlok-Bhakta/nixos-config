@@ -349,7 +349,7 @@ hl.bind("SUPER_L", hl.dsp.event("keybed up"), { release = true, non_consuming = 
 -- dotshell hears of each step on the event socket; no process starts for a
 -- tap. It has its own ways out for when it hears nothing more.
 local SHIFT_KEYS = { [50] = true, [62] = true } -- xkb codes: evdev's and 8
-local ESCAPE = 9
+local ESCAPE_KEYS = { [9] = true, [66] = true } -- (Caps Lock is one)
 local hold, keysHeard, closeHeard, holdClock
 
 -- On only during a hold: an application has these keys otherwise.
@@ -405,7 +405,7 @@ local function heldKey(code, time, state)
   if not h or h.over and not h.of.after then
     return endHold()
   end
-  if state ~= 0 and code ~= ESCAPE and code ~= h.of.key and not h.of.mods[code] and not SHIFT_KEYS[code] then
+  if state ~= 0 and not ESCAPE_KEYS[code] and code ~= h.of.key and not h.of.mods[code] and not SHIFT_KEYS[code] then
     h.heard = true
   end
   if state == 0 and h.of.mods[code] and not heldDown(h.of, code) then
@@ -461,6 +461,7 @@ local function heldTap(of, newer)
   if not heldDown(of) then
     return of.alone()
   end
+  callOff()
   endHold()
   hold = { of = of, taps = 1, ticks = 0, at = 0 }
   keysHeard = hl.on("input.keyboard.key", heldKey)

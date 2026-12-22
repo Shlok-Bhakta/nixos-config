@@ -185,7 +185,7 @@ impl<C: Named, F> Reel<C, F> {
     pub fn came(&mut self, had: &mut Vec<(String, F)>, id: String, frame: F) -> bool {
         if self.in_gate() == Some(&id) {
             self.frames.insert(id, frame);
-        } else {
+        } else if self.clips.iter().any(|c| c.id() == id) {
             had.push((id, frame));
         }
         let left = self.wanted(had);
