@@ -291,3 +291,45 @@ fn colours_come_out_as_they_are() {
     let m = small(&half, F::Xrgb8888, (64, 64), (16, 16)).unwrap();
     assert_eq!(m.pixel(3, 3).map(|c| (c.red(), c.green(), c.blue())), Some((25, 50, 100)));
 }
+
+/// The window one came from is the newest there is: it goes from beside the
+/// gate, and never over it.
+#[test]
+fn the_newest_closes_beside_the_gate() {
+    let mut d = Desk::new(8);
+    d.frame("older");
+    d.rest();
+    let gate = |d: &Desk| -> Vec<u8> { (108..268).flat_map(|y| { let at = ((y * W + (W - FW) / 2) * 4) as usize; d.pm.pixmap().unwrap().data()[at..at + FW as usize * 4].to_vec() }).collect() };
+    let was = gate(&d);
+    for k in 0..14 {
+        d.frame(if k == 0 { "close-newer" } else { "" });
+        assert!(gate(&d) == was, "frame {k}: something is over the gate");
+    }
+}
+
+/// As a picture comes in over the icon, what is on both of them (the key)
+/// goes from the one light to the other, and nowhere past either.
+#[test]
+fn the_key_does_not_flash_as_the_picture_comes() {
+    let mut d = Desk::new(8);
+    d.c.slow = 400;
+    d.frame("older");
+    (0..20).for_each(|_| d.frame(""));
+    // The brightest there is in the corner of each frame.
+    let keys = |d: &Desk| -> Vec<u8> {
+        let p = d.pm.pixmap().unwrap();
+        let of = |x0: i32| (230..266).flat_map(|y| (x0..x0 + 30).map(move |x| (x, y))).filter_map(|(x, y)| p.pixel(x as u32, y)).map(|c| c.green()).max().unwrap();
+        (0..4).map(|n| of(n * (FW + 8) + 4)).collect()
+    };
+    let mut all = vec![keys(&d)];
+    for _ in 0..160 {
+        d.frame("");
+        all.push(keys(&d));
+    }
+    for n in 0..4 {
+        let (a, b) = (all[0][n], all[all.len() - 1][n]);
+        for (k, one) in all.iter().enumerate() {
+            assert!((a.min(b).saturating_sub(3)..=a.max(b).saturating_add(3)).contains(&one[n]), "frame {k}, key {n}: {} between {a} and {b}", one[n]);
+        }
+    }
+}

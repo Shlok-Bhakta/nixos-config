@@ -621,9 +621,10 @@ end
 
 -- The window that had the focus saw ALT go down and, if it still has it, will
 -- see it come up, with nothing in between: that opens a menu bar. So it gets a
--- tap of Control first, which means nothing to anyone.
+-- tap of Control first, which means nothing to anyone. (Not if Control is down:
+-- it saw that one, and would take the tap for its release.)
 function cut.after(h)
-  if same(h.from, hl.get_active_window()) then
+  if same(h.from, hl.get_active_window()) and not hl.is_key_down(37) and not hl.is_key_down(105) then
     hl.dispatch(hl.dsp.send_key_state({ mods = "ALT", key = "Control_L", state = "down" }))
     hl.dispatch(hl.dsp.send_key_state({ mods = "ALT", key = "Control_L", state = "up" }))
   end

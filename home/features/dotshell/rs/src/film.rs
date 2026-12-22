@@ -474,11 +474,11 @@ impl<S: Stock> FilmView<S> {
 
     /// Where a frame's left is now, in whole pixels.
     fn left(&self, i: usize, now: Instant) -> i32 {
-        self.place(i, now) + self.gone_by.iter().map(|g| g.moves(i, now, Self::STEP)).sum::<i32>()
+        self.place(i as i32, now) + self.gone_by.iter().map(|g| g.moves(i as i32, now, Self::STEP)).sum::<i32>()
     }
     /// The same with no frame missing.
-    fn place(&self, i: usize, now: Instant) -> i32 {
-        (Self::W - S::FW) / 2 - i as i32 * Self::STEP + self.run(now)
+    fn place(&self, i: i32, now: Instant) -> i32 {
+        (Self::W - S::FW) / 2 - i * Self::STEP + self.run(now)
     }
     fn run(&self, now: Instant) -> i32 {
         (self.pos.get(now) * Self::STEP as f32 + self.nudge.get(now)).round() as i32
@@ -493,8 +493,8 @@ impl<S: Stock> FilmView<S> {
         let mut out: Vec<Place> = sight.map(frame).collect();
         for (n, g) in self.gone_by.iter().enumerate() {
             // Where it lay: beyond the one that stays, and those that went
-            // from there before it.
-            let i = if g.newer { g.at.saturating_sub(1) } else { g.at };
+            // from there before it. (Newer than the newest: -1.)
+            let i = g.at as i32 - g.newer as i32;
             let before = self.gone_by.iter().enumerate().filter(|(m, o)| *m != n && (o.at != g.at || *m < n));
             let x = self.place(i, now) + before.map(|(_, o)| o.moves(i, now, Self::STEP)).sum::<i32>();
             // As much of it as what comes in its place leaves to be seen.
@@ -513,11 +513,11 @@ impl<S: Stock> FilmView<S> {
 
 impl Gone {
     /// How far a frame is from its place still.
-    fn moves(&self, i: usize, now: Instant, step: i32) -> i32 {
+    fn moves(&self, i: i32, now: Instant, step: i32) -> i32 {
         let way = (self.room.get(now) * step as f32).round() as i32;
         match self.newer {
-            true if i < self.at => way,
-            false if i >= self.at => -way,
+            true if i < self.at as i32 => way,
+            false if i >= self.at as i32 => -way,
             _ => 0,
         }
     }
@@ -632,7 +632,9 @@ impl<S: Stock> View for FilmView<S> {
                 crate::ui::fill(pm, p.from.max(0) as f32, y0 as f32, (p.to.min(Self::W) - p.from.max(0)) as f32, S::FH as f32, c);
             }
             if k < 1.0 {
-                Self::lay(pm, under.map_or(ground, |u| &u.pic), p.x, y0, part, over);
+                // (As much less as the picture over it adds: what is the same
+                // on both stays as light as it is.)
+                Self::lay(pm, under.map_or(ground, |u| &u.pic), p.x, y0, part, over * (1.0 - k) / (1.0 - over * k));
                 self.busy |= look.is_some();
             }
             if let Some(c) = look {
