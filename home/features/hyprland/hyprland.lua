@@ -187,6 +187,8 @@ hl.animation({ leaf = "windowsOut", enabled = true, speed = 0.25, bezier = "defa
 hl.animation({ leaf = "border", enabled = true, speed = 10, bezier = "default" })
 hl.animation({ leaf = "borderangle", enabled = true, speed = 1.5, bezier = "default" })
 hl.animation({ leaf = "workspaces", enabled = true, speed = 0.5, bezier = "default" })
+hl.animation({ leaf = "fadeLayersIn", enabled = true, speed = 2, bezier = "default" })
+hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 1.5, bezier = "default" })
 
 hl.device({
   name = "epic-mouse-v1",
@@ -441,10 +443,12 @@ hl.layer_rule({
 })
 
 -- dotshell animates its own surfaces; Hyprland's fade and pop-in on top
--- stretched and smeared them as they opened and closed.
+-- stretched and smeared them as they opened and closed. (A name has to match
+-- in full: "^dotshell" alone is none of them.) The other three get Hyprland's
+-- fade, a short one, for the dimming round them to come and go with.
 hl.layer_rule({
   name = "dotshell-no-anim",
-  match = { namespace = "^dotshell" },
+  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed)$" },
   no_anim = true,
 })
 
