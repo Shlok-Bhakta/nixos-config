@@ -13,6 +13,7 @@ mod app;
 mod art;
 mod audio;
 mod bar;
+mod bench;
 mod blind;
 mod bt;
 mod bus;
@@ -47,7 +48,6 @@ mod lock;
 mod lock_notify;
 mod messages;
 mod panels;
-mod pencil;
 mod phone;
 mod pilot;
 mod privacy;
@@ -64,6 +64,7 @@ mod ui;
 mod view;
 mod weather;
 mod when;
+mod words;
 
 use app::App;
 use smithay_client_toolkit::reexports::{
@@ -132,7 +133,7 @@ fn main() {
         Some("--bench") => return bar::bench(),
         Some("--capture") => return privacy::watch(),
         Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
-        Some("--read") if args.len() > 2 => std::process::exit(pencil::words::run(&args[2], args.get(3).and_then(|k| k.parse().ok()).unwrap_or(1.0))),
+        Some("--read") if args.len() > 2 => std::process::exit(words::run(&args[2], args.get(3).and_then(|k| k.parse().ok()).unwrap_or(1.0))),
         #[cfg(feature = "gpu")]
         Some("--gpu-probe") => std::process::exit(gfx::probe::run()),
         _ => {}
@@ -390,7 +391,7 @@ fn main() {
                     stirred |= keybed::stirs(ev);
                     looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow" | "moveworkspacev2");
                     if matches!(ev, "workspacev2" | "activespecialv2") {
-                        pencil::back(app);
+                        bench::back(app);
                     }
                     match ev {
                         "custom" => {

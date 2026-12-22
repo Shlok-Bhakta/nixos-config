@@ -1,12 +1,11 @@
-use super::ink::{changed, develop, width, Mark, Paper, Roll, Tool};
-use super::table::{Raw, Table, TableView};
-use super::words::{End, Reader, Reading};
+use super::marks::ink::{changed, develop, legible, width, Mark, Paper, Tool};
+use super::steps::Steps;
 use super::*;
-use crate::contact::{hand, Ask, Print, PrintView, Scrim};
+use crate::contact::{shrink, Ask, Print, PrintView, Scrim};
 use crate::gfx::Canvas;
 use crate::ui::text::Text;
 use crate::view::{keys, Cx, Key, Out, Pointer, View, BTN_LEFT as LEFT};
-use std::sync::mpsc;
+use crate::words::{lay, Reading};
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -74,27 +73,27 @@ fn only_under_the_ink_is_it_another_picture() {
 fn undone_it_never_was_and_done_again_it_is_the_same() {
     let raw = shot(240, 160);
     let p = paper(&raw);
-    let mut roll = Roll::default();
-    let mut seen = vec![develop(&p, roll.shown(), ALL)];
+    let mut steps = Steps::default();
+    let mut seen = vec![develop(&p, steps.made(), ALL)];
     for m in some() {
-        roll.add(m);
-        seen.push(develop(&p, roll.shown(), ALL));
+        steps.add(m);
+        seen.push(develop(&p, steps.made(), ALL));
     }
     for n in (0..5).rev() {
-        assert!(roll.undo().is_some());
-        assert!(develop(&p, roll.shown(), ALL) == seen[n], "{n}");
+        assert!(steps.undo().is_some());
+        assert!(develop(&p, steps.made(), ALL) == seen[n], "{n}");
     }
-    assert!(roll.undo().is_none() && roll.undo().is_none());
+    assert!(steps.undo().is_none() && steps.undo().is_none());
     for want in &seen[1..] {
-        assert!(roll.redo().is_some());
-        assert!(develop(&p, roll.shown(), ALL) == *want);
+        assert!(steps.redo().is_some());
+        assert!(develop(&p, steps.made(), ALL) == *want);
     }
-    assert!(roll.redo().is_none());
+    assert!(steps.redo().is_none());
     // A new mark is the end of what was undone.
-    roll.undo();
-    roll.undo();
-    roll.add(line(Tool::Box, 1, &[(1.0, 1.0), (50.0, 50.0)]));
-    assert!(!roll.more() && roll.shown().len() == 4);
+    steps.undo();
+    steps.undo();
+    steps.add(line(Tool::Box, 1, &[(1.0, 1.0), (50.0, 50.0)]));
+    assert!(!steps.more() && steps.made().len() == 4);
 }
 
 #[test]
@@ -170,7 +169,7 @@ fn nothing_hidden_can_be_guessed_back() {
         // Nor does the reader get to see it.
         let blank = |s: &[u8]| {
             let mut px = s.to_vec();
-            super::ink::legible(&mut px, (200, 44), &[line(Tool::Pencil, 0, &[(1.0, 1.0), (190.0, 2.0)]), hole.clone()]);
+            legible(&mut px, (200, 44), &[line(Tool::Pencil, 0, &[(1.0, 1.0), (190.0, 2.0)]), hole.clone()]);
             px
         };
         assert!(blank(&px) == blank(&of("").0) && blank(&px)[..2000] == px[..2000]);
@@ -206,10 +205,10 @@ impl Desk {
     /// On the table and there.
     fn lay(&mut self, raw: &Raw) -> TableView {
         let p = self.print();
-        let mut t = Table::new(self.screen, p.px, p.k, false, p.roll.clone(), None);
-        t.lay(raw.clone());
+        let mut t = Table::new(self.screen, p.px, p.k, false, None, |shown| Marks::new(p.px, p.k, shown, p.steps.clone()));
+        t.on.lay(raw.clone(), false);
         let v = TableView::new(&t);
-        self.st.pencil = Some(t);
+        self.st.bench = Some(t);
         assert!(sets_off(&mut self.st, self.now) && !sets_off(&mut self.st, self.now));
         self.now += ms(500);
         v
@@ -220,7 +219,7 @@ impl Desk {
     }
 
     fn table(&self) -> &Table {
-        self.st.pencil.as_ref().unwrap()
+        self.st.bench.as_ref().unwrap()
     }
 
     fn draw(&mut self, v: &mut TableView) -> tiny_skia::Pixmap {
@@ -244,7 +243,7 @@ impl Desk {
 
     /// Drawn from one place on the picture (in its own pixels) to another.
     fn stroke(&mut self, v: &mut TableView, from: (f32, f32), to: (f32, f32)) {
-        let (at, size) = (self.table().place(), self.table().size());
+        let (at, size) = (self.table().place(), self.print().px);
         let on = |p: (f32, f32)| (at[0] + p.0 * (at[2] - at[0]) / size.0 as f32, at[1] + p.1 * (at[3] - at[1]) / size.1 as f32);
         let (a, b) = (on(from), on(to));
         self.with(|cx| v.pointer(cx, &Pointer::Motion(a.0, a.1)));
@@ -260,7 +259,7 @@ impl Desk {
 
 #[test]
 fn it_lies_in_the_middle_as_large_as_it_was_or_as_fits() {
-    let at = |size: (u32, u32), screen: (f32, f32), k: f32| Table::new(screen, size, k, false, Roll::default(), None).place();
+    let at = |size: (u32, u32), screen: (f32, f32), k: f32| Table::new(screen, size, k, false, None, |shown| Marks::new(size, k, shown, Steps::default())).place();
     let full = (1920.0, 1080.0);
     // As it was; a whole screen as large as fits; small ones in whole steps.
     let p = at((900, 600), full, 1.0);
@@ -300,8 +299,8 @@ fn what_one_sees_is_what_one_gets() {
     }
     // The tiles that grew with the lines, and all of it made at once.
     let drawn = d.draw(&mut v);
-    let whole = d.table().develop().unwrap();
-    assert_eq!(d.table().roll.shown().iter().map(|m| (m.tool, m.ink)).collect::<Vec<_>>(), [(Tool::Pencil, 0), (Tool::Arrow, 1), (Tool::Box, 2), (Tool::Hide, 0)]);
+    let whole = d.table().on.develop().unwrap();
+    assert_eq!(d.table().on.steps.made().iter().map(|m| (m.tool, m.ink)).collect::<Vec<_>>(), [(Tool::Pencil, 0), (Tool::Arrow, 1), (Tool::Box, 2), (Tool::Hide, 0)]);
     assert!(part(&drawn, &d) == whole);
     // Undone one by one it is the screenshot again.
     (0..4).for_each(|_| {
@@ -314,7 +313,7 @@ fn what_one_sees_is_what_one_gets() {
     });
     assert!(part(&d.draw(&mut v), &d) == whole);
     assert_eq!(d.key(&mut v, 46, true, false), [Ask::Done]);
-    assert_eq!(goes_back(&mut d.st, true, d.now), Some(Back::Marked(whole, (900, 600))));
+    assert_eq!(goes_back(&mut d.st, true, d.now), Some(Made::Marked(whole, (900, 600))));
 }
 
 #[test]
@@ -328,19 +327,18 @@ fn a_fitted_one_and_a_dense_screen_keep_up_with_the_line() {
         d.stroke(&mut v, (w * 0.2, h * 0.3), (w * 0.8, h * 0.6));
         d.key(&mut v, 35, false, false);
         d.stroke(&mut v, (w * 0.4, h * 0.1), (w * 0.9, h * 0.9));
-        assert!(!d.table().roll.shown().is_empty(), "{size:?}");
+        assert!(!d.table().on.steps.made().is_empty(), "{size:?}");
         let grown = d.draw(&mut v);
         // The same marks on a table that is new.
-        let roll = d.table().roll.clone();
-        d.st.contact.print.as_mut().unwrap().roll = roll;
+        let steps = d.table().on.steps.clone();
+        d.st.contact.print.as_mut().unwrap().steps = steps;
         let from = d.print().px;
-        let mut t = Table::new(screen, from, k, false, d.print().roll.clone(), None);
-        t.lay(raw.clone());
-        let (tool, ink) = (d.table().tool, d.table().ink);
-        (t.tool, t.ink) = (tool, ink);
+        let mut t = Table::new(screen, from, k, false, None, |shown| Marks::new(from, k, shown, d.print().steps.clone()));
+        t.on.lay(raw.clone(), false);
+        (t.on.tool, t.on.ink) = (d.table().on.tool, d.table().on.ink);
         t.comes(d.now - ms(1000));
         let mut v2 = TableView::new(&t);
-        d.st.pencil = Some(t);
+        d.st.bench = Some(t);
         let fresh = d.draw(&mut v2);
         let at = d.table().place().map(|v| (v * k).round() as u32);
         for y in at[1]..at[3] {
@@ -356,30 +354,30 @@ fn escape_leaves_it_as_it_was_and_the_marks_to_be_had_again() {
     let mut d = Desk::new(&raw, 1.0, (1920.0, 1080.0));
     let mut v = d.lay(&raw);
     d.stroke(&mut v, (10.0, 10.0), (300.0, 200.0));
-    assert!(matches!(goes_back(&mut d.st, true, d.now), Some(Back::Marked(..))));
+    assert!(matches!(goes_back(&mut d.st, true, d.now), Some(Made::Marked(..))));
     assert!(goes_back(&mut d.st, true, d.now).is_none(), "once");
     d.now += ms(600);
     // Again: one more, and Escape.
     let mut v = d.lay(&raw);
-    assert_eq!(d.table().roll.shown().len(), 1);
+    assert_eq!(d.table().on.steps.made().len(), 1);
     d.stroke(&mut v, (300.0, 10.0), (20.0, 200.0));
     // (With the button still down on a third.)
     let at = d.table().place();
     d.with(|cx| v.pointer(cx, &Pointer::Press { x: at[0] + 40.0, y: at[1] + 40.0, button: LEFT }));
     d.with(|cx| v.pointer(cx, &Pointer::Motion(at[0] + 140.0, at[1] + 90.0)));
     assert_eq!(d.key(&mut v, keys::ESC, false, false), [Ask::Back]);
-    assert_eq!(goes_back(&mut d.st, false, d.now), Some(Back::Same));
-    assert_eq!(d.print().roll.shown().len(), 1);
+    assert_eq!(goes_back(&mut d.st, false, d.now), Some(Made::Same));
+    assert_eq!(d.print().steps.made().len(), 1);
     d.now += ms(600);
     let mut v = d.lay(&raw);
     d.key(&mut v, 44, true, true);
     d.key(&mut v, 44, true, true);
-    assert_eq!(d.table().roll.shown().len(), 3);
+    assert_eq!(d.table().on.steps.made().len(), 3);
     // All of it undone and done: the screenshot itself.
     (0..3).for_each(|_| {
         d.key(&mut v, 44, true, false);
     });
-    assert_eq!(goes_back(&mut d.st, true, d.now), Some(Back::Bare));
+    assert_eq!(goes_back(&mut d.st, true, d.now), Some(Made::Bare));
 }
 
 /// The mouse alone does: every sign is one that can be clicked.
@@ -401,12 +399,12 @@ fn all_of_it_can_be_done_by_the_mouse() {
     click(&mut d, &mut v, "tool(box)");
     click(&mut d, &mut v, "ink(2)");
     d.stroke(&mut v, (100.0, 100.0), (500.0, 400.0));
-    let m = &d.table().roll.shown()[0];
+    let m = &d.table().on.steps.made()[0];
     assert!(m.tool == Tool::Box && m.ink == 2 && m.wide == width((900, 600), 1.0));
     click(&mut d, &mut v, "undo");
-    assert!(d.table().roll.shown().is_empty());
+    assert!(d.table().on.steps.made().is_empty());
     click(&mut d, &mut v, "redo");
-    assert_eq!(d.table().roll.shown().len(), 1);
+    assert_eq!(d.table().on.steps.made().len(), 1);
     assert_eq!(click(&mut d, &mut v, "done"), [Ask::Done]);
     assert_eq!(click(&mut d, &mut v, "away"), [Ask::Back]);
 }
@@ -424,13 +422,13 @@ fn a_print_that_leaves_takes_the_table_along() {
     let now = d.now;
     // (contact::send_off.)
     d.st.contact.print.as_mut().unwrap().leave(now, true);
-    d.st.pencil.as_mut().unwrap().shut(now);
+    d.st.bench.as_mut().unwrap().shut(now);
     d.draw(&mut v);
     assert!(v.spec().keyboard == Kb::None && v.input() == Some(vec![]) && v.animating(d.now));
     assert!(goes_back(&mut d.st, true, now).is_none());
     assert!(d.key(&mut v, keys::ENTER, false, false).is_empty());
     d.stroke(&mut v, (10.0, 10.0), (100.0, 100.0));
-    assert!(d.table().roll.shown().is_empty());
+    assert!(d.table().on.steps.made().is_empty());
     d.now += ms(80);
     assert!(d.print().over(d.now));
     assert!(d.draw(&mut v).data().iter().all(|b| *b == 0), "nothing of it is left on the screen");
@@ -457,7 +455,7 @@ fn it_turns_round_wherever_it_is() {
         d.now += ms(at);
         let t = d.print().t(d.now);
         let before = d.draw(&mut v);
-        assert_eq!(goes_back(&mut d.st, false, d.now), Some(Back::Same));
+        assert_eq!(goes_back(&mut d.st, false, d.now), Some(Made::Same));
         assert!((d.print().t(d.now) - t).abs() < 0.01, "{at}: from where it is");
         let after = d.draw(&mut v);
         let far = before.data().iter().zip(after.data()).filter(|(a, b)| a.abs_diff(**b) > 60).count();
@@ -469,70 +467,6 @@ fn it_turns_round_wherever_it_is() {
 }
 
 // ---- The words -----------------------------------------------------------------
-
-/// A program that stands in for the reader.
-fn stand_in(name: &str, does: &str) -> &'static str {
-    use std::os::unix::fs::PermissionsExt;
-    let p = std::env::temp_dir().join(format!("dotshell-reader-{}-{name}", std::process::id()));
-    std::fs::write(&p, format!("#!/bin/sh\n{does}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
-    Box::leak(p.to_str().unwrap().to_string().into_boxed_str())
-}
-
-fn start(program: &'static str) -> (Reader, mpsc::Receiver<End>) {
-    let raw = shot(300, 200);
-    let (tx, rx) = mpsc::channel();
-    let r = Reader::start(1, program, hand::encode(raw.0, raw.1), vec![], 1.0, move |e| {
-        let _ = tx.send(e);
-    });
-    (r, rx)
-}
-
-/// Whether a process that has this in its command line is alive.
-fn alive(what: &str) -> bool {
-    std::fs::read_dir("/proc").unwrap().flatten().any(|d| std::fs::read(d.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(what)) && std::fs::read_to_string(d.path().join("stat")).is_ok_and(|s| !s.contains(") Z")))
-}
-
-fn until(f: impl Fn() -> bool) -> bool {
-    (0..400).any(|_| {
-        std::thread::sleep(ms(10));
-        f()
-    })
-}
-
-#[test]
-fn a_reader_reads_the_page_and_says_the_words() {
-    // It gets a PGM of the enlarged picture, all of it.
-    let p = stand_in("reads", "n=$(wc -c); [ $n = 601615 ] || exit 3; printf '5\\t1\\t1\\t1\\t1\\t1\\t50\\t80\\t60\\t30\\t91\\thello\\n5\\t1\\t1\\t1\\t1\\t2\\t125\\t80\\t60\\t30\\t91\\tyou\\n'");
-    let (_r, rx) = start(p);
-    let End::Words(words, text) = rx.recv_timeout(ms(20_000)).unwrap() else { panic!("no words") };
-    assert_eq!(text, "hello you");
-    assert_eq!(words[0].at, [10.0, 20.0, 30.0, 30.0]);
-    let (_r, rx) = start("/nowhere/tesseract");
-    assert!(matches!(rx.recv_timeout(ms(20_000)).unwrap(), End::Missing));
-    // One that fails, and one that never listens.
-    let (_r, rx) = start(stand_in("fails", "exec cat >/dev/null; exit 1"));
-    assert!(matches!(rx.recv_timeout(ms(20_000)).unwrap(), End::Failed | End::Words(..)));
-    let (_r, rx) = start(stand_in("deaf", "exit 1"));
-    assert!(matches!(rx.recv_timeout(ms(20_000)).unwrap(), End::Failed));
-}
-
-/// The lock, another picture, the print thrown away: whatever drops the
-/// reader ends its process, and nothing is heard of it any more.
-#[test]
-fn a_reader_let_go_of_is_dead_and_silent() {
-    let p = stand_in("hangs", "exec sleep 60.0815");
-    let (r, rx) = start(p);
-    assert!(until(|| alive("60.0815")), "it runs");
-    drop(r);
-    assert!(until(|| !alive("60.0815")), "it does no more");
-    assert!(matches!(rx.recv_timeout(ms(5_000)), Err(mpsc::RecvTimeoutError::Disconnected)), "and says nothing");
-    // Called off before it has begun: it never does.
-    let (r, rx) = start(stand_in("late", "exec sleep 61.0815"));
-    drop(r);
-    assert!(matches!(rx.recv_timeout(ms(20_000)), Err(mpsc::RecvTimeoutError::Disconnected)));
-    assert!(!alive("61.0815"));
-}
 
 #[test]
 fn the_print_waits_for_the_words_and_shows_them() {

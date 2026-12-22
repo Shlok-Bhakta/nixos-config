@@ -126,6 +126,13 @@ fn png(rgba: &[u8], (w, h): (u32, u32)) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A PNG's pixels, RGBA.
+pub fn decode(png: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
+    let p = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
+    let size = (p.width(), p.height());
+    Some((p.into_raw(), size))
+}
+
 pub fn encode(rgba: Arc<Vec<u8>>, size: (u32, u32)) -> Arc<Png> {
     let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: name("png"), file: Default::default() });
     let q = p.clone();

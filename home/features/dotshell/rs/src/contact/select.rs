@@ -7,7 +7,7 @@
 // half dark and half light, so they show on any picture, and between them
 // the screen is what it was.
 use super::{put, Ask};
-use crate::pencil::signs;
+use crate::bench::signs;
 use crate::take::marks;
 use crate::gfx::Canvas;
 use crate::osd::paint::Masks;

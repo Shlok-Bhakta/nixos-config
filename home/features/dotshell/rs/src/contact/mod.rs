@@ -21,10 +21,11 @@ pub mod select;
 mod tests;
 
 use crate::app::{App, Kind};
+use crate::bench;
 use crate::gfx::Canvas;
 use crate::osd::paint::{stamp, Masks};
-use crate::pencil;
 use crate::ui::draw::Rgba;
+use crate::words;
 pub use print::{shrink, FlightView, Print, PrintView, Saved};
 #[allow(unused_imports)] // (the tour's)
 pub use select::{lattice, Field, Rect, Scrim, Sel, SelectView, To};
@@ -53,7 +54,7 @@ pub enum Ask {
     Save,
     /// Film (take/): the file goes to the trash.
     Toss,
-    /// The pencil and the letter (pencil/); and from the table, done or as
+    /// The pencil (bench/) and the letter (words/); and from the table, done or as
     /// before.
     Mark,
     Words,
@@ -116,10 +117,10 @@ pub fn handle(app: &mut App, ask: Ask) {
         Ask::Drag(x, y) => hand::lift(app, (x, y)),
         Ask::Save => hand::save(app),
         Ask::Toss => crate::take::toss(app),
-        Ask::Mark => pencil::mark(app),
-        Ask::Words => pencil::words::ask(app),
-        Ask::Done => pencil::done(app),
-        Ask::Back => pencil::back(app),
+        Ask::Mark => bench::mark(app),
+        Ask::Words => words::ask(app),
+        Ask::Done => bench::done(app),
+        Ask::Back => bench::back(app),
     }
 }
 
@@ -167,14 +168,14 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
             app.png = Some(hand::Goods::Picture(png.clone()));
             app.negative = Some(png);
             app.close_kind(Kind::Flight);
-            pencil::begin(app, from, (rgba, size));
+            bench::begin(app, from, (rgba, size));
             corner(app, monitor);
         }
         Some(_) => {
             drop(rgba);
             send(app, hand::Goods::Picture(png), monitor);
             if to == To::Words {
-                pencil::words::ask(app);
+                words::ask(app);
             }
         }
         None => {}
@@ -222,7 +223,7 @@ pub fn set_off(app: &mut App) {
 pub fn send_off(app: &mut App, quick: bool) {
     let Some(p) = app.st.contact.print.as_mut() else { return };
     p.leave(Instant::now(), quick);
-    pencil::shut(app);
+    bench::shut(app);
     let Some(p) = app.st.contact.print.as_ref() else { return };
     if p.born.is_none() {
         // Nobody has seen it.
@@ -240,7 +241,7 @@ pub fn end(app: &mut App) {
         capture::uncover(app, &p.monitor);
     }
     app.png = None;
-    pencil::end(app);
+    bench::end(app);
     app.close_kind(Kind::Flight);
     app.close_kind(Kind::Print);
     app.st.contact.scrims.clear();
@@ -255,7 +256,7 @@ pub fn sweep(app: &mut App) {
     if app.st.contact.print.as_ref().is_some_and(|p| p.over(now) && !p.lifted) {
         end(app);
     }
-    pencil::sweep(app);
+    bench::sweep(app);
     crate::take::late(app);
     capture::go(app);
 }
@@ -272,7 +273,7 @@ pub fn look(app: &mut App) {
 /// The session locks: the frozen screens go, and the print.
 pub fn purge(app: &mut App) {
     capture::call_off(app);
-    pencil::end(app);
+    bench::end(app);
     app.st.contact = Contact::default();
     for k in [Kind::Select, Kind::Flight, Kind::Print] {
         app.close_kind(k);

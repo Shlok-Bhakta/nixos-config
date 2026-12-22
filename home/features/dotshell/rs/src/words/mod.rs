@@ -1,11 +1,18 @@
-// The words in a print. Tesseract reads them, in a process of its own on this
-// machine: the picture goes in through a pipe and the words come out through
-// one, so nothing of either is ever in a file, and nothing is logged. It ends
-// with the shell, with the print, with the lock, and after a few seconds
-// whatever happens.
-use super::ink::{legible, Mark};
-use super::{lay, prep};
+// The words in a print: its letter reads them, or T in the lattice. Tesseract
+// does, in a process of its own on this machine: the picture goes in through a
+// pipe and the words come out through one, so nothing of either is ever in a
+// file, and nothing is logged. It ends with the shell, with the print, with
+// the lock, and after a few seconds whatever happens.
+//
+//   prep.rs  the picture as the reader likes it
+//   lay.rs   the words as lines and columns
+pub mod lay;
+pub mod prep;
+#[cfg(test)]
+mod tests;
+
 use crate::app::App;
+use crate::bench::marks::ink::{legible, Mark};
 use crate::contact::hand::{Goods, Png};
 use crate::contact::put;
 use crate::gfx::Canvas;
@@ -170,7 +177,7 @@ impl Reader {
         let leash = Arc::new(Mutex::new(Leash::default()));
         let l = leash.clone();
         let _ = std::thread::Builder::new().name("read".into()).spawn(move || {
-            let end = png.get().and_then(|d| super::decode(&d)).map_or(End::Failed, |(mut px, size)| {
+            let end = png.get().and_then(|d| crate::contact::hand::decode(&d)).map_or(End::Failed, |(mut px, size)| {
                 legible(&mut px, size, &marks);
                 read(program, &px, size, k, &l)
             });
@@ -236,7 +243,7 @@ fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Le
 
 /// `dotshell --read <png> [pixels to one of the shell's]`: prints them.
 pub fn run(path: &str, k: f32) -> i32 {
-    let Some((px, size)) = std::fs::read(path).ok().and_then(|d| super::decode(&d)) else {
+    let Some((px, size)) = std::fs::read(path).ok().and_then(|d| crate::contact::hand::decode(&d)) else {
         eprintln!("dotshell: no picture: {path}");
         return 1;
     };
@@ -283,7 +290,7 @@ pub fn ask(app: &mut App) {
     app.reads = app.reads.wrapping_add(1);
     let id = app.reads;
     let (tx, rx) = channel::channel::<End>();
-    app.reader = Some(Reader::start(id, program(), png, p.roll.shown().to_vec(), p.k, move |e| {
+    app.reader = Some(Reader::start(id, program(), png, p.steps.made().to_vec(), p.k, move |e| {
         let _ = tx.send(e);
     }));
     let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| {
@@ -294,7 +301,7 @@ pub fn ask(app: &mut App) {
     let _ = app.lp.insert_source(Timer::from_duration(LONG), move |_, _, app: &mut App| {
         if app.reader.as_ref().is_some_and(|r| r.id == id) {
             hush(app);
-            super::say(app, "The words took too long", "The clipboard is as it was.");
+            say(app, "The words took too long", "The clipboard is as it was.");
         }
         TimeoutAction::Drop
     });
@@ -336,12 +343,17 @@ fn came(app: &mut App, id: u32, end: End) {
         }
         End::Missing => {
             p.read = None;
-            super::say(app, "Nothing here can read", "tesseract is not installed.");
+            say(app, "Nothing here can read", "tesseract is not installed.");
         }
         End::Failed => {
             p.read = None;
-            super::say(app, "The words could not be read", "The clipboard is as it was.");
+            say(app, "The words could not be read", "The clipboard is as it was.");
         }
     }
     app.dirty_all();
+}
+
+/// One line about what is not possible.
+fn say(app: &mut App, what: &str, more: &str) {
+    crate::take::say(app, false, what, more);
 }

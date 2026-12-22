@@ -75,7 +75,7 @@ pub enum Kind {
     Select,
     Flight,
     Print,
-    /// The table a print is marked on (pencil/).
+    /// The table a print is marked on (bench/).
     Table,
     /// The dots round what is being filmed, a surface for each side (take/).
     Marks,
@@ -191,7 +191,7 @@ pub struct App {
     pub png: Option<crate::contact::hand::Goods>,
     /// The screenshot under a marked one, and who reads the words in it.
     pub negative: Option<std::sync::Arc<crate::contact::hand::Png>>,
-    pub reader: Option<crate::pencil::words::Reader>,
+    pub reader: Option<crate::words::Reader>,
     pub reads: u32,
     pub lift: Option<crate::contact::hand::Lift>,
     /// Dropped, on programs that are not done with it.
@@ -329,7 +329,7 @@ impl App {
         }
         // (What is only looked at in between puts a table away, not its print.)
         if matches!(kind, Kind::Panel | Kind::Blind | Kind::Cut | Kind::Strip | Kind::Select) {
-            crate::pencil::back(self);
+            crate::bench::back(self);
         }
         let monitor = self.monitor_of(&output);
         let size = self.outputs.info(&output).and_then(|i| i.logical_size);
@@ -1257,9 +1257,9 @@ impl CompositorHandler for App {
             // The print is in its corner: the surface it flew on goes.
             Some(Kind::Print) => {
                 self.close_kind(Kind::Flight);
-                crate::pencil::landed(self);
+                crate::bench::landed(self);
             }
-            Some(Kind::Table) => crate::pencil::seen(self),
+            Some(Kind::Table) => crate::bench::seen(self),
             None => crate::contact::capture::seen(self, surface),
             _ => {}
         }

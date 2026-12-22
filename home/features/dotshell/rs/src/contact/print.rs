@@ -17,19 +17,20 @@
 // and its file in the trash.
 //
 // With the pointer on it, that of a screenshot has two signs at its left
-// edge: a pencil, and it flies back out to be marked (pencil/); a letter, and
+// edge: a pencil, and it flies back out to be marked (bench/); a letter, and
 // the words in it are read. While they are, a row of dots goes over it; then
 // they light up where they are.
 use super::select::{Rect, Scrim};
 use super::{put, Ask};
+use crate::bench::{marks::ink::Mark, signs, steps::Steps};
 use crate::gfx::{Canvas, Pic};
 use crate::osd::paint::Masks;
-use crate::pencil::{ink::Roll, signs, words::Reading};
 use crate::theme::*;
 use crate::ui::draw::Rgba;
 use crate::ui::flow::{Curve, Glide};
 use crate::ui::{rrect, rrect_border};
 use crate::view::{out_cubic, Cx, Out, Pointer, Spec, View, BTN_LEFT};
+use crate::words::Reading;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
@@ -47,6 +48,11 @@ const AIR: f32 = 32.0;
 const P: f32 = 4.0;
 const LAMPS: u32 = 8;
 const LAMP_STEP: f32 = 8.0;
+
+/// What a print has at its edge for the pointer: the dots, their colour, and
+/// what a click there asks for. A screenshot can be marked and read.
+type Sign = (&'static [&'static str], Rgba, Ask);
+const PICTURE: &[Sign] = &[(signs::PENCIL, RED, Ask::Mark), (signs::LETTER, YELLOW, Ask::Words)];
 
 /// It has landed, and it is a photo.
 pub const LAND: f32 = 260.0;
@@ -162,13 +168,13 @@ pub struct Print {
     /// Over a fullscreen window: you asked for it.
     pub above: bool,
     /// What is drawn on it.
-    pub roll: Roll,
+    pub steps: Steps<Mark>,
     /// On its way back out of its corner since then, from so far in its
     /// flight; or out.
     out: Option<(Instant, f32)>,
     /// The table is not ready for the picture.
     pub held: bool,
-    /// 1: its two signs are out; and the one under the pointer.
+    /// 1: its signs are out; and the one under the pointer.
     peek: Glide,
     sign: Option<usize>,
     pub read: Option<Reading>,
@@ -277,7 +283,7 @@ impl Print {
             px: (w as u32, h as u32),
             k: 1.0,
             above: false,
-            roll: Roll::default(),
+            steps: Steps::default(),
             out: None,
             held: false,
             peek: Glide::still(0.0),
@@ -472,7 +478,7 @@ impl Print {
     fn enter(&mut self, on: bool, now: Instant) {
         self.hover = on;
         self.sign = self.sign.filter(|_| on);
-        if self.signs() {
+        if !self.signs().is_empty() {
             self.peek.toward(if on && !self.ended { 1.0 } else { 0.0 }, now, PEEK);
         }
         if let Some(f) = self.film.as_mut() {
@@ -487,20 +493,21 @@ impl Print {
         }
     }
 
-    /// It can be marked and read.
-    fn signs(&self) -> bool {
-        self.film.is_none()
+    /// (A film's has none.)
+    fn signs(&self) -> &'static [Sign] {
+        if self.film.is_none() { PICTURE } else { &[] }
     }
 
     /// Where its signs are when they are out, from the card's corner.
-    fn tabs(&self) -> [(f32, f32); 2] {
-        let y = ((self.card[3] - self.card[1]) / 2.0).floor();
-        [(-TAB.0, y - TAB.1 - 1.0), (-TAB.0, y + 1.0)]
+    fn tabs(&self) -> Vec<(f32, f32)> {
+        let (n, by) = (self.signs().len(), TAB.1 + 2.0);
+        let y = ((self.card[3] - self.card[1]) / 2.0).floor() - (n as f32 * by / 2.0).floor() + 1.0;
+        (0..n).map(|i| (-TAB.0, y + i as f32 * by)).collect()
     }
 
     /// The sign at this place, from the card's corner.
     fn tab_at(&self, x: f32, y: f32) -> Option<usize> {
-        if !self.signs() || self.peek.end() < 1.0 {
+        if self.peek.end() < 1.0 {
             return None;
         }
         self.tabs().iter().position(|t| x >= t.0 && x < t.0 + TAB.0 && y >= t.1 - 1.0 && y < t.1 + TAB.1 + 1.0)
@@ -555,13 +562,12 @@ impl Print {
         let (x, y, w, h) = (x - dx, y - dy, r - x, b - y);
         let peek = self.peek.get(now);
         if plate > 0.0 && peek > 0.0 {
-            for (i, (tx, ty)) in self.tabs().into_iter().enumerate() {
+            for (i, ((tx, ty), (rows, c, _))) in self.tabs().into_iter().zip(self.signs()).enumerate() {
                 // (Out from under the card, and as wide as there is of it.)
                 let (tx, ty) = (x + tx + ((1.0 - peek) * TAB.0).round(), y + ty);
                 let lit = self.sign == Some(i);
                 rrect(cv, tx, ty, TAB.0 + 12.0, TAB.1, 8.0, if lit { SURFACE0 } else { CRUST }.a(plate));
                 rrect_border(cv, tx, ty, TAB.0 + 12.0, TAB.1, 8.0, SURFACE0.a(plate));
-                let (rows, c) = if i == 0 { (signs::PENCIL, RED) } else { (signs::LETTER, YELLOW) };
                 signs::draw(cv, rows, (tx + 1.0, ty, TAB.0, TAB.1), c.a(plate * if lit { 1.0 } else { 0.8 }));
             }
         }
@@ -813,7 +819,7 @@ impl View for PrintView {
             cx.out.push(Out::Contact(Ask::Toss));
         }
         p.draw(cv, &self.mask, now, (p.card[0] - AIR, p.card[1] - AIR));
-        let tabs = if p.signs() && p.peek.end() > 0.0 { p.tabs().to_vec() } else { vec![] };
+        let tabs = if p.peek.end() > 0.0 { p.tabs() } else { vec![] };
         self.tabs = tabs.into_iter().map(|t| ((AIR + t.0) as i32, (AIR + t.1) as i32 - 1, TAB.0 as i32, TAB.1 as i32 + 2)).collect();
         self.busy = p.busy(now);
         // Still but for the next of its eight dots: one redraw, then.
@@ -863,8 +869,8 @@ impl View for PrintView {
             }
             Pointer::Release { button: BTN_LEFT, .. } if self.tapped.is_some() => {
                 let sign = self.tapped.take();
-                if sign == p.sign && !p.ended {
-                    cx.out.push(Out::Contact(if sign == Some(0) { Ask::Mark } else { Ask::Words }));
+                if let Some((_, _, ask)) = sign.filter(|_| sign == p.sign && !p.ended).and_then(|i| p.signs().get(i)) {
+                    cx.out.push(Out::Contact(ask.clone()));
                 }
             }
             Pointer::Motion(x, y) => {

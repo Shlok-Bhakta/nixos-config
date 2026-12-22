@@ -2,13 +2,16 @@
 // compositor. The screen as it is drawn is what is frozen; the surfaces are
 // configured, seen and closed as app.rs has them.
 use super::tour::Hung;
+use crate::bench;
+use crate::bench::marks::{Made, Marks, Raw};
+use crate::bench::table::{Table, TableView};
 use crate::contact::{shrink, Ask, Field, FlightView, Print, PrintView, Rect, Saved, Sel, SelectView, To};
 use crate::gfx::Canvas;
-use crate::pencil::{self, table::{Raw, Table, TableView}, words::Reading, lay};
 use crate::state::State;
 use crate::ui::flow::Glide;
 use crate::ui::text::Text;
 use crate::view::{Cx, Out, Pointer};
+use crate::words::{self, lay, Reading};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::{PixmapPaint, Transform};
@@ -88,7 +91,7 @@ impl Shoot {
         if let Some(p) = st.contact.print.as_mut() {
             p.leave(now, true);
         }
-        if let Some(t) = st.pencil.as_mut().filter(|t| t.open) {
+        if let Some(t) = st.bench.as_mut().filter(|t| t.open) {
             t.shut(now);
         }
         self.reading = None;
@@ -97,21 +100,21 @@ impl Shoot {
 
     fn lay(&mut self, st: &mut State, text: &mut Text, now: Instant, f: u64, with: With, from: Option<Rect>) {
         let Some(p) = st.contact.print.as_ref() else { return };
-        let mut t = Table::new((1920.0, 1080.0), p.px, p.k, false, p.roll.clone(), from);
+        let mut t = Table::new((1920.0, 1080.0), p.px, p.k, false, from, |shown| Marks::new(p.px, p.k, shown, p.steps.clone()));
         if let Some(r) = &self.raw {
-            t.lay(r.clone());
+            t.on.lay(r.clone(), t.grows());
         }
         let v = TableView::new(&t);
-        st.pencil = Some(t);
+        st.bench = Some(t);
         self.table = Some(Hung::open(Box::new(v), &mut cx(st, text, &mut vec![], now), f, with));
     }
 
-    /// pencil::done and back.
+    /// bench::done and back.
     pub fn goes_back(&mut self, st: &mut State, keep: bool, now: Instant) {
         self.sets_off(st, now);
-        match pencil::goes_back(st, keep, now) {
-            Some(pencil::Back::Marked(px, size)) => self.marked = Some((Arc::new(px), size)),
-            Some(pencil::Back::Bare) => self.marked = self.raw.clone(),
+        match bench::goes_back(st, keep, now) {
+            Some(Made::Marked(px, size)) => self.marked = Some((Arc::new(px), size)),
+            Some(Made::Bare) => self.marked = self.raw.clone(),
             _ => {}
         }
         if let Some(h) = self.print.as_mut() {
@@ -121,7 +124,7 @@ impl Shoot {
     }
 
     fn sets_off(&mut self, st: &mut State, now: Instant) {
-        if pencil::sets_off(st, now) {
+        if bench::sets_off(st, now) {
             self.uncover(st);
             self.table.iter_mut().chain(&mut self.print).for_each(|h| h.dirty = true);
         }
@@ -132,7 +135,7 @@ impl Shoot {
         p.read = Some(Reading::new(now));
         let began = Instant::now();
         let (words, ms) = if std::env::var_os("DOTSHELL_TOUR_READ").is_some() {
-            let words = pencil::words::at_once(&px, size, p.k);
+            let words = words::at_once(&px, size, p.k);
             (words, began.elapsed().as_millis() as u64)
         } else {
             // (Lines of words where there may be none.)
@@ -151,7 +154,7 @@ impl Shoot {
 
     pub fn purge(&mut self, st: &mut State) {
         st.contact = Default::default();
-        st.pencil = None;
+        st.bench = None;
         self.filmer.purge(st);
         *self = Shoot { aims: std::mem::take(&mut self.aims), takes: self.takes, reads: self.reads, ..Default::default() };
     }
@@ -238,7 +241,7 @@ impl Shoot {
     fn end(&mut self, st: &mut State) {
         st.contact.print = None;
         st.contact.scrims.clear();
-        st.pencil = None;
+        st.bench = None;
         (self.flight, self.print, self.table) = (None, None, None);
         (self.raw, self.marked, self.reading) = (None, None, None);
         self.swapped = true;
@@ -263,8 +266,8 @@ impl Shoot {
         }
         if self.print.as_ref().is_some_and(|h| h.sent) {
             self.flight = None;
-            if st.pencil.as_ref().is_some_and(|t| !t.open) && st.contact.print.as_ref().is_some_and(|p| !p.away() && p.landed(now)) {
-                (self.table, st.pencil) = (None, None);
+            if st.bench.as_ref().is_some_and(|t| !t.open) && st.contact.print.as_ref().is_some_and(|p| !p.away() && p.landed(now)) {
+                (self.table, st.bench) = (None, None);
                 self.swapped = true;
             }
         }
@@ -319,6 +322,6 @@ impl Shoot {
     }
 
     pub fn flying(&self, st: &State, now: Instant) -> bool {
-        st.contact.print.as_ref().is_some_and(|p: &Print| p.born.is_some() && !p.landed(now)) || st.pencil.is_some()
+        st.contact.print.as_ref().is_some_and(|p: &Print| p.born.is_some() && !p.landed(now)) || st.bench.is_some()
     }
 }

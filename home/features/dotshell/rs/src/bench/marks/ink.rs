@@ -1,5 +1,5 @@
 // The marks on a print, in the screenshot's own pixels: what the table shows
-// (table.rs) and what goes on the clipboard come from the same few lines, so
+// (mod.rs) and what goes on the clipboard come from the same few lines, so
 // they cannot differ. Any part of the marked picture can be asked for by
 // itself, and is worked out from the screenshot and the marks each time:
 // undoing a mark is leaving it out.
@@ -33,46 +33,6 @@ pub struct Mark {
     pub wide: f32,
     /// Where the pencil went; of the others the two ends.
     pub at: Vec<(f32, f32)>,
-}
-
-/// The marks in the order they were made, and those that were undone.
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct Roll {
-    all: Vec<Mark>,
-    n: usize,
-}
-
-impl Roll {
-    pub fn shown(&self) -> &[Mark] {
-        &self.all[..self.n]
-    }
-    pub fn add(&mut self, m: Mark) {
-        self.all.truncate(self.n);
-        self.all.push(m);
-        self.n += 1;
-    }
-    /// The one that goes.
-    pub fn undo(&mut self) -> Option<&Mark> {
-        self.n = self.n.checked_sub(1)?;
-        self.all.get(self.n)
-    }
-    pub fn more(&self) -> bool {
-        self.n < self.all.len()
-    }
-    /// The one that is back.
-    pub fn redo(&mut self) -> Option<&Mark> {
-        self.more().then(|| self.n += 1)?;
-        self.all.get(self.n - 1)
-    }
-    /// It shows what it did then. What has been drawn on top since counts as
-    /// undone: a slip of the finger on Escape costs nothing.
-    pub fn back_to(&mut self, then: &Roll) {
-        if self.all.len() >= then.n && self.all[..then.n] == then.all[..then.n] {
-            self.n = then.n;
-        } else {
-            *self = then.clone();
-        }
-    }
 }
 
 /// A piece of line, round at both ends.
