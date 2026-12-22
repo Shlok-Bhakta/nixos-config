@@ -137,6 +137,39 @@ fn tidy(s: &str) -> String {
     lines.iter().take(12).map(|l| l.get(all..).unwrap_or("")).collect::<Vec<_>>().join("\n").trim_end().to_string()
 }
 
+/// So many cells of the font a text takes.
+fn cells(s: &str) -> usize {
+    s.chars().map(|c| if c as u32 >= 0x1100 && c != '…' && c != '⏎' { 2 } else { 1 }).sum()
+}
+
+/// A line broken between words, as many cells wide as there are. (The text
+/// engine's own breaking can leave the space at the start of the next line.
+/// A word longer than a line is still left to it.)
+pub fn broken(line: &str, room: usize) -> Vec<String> {
+    let body = line.trim_start_matches(' ');
+    let mut out: Vec<String> = vec![];
+    let mut now = line[..line.len() - body.len()].to_string();
+    let mut first = true;
+    for word in body.split(' ') {
+        if !first && cells(&now) + 1 + cells(word) > room {
+            out.push(std::mem::take(&mut now).trim_end().to_string());
+            first = true;
+        }
+        if first && word.is_empty() {
+            continue;
+        }
+        if !first {
+            now.push(' ');
+        }
+        now.push_str(word);
+        first = false;
+    }
+    if !first || out.is_empty() {
+        out.push(now);
+    }
+    out
+}
+
 /// Text on a frame: as large as it goes for a word or a line, small from a
 /// few lines on, and never part of a line.
 fn write(text: &mut Text, pm: &mut Canvas, s: &str, c: Rgba) {
@@ -152,7 +185,8 @@ fn write(text: &mut Text, pm: &mut Canvas, s: &str, c: Rgba) {
         // are cut at the frame's edge, which keeps their shape, not wrapped.
         let long = (w / (size * 0.6)) as usize;
         let shape = last && s.lines().count() > 2;
-        let clipped: Vec<String> = s.lines().take(most + 1).map(|l| if shape && l.chars().count() > long { l.chars().take(long - 1).chain(['…']).collect() } else { l.to_string() }).collect();
+        let fit = |l: &str| if shape && l.chars().count() > long { vec![l.chars().take(long - 1).chain(['…']).collect()] } else { broken(l, long) };
+        let clipped: Vec<String> = s.lines().take(most + 1).flat_map(fit).take(most + 1).collect();
         let lines: Vec<&str> = clipped.iter().map(|l| l.as_str()).collect();
         // (A word is not cut to have it large.)
         if !last && (lines.len() > most || word * size * 0.6 > w || high(s) > room) {
@@ -160,7 +194,17 @@ fn write(text: &mut Text, pm: &mut Canvas, s: &str, c: Rgba) {
         }
         // As many of its lines as there is room for, the last with a sign
         // that there are more; if the first alone is too long, that is cut.
-        let cut = |n: usize| if n < lines.len() { lines[..n].join("\n") + " …" } else { lines.join("\n") };
+        let cut = |n: usize| {
+            if n == lines.len() {
+                return lines.join("\n");
+            }
+            let mut end = lines[n - 1].to_string();
+            while cells(&end) <= long && cells(&end) + 2 > long {
+                end.pop();
+            }
+            end.push_str(if end.is_empty() { "…" } else { " …" });
+            [&lines[..n - 1], &[&end]].concat().join("\n")
+        };
         let n = (1..=lines.len().min(most)).rev().find(|n| *n == 1 || high(&cut(*n)) <= room).unwrap_or(1);
         let s = if high(&cut(n)) > room { lines[0].to_string() } else { cut(n) };
         let tall = high(&s).min(line * most as f32);

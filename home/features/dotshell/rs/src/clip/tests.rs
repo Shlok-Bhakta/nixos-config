@@ -202,3 +202,18 @@ fn nothing_flickers() {
         }
     }
 }
+
+#[test]
+fn lines_are_broken_between_words() {
+    let b = |s: &str, n| super::film::broken(s, n);
+    assert_eq!(b("correct horse battery", 14), ["correct horse", "battery"]);
+    assert_eq!(b("correct horse battery", 13), ["correct horse", "battery"]);
+    assert_eq!(b("correct horse battery", 12), ["correct", "horse", "battery"]);
+    // Two cells for what is wide, and no space is carried over.
+    assert_eq!(b("a 😀  b", 4), ["a 😀", "b"]);
+    // An indent stays, and so does a word that has no room anywhere.
+    assert_eq!(b("  let x = 1;", 20), ["  let x = 1;"]);
+    assert_eq!(b("see https://wayland.app/protocols", 10), ["see", "https://wayland.app/protocols"]);
+    assert_eq!(b("", 10), [""]);
+    assert_eq!(b("   ", 10), ["   "]);
+}

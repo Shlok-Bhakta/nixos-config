@@ -26,8 +26,11 @@ fn view(w: u32, h: u32, top: Rgba, low: Rgba, moon: Rgba) -> Pixmap {
             crate::ui::fill(&mut cv, x as f32, y.round(), 1.0, fh - y.round(), c);
         }
     }
-    let Canvas::Cpu(p) = cv else { unreachable!() };
-    p
+    match cv {
+        Canvas::Cpu(p) => p,
+        #[cfg(feature = "gpu")]
+        _ => unreachable!(),
+    }
 }
 
 /// The history, and all of its clips as they would be read.
