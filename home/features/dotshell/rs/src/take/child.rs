@@ -56,9 +56,12 @@ fn command(how: How, r: &Reel, to: i32) -> Command {
             c.args(["-b", &format!("{} B", rate(r.px) / 8), "-g", &geometry, "-f", &to]);
         }
         How::Cpu => {
-            c.args(["-o", &r.monitor, "-g", &geometry, "-m", "matroska", "-c", "libx264", "-r", "60", "-x", "yuv420p"]);
-            c.args(["-F", "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p"]);
-            c.args(["-p", "preset=veryfast", "-p", "crf=20", "-p", "g=60", "-f", &to]);
+            // (60 a second at most; of those that are like the one before
+            // only every sixth. Without any, a still screen's film would be
+            // in the coder's and the file's buffers, and gone if it is killed.)
+            c.args(["-o", &r.monitor, "-g", &geometry, "-m", "matroska", "-c", "libx264", "-x", "yuv420p"]);
+            c.args(["-F", "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,fps=60,mpdecimate=max=5:hi=0:lo=0:frac=0"]);
+            c.args(["-p", "preset=veryfast", "-p", "tune=zerolatency", "-p", "crf=20", "-p", "g=60", "-f", &to]);
         }
     }
     c
