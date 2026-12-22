@@ -32,6 +32,8 @@ pub struct NotifPanel {
     stood: Vec<(CardKey, f32)>,
     /// The card just opened or folded: that one stays put.
     hold: Option<CardKey>,
+    /// How far the list was scrolled for that so far.
+    slid: f32,
     /// The card the keyboard went to is brought into sight until then.
     reveal: Option<Instant>,
     /// The keyboard is on the header: on one of HEADER.
@@ -66,6 +68,7 @@ impl NotifPanel {
             free: false,
             stood: vec![],
             hold: None,
+            slid: 0.0,
             reveal: None,
             head: None,
             boot: None,
@@ -234,7 +237,15 @@ impl NotifPanel {
 
     /// How far the list is scrolled as it is seen, on a whole pixel.
     fn off(&self, now: Instant) -> f32 {
-        (self.scroll + self.push.get(now)).clamp(0.0, (self.deck.height(now) - self.view(now)).max(0.0)).round()
+        (self.scroll + self.push.get(now)).clamp(0.0, self.way(now)).round()
+    }
+
+    /// How far it can be scrolled. (While it grows that may be a few pixels
+    /// further than it is long yet: less than anyone sees, and what is held
+    /// need not give way for them.)
+    fn way(&self, now: Instant) -> f32 {
+        let tall = self.deck.height(now);
+        ((tall + 8.0).min(tall.max(self.deck.end())) - LIST_MAX).max(0.0)
     }
 
     /// How much of the list shows.
@@ -245,20 +256,13 @@ impl NotifPanel {
     /// The list's place this frame: scrolled, what stood in the window
     /// stands there still, whatever came, went or grew above it.
     fn anchor(&mut self, now: Instant) {
-        let tops = self.deck.tops(now);
-        if self.scroll > 0.0 || self.hold.is_some() {
-            let whole = self.deck.flow.busy(now);
-            let base = self.deck.flow.base.as_ref().filter(|_| whole);
-            let first = base.into_iter().chain(self.hold.iter()).filter_map(|k| self.stood.iter().find(|s| s.0 == *k)).chain(self.stood.iter());
-            let still = first.filter_map(|(k, was)| tops.iter().find(|t| t.0 == *k).map(|t| (k.clone(), t.1 - *was))).next();
-            if let Some((k, s)) = still {
-                // (Where there is no way to go yet it gives way, for good: to
-                // catch up once there is would take it there and back.)
-                let way = if self.reveal.is_some() { f32::MAX } else { (self.deck.height(now) - LIST_MAX).max(0.0) };
-                self.scroll = s.min(way);
-                // (That one, until all of it rests.)
-                self.hold = Some(k);
-            }
+        if self.deck.flow.busy(now) && self.deck.flow.base.is_some() {
+            // (Where there is no way to go yet it gives way, for good: to
+            // catch up once there is would take it there and back.)
+            let way = if self.reveal.is_some() { f32::MAX } else { self.way(now) };
+            self.scroll = self.scroll.clamp(0.0, way);
+            // (That one, until all of it rests.)
+            self.hold = self.deck.flow.base.clone();
         }
         if self.reveal.is_some_and(|t| now >= t) {
             self.reveal = None;
@@ -331,8 +335,12 @@ impl Panel for NotifPanel {
         // (A list that is all in sight, or pushed against an end, hangs from
         // its top.)
         let held = self.free && self.deck.end().max(self.deck.height(now)) > LIST_MAX;
-        let hold: Vec<CardKey> = if held && (self.scroll > 0.0 || self.hold.is_some()) { self.hold.iter().chain(self.stood.iter().map(|s| &s.0)).cloned().collect() } else { vec![] };
+        let hold: Vec<CardKey> = if held && self.scroll > 0.0 || self.hold.is_some() { self.hold.iter().chain(self.stood.iter().map(|s| &s.0)).cloned().collect() } else { vec![] };
+        // (As far as it has come, and on from there for what is new.)
+        self.scroll = (self.scroll + self.deck.flow.slid(now) - self.slid).max(0.0);
+        self.deck.window(self.scroll, LIST_MAX);
         self.deck.sync(cx.text, list, Some(EMPTY), &hold, now);
+        self.slid = self.deck.flow.slid(now);
         self.anchor(now);
         if self.boot.is_none() {
             // Two swells as it opens, then it rests.
@@ -1173,7 +1181,7 @@ mod tests {
         let mut tops = vec![];
         for k in 0..60 {
             if (1..5).contains(&k) {
-                d.st.notifs.incoming(long(10 + k, &format!("App {k}")), d.now);
+                d.st.notifs.incoming(long(20 + k, &format!("App {k}")), d.now);
             }
             d.frame();
             tops.extend(d.at("card:1").map(|r| r.1));

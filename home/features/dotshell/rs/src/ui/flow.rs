@@ -235,11 +235,16 @@ pub struct Flow<K, T> {
     begun: bool,
     /// The item that stands still on screen while the view is scrolled.
     pub base: Option<K>,
+    /// How far down the column the view begins, and how much of it shows.
+    pub view: (f32, f32),
+    /// What `base` gives way by on the way: at an end of the column it
+    /// cannot quite stay where it is.
+    give: f32,
 }
 
 impl<K, T> Default for Flow<K, T> {
     fn default() -> Self {
-        Flow { items: vec![], end: Way(0.0, 0.0), clock: Glide::still(1.0), begun: false, base: None }
+        Flow { items: vec![], end: Way(0.0, 0.0), clock: Glide::still(1.0), begun: false, base: None, view: (0.0, f32::MAX), give: 0.0 }
     }
 }
 
@@ -395,6 +400,11 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
         // be rounded anew.)
         if !same || !moving {
             self.base = hold.iter().find(|k| self.items.iter().any(|i| !i.going() && i.key == **k)).cloned();
+            self.give = 0.0;
+            if self.base.is_some() {
+                let to = self.view.0 + self.stillness();
+                self.give = (to - to.clamp(0.0, (end - self.view.1).max(0.0))).round();
+            }
         }
         let held = self.base.as_ref().and_then(|k| self.items.iter().find(|i| i.key == *k)).and_then(|i| moved(&i.key, i.y.1)).unwrap_or(0.0);
         for i in self.items.iter_mut().filter(|i| !i.going()) {
@@ -404,9 +414,14 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
         }
     }
 
-    /// How far what stands still on screen goes in the column.
+    /// How far a view goes down the column for that to stand still.
     fn stillness(&self) -> f32 {
-        self.base.as_ref().and_then(|k| self.items.iter().find(|i| !i.going() && i.key == *k)).map_or(0.0, |i| i.y.1 - i.y.0)
+        self.base.as_ref().and_then(|k| self.items.iter().find(|i| !i.going() && i.key == *k)).map_or(0.0, |i| i.y.1 - i.y.0 - self.give)
+    }
+
+    /// How far of that it has gone.
+    pub fn slid(&self, now: Instant) -> f32 {
+        -self.steps(now).at(-self.stillness())
     }
 
     /// Where everything is on its way, seen from what stands still on
@@ -414,15 +429,8 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
     fn laid(&self, now: Instant) -> Laid {
         let e = self.clock.get(now);
         let still = self.stillness();
-        // Its top, the card's lower edge, and that of all of it.
-        let edges = |i: &Item<K, T>| {
-            let (a, b) = (Way(i.y.0, i.y.1), Way(i.y.0 + i.tall.0, i.y.1 + i.tall.1));
-            [a, b, Way(b.0 + i.edge.0, b.1 + i.edge.1)]
-        };
         let way = |w: Way| w.1 - w.0 - still;
-        // (What leaves is rounded by itself: it may be gone before the rest
-        // is there, and must not move that.)
-        let steps = Steps::new(self.items.iter().filter(|i| !i.going()).flat_map(edges).chain([Way(0.0, 0.0), self.end]).map(way), e);
+        let (steps, edges) = (self.steps(now), Item::edges);
         // (Told from the column's top, which a view pushed against that end
         // shows without a move.)
         let top = steps.at(-still);
@@ -436,6 +444,14 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
             l.whole.push(w - y);
         }
         l
+    }
+
+    /// (What leaves is rounded by itself: it may be gone before the rest is
+    /// there, and must not move that.)
+    fn steps(&self, now: Instant) -> Steps {
+        let still = self.stillness();
+        let all = self.items.iter().filter(|i| !i.going()).flat_map(Item::edges).chain([Way(0.0, 0.0), self.end]);
+        Steps::new(all.map(|w| w.1 - w.0 - still), self.clock.get(now))
     }
 
     /// The column's height now.
@@ -573,6 +589,11 @@ impl<K: Clone + PartialEq, T> Flow<K, T> {
 }
 
 impl<K, T> Item<K, T> {
+    /// Its top, the card's lower edge, and that of all of it.
+    fn edges(&self) -> [Way; 3] {
+        let (a, b) = (Way(self.y.0, self.y.1), Way(self.y.0 + self.tall.0, self.y.1 + self.tall.1));
+        [a, b, Way(b.0 + self.edge.0, b.1 + self.edge.1)]
+    }
     fn go(&mut self, how: Leave, now: Instant) {
         self.leaving = Some(how);
         match how {
@@ -653,6 +674,30 @@ mod tests {
             let s = f.spots(t0 + ms(2000), k as f32 / 2.0);
             assert!(s.windows(2).all(|w| w[1].y - w[0].y == 90.0), "{k}: {:?}", s.iter().map(|s| s.y).collect::<Vec<_>>());
         }
+    }
+
+    /// What is held but cannot stay, for the column ends there, goes to where
+    /// it can be on the way, as everything else does: none of it turns back.
+    #[test]
+    fn what_gives_way_at_the_end_does_so_on_the_way() {
+        let (t0, mut f) = (Instant::now(), F::default());
+        let go = |f: &mut F, want: &[u32], now| f.sync(want.iter().map(|k| Want { key: *k, val: (), tall: 90.0, edge: 0.0, gap: 0.0 }).collect(), now, false, &[4], |_| Enter::Arrive, |_, _| Leave::Slide, RESIZE);
+        go(&mut f, &[1, 2, 3, 4, 5], t0);
+        f.view = (240.0, 200.0);
+        go(&mut f, &[9, 1, 2, 3, 4], t0);
+        let mut seen: Vec<Vec<f32>> = vec![];
+        for k in 0..20 {
+            let now = t0 + ms(k * 16);
+            let off = 240.0 + f.slid(now);
+            seen.push([2, 3, 4].iter().map(|k| f.items.iter().position(|i| i.key == *k).map(|n| f.tops(now)[n] - off).unwrap()).collect());
+        }
+        let last = seen[seen.len() - 1].clone();
+        assert_eq!(last, [-70.0, 20.0, 110.0]);
+        for w in seen.windows(2) {
+            assert!(w[0].iter().zip(&w[1]).all(|(a, b)| b >= a && b - a < 40.0), "{seen:?}");
+        }
+        // (And it began at once, not when there was no more way.)
+        assert!(seen[4][2] > 70.0, "{seen:?}");
     }
 
     #[test]

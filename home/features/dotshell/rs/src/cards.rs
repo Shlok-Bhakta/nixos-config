@@ -642,6 +642,11 @@ impl Deck {
         (self.flow.height(now) - self.gap).max(0.0)
     }
 
+    /// It is seen through a window that begins `off` down it and is so tall.
+    pub fn window(&mut self, off: f32, tall: f32) {
+        self.flow.view = (off, tall + self.gap);
+    }
+
     /// The same once everything rests.
     pub fn end(&self) -> f32 {
         (self.flow.end() - self.gap).max(0.0)

@@ -359,7 +359,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         // Something was asked for that may turn round what is on its way.
         // (Where the pointer goes, with a card or without, and what is typed
         // do not.)
-        let mut asked = false;
+        let mut asked = 0;
         if let Some((x0, y0, x1, y1, s, d)) = glide {
             let k = ((ms.saturating_sub(s)) as f32 / d.max(1) as f32).min(1.0);
             let e = k * k * (3.0 - 2.0 * k);
@@ -372,7 +372,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         while next < script.len() && script[next].0 <= ms {
             let (at, d) = &script[next];
             next += 1;
-            asked |= !matches!(d, Do::Move(..) | Do::Point(..) | Do::Note(..) | Do::Type(..) | Do::Press | Do::Still(..));
+            asked += usize::from(!matches!(d, Do::Move(..) | Do::Point(..) | Do::Note(..) | Do::Type(..) | Do::Press | Do::Still(..)));
             match d {
                 Do::Move(x, y, dur) => glide = Some((px, py, *x, *y, *at, *dur)),
                 Do::Point(what, id, dur) => {
@@ -502,7 +502,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 return true;
             }
             evs.push((under(px, py), Pointer::Scroll { x: px, y: py, dir }));
-            asked = true;
+            asked += 1;
             false
         });
         // (Or a held button, or the wheel, whose notches glide.)
@@ -646,7 +646,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 gone = None;
             }
             dirty |= changed;
-            asked |= changed;
+            asked += usize::from(changed);
         }
         // What plays moves on; its deck gets a pulse, as main.rs gives it.
         if st.media.has && st.media.playing && st.open.as_ref().is_some_and(|o| o.panel != "Notif") {
@@ -917,7 +917,7 @@ impl Watch {
         Watch { file, pixels: Default::default(), edges: Default::default(), up: vec![], hung: (None, false), spoil, spoiled: vec![], n: 0 }
     }
 
-    fn look(&mut self, desk: &Canvas, shown: &[&Hung], st: &State, asked: bool, finger: bool) {
+    fn look(&mut self, desk: &Canvas, shown: &[&Hung], st: &State, asked: usize, finger: bool) {
         let (px, py, w, h) = PART;
         let Some(mut c) = Canvas::new(w as u32, h as u32) else { return };
         let pp = PixmapPaint::default();
@@ -971,7 +971,7 @@ impl Watch {
                 };
                 shown.iter().any(on)
             }).collect();
-            if asked {
+            for _ in 0..asked {
                 self.pixels.asked();
             }
             if finger {
@@ -986,7 +986,7 @@ impl Watch {
                 self.pixels.strip(&format!("{dir}/{:05}.png", self.n));
             }
         }
-        self.edges.push(asked, finger, edges.into_iter());
+        self.edges.push(asked > 0, finger, edges.into_iter());
         self.n += 1;
     }
 

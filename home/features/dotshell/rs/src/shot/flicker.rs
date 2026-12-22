@@ -242,8 +242,19 @@ impl Checker {
         for (k, tiles) in hit {
             let from = self.n - k as u64;
             // (All of a card; a gap that goes by is thin.)
-            let core = tiles.iter().filter(|(x, y)| [y.wrapping_sub(T), y + T].iter().all(|yy| tiles.contains(&(*x, *yy)))).count();
-            let Some(f) = self.find(&tiles, from, k as usize, "a hole between two things").filter(|f| f.tiles >= 90 && core >= 40) else { continue };
+            let mut core: std::collections::HashSet<_> = tiles.iter().copied().filter(|(x, y)| [y.wrapping_sub(T), y + T].iter().all(|yy| tiles.contains(&(*x, *yy)))).collect();
+            // (In one piece.)
+            let mut most = 0;
+            while let Some(first) = core.iter().next().copied() {
+                let (mut next, mut size) = (vec![first], 0);
+                core.remove(&first);
+                while let Some((x, y)) = next.pop() {
+                    size += 1;
+                    next.extend([(x.wrapping_sub(T), y), (x + T, y), (x, y.wrapping_sub(T)), (x, y + T)].into_iter().filter(|t| core.remove(t)));
+                }
+                most = most.max(size);
+            }
+            let Some(f) = self.find(&tiles, from, k as usize, "a hole between two things").filter(|f| f.tiles >= 90 && most >= 40) else { continue };
             // A dropdown asked for once has to come without one; closed and
             // opened again it is what was asked for. So is what comes into a
             // place that was free, or closed, before it was asked to come.
@@ -460,11 +471,16 @@ impl Checker {
             let low = hit.iter().map(|t| t.1).min().unwrap_or(0);
             let busy = hit.iter().all(|t| (self.asked_at(a + 1, 1) || self.stirs(a, t.0, t.1)) && self.stirs(z, t.0, t.1));
             let thin = hit.len() < 24 && hit.iter().all(|t| t.1 <= low + T && self.busy(&self.past[a], t.0, t.1) < 12.0);
-            if hit.len() >= 3 && (busy || finger) && (hit.len() < if finger || called { 13 } else { 8 } || thin) {
+            // (Or it came with a dropdown and moved off a bare spot at once.)
+            let off = hit.len() < 8 && hit.iter().all(|t| self.busy(&self.past[a], t.0, t.1) < 12.0 && self.stirs(z, t.0, t.1));
+            if hit.len() >= 3 && (busy || finger || off) && (hit.len() < if finger || called { 13 } else { 8 } || thin) {
                 self.excused += 1;
                 hit.clear();
             }
             let f = self.find(&hit, self.n + 1 - z as u64 + a as u64, k, "there and back");
+            // (Here and there a bit of what a finger takes along one way and
+            // something else the other, all over it.)
+            let f = f.filter(|f| !finger || f.tiles * 12 * T * T > f.at.2 * f.at.3);
             self.found.extend(f);
             // All of it, and what glows by design: its light as a whole.
             // (What was called back half-way may have grown and shrunk; it
@@ -504,6 +520,7 @@ pub struct Edges {
     /// Where each was on the last frames, newest last.
     seen: std::collections::HashMap<String, Vec<f32>>,
     asked: u64,
+    finger: u64,
     n: u64,
     pub found: Vec<Flash>,
 }
@@ -517,6 +534,10 @@ impl Edges {
         if asked {
             self.asked = self.n;
         }
+        if finger {
+            self.finger = self.n;
+        }
+        let finger = self.finger > 0 && self.n < self.finger + 7;
         let mut next = std::collections::HashMap::new();
         for (name, v) in edges {
             let mut past = self.seen.remove(&name).unwrap_or_default();
