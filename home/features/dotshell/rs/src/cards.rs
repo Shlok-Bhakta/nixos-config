@@ -70,7 +70,7 @@ pub fn key(n: &Notif) -> Key {
 }
 
 /// One notification to show.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Card {
     pub n: Notif,
     pub age: String,
@@ -79,7 +79,7 @@ pub struct Card {
 }
 
 /// A card as it is to be drawn: the notification, and the stack it tops.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Face {
     pub c: Card,
     /// How many it stands for; 1 for a card of its own (and one in an open stack).
@@ -233,6 +233,7 @@ fn cut(text: &mut Text, n: &Notif, w: f32) -> bool {
 }
 
 /// How one card is to be drawn just now.
+#[derive(PartialEq)]
 struct Look {
     /// Its height at this moment (it may be opening or folding).
     tall: f32,
@@ -399,11 +400,20 @@ struct Body {
     turn: Glide,
     /// It is not back to rest since.
     turned: bool,
+    /// As last drawn: a card that only goes somewhere is not drawn again.
+    print: Option<Print>,
+}
+
+struct Print {
+    f: Face,
+    look: Look,
+    img: Canvas,
+    hits: Vec<Hit>,
 }
 
 impl Body {
     fn new() -> Body {
-        Body { hot: Glide::still(0.0), over: vec![], says: None, said: None, turn: Glide::still(1.0), turned: false }
+        Body { hot: Glide::still(0.0), over: vec![], says: None, said: None, turn: Glide::still(1.0), turned: false, print: None }
     }
 
     /// The card says this now; `seen`: and is in sight.
@@ -671,6 +681,7 @@ impl Deck {
             let seen = room >= 1.0 && y + room > 0.0 && y < view;
             b.say(f, seen, s.growing, now);
             if !seen {
+                b.print = None;
                 continue;
             }
             let f = b.says.as_ref().unwrap_or(f);
@@ -678,19 +689,25 @@ impl Deck {
             // Folding, the words it is losing are still there to be covered.
             let lines = if long || f.cut && s.growing && !b.turned { LONG } else { SHORT };
             let look = Look { tall, lines, long, hot: b.hot.get(now), edge: whole - tall, turned: b.turned, loose: self.loose, focus, over: b.over.iter().map(|o| (o.0, o.1.get(now))).collect() };
-            let (mut img, hits) = card(text, f, self.w, &look);
+            if b.print.as_ref().is_none_or(|p| p.look != look || p.f != *f) {
+                let (img, hits) = card(text, f, self.w, &look);
+                b.print = img.map(|img| Print { f: f.clone(), look, img, hits });
+            }
+            let Some(Print { img: new, hits, look, .. }) = &b.print else { continue };
+            let mut both = None;
             if let Some(old) = &b.said {
                 let from = ((1.0 - b.turn.get(now)) * self.w).round();
-                if let (Some(new), Some(old), Some(mut both)) = (img.take(), card(text, old, self.w, &look).0, Canvas::new(self.w.ceil() as u32, whole.max(1.0) as u32)) {
-                    for (img, x, w) in [(&old, 0.0, from), (&new, from, self.w - from)] {
+                if let (Some(old), Some(mut c)) = (card(text, old, self.w, look).0, Canvas::new(self.w.ceil() as u32, whole.max(1.0) as u32)) {
+                    for (img, x, w) in [(&old, 0.0, from), (new, from, self.w - from)] {
                         if let Some(mut part) = (w >= 1.0).then(|| Canvas::new(w as u32, whole.max(1.0) as u32)).flatten() {
                             lay(&mut part, img, -x, 0.0, 1.0);
-                            lay(&mut both, &part, x, 0.0, 1.0);
+                            lay(&mut c, &part, x, 0.0, 1.0);
                         }
                     }
-                    img = Some(both);
+                    both = Some(c);
                 }
             }
+            let img = both.as_ref().unwrap_or(new);
             // What the pointer is on by now shows from the next frame.
             let on = at.filter(|_| hot).and_then(|(px, py)| hits.iter().rev().find(|h| h.contains(px, py))).and_then(|h| part(&h.id)).map(|p| p.1);
             for p in on.iter().filter(|p| **p != Part::Card) {
@@ -700,21 +717,20 @@ impl Deck {
             }
             b.over.iter_mut().for_each(|(p, g)| g.toward(if on == Some(*p) { 1.0 } else { 0.0 }, now, HOVER_MS));
             b.over.retain(|(_, g)| g.end() > 0.0 || g.busy(now));
-            let Some(img) = img else { continue };
             if s.wipe && s.alpha < 1.0 {
                 let from = ((1.0 - s.alpha) * self.w).round();
                 let Some(mut frame) = Canvas::new((self.w - from).max(1.0) as u32, room as u32) else { continue };
-                lay(&mut frame, &img, -from, 0.0, 1.0);
+                lay(&mut frame, img, -from, 0.0, 1.0);
                 lay(cv, &frame, x + from, y, 1.0);
             } else if room >= whole {
-                lay(cv, &img, x, y, s.alpha);
+                lay(cv, img, x, y, s.alpha);
             } else {
                 let Some(mut frame) = Canvas::new(self.w as u32, room as u32) else { continue };
-                lay(&mut frame, &img, 0.0, if s.under { room - img.height() as f32 } else { 0.0 }, 1.0);
+                lay(&mut frame, img, 0.0, if s.under { room - img.height() as f32 } else { 0.0 }, 1.0);
                 lay(cv, &frame, x, y, s.alpha);
             }
             if !it.going() {
-                out.extend(hits.into_iter().filter(|h| h.y < room).map(|h| Hit { x: h.x + x, y: h.y + y, h: h.h.min(room - h.y), ..h }));
+                out.extend(hits.iter().filter(|h| h.y < room).map(|h| Hit { x: h.x + x, y: h.y + y, h: h.h.min(room - h.y), ..h.clone() }));
             }
         }
         out

@@ -4,7 +4,7 @@
 // open only while there is something to show, and hands its corner over to a
 // dropdown or the blind and back without a hole between them.
 use crate::app::{App, Kind};
-use crate::cards::{carry_out, lay, Card, Deck};
+use crate::cards::{carry_out, Card, Deck};
 use crate::gfx::Canvas;
 use crate::state::State;
 use crate::ui::flow::Glide;
@@ -12,6 +12,7 @@ use crate::ui::Hit;
 use crate::view::{Cx, Pointer, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
+use tiny_skia::{PixmapPaint, Transform};
 
 const WIDTH: f32 = 400.0;
 const SPACING: f32 = 8.0;
@@ -142,9 +143,9 @@ impl View for Toasts {
             let (l, t, r, b) = cut.map_or((0.0, 0.0, 0.0, 0.0), |c| (c.0.clamp(0.0, w), c.1.clamp(0.0, h), c.2.clamp(0.0, w), c.3.clamp(0.0, h)));
             for (x0, y0, x1, y1) in [(0.0, 0.0, w, t), (0.0, b.max(t), w, h), (0.0, t, l, b), (r.max(l), t, w, b)] {
                 let (x0, y0, x1, y1): (f32, f32, f32, f32) = (x0.round(), y0.round(), x1.round(), y1.round());
-                if let Some(mut part) = (x1 > x0 && y1 > y0).then(|| Canvas::new((x1 - x0) as u32, (y1 - y0) as u32)).flatten() {
-                    lay(&mut part, &all, -x0, -y0, 1.0);
-                    lay(pm, &part, x0, y0, there);
+                if x1 > x0 && y1 > y0 {
+                    let pp = PixmapPaint { opacity: there, ..Default::default() };
+                    pm.draw_canvas_clipped(&all, &pp, Transform::identity(), [x0 as i32, y0 as i32, x1 as i32, y1 as i32]);
                 }
             }
         }
