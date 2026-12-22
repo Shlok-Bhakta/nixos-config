@@ -7,9 +7,20 @@ now line to the right starts a timer that ends there), two
 dropdowns (notifications, and settings, whose pages are Wifi (with
 Bluetooth), Sound, Power, Sys, Phone and Body, under quick toggles and
 what's playing), notifications and
-toasts, the launcher (apps, calculator, clipboard, emoji, power) and, as
-`dotshell lock`, the lock screen. Ported from the Quickshell version; see
+toasts, the launcher (apps, calculator, clipboard, emoji, power), what comes
+up for as long as a key is held, and, as `dotshell lock`, the lock screen. Ported from the Quickshell version; see
 PORT.md for how it is put together.
+
+Held keys (Hyprland's side of them is in ../../hyprland/hyprland.lua, which
+says how each one ends):
+
+- Super: the keyboard, with where your windows are on it (src/keybed)
+- Super+V, V: the clipboard's past as film; letting go pastes (src/clip)
+- Alt+Tab, held: your windows as film; letting go takes you there (src/cut).
+  The film itself is src/film.rs.
+
+A workspace's number turns green when a long command in a terminal there has
+ended, red if it failed (src/pilot.rs).
 
 Layer surfaces are drawn only when what they show changes, by one of two
 renderers: on the GPU (Vulkan, the default) or with tiny-skia into
