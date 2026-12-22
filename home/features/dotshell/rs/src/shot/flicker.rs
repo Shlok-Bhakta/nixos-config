@@ -486,7 +486,8 @@ impl Checker {
             let f = self.find(&hit, self.n + 1 - z as u64 + a as u64, k, "there and back");
             // (Here and there a bit of what a finger takes along one way and
             // something else the other, all over it.)
-            let f = f.filter(|f| !finger || f.tiles * 12 * T * T > f.at.2 * f.at.3);
+            // (Or a line that it had just brought in at the edge.)
+            let f = f.filter(|f| !finger || f.tiles * 12 * T * T > f.at.2 * f.at.3 && f.at.3 > T);
             self.found.extend(f);
             // All of it, and what glows by design: its light as a whole.
             // (What was called back half-way may have grown and shrunk; it
