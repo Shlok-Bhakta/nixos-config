@@ -1176,7 +1176,10 @@ fn demo_answer(st: &mut State, o: Out) {
             st.media.playing = !st.media.playing;
             st.bar.playing = st.media.playing;
         }
-        Out::Bus(crate::dbus::Ask::Awake(on)) => st.bar.awake = on,
+        Out::Bus(crate::dbus::Ask::Awake(to)) => {
+            st.bar.awake = to != crate::dbus::Awake::Off;
+            st.bar.lid = to == crate::dbus::Awake::Super;
+        }
         _ => {}
     }
 }

@@ -137,6 +137,13 @@ pub struct Data {
     pub media: bool,
     pub playing: bool,
     pub awake: bool,
+    /// Super caffeinate: awake with the lid shut too. Only while `plugged`.
+    pub lid: bool,
+    pub plugged: bool,
+    /// The cup or the Caffeinate pill is being held down, since then.
+    pub hold: Option<Instant>,
+    /// The cup's purple (0-1), worked out for each frame.
+    pub purple: f32,
     /// The phone's ring: charge, ring colour, icon colour.
     pub phone: Option<(f32, Rgba, Rgba)>,
     /// Eaten against the day's calories (and its colour), walked against the goal.
@@ -181,6 +188,10 @@ impl Default for Data {
             media: false,
             playing: false,
             awake: false,
+            lid: false,
+            plugged: false,
+            hold: None,
+            purple: 0.0,
             phone: None,
             plate: None,
             walk: None,
@@ -485,7 +496,12 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     // Keep-awake only while it's on: the one setting easy to forget.
     if d.awake {
         // The steam lighter than the mug, with a little bloom of its own.
-        items.push((Item::Icon(art::bar::CUP, FLAMINGO, GLOW, vec![('a', FLAMINGO.a(0.8), 0.4)]), Act::Cup));
+        // Super caffeinate: purple, glowing, breathing with the rest. Held
+        // down it goes from one to the other, in steps (each is a sprite).
+        let k = (8.0 * d.purple).round() / 8.0;
+        let c = crate::coffee::mix(FLAMINGO, MAUVE, k);
+        let glow = GLOW + k * (4.0 + if d.lid { 2.0 * d.breath.unwrap_or(0.0) } else { 0.0 });
+        items.push((Item::Icon(art::bar::CUP, c, glow, vec![('a', c.a(0.8 + 0.2 * k), 0.4 + 0.6 * k)]), Act::Cup));
     }
     if d.battery >= 0.0 {
         let low = d.battery <= 0.2 && !d.charging;
@@ -521,6 +537,9 @@ pub struct BarView {
     sprites: Sprites,
     hits: Vec<Hit>,
     drawn: Option<Data>,
+    /// The cup is held down: its middle, and whether a hold will swap it.
+    cup_down: Option<(f32, bool)>,
+    lid: bool,
     /// Eased ring levels and hover glows.
     tweens: crate::ui::anim::Tweens,
     pointer: Option<f32>,
@@ -559,6 +578,8 @@ impl BarView {
             sprites: Sprites::default(),
             hits: vec![],
             drawn: None,
+            cup_down: None,
+            lid: false,
             tweens: Default::default(),
             pointer: None,
             space_at: None,
@@ -592,10 +613,11 @@ impl BarView {
             self.bell_at = Some(now);
         }
         self.unread = unread;
-        if d.awake && !self.awake {
+        if (d.awake && !self.awake) || (d.lid && !self.lid) {
             self.cup_at = Some(now);
         }
         self.awake = d.awake;
+        self.lid = d.lid;
     }
 
     fn motion(&self, a: &Act, now: Instant, jolt: Option<(usize, Instant)>, index: &[(Act, usize)], hover: &dyn Fn(&Act) -> f32) -> (f32, f32, f32) {
@@ -694,9 +716,15 @@ impl View for BarView {
     }
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let now = cx.now;
+        if self.cup_down.is_some() {
+            if let Some(to) = crate::coffee::ripe(&mut cx.st.bar, now) {
+                crate::coffee::ask(cx, to);
+            }
+        }
         let real = cx.st.bar.clone();
         self.notice(&real, now);
         let mut d = real.clone();
+        d.purple = crate::coffee::purple(&d, now);
         // On AC the live things breathe (main.rs ticks the bar a few times a
         // second for it); on battery the bar is still between events.
         if d.charging || d.battery < 0.0 {
@@ -754,7 +782,7 @@ impl View for BarView {
         !matches!(self.at(x), None | Some(Act::Empty))
     }
     fn animating(&self, now: Instant) -> bool {
-        self.moving(now, self.jolt) || crate::timer::flash(self.flash, now).is_some()
+        self.cup_down.is_some_and(|c| c.1) || self.moving(now, self.jolt) || crate::timer::flash(self.flash, now).is_some()
     }
     fn icon_of(&self, panel: &str) -> Option<f32> {
         BarView::icon_of(self, panel)
@@ -778,6 +806,7 @@ impl View for BarView {
                             Act::Privacy => cx.st.privacy.tip(),
                             // The level; charging shows in the icon.
                             Act::Panel(_) => format!("{}%", js_round(b.battery * 100.0)),
+                            _ if b.lid => "stays on with the lid shut".into(),
                             _ => crate::tip::quip(),
                         };
                         cx.out.push(Out::Tip(Some((text, c, None))));
@@ -791,9 +820,21 @@ impl View for BarView {
             }
             Pointer::Leave => {
                 self.pointer = None;
+                if self.cup_down.take().is_some() {
+                    cx.st.bar.hold = None;
+                }
                 if self.tipping {
                     self.tipping = false;
                     cx.out.push(Out::Tip(None));
+                }
+            }
+            Pointer::Release { .. } if self.cup_down.is_some() => {
+                let (centre, holding) = self.cup_down.take().unwrap_or_default();
+                if let Some(to) = crate::coffee::release(&mut cx.st.bar, holding) {
+                    // A parting line for a moment, as caffeinate says goodbye.
+                    self.tipping = false;
+                    crate::coffee::ask(cx, to);
+                    cx.out.push(Out::Tip(Some((crate::tip::quip(), centre, Some(1800)))));
                 }
             }
             Pointer::Release { .. } if self.pulling => {
@@ -818,11 +859,9 @@ impl View for BarView {
                         cx.out.push(Out::Panel(p.into(), centre));
                     }
                     Act::Cup => {
-                        let on = !cx.st.bar.awake;
-                        cx.out.push(Out::Bus(crate::dbus::Ask::Awake(on)));
-                        // Off: a parting line for a moment, as caffeinate says goodbye.
-                        self.tipping = false;
-                        cx.out.push(Out::Tip(if on { None } else { Some((crate::tip::quip(), centre, Some(1800))) }));
+                        // Plugged in, a hold swaps caffeinate and super; a
+                        // click (let go before that) turns it off.
+                        self.cup_down = Some((centre, crate::coffee::press(&mut cx.st.bar, cx.now)));
                     }
                     // A press on the ruler takes hold of the blind: a drag
                     // pulls it, a click rolls it up.

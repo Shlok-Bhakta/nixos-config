@@ -10,12 +10,48 @@ use zbus::{Connection, MatchRule, MessageStream};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fact {
     Battery { level: f32, charging: bool },
-    Awake(bool),
+    Awake(Awake),
+    /// On mains power: super caffeinate is only offered (and kept) then.
+    Plugged(bool),
+}
+
+/// Keep-awake: off, on (no idle dim, lock or sleep), or super (that, and
+/// the lid can shut without putting the laptop to sleep).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Awake {
+    #[default]
+    Off,
+    On,
+    Super,
+}
+
+impl Awake {
+    /// What logind is asked to hold off.
+    fn what(self) -> Option<&'static str> {
+        match self {
+            Awake::Off => None,
+            Awake::On => Some("idle"),
+            Awake::Super => Some("idle:handle-lid-switch"),
+        }
+    }
+    /// What the marker says. "on" was once an empty file.
+    fn word(self) -> &'static str {
+        if self == Awake::Super { "super" } else { "" }
+    }
+    fn read(s: &str) -> Awake {
+        if s.trim() == "super" { Awake::Super } else { Awake::On }
+    }
+    /// Super needs mains power; without it, it is plain keep-awake.
+    fn allowed(self, plugged: bool) -> Awake {
+        if self == Awake::Super && !plugged { Awake::On } else { self }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Ask {
-    Awake(bool),
+    Awake(Awake),
+    /// From the power watcher below: mains power came or went.
+    Plugged(bool),
     /// Backlight device name and raw value, set through logind.
     Brightness(String, u32),
 }
@@ -117,9 +153,22 @@ fn awake_marker() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("dotshell-awake"))
 }
 
-async fn inhibit(c: &Connection) -> Option<OwnedFd> {
+/// On mains power? Unplugged only counts after five seconds, so a charger
+/// that drops out for a moment doesn't end super caffeinate.
+async fn plugged(c: Connection) -> Option<Fact> {
+    const UP: &str = "org.freedesktop.UPower";
+    let read = || get::<bool>(&c, UP, "/org/freedesktop/UPower", UP, "OnBattery");
+    let mut battery = read().await?;
+    if battery {
+        async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+        battery = read().await?;
+    }
+    Some(Fact::Plugged(!battery))
+}
+
+async fn inhibit(c: &Connection, what: &str) -> Option<OwnedFd> {
     let m = c
-        .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &("idle", "dotshell", "Caffeinate", "block"))
+        .call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), "Inhibit", &(what, "dotshell", "Caffeinate", "block"))
         .await
         .ok()?;
     m.body().deserialize::<OwnedFd>().ok()
@@ -128,6 +177,7 @@ async fn inhibit(c: &Connection) -> Option<OwnedFd> {
 /// Starts the D-Bus thread. Facts go to `send`; asks come back on the returned channel.
 pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sender<Ask> {
     let (tx, rx) = async_channel::unbounded::<Ask>();
+    let own = tx.clone();
     std::thread::spawn(move || {
         let ex = async_executor::LocalExecutor::new();
         futures_lite::future::block_on(ex.run(async {
@@ -135,31 +185,45 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
             if let Some(sys) = system.clone() {
                 let s = send.clone();
                 ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice")], move |f| s(f), battery)).detach();
+                let t = own.clone();
+                let on_plug = move |f| {
+                    if let Fact::Plugged(p) = f {
+                        let _ = t.try_send(Ask::Plugged(p));
+                    }
+                };
+                ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower")], on_plug, plugged)).detach();
             }
             // Asks from the bar. Coffee outlives a restart of the shell (an
             // update restarts it) through a marker in the runtime directory,
             // which a reboot clears.
-            let mut held: Option<OwnedFd> = None;
-            if awake_marker().map_or(false, |m| m.exists()) {
-                if let Some(sys) = &system {
-                    held = inhibit(sys).await;
+            let mut held: Option<OwnedFd>;
+            let mut mode = Awake::Off;
+            let mut power = false;
+            // What the last shell was holding, taken up again at once: the lid
+            // may be shut. The watcher says within seconds if it is unplugged.
+            let mut want = awake_marker().and_then(|m| std::fs::read_to_string(m).ok()).map(|s| Awake::read(&s));
+            loop {
+                if let Some(to) = want.take() {
+                    // The new lock before the old one goes (dropping the
+                    // descriptor releases it), so nothing slips in between.
+                    let new = match (to.what(), &system) {
+                        (Some(what), Some(sys)) => inhibit(sys, what).await,
+                        _ => None,
+                    };
+                    mode = if new.is_some() { to } else { Awake::Off };
+                    held = new;
+                    if let Some(m) = awake_marker() {
+                        let _ = if held.is_some() { std::fs::write(&m, mode.word()) } else { std::fs::remove_file(&m) };
+                    }
+                    send(Fact::Awake(mode));
                 }
-                send(Fact::Awake(held.is_some()));
-            }
-            while let Ok(ask) = rx.recv().await {
+                let Ok(ask) = rx.recv().await else { break };
                 match ask {
-                    Ask::Awake(on) => {
-                        // Dropping the descriptor releases the inhibitor.
-                        drop(held.take());
-                        if on {
-                            if let Some(sys) = &system {
-                                held = inhibit(sys).await;
-                            }
-                        }
-                        if let Some(m) = awake_marker() {
-                            let _ = if held.is_some() { std::fs::write(&m, b"") } else { std::fs::remove_file(&m) };
-                        }
-                        send(Fact::Awake(held.is_some()));
+                    Ask::Awake(to) => want = Some(to.allowed(power)),
+                    Ask::Plugged(p) => {
+                        power = p;
+                        send(Fact::Plugged(p));
+                        want = Some(mode.allowed(p)).filter(|&m| m != mode);
                     }
                     Ask::Brightness(name, raw) => {
                         if let Some(sys) = &system {
@@ -173,4 +237,22 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
         }));
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn super_needs_mains_and_survives_a_restart() {
+        assert_eq!(Awake::Super.allowed(false), Awake::On);
+        assert_eq!(Awake::Super.allowed(true), Awake::Super);
+        assert_eq!(Awake::On.allowed(false), Awake::On);
+        for m in [Awake::On, Awake::Super] {
+            assert_eq!(Awake::read(m.word()), m);
+        }
+        // Only super holds the lid, and it always holds idle too.
+        assert!(!Awake::On.what().unwrap().contains("lid"));
+        assert_eq!(Awake::Super.what(), Some("idle:handle-lid-switch"));
+    }
 }

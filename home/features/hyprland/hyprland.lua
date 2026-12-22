@@ -373,6 +373,10 @@ bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("dotshell msg launcher mode power"),
 -- Lid close must lock immediately. logind suspends in parallel; without this
 -- bind (and hypridle inhibit_sleep) resume can come back unlocked.
 bind("switch:on:Lid Switch", hl.dsp.exec_cmd("dotshell-lock"), "Media: Lock on lid close", { locked = true })
+-- Super caffeinate (hold the Caffeinate button, plugged in) keeps the laptop
+-- on with the lid shut: then the screen goes off once it has locked.
+bind("switch:on:Lid Switch", hl.dsp.exec_cmd(home .. "/.config/hypr/fn-keys.sh lid-shut"), "Media: Screen off, lid shut", { locked = true })
+bind("switch:off:Lid Switch", hl.dsp.dpms({ action = "on" }), "Media: Screen on, lid open", { locked = true })
 
 local fnKeys = home .. "/.config/hypr/fn-keys.sh"
 local mediaRepeat = { locked = true, repeating = true }

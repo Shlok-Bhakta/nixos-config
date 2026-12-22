@@ -24,7 +24,7 @@
 // and DOTSHELL_FRAMES are for motion (see run()). "+level<n>" sets the
 // demo brightness and volume to n percent, "+ram<n>" its memory to n GB;
 // "+mute" and "+unmute" settle, then flip the mute (frames count from the
-// flip); "+caffeinate" turns keep-awake on.
+// flip); "+caffeinate" turns keep-awake on, "+super" super caffeinate.
 use crate::state::{Open, State};
 use crate::ui::text::Text;
 use crate::view::{Cx, View};
@@ -160,6 +160,11 @@ pub fn run(what: &str, out: &str) -> i32 {
     let (what, awake) = what.strip_suffix("+caffeinate").map_or((what, false), |w| (w, true));
     if awake {
         st.bar.awake = true;
+    }
+    // "+super": super caffeinate.
+    let (what, lid) = what.strip_suffix("+super").map_or((what, false), |w| (w, true));
+    if lid {
+        (st.bar.awake, st.bar.lid, st.bar.plugged) = (true, true, true);
     }
     let (what, flash) = what.strip_suffix("+flash").map_or((what, false), |w| (w, true));
     // "+day" opens on Wednesday 9 December (a moved 1:1, a long place, three

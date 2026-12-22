@@ -963,7 +963,18 @@ impl Settings {
             }
             "Power" => {
                 // Keep-awake, named for macOS's caffeinate (as the bar's cup is).
-                kit::button(ui, x + COL - 108., mid - 17., 108., "Caffeinate", "tile:awake", b.awake);
+                // Held down (plugged in) it fills purple: super caffeinate.
+                let (bx, by) = (x + COL - 108., mid - 17.);
+                kit::button(ui, bx, by, 108., "Caffeinate", "tile:awake", b.awake);
+                let k = ui.ease("purple", crate::coffee::purple(b, ui.now), 90).clamp(0., 1.);
+                if k > 0. {
+                    ui.paint(|pm, _| {
+                        rrect(pm, bx, by, 108., kit::PILL, kit::ROW_R, Rgba::hex(0x12111c).a(k));
+                        rrect(pm, bx, by, 108., kit::PILL, kit::ROW_R, MAUVE.a(0.16 * k));
+                        crate::ui::rrect_border(pm, bx, by, 108., kit::PILL, kit::ROW_R, MAUVE.a(0.6 * k));
+                    });
+                    ui.label(bx, by + 8., "Caffeinate", crate::ui::text::Style::new(14., MAUVE.a(k)).phase(true).center(), Some(108.));
+                }
                 let status = time_left(s);
                 centred(ui, x + MX, y + LIST_Y + 4., 300., &status, 17., FG, true);
                 // On battery or plugged in, only under "Full": an estimate
@@ -1539,8 +1550,8 @@ impl Panel for Settings {
                 return;
             }
             "tile:awake" => {
-                cx.out
-                    .push(Out::Bus(crate::dbus::Ask::Awake(!cx.st.bar.awake)));
+                use crate::dbus::Awake;
+                crate::coffee::ask(cx, if cx.st.bar.awake { Awake::Off } else { Awake::On });
                 return;
             }
             _ => {}
@@ -2050,7 +2061,7 @@ mod tests {
         d.key(keys::ESC);
         d.settle();
         assert!(d.has("details") && d.asked().is_empty());
-        for (page, does) in [("Wifi", "Net(ToggleWifi)"), ("Bt", "Bt(TogglePower)"), ("Power", "Bus(Awake(true))")] {
+        for (page, does) in [("Wifi", "Net(ToggleWifi)"), ("Bt", "Bt(TogglePower)"), ("Power", "Bus(Awake(On))")] {
             d.key(keys::DOWN);
             assert_eq!(d.page(), page);
             d.key(keys::SPACE);

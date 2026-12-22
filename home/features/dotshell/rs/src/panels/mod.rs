@@ -158,11 +158,13 @@ pub struct PanelView {
     pressed: Option<String>,
     /// Two fingers' way that is no whole notch yet.
     turned: f32,
+    /// Caffeinate is held down and a hold will swap it (coffee.rs).
+    holding: bool,
 }
 
 impl PanelView {
     fn new(panel: Box<dyn Panel>, fresh: bool) -> PanelView {
-        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, placed: false, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None, turned: 0.0 }
+        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, placed: false, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None, turned: 0.0, holding: false }
     }
 
     /// Where it hangs, once: a layer surface that changes its size or
@@ -218,6 +220,12 @@ impl View for PanelView {
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let w = self.panel.width();
         use crate::ui::anim::t;
+        if self.holding {
+            self.stale = true;
+            if let Some(to) = crate::coffee::ripe(&mut cx.st.bar, cx.now) {
+                crate::coffee::ask(cx, to);
+            }
+        }
         let since = *self.since.get_or_insert(cx.now);
         // Opening: a quick fade, then it drops into place on Hyprland's curve
         // (a hair past, and back). A switch swaps at once and only settles.
@@ -282,7 +290,13 @@ impl View for PanelView {
         self.stale = true;
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => self.pointer = Some((x, y)),
-            Pointer::Leave => self.pointer = None,
+            Pointer::Leave => {
+                self.pointer = None;
+                if std::mem::take(&mut self.holding) {
+                    cx.st.bar.hold = None;
+                    self.pressed = None;
+                }
+            }
             _ => {}
         }
         let id = match *ev {
@@ -301,9 +315,19 @@ impl View for PanelView {
             }
             Pointer::Press { x, y, button: BTN_LEFT } => {
                 self.pressed = id.clone();
+                self.holding = id.as_deref() == Some("tile:awake") && crate::coffee::press(&mut cx.st.bar, cx.now);
                 if let Some(id) = id.filter(|i| i.starts_with("drag:")) {
                     self.drag_to(&id,x,y,true,cx);
                 }
+            }
+            Pointer::Release { button: BTN_LEFT, .. } if self.pressed.as_deref() == Some("tile:awake") => {
+                let holding = std::mem::take(&mut self.holding);
+                let to = crate::coffee::release(&mut cx.st.bar, holding);
+                if let Some(to) = to.filter(|_| id == self.pressed) {
+                    crate::coffee::ask(cx, to);
+                }
+                self.pressed = None;
+                cx.out.push(Out::Changed);
             }
             Pointer::Release { button: BTN_LEFT, .. } => {
                 if let Some(p) = self.pressed.as_deref().filter(|s| s.starts_with("drag:")) {
@@ -353,7 +377,7 @@ impl View for PanelView {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now) || self.panel.alive(now) || self.moving
+        self.holding || (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now) || self.panel.alive(now) || self.moving
     }
 
     fn invalidate(&mut self) {
