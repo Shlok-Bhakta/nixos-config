@@ -32,6 +32,8 @@ const HOLE: u8 = 8;
 const LATE: u64 = 6;
 /// So many frames after it was asked for a fold may begin.
 const WAIT: u64 = 8;
+/// So many tiles that all jump alike did.
+const JUMP: usize = 6;
 /// How much light (an 8 px spot's mean, 0-255) a place may lose in a frame
 /// where it swells and fades: a swell of 0.9 s loses about 4 at its fastest,
 /// cut off it loses 14 to 70.
@@ -200,6 +202,7 @@ impl Checker {
         }
         self.past.push(rgb);
         self.look(lively);
+        self.jumps(lively);
         self.holes();
         self.at_once(lively);
         self.n += 1;
@@ -216,6 +219,41 @@ impl Checker {
         let x1 = hit.iter().map(|t| t.0 + T).max()?.min(self.w);
         let y1 = hit.iter().map(|t| t.1 + T).max()?.min(self.h);
         Some(Flash { frame, frames, what, at: (x0, y0, x1 - x0, y1 - y0), tiles: hit.len() })
+    }
+
+    /// What stood still before and is there again after, and is a few pixels
+    /// off for one frame between: the same picture in all of these places,
+    /// moved alike. Nothing that was asked for looks like that, so nothing
+    /// excuses it.
+    fn jumps(&mut self, lively: &[Rect]) {
+        let [.., w, a, m, z] = &self.past[..] else { return };
+        let n = self.past.len();
+        let frame = self.n - 1;
+        if self.found.iter().any(|f| f.frame == frame && f.tiles >= JUMP) {
+            return;
+        }
+        let inside = |x: usize, y: usize| lively.iter().any(|r| x + T > r.0 && x < r.0 + r.2 && y + T > r.1 && y < r.1 + r.3);
+        let mut off = vec![];
+        for y in (0..self.h).step_by(T) {
+            for x in (0..self.w).step_by(T) {
+                if !inside(x, y) && self.diff(a, z, x, y) <= SAME && self.diff(a, m, x, y) > OTHER {
+                    off.push((x, y));
+                }
+            }
+        }
+        if off.len() < JUMP {
+            return;
+        }
+        let ways = (1..=12).flat_map(|d| [(0, d), (0, -d), (d, 0), (-d, 0)]);
+        let of = |(dx, dy): (i32, i32)| off.iter().copied().filter(|t| self.moved(a, m, t.0, t.1, dx, dy)).collect::<Vec<_>>();
+        let most = ways.map(of).max_by_key(|hit| hit.len()).unwrap_or_default();
+        // (Called back on its way it was on that way before. And a row of dots
+        // that goes by looks the same again soon.)
+        let stood = most.iter().filter(|t| self.diff(w, a, t.0, t.1) <= SAME && !self.moving(n - 3, n - 1, t.0, t.1, false)).count();
+        if stood >= JUMP && 2 * stood > most.len() {
+            let f = self.find(&most, frame, 1, "it jumps");
+            self.found.extend(f);
+        }
     }
 
     /// Where something was, then the bare ground, and now something again.
@@ -835,6 +873,27 @@ mod tests {
             }
             assert!(c.found.iter().any(|f| f.frame == 12 && f.tiles > 0), "{how}: {:?}", c.found);
         }
+    }
+
+    /// Nor are two requests, or a finger on it.
+    #[test]
+    fn a_jump_is_found_whatever_was_asked_for() {
+        let mut c = Checker::default();
+        for k in 0..20 {
+            let mut f = frame(60);
+            if k > 6 && k < 14 {
+                c.finger();
+            }
+            if [8, 10, 12, 13].contains(&k) {
+                c.asked();
+                c.turned(k % 4 == 0);
+            }
+            if k == 12 {
+                broken(&mut f, 160, "jump");
+            }
+            c.push(&f, 160, 200, &[]);
+        }
+        assert!(c.found.iter().any(|f| f.frame == 12 && f.tiles > 0), "{:?}", c.found);
     }
 
     /// One thing goes, and what comes in its place is two frames late.
