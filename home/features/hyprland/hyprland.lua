@@ -725,8 +725,8 @@ local screenshot = "dotshell msg shot || hyprshot -m region --freeze --clipboard
 bind(mod("CTRL + S"), hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 bind("Print", hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 -- The same, with SHIFT, and it films (src/take); while it does, the keys end it.
-bind(mod("CTRL + SHIFT + S"), hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
 bind("SHIFT + Print", hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
+bind(mod("CTRL + SHIFT + S"), hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
 bind(mod("CTRL + C"), hl.dsp.exec_cmd("dotshell msg keybed off >/dev/null; hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
 bind(mod("CTRL + W"), hl.dsp.window.close(), "Windows: Close")
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")
