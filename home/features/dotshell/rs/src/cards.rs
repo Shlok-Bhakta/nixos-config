@@ -134,7 +134,8 @@ pub fn part(hit: &str) -> Option<(u32, Part)> {
 pub enum Act {
     /// What a click on the card means to its sender.
     Default(u32),
-    Button(u32, usize),
+    /// A button: its action, and what it said.
+    Button(u32, (String, String)),
     Dismiss(Vec<u32>),
     /// The list under the pointer goes this far down.
     Scroll(f32),
@@ -144,8 +145,8 @@ pub enum Act {
 pub fn carry_out(nf: &mut crate::notifs::Notifs, acts: &[Act]) -> bool {
     for a in acts {
         match a {
-            Act::Default(id) => nf.act(*id, "default"),
-            Act::Button(id, b) => nf.press(*id, *b),
+            Act::Default(id) => nf.press(*id, "default", None),
+            Act::Button(id, b) => nf.press(*id, &b.0, Some(&b.1)),
             Act::Dismiss(ids) => ids.iter().for_each(|id| nf.dismiss(*id)),
             Act::Scroll(_) => {}
         }
@@ -444,6 +445,9 @@ struct Grip {
     on: Option<(Key, u32, Part)>,
     at: (f32, f32),
     way: Way,
+    /// What the card could do when it was pressed. (Its sender may change
+    /// that before it is let go.)
+    does: Vec<(String, String)>,
     /// The card had just moved there: not what was meant.
     dead: bool,
 }
@@ -799,7 +803,7 @@ impl Deck {
         let Some(f) = self.face(k) else { return vec![] };
         let id = f.c.n.id;
         match p {
-            Part::Button(b) => return vec![Act::Button(id, b)],
+            Part::Button(b) => return f.c.n.buttons().nth(b).map(|a| Act::Button(id, a.clone())).into_iter().collect(),
             Part::Close => return vec![Act::Dismiss(f.ids.clone())],
             Part::Card if does(&f.c.n) => return vec![Act::Default(id)],
             Part::Card | Part::More => {
@@ -810,6 +814,11 @@ impl Deck {
             Part::Stack => self.toggle_stack(&k.clone()),
         }
         vec![]
+    }
+
+    /// What a click there could set off.
+    fn does(&self, on: &Option<(Key, u32, Part)>) -> Vec<(String, String)> {
+        on.as_ref().filter(|o| matches!(o.2, Part::Card | Part::Button(_))).and_then(|o| self.face(&o.0)).map_or(vec![], |f| f.c.n.actions.clone())
     }
 
     /// The card is `x` off its place.
@@ -859,7 +868,7 @@ impl Deck {
                     });
                 }
                 self.pull = Pull::default();
-                self.grip = Some(Grip { on, at: (x, y), way: Way::Open, dead });
+                self.grip = Some(Grip { does: self.does(&on), on, at: (x, y), way: Way::Open, dead });
                 Some(vec![])
             }
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
@@ -894,7 +903,7 @@ impl Deck {
                 Some(match (g.way, g.on) {
                     (Way::Aside, Some((k, ..))) => self.let_go(&k, false, now),
                     // The same thing under it as when it went down.
-                    (Way::Open, Some((k, id, p))) if !g.dead && hit.and_then(part) == Some((id, p)) => self.click(&k, p),
+                    (Way::Open, Some((k, id, p))) if !g.dead && hit.and_then(part) == Some((id, p)) && self.does(&Some((k.clone(), id, p))) == g.does => self.click(&k, p),
                     _ => vec![],
                 })
             }

@@ -35,11 +35,12 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
     },
     shell::{
-        wlr_layer::{LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{KeyboardInteractivity, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         WaylandSurface,
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
+use smithay_client_toolkit::reexports::protocols::wp::alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1};
 use std::time::{Duration, Instant};
 use crate::gfx::Canvas;
 
@@ -50,6 +51,8 @@ pub enum Kind {
     /// The dropdown another one replaced, still on screen under it until
     /// that one's first frame has shown: no gap between the two.
     Gone,
+    /// A dropdown or a tip that was closed: its last picture, fading.
+    Fading,
     Toasts,
     Launcher,
     Tip,
@@ -70,6 +73,28 @@ pub enum Kind {
     Print,
 }
 
+/// How a closed surface goes: the compositor shows its last picture fainter
+/// and fainter, and nothing is drawn again.
+struct Fade {
+    since: Instant,
+    alpha: WpAlphaModifierSurfaceV1,
+}
+
+const FADE_MS: u64 = 120;
+
+impl Drop for Fade {
+    fn drop(&mut self) {
+        self.alpha.destroy();
+    }
+}
+
+impl Kind {
+    /// Still on screen, but nothing to click or draw any more.
+    fn left(self) -> bool {
+        matches!(self, Kind::Gone | Kind::Fading)
+    }
+}
+
 pub struct Win {
     pub view: Box<dyn View>,
     pub kind: Kind,
@@ -81,6 +106,7 @@ pub struct Win {
     /// window's frames are read back and sent as shm buffers instead.
     #[cfg(feature = "gpu")]
     gpu_fails: u8,
+    fade: Option<Fade>,
     pub layer: LayerSurface,
     pub output: wl_output::WlOutput,
     pub monitor: String,
@@ -115,11 +141,12 @@ pub struct App {
     pub qh: QueueHandle<App>,
     pub lp: LoopHandle<'static, App>,
     cursor: Option<CursorShapeManager>,
+    alpha: Option<WpAlphaModifierV1>,
     shape: Option<WpCursorShapeDeviceV1>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     enter_serial: u32,
-    hand: bool,
+    hand: Shape,
     turned: f64,
     pointer_on: Option<wl_surface::WlSurface>,
     key_on: Option<wl_surface::WlSurface>,
@@ -139,6 +166,8 @@ pub struct App {
     pub asked: Option<(Instant, std::os::unix::net::UnixStream)>,
     pub shot: Option<crate::contact::capture::Shot>,
     pub shots: u32,
+    /// When something was closed last that Hyprland fades out by itself.
+    pub hushed: Option<Instant>,
     /// The print's picture, and the print while the pointer has it.
     pub png: Option<std::sync::Arc<crate::contact::hand::Png>>,
     pub lift: Option<crate::contact::hand::Lift>,
@@ -191,11 +220,12 @@ impl App {
             shm,
             pool,
             cursor: CursorShapeManager::bind(globals, &qh).ok(),
+            alpha: globals.bind(&qh, 1..=1, ()).ok(),
             shape: None,
             pointer: None,
             keyboard: None,
             enter_serial: 0,
-            hand: false,
+            hand: Shape::Default,
             turned: 0.0,
             pointer_on: None,
             key_on: None,
@@ -211,6 +241,7 @@ impl App {
             asked: None,
             shot: None,
             shots: 0,
+            hushed: None,
             png: None,
             lift: None,
             _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
@@ -274,7 +305,7 @@ impl App {
             swap,
             #[cfg(feature = "gpu")]
             gpu_fails: 0,
-            layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None, seen: false, sent: false, prev: vec![] });
+            fade: None, layer, output, monitor, screen_w, screen_h, spec, asked, size: (0, 0), configured: false, dirty: true, frame_pending: false, canvas: None, shown: None, seen: false, sent: false, prev: vec![] });
     }
 
     /// The surfaces of this kind stay on screen as they are, for a moment:
@@ -286,7 +317,8 @@ impl App {
         let seen = self.wins.iter().any(|w| w.kind == kind && w.shown.is_some());
         self.wins.retain(|w| w.kind != if seen { Kind::Gone } else { kind });
         for w in self.wins.iter_mut() {
-            w.sent = false;
+            // (Those two only: it is their next frame that is waited for.)
+            w.sent &= !matches!(w.kind, Kind::Panel | Kind::Toasts);
             if w.kind == kind {
                 w.kind = Kind::Gone;
             }
@@ -307,14 +339,45 @@ impl App {
     /// What was left on screen for others to take its place goes if none do.
     pub fn nobody_follows(&mut self) {
         if !self.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Toasts)) {
-            self.wins.retain(|w| w.kind != Kind::Gone);
+            self.fade_out(|w| w.kind == Kind::Gone);
         }
+    }
+
+    /// These go, softly if they are on screen. (Hyprland's own fade is off
+    /// for us: it would run on top of what we draw as things open.)
+    fn fade_out(&mut self, which: impl Fn(&Win) -> bool) {
+        let now = Instant::now();
+        for w in self.wins.iter_mut().filter(|w| w.shown.is_some() && which(w)) {
+            let Some(m) = &self.alpha else { break };
+            let surface = w.layer.wl_surface();
+            // (A frame's worth in: it moves at once.)
+            w.fade = Some(Fade { since: now.checked_sub(Duration::from_millis(16)).unwrap_or(now), alpha: m.get_surface(surface, &self.qh, ()) });
+            w.kind = Kind::Fading;
+            set_input(surface, &self.compositor, Some(vec![]));
+            w.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            fade_step(w, &self.qh, now);
+        }
+        self.wins.retain(|w| w.kind == Kind::Fading || !which(w));
+        if self.wins.iter().any(|w| w.kind == Kind::Fading) {
+            // (No frames come for a screen that is off.)
+            let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(3 * FADE_MS)), |_, _, app: &mut App| {
+                app.wins.retain(|w| w.fade.as_ref().is_none_or(|f| f.since.elapsed() < Duration::from_millis(2 * FADE_MS)));
+                TimeoutAction::Drop
+            });
+        }
+    }
+
+    /// What is fading is gone now.
+    pub fn unfade(&mut self) {
+        self.wins.retain(|w| w.kind != Kind::Fading);
     }
 
     pub fn close_kind(&mut self, kind: Kind) {
         let had = self.wins.iter().any(|w| w.kind == kind);
         if had && kind == Kind::Panel {
             self.st.open = None;
+            // (Its Caffeinate may have been held down.)
+            self.st.bar.hold = None;
             // Toasts that come back do so in its place.
             if crate::toasts::wanted(&self.st) {
                 self.hand_over(kind, 2);
@@ -323,7 +386,14 @@ impl App {
             }
             self.dirty_all();
         }
-        self.wins.retain(|w| w.kind != kind);
+        if matches!(kind, Kind::Panel | Kind::Tip) {
+            self.fade_out(|w| w.kind == kind);
+        } else {
+            self.wins.retain(|w| w.kind != kind);
+        }
+        if had && matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
+            self.hushed = Some(Instant::now());
+        }
         if had && kind == Kind::Launcher {
             self.st.launcher.closed();
         }
@@ -427,7 +497,7 @@ impl App {
         let mut wakes = vec![];
         let leaving = self.wins.iter().any(|w| w.kind == Kind::Gone);
         for i in 0..self.wins.len() {
-            if self.wins[i].kind == Kind::Gone || self.st.contact.waits(self.wins[i].kind, now) {
+            if self.wins[i].kind.left() || self.st.contact.waits(self.wins[i].kind, now) {
                 continue;
             }
             // (Nothing over a screen that is not frozen yet.)
@@ -819,7 +889,7 @@ impl App {
             self.paste();
             return;
         }
-        if let Some(i) = self.win_of(&s).filter(|&i| self.wins[i].kind != Kind::Gone) {
+        if let Some(i) = self.win_of(&s).filter(|&i| !self.wins[i].kind.left()) {
             self.to_view(i, |v, cx| v.key(cx, &k));
         }
     }
@@ -942,6 +1012,8 @@ impl App {
                     return e;
                 }
             }
+            // Before a screenshot (hyprland.lua).
+            ["keybed", "off"] => crate::keybed::off(self),
             // hypridle, just before it locks, and on any input after.
             ["idle", "warn"] => crate::idle::warn(self, 5),
             ["idle", "warn", secs] => crate::idle::warn(self, secs.parse().unwrap_or(5)),
@@ -1065,19 +1137,28 @@ impl LayerShellHandler for App {
 impl CompositorHandler for App {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
         let (mut over, mut kind) = (false, None);
         // (A dropdown's place is for the next one, if one is coming: toasts
         // that are there besides do not take it.)
         let coming = self.wins.iter().any(|w| w.kind == Kind::Panel);
         if let Some(w) = self.wins.iter_mut().find(|w| w.layer.wl_surface() == surface) {
             w.frame_pending = false;
+            if w.kind == Kind::Fading {
+                if !fade_step(w, qh, Instant::now()) {
+                    self.wins.retain(|w| w.layer.wl_surface() != surface);
+                }
+                return;
+            }
             w.seen |= w.sent;
             kind = Some(w.kind).filter(|_| w.sent);
             over = w.sent && (w.kind == Kind::Panel || w.kind == Kind::Toasts && !coming);
         }
-        if over {
+        if over && coming {
             self.wins.retain(|w| w.kind != Kind::Gone);
+        } else if over {
+            // The dropdown goes from under the toasts.
+            self.fade_out(|w| w.kind == Kind::Gone);
         }
         match kind {
             Some(Kind::Flight) => crate::contact::set_off(self),
@@ -1124,16 +1205,15 @@ impl OutputHandler for App {
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for ev in events {
-            let Some(i) = self.win_of(&ev.surface).filter(|&i| self.wins[i].kind != Kind::Gone) else { continue };
+            let Some(i) = self.win_of(&ev.surface).filter(|&i| !self.wins[i].kind.left()) else { continue };
             let (x, y) = (ev.position.0 as f32, ev.position.1 as f32);
             let p = match ev.kind {
                 PointerEventKind::Enter { serial } => {
                     self.enter_serial = serial;
                     self.pointer_on = Some(ev.surface.clone());
-                    self.hand = false;
-                    let aims = self.wins[i].view.cross();
+                    self.hand = if self.wins[i].view.cross() { Shape::Crosshair } else { Shape::Default };
                     if let Some(s) = &self.shape {
-                        s.set_shape(serial, if aims { Shape::Crosshair } else { Shape::Default });
+                        s.set_shape(serial, self.hand);
                     }
                     Pointer::Enter(x, y)
                 }
@@ -1181,11 +1261,20 @@ impl PointerHandler for App {
                 }
             };
             if matches!(p, Pointer::Motion(..) | Pointer::Enter(..)) {
-                let hand = self.wins[i].view.clickable(x, y);
+                let v = &self.wins[i].view;
+                let hand = if v.cross() {
+                    Shape::Crosshair
+                } else if v.pulls(x, y) {
+                    Shape::EwResize
+                } else if v.clickable(x, y) {
+                    Shape::Pointer
+                } else {
+                    Shape::Default
+                };
                 if hand != self.hand {
                     self.hand = hand;
                     if let Some(s) = &self.shape {
-                        s.set_shape(self.enter_serial, if hand { Shape::Pointer } else { Shape::Default });
+                        s.set_shape(self.enter_serial, hand);
                     }
                 }
             }
@@ -1394,6 +1483,8 @@ impl ProvidesRegistryState for App {
     registry_handlers![OutputState, SeatState];
 }
 
+smithay_client_toolkit::reexports::client::delegate_noop!(App: WpAlphaModifierV1);
+smithay_client_toolkit::reexports::client::delegate_noop!(App: WpAlphaModifierSurfaceV1);
 delegate_compositor!(App);
 delegate_output!(App);
 delegate_shm!(App);
@@ -1402,6 +1493,23 @@ delegate_pointer!(App);
 delegate_layer!(App);
 delegate_registry!(App);
 delegate_data_device!(App);
+
+/// The next step of a fade, or false: it is over.
+fn fade_step(w: &mut Win, qh: &QueueHandle<App>, now: Instant) -> bool {
+    let Some(f) = &w.fade else { return false };
+    let left = 1.0 - crate::ui::anim::t(f.since, now, FADE_MS) as f64;
+    if left <= 0.0 {
+        return false;
+    }
+    f.alpha.set_multiplier((left * left * u32::MAX as f64) as u32);
+    let surface = w.layer.wl_surface();
+    if !w.frame_pending {
+        surface.frame(qh, surface.clone());
+        w.frame_pending = true;
+    }
+    w.layer.commit();
+    true
+}
 
 fn set_input(surface: &wl_surface::WlSurface, compositor: &CompositorState, input: Option<Vec<(i32, i32, i32, i32)>>) {
     match input {

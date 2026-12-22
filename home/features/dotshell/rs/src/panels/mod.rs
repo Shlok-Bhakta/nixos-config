@@ -160,11 +160,13 @@ pub struct PanelView {
     turned: f32,
     /// Caffeinate is held down and a hold will swap it (coffee.rs).
     holding: bool,
+    /// Long enough: nothing moves any more.
+    ripe: bool,
 }
 
 impl PanelView {
     fn new(panel: Box<dyn Panel>, fresh: bool) -> PanelView {
-        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, placed: false, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None, turned: 0.0, holding: false }
+        PanelView { panel, fresh, since: None, tweens: Default::default(), base: None, stale: true, moving: false, height: 120.0, placed: false, x: 8.0, point: 0.0, hits: vec![], pointer: None, pressed: None, turned: 0.0, holding: false, ripe: false }
     }
 
     /// Where it hangs, once: a layer surface that changes its size or
@@ -198,7 +200,9 @@ impl PanelView {
 impl View for PanelView {
     fn spec(&self) -> Spec {
         Spec {
-            layer: Layer::Top,
+            // (The toasts' own: it comes after them, so its first frame is
+            // over them, not under, until they have made way.)
+            layer: Layer::Overlay,
             anchor: Anchor::TOP | Anchor::LEFT,
             exclusive: 0,
             keyboard: KeyboardInteractivity::OnDemand,
@@ -224,6 +228,7 @@ impl View for PanelView {
             self.stale = true;
             if let Some(to) = crate::coffee::ripe(&mut cx.st.bar, cx.now) {
                 crate::coffee::ask(cx, to);
+                self.ripe = true;
             }
         }
         let since = *self.since.get_or_insert(cx.now);
@@ -315,6 +320,7 @@ impl View for PanelView {
             }
             Pointer::Press { x, y, button: BTN_LEFT } => {
                 self.pressed = id.clone();
+                self.ripe = false;
                 self.holding = id.as_deref() == Some("tile:awake") && crate::coffee::press(&mut cx.st.bar, cx.now);
                 if let Some(id) = id.filter(|i| i.starts_with("drag:")) {
                     self.drag_to(&id,x,y,true,cx);
@@ -377,7 +383,7 @@ impl View for PanelView {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.holding || (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now) || self.panel.alive(now) || self.moving
+        self.holding && !self.ripe || (self.fresh && self.since.is_some_and(|s| crate::ui::anim::t(s, now, 140) < 1.0)) || self.tweens.busy(now) || self.panel.animating(now) || self.panel.alive(now) || self.moving
     }
 
     fn invalidate(&mut self) {

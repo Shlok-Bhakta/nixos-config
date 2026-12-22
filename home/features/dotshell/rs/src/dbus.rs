@@ -52,6 +52,9 @@ pub enum Ask {
     Awake(Awake),
     /// From the power watcher below: mains power came or went.
     Plugged(bool),
+    /// The watcher has had its time: with no word from it, it is as if on
+    /// battery (super would hold the lid for good).
+    Unsaid,
     /// Backlight device name and raw value, set through logind.
     Brightness(String, u32),
 }
@@ -155,11 +158,13 @@ fn awake_marker() -> Option<std::path::PathBuf> {
 
 /// On mains power? Unplugged only counts after five seconds, so a charger
 /// that drops out for a moment doesn't end super caffeinate.
-async fn plugged(c: Connection) -> Option<Fact> {
+async fn plugged(c: Connection, tell: impl Fn(Fact)) -> Option<Fact> {
     const UP: &str = "org.freedesktop.UPower";
     let read = || get::<bool>(&c, UP, "/org/freedesktop/UPower", UP, "OnBattery");
     let mut battery = read().await?;
     if battery {
+        // (The bar hears at once: no hold begins, or goes on, without it.)
+        tell(Fact::Plugged(false));
         async_io::Timer::after(std::time::Duration::from_secs(5)).await;
         battery = read().await?;
     }
@@ -186,19 +191,26 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                 let s = send.clone();
                 ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice")], move |f| s(f), battery)).detach();
                 let t = own.clone();
+                let tell = send.clone();
                 let on_plug = move |f| {
                     if let Fact::Plugged(p) = f {
                         let _ = t.try_send(Ask::Plugged(p));
                     }
                 };
-                ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower")], on_plug, plugged)).detach();
+                ex.spawn(follow(sys.clone(), vec![props_changed("org.freedesktop.UPower", "/org/freedesktop/UPower")], on_plug, move |c| plugged(c, tell.clone()))).detach();
             }
             // Asks from the bar. Coffee outlives a restart of the shell (an
             // update restarts it) through a marker in the runtime directory,
             // which a reboot clears.
+            let late = own.clone();
+            ex.spawn(async move {
+                async_io::Timer::after(std::time::Duration::from_secs(20)).await;
+                let _ = late.try_send(Ask::Unsaid);
+            })
+            .detach();
             let mut held: Option<OwnedFd>;
             let mut mode = Awake::Off;
-            let mut power = false;
+            let mut power: Option<bool> = None;
             // What the last shell was holding, taken up again at once: the lid
             // may be shut. The watcher says within seconds if it is unplugged.
             let mut want = awake_marker().and_then(|m| std::fs::read_to_string(m).ok()).map(|s| Awake::read(&s));
@@ -219,11 +231,16 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                 }
                 let Ok(ask) = rx.recv().await else { break };
                 match ask {
-                    Ask::Awake(to) => want = Some(to.allowed(power)),
+                    Ask::Awake(to) => want = Some(to.allowed(power == Some(true))),
                     Ask::Plugged(p) => {
-                        power = p;
+                        power = Some(p);
                         send(Fact::Plugged(p));
                         want = Some(mode.allowed(p)).filter(|&m| m != mode);
+                    }
+                    Ask::Unsaid => {
+                        if power.is_none() {
+                            want = Some(mode.allowed(false)).filter(|&m| m != mode);
+                        }
                     }
                     Ask::Brightness(name, raw) => {
                         if let Some(sys) = &system {

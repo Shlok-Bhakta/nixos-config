@@ -83,7 +83,7 @@ pub fn event(app: &mut App, ev: &str, arg: &str) {
 
 /// Whether what the keys show may be another now.
 pub fn stirs(ev: &str) -> bool {
-    matches!(ev, "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "changefloatingmode" | "fullscreen" | "togglegroup" | "moveintogroup" | "moveoutofgroup")
+    matches!(ev, "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "changefloatingmode" | "fullscreen" | "togglegroup" | "moveintogroup" | "moveoutofgroup")
 }
 
 fn down(app: &mut App) {
@@ -119,6 +119,12 @@ pub fn leave(app: &mut App) {
         app.close_kind(Kind::Keybed);
     }
     app.dirty_kind(Kind::Keybed);
+}
+
+/// Off the screen at once: a picture of it is about to be taken.
+pub fn off(app: &mut App) {
+    leave(app);
+    app.close_kind(Kind::Keybed);
 }
 
 /// Hyprland said that windows or workspaces changed: looks again.

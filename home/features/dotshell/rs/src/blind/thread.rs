@@ -1,9 +1,10 @@
 // The timer as a thread on today's hours: dots in a line from now to when
-// it ends, the minutes left at its end. Take hold of the now line and pull
-// right, and it pays out behind the pointer; take hold of its end and it
-// gets longer, shorter, or (pushed back to now) goes. However a timer was
-// started, this is how it shows, and there is only the one (timer.rs):
-// nothing of it changes until the pointer lets go.
+// it ends, the minutes left at its end (the time, if that is hours away).
+// Take hold of the now line and pull right, and it pays out behind the
+// pointer; take hold of its end and it gets longer, shorter, or (pushed
+// back to now) goes. However a timer was started, this is how it shows,
+// and there is only the one (timer.rs): nothing of it changes until the
+// pointer lets go.
 //
 // The end is always at a five-minute mark of the clock or at the start of
 // a plan, and what is drawn is where it is. The start of a plan holds the
@@ -28,7 +29,7 @@ use std::time::{Duration, Instant};
 /// it is the thread that is pulled or the blind.
 const DECIDE: f32 = 6.0;
 /// Either side of the now line, or of the thread's end, takes hold of it.
-const GRIP: f32 = 13.0;
+pub const GRIP: f32 = 13.0;
 /// The clock's marks, in minutes, and how soon the first one may be.
 const MARK: i32 = 5;
 const SOON: i32 = 3;
@@ -150,7 +151,8 @@ fn aim(x: f32, ax: &Axis, plans: &[i32], since: i32, now: i32) -> Option<i32> {
     let x = felt(x, &stops, now_x).min(ax.end());
     let m = 360.0 + (x - ax.x0) / ax.pxh * 60.0;
     let below = (m / MARK as f32).floor() as i32 * MARK;
-    let marks = [below, below + MARK, (since + SOON + MARK - 1).div_euclid(MARK) * MARK].into_iter().filter(|m| *m >= since + SOON && *m > now && *m <= 1440);
+    // (Midnight always is one: in its last minutes the day has no other.)
+    let marks = [below, below + MARK, (since + SOON + MARK - 1).div_euclid(MARK) * MARK].into_iter().filter(|m| *m >= since + SOON && *m > now && *m < 1440).chain([1440]);
     let far = |m: i32| (ax.x(m as f32) - x).abs();
     let best = plans.iter().copied().chain(marks).min_by(|a, b| far(*a).total_cmp(&far(*b)))?;
     ((x - now_x).abs() >= far(best) && x > now_x).then_some(best)
@@ -190,13 +192,18 @@ pub fn grab(st: &mut State, x: f32, y: f32, w: f32) -> bool {
 }
 
 pub fn on_handle(st: &State, x: f32, w: f32) -> bool {
+    handle(st, w).is_some_and(|c| (x - c).abs() <= GRIP)
+}
+
+/// Where it is taken hold of (its middle).
+pub fn handle(st: &State, w: f32) -> Option<f32> {
     let now = Now::of(st);
     let ax = Axis::ruler(w);
     let c = match &st.timer.current {
         Some(t) => col(&ax, minute_of(t.end, &now)).max(col(&ax, now.min as f32) + 1),
         None => col(&ax, now.min as f32),
     };
-    now.min >= 360 && (x - (c as f32 * PIT + 2.5)).abs() <= GRIP
+    (now.min >= 360).then_some(c as f32 * PIT + 2.5)
 }
 
 /// The pointer moved with the handle pressed.
@@ -323,8 +330,9 @@ pub fn look(st: &mut State, w: f32, t: Instant) -> Option<Look> {
     .filter(|_| now.min >= 360);
     let to = aim.map(|(m, _)| col(&ax, m).max(here + 1));
     let text = aim.map(|(m, end)| {
-        // The start of a plan: the time it is. Else what is left.
-        if end.rem_euclid(60) == 0 && m < 1440.0 && starts(st, now.day).contains(&(m as i32)) { sky::tclock(m as i32) } else { format!("{}M", ((end - now.t).max(0) + 59) / 60) }
+        // The start of a plan, or hours away: the time it is. Else what is left.
+        let left = ((end - now.t).max(0) + 59) / 60;
+        if left > 99 || end.rem_euclid(60) == 0 && m < 1440.0 && starts(st, now.day).contains(&(m as i32)) { sky::tclock(sky::minute(end)) } else { format!("{left}M") }
     });
     let color = running.map(|t| t.color()).or(held.then_some(PEACH));
     let side = |to: i32, text: &str, was: usize| {
@@ -645,7 +653,7 @@ mod tests {
     #[test]
     fn the_pull_is_steady_and_passes_every_mark() {
         let ax = Axis::ruler(W);
-        for (now, plans) in [(NOW, vec![990, 1170]), (NOW, vec![]), (NOW, vec![1003]), (NOW, vec![1001, 1009, 1012, 1040]), (NOW, vec![983, 984, 1439]), (362, vec![363, 368, 720]), (1430, vec![1437])] {
+        for (now, plans) in [(NOW, vec![990, 1170]), (NOW, vec![]), (NOW, vec![1003]), (NOW, vec![1001, 1009, 1012, 1040]), (NOW, vec![983, 984, 1439]), (362, vec![363, 368, 720]), (1430, vec![1437]), (1438, vec![])] {
             let stops: Vec<f32> = plans.iter().filter(|p| **p >= now + 2).map(|p| ax.x(*p as f32)).collect();
             let now_x = ax.x(now as f32);
             let (mut was, mut seen) = (felt(now_x - 20.0, &stops, now_x), vec![]);
@@ -661,7 +669,7 @@ mod tests {
                 }
             }
             // Every mark and every plan once, in order, from now to midnight.
-            let mut want: Vec<i32> = (0..=288).map(|k| k * 5).filter(|m| *m >= now + SOON).chain(plans.iter().copied().filter(|p| *p >= now + 2)).collect();
+            let mut want: Vec<i32> = (0..=288).map(|k| k * 5).filter(|m| *m >= now + SOON || *m == 1440).chain(plans.iter().copied().filter(|p| *p >= now + 2)).collect();
             want.sort_unstable();
             want.dedup();
             let want: Vec<Option<i32>> = std::iter::once(None).chain(want.into_iter().map(Some)).collect();
@@ -707,7 +715,7 @@ mod tests {
         let x = r.now_x();
         r.pull_to(x, 1100);
         assert!(r.st.timer.current.is_none(), "nothing runs until it is let go of");
-        assert_eq!(r.look().unwrap().text, "119M");
+        assert_eq!(r.look().unwrap().text, "6:20");
         r.release();
         assert_eq!((r.end(), r.st.blind.stage), (Some(1100), RULER));
         let t = r.st.timer.current.clone().unwrap();
@@ -962,7 +970,7 @@ mod tests {
         r.dirty = true;
         r.run(20);
         let end = r.st.timer.current.as_ref().unwrap().end;
-        assert_eq!(r.look().unwrap().text, "600M");
+        assert_eq!(r.look().unwrap().text, "2:21");
         let x = Axis::ruler(W).end() + 1.0;
         r.press(true, x, 18.0);
         r.to(x + 8.0, 18.0);
@@ -1116,6 +1124,6 @@ mod tests {
         let b = &mut r.st.blind;
         *b = Blind { floor: b.floor, ..Default::default() };
         b.begin("DEMO", today, None, r.t);
-        assert_eq!(r.look().map(|l| (l.veil, l.text)), Some((1.0, "139M".into())));
+        assert_eq!(r.look().map(|l| (l.veil, l.text)), Some((1.0, "6:40".into())));
     }
 }

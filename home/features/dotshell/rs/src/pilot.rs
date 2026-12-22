@@ -9,7 +9,7 @@
 // is. The window is the one that had the focus when Enter was pressed,
 // which is the terminal the shell is in, tmux or not. That is checked once
 // a command is worth a light (`belongs`): the window's process has to be
-// above the shell, or, in tmux, above one of its clients. If it is not
+// above the shell, or, in tmux, above a client that shows its session. If it is not
 // there is no light, rather than one on the wrong workspace.
 //
 // Nothing ticks: one timer waits for the next dot of all the commands that
@@ -115,7 +115,8 @@ fn by_hand(code: i32) -> bool {
 }
 
 impl Pilot {
-    /// A command starts in this shell; whatever ran there has ended.
+    /// A command starts in this shell; whatever ran there has ended. (What
+    /// it is lit for stays: one typed ahead starts at once.)
     fn start(&mut self, shell: u32, how: How, now: Instant) -> Option<RegistrationToken> {
         let was = self.drop_job(shell);
         let known = self.homes.iter().position(|h| h.0 == shell).map(|i| self.homes.remove(i).1);
@@ -129,22 +130,30 @@ impl Pilot {
         was
     }
 
-    /// Forgets a shell's job; its watch, to be let go of.
+    /// Forgets what runs in a shell; its watch, to be let go of.
     fn drop_job(&mut self, shell: u32) -> Option<RegistrationToken> {
-        let i = self.jobs.iter().position(|j| j.shell == shell)?;
+        let i = self.jobs.iter().position(|j| j.shell == shell && j.runs())?;
         self.jobs.remove(i).watch
     }
 
     /// The command ended: its number lights up if it had got a dot and
     /// nobody was looking (`seen`: the workspaces on the screens).
     fn end(&mut self, shell: u32, code: i32, seen: &[i64], now: Instant) -> Option<RegistrationToken> {
-        let j = self.jobs.iter_mut().find(|j| j.shell == shell)?;
+        let j = self.jobs.iter_mut().find(|j| j.shell == shell && j.runs())?;
         let away = matches!(j.space, Some(Some(s)) if !seen.contains(&s));
         if !away || by_hand(code) || j.dots(now) == 0 {
             return self.drop_job(shell);
         }
-        j.light = Some(if code == 0 { Light::Done } else { Light::Failed });
-        j.watch.take()
+        let light = Some(if code == 0 { Light::Done } else { Light::Failed });
+        j.light = light;
+        let watch = j.watch.take();
+        // One light a shell: a failure stays over what went well after it.
+        let mut lit = self.jobs.iter().enumerate().filter(|(_, j)| j.shell == shell).map(|(i, j)| (j.light, i));
+        if let (Some(a), Some(b)) = (lit.next(), lit.next()) {
+            let i = if a.0 > b.0 { b.1 } else { a.1 };
+            self.jobs.remove(i);
+        }
+        watch
     }
 
     /// Waits for an answer (unless it is in sight).
@@ -229,7 +238,7 @@ impl Pilot {
 
     /// For --shot and the tour: a job whose window is known, `ago` seconds old.
     pub fn demo(&mut self, shell: u32, space: i64, ago: u64, now: Instant) {
-        self.drop_job(shell);
+        self.jobs.retain(|j| j.shell != shell);
         let started = now.checked_sub(Duration::from_secs(ago)).unwrap_or(now);
         self.jobs.push(Job { shell, window: format!("{shell:x}"), space: Some(Some(space)), started, how: How::default(), light: None, watch: None });
     }
@@ -263,7 +272,11 @@ pub fn command(app: &mut App, words: &[&str]) -> Result<(), String> {
             let_go(app, was);
         }
         ["end", shell, code] => {
-            let was = app.st.pilot.end(pid(shell)?, code.parse().map_err(|_| usage())?, &on_screen(app), now);
+            let shell = pid(shell)?;
+            if app.st.pilot.unsure(now).contains(&shell) {
+                make_sure(app, &[shell]);
+            }
+            let was = app.st.pilot.end(shell, code.parse().map_err(|_| usage())?, &on_screen(app), now);
             let_go(app, was);
         }
         ["waiting", shell] => {
@@ -316,6 +329,10 @@ fn space(id: Option<i64>, name: &str) -> Option<i64> {
 /// Puts out what is in sight, tells the bar, and waits for the next dot.
 pub fn refresh(app: &mut App) {
     let (seen, now) = (on_screen(app), Instant::now());
+    // (Here, not in the timer: anything else may come first, and that sets
+    // the timer for the dot after.)
+    let unsure = app.st.pilot.unsure(now);
+    make_sure(app, &unsure);
     app.st.pilot.seen(&seen);
     let lamps = app.st.pilot.lamps(&seen, now);
     if lamps != app.st.bar.lamps {
@@ -328,8 +345,6 @@ pub fn refresh(app: &mut App) {
     if let Some(d) = app.st.pilot.next(now) {
         let t = app.lp.insert_source(Timer::from_duration(d), |_, _, app: &mut App| {
             app.st.pilot.timer = None;
-            let unsure = app.st.pilot.unsure(Instant::now());
-            make_sure(app, &unsure);
             refresh(app);
             TimeoutAction::Drop
         });
@@ -358,7 +373,7 @@ fn make_sure(app: &mut App, shells: &[u32]) {
         let id = w["id"].as_i64().or_else(|| w["address"].as_str()?.parse().ok());
         let at = space(id, w["name"].as_str().unwrap_or(""));
         let watch = watch(app, shell);
-        if let Some(j) = app.st.pilot.jobs.iter_mut().find(|j| j.shell == shell) {
+        if let Some(j) = app.st.pilot.jobs.iter_mut().find(|j| j.shell == shell && j.runs()) {
             j.space = Some(at);
             j.watch = watch;
         }
@@ -383,15 +398,42 @@ fn watch(app: &App, shell: u32) -> Option<RegistrationToken> {
 }
 
 /// Whether a shell runs in a window of process `window`: under it, or in
-/// tmux under one of the tmux clients that are.
+/// tmux under one of the clients that show the shell's own session.
 fn belongs(shell: u32, window: u32, tmux: bool) -> bool {
     if !tmux {
         return under(shell, window, &parent);
     }
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).any(|p| {
-        std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim_end() == "tmux: client") && under(p, window, &parent)
-    })
+    clients(shell).is_some_and(|c| c.into_iter().any(|p| under(p, window, &parent)))
+}
+
+/// The tmux clients that show the session this shell is in, asked of its own
+/// server (there may be several) with the server's own program.
+fn clients(shell: u32) -> Option<Vec<u32>> {
+    let env = std::fs::read(format!("/proc/{shell}/environ")).ok()?;
+    let get = |name: &str| env.split(|b| *b == 0).find_map(|v| std::str::from_utf8(v).ok()?.strip_prefix(name)?.strip_prefix('='));
+    // socket,server's process id,session
+    let mut it = get("TMUX")?.rsplitn(3, ',');
+    let (_, server, socket) = (it.next()?, it.next()?.parse::<u32>().ok()?, it.next()?);
+    let mut child = std::process::Command::new(format!("/proc/{server}/exe"))
+        .args(["-S", socket, "list-clients", "-t", get("TMUX_PANE")?, "-F", "#{client_pid}"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    // It takes a few ms. A server that hangs is not waited for.
+    let t0 = Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if t0.elapsed() > Duration::from_millis(150) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
+    Some(out.lines().filter_map(|l| l.trim().parse().ok()).collect())
 }
 
 /// Whether `pid` is `top` or somewhere below it.
@@ -567,7 +609,7 @@ mod tests {
     fn known(p: &mut Pilot, shell: u32, window: &str, space: i64, how: How, now: Instant) {
         p.focus = Some(window.into());
         p.start(shell, how, now);
-        p.jobs.iter_mut().find(|j| j.shell == shell).unwrap().space = Some(Some(space));
+        p.jobs.iter_mut().find(|j| j.shell == shell && j.runs()).unwrap().space = Some(Some(space));
     }
 
     fn lamp(p: &Pilot, seen: &[i64], now: Instant) -> Vec<(i64, u8, Option<Light>)> {
@@ -611,6 +653,26 @@ mod tests {
         assert_eq!(end(130, 12, &[1], T), None);
         assert_eq!(end(148, 12, &[1], T), None);
         assert_eq!(end(0, 12, &[1], How { quiet: true, ..T }), None);
+    }
+
+    #[test]
+    fn a_light_outlives_what_was_typed_ahead() {
+        let t0 = Instant::now();
+        let mut p = Pilot::default();
+        known(&mut p, 10, "a", 3, T, t0);
+        p.end(10, 1, &[1], at(t0, 30));
+        // `git status`, there at once and gone again.
+        p.start(10, How { ahead: true, ..T }, at(t0, 30));
+        p.end(10, 0, &[1], at(t0, 31));
+        assert_eq!(lamp(&p, &[1], at(t0, 31)), [(3, 0, Some(Light::Failed))]);
+        // A long one that goes well does not cover it; there is one light.
+        for (code, light) in [(0, Light::Failed), (1, Light::Failed)] {
+            known(&mut p, 10, "a", 3, How { ahead: true, ..T }, at(t0, 40));
+            p.end(10, code, &[1], at(t0, 60));
+            assert_eq!((lamp(&p, &[1], at(t0, 60)), p.jobs.len()), (vec![(3, 0, Some(light))], 1));
+        }
+        p.seen(&[3]);
+        assert!(p.jobs.is_empty());
     }
 
     #[test]
@@ -777,5 +839,40 @@ mod tests {
         let mut b = Look::new(Some(&l(1, None)), t0);
         b.set(Some(&l(2, None)), true, t0);
         assert!(!b.busy(t0) && b.beads(t0).count() == 2);
+    }
+
+    /// Two tmux servers with a client each, as in two terminals: a shell
+    /// belongs to the one that shows it. (`cargo test tmux -- --ignored`)
+    #[test]
+    #[ignore = "starts tmux"]
+    fn a_tmux_shell_belongs_to_its_own_client() {
+        let run = |sock: &str, args: &[&str]| {
+            let out = std::process::Command::new("tmux").env_remove("TMUX").args(["-f", "/dev/null", "-L", sock]).args(args).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let socks = ["dotshell-t1", "dotshell-t2"];
+        let mut ends = vec![];
+        for s in socks {
+            run(s, &["new-session", "-d", "sleep 60"]);
+            let shell: u32 = run(s, &["display-message", "-p", "#{pane_pid}"]).parse().unwrap();
+            let term = std::process::Command::new("script")
+                .args(["-qc", &format!("tmux -L {s} attach"), "/dev/null"])
+                .env_remove("TMUX")
+                .env("TERM", "xterm")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            ends.push((shell, term));
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let t0 = Instant::now();
+        let got: Vec<bool> = [(0, 0), (0, 1), (1, 0), (1, 1)].iter().map(|(a, b)| belongs(ends[*a].0, ends[*b].1.id(), true)).collect();
+        eprintln!("4 lookups in {:?}", t0.elapsed());
+        for (s, (_, term)) in socks.iter().zip(ends.iter_mut()) {
+            run(s, &["kill-server"]);
+            let _ = term.wait();
+        }
+        assert_eq!(got, [true, false, false, true]);
     }
 }

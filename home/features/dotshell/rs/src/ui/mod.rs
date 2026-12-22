@@ -133,6 +133,14 @@ impl<'a> Ui<'a> {
         Ui { pm, text, x, y, w, spacing: 10.0, hits: vec![], pointer, anim: None, now: std::time::Instant::now(), first: true }
     }
 
+    /// The same as `ease`, for light and colour.
+    pub fn soft(&mut self, key: &str, target: f32, ms: u64) -> f32 {
+        let now = self.now;
+        match self.anim.as_deref_mut() {
+            Some(a) => a.soft(key, target, now, ms),
+            None => target,
+        }
+    }
     /// `target` reached over `ms` on Hyprland's curve, kept under `key`.
     pub fn ease(&mut self, key: &str, target: f32, ms: u64) -> f32 {
         let now = self.now;

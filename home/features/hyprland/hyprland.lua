@@ -187,6 +187,8 @@ hl.animation({ leaf = "windowsOut", enabled = true, speed = 0.25, bezier = "defa
 hl.animation({ leaf = "border", enabled = true, speed = 10, bezier = "default" })
 hl.animation({ leaf = "borderangle", enabled = true, speed = 1.5, bezier = "default" })
 hl.animation({ leaf = "workspaces", enabled = true, speed = 0.5, bezier = "default" })
+hl.animation({ leaf = "fadeLayersIn", enabled = true, speed = 2, bezier = "default" })
+hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 1.5, bezier = "default" })
 
 hl.device({
   name = "epic-mouse-v1",
@@ -371,11 +373,12 @@ bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"), "Launc
 bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "Launch: Emoji")
 -- A screenshot you can pick up (dotshell's src/contact). `dotshell msg shot`
 -- answers once the screens are frozen; when the shell is not there or cannot
--- take the picture it fails, and hyprshot does it.
+-- take the picture it fails, and hyprshot does it. (It takes the keyboard map
+-- and what is fading off the screen first.)
 local screenshot = "dotshell msg shot || hyprshot -m region --freeze --clipboard-only"
 bind(mod("CTRL + S"), hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 bind("Print", hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
-bind(mod("CTRL + C"), hl.dsp.exec_cmd("hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
+bind(mod("CTRL + C"), hl.dsp.exec_cmd("dotshell msg keybed off >/dev/null; hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
 bind(mod("CTRL + W"), hl.dsp.window.close(), "Windows: Close")
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")
 bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }), "Windows: Float")
@@ -444,10 +447,12 @@ hl.layer_rule({
 })
 
 -- dotshell animates its own surfaces; Hyprland's fade and pop-in on top
--- stretched and smeared them as they opened and closed.
+-- stretched and smeared them as they opened and closed. (A name has to match
+-- in full: "^dotshell" alone is none of them.) The other three get Hyprland's
+-- fade, a short one, for the dimming round them to come and go with.
 hl.layer_rule({
   name = "dotshell-no-anim",
-  match = { namespace = "^dotshell" },
+  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|frozen|shot|print)$" },
   no_anim = true,
 })
 

@@ -64,7 +64,8 @@ impl TipView {
 impl View for TipView {
     fn spec(&self) -> Spec {
         Spec {
-            layer: Layer::Top,
+            // (Over a dropdown, as ever.)
+            layer: Layer::Overlay,
             anchor: Anchor::TOP | Anchor::LEFT,
             exclusive: 0,
             keyboard: KeyboardInteractivity::None,

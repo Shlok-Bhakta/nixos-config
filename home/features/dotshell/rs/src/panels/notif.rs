@@ -1246,6 +1246,44 @@ mod tests {
     }
 
     #[test]
+    fn a_button_that_changed_under_the_press_does_nothing() {
+        let call = |key: &str, label: &str| Notif { actions: vec![(key.into(), label.into())], ..note(1, "Phone") };
+        let mut d = Desk::new(vec![call("decline", "Decline")]);
+        d.run(20);
+        let (x, y) = d.mid("act:1:0");
+        d.cx(|v, cx| v.pointer(cx, &Pointer::Press { x, y, button: BTN_LEFT }));
+        d.st.notifs.incoming(call("accept", "Accept"), d.now);
+        // Let go before it is drawn, or after.
+        let mut e = Desk::new(vec![call("decline", "Decline")]);
+        e.run(20);
+        e.cx(|v, cx| v.pointer(cx, &Pointer::Press { x, y, button: BTN_LEFT }));
+        e.st.notifs.incoming(call("accept", "Accept"), e.now);
+        e.run(20);
+        // The same action by another name, and one that a click on the card did.
+        let mut same = Desk::new(vec![call("answer", "Decline")]);
+        same.run(20);
+        same.cx(|v, cx| v.pointer(cx, &Pointer::Press { x, y, button: BTN_LEFT }));
+        same.st.notifs.incoming(call("answer", "Accept"), same.now);
+        let mut gone = Desk::new(vec![call("default", "")]);
+        gone.run(20);
+        let (cx0, cy0) = gone.mid("card:1");
+        gone.cx(|v, cx| v.pointer(cx, &Pointer::Press { x: cx0, y: cy0, button: BTN_LEFT }));
+        gone.st.notifs.incoming(note(1, "Phone"), gone.now);
+        gone.cx(|v, cx| v.pointer(cx, &Pointer::Release { x: cx0, y: cy0, button: BTN_LEFT }));
+        gone.run(20);
+        assert!(!gone.told.iter().any(|t| matches!(t, Ask::Action(..))), "{:?}", gone.told);
+        for d in [&mut d, &mut e, &mut same] {
+            d.cx(|v, cx| v.pointer(cx, &Pointer::Release { x, y, button: BTN_LEFT }));
+            d.run(20);
+            assert!(!d.told.iter().any(|t| matches!(t, Ask::Action(..))), "{:?}", d.told);
+        }
+        // Pressed anew, it is what it says.
+        e.press("act:1:0");
+        e.frame();
+        assert!(e.told.contains(&Ask::Action(1, "accept".into())));
+    }
+
+    #[test]
     fn every_close_and_action_is_told_once_even_if_the_panel_goes_midway() {
         let mut act = note(1, "Chat");
         act.actions = vec![("open".into(), "Open".into())];

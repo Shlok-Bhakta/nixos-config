@@ -39,6 +39,9 @@ use std::time::{Duration, Instant};
 const LONG: Duration = Duration::from_millis(500);
 /// Old things leave first, but no longer than this.
 const CLEAR: Duration = Duration::from_millis(80);
+/// The launcher, the key list and the countdown go with Hyprland's own fade
+/// (fadeLayersOut in hyprland.lua, 150 ms) and a frame.
+const HUSH: Duration = Duration::from_millis(170);
 /// The flight's first frame, seen or not.
 const HIDDEN: Duration = Duration::from_millis(120);
 
@@ -103,6 +106,10 @@ pub fn ask(app: &mut App, asker: UnixStream) {
     if let Ok(0) = std::io::Read::read(&mut (&asker), &mut b) {
         return;
     }
+    // Not in the picture, whoever takes it: the keyboard (Super may have
+    // been held for this), and what was closed and is fading.
+    crate::keybed::off(app);
+    app.unfade();
     if app.asked.is_some() || app.shot.is_some() || app.lift.is_some() || crate::idle::locked() {
         return crate::ipc::reply(&asker, "ok");
     }
@@ -110,27 +117,35 @@ pub fn ask(app: &mut App, asker: UnixStream) {
         return crate::ipc::reply(&asker, "cannot take a picture here");
     }
     app.asked = Some((since, asker));
-    // Not in the picture: the print before, and the keyboard.
+    // Nor is the print before.
     super::send_off(app, true);
-    crate::keybed::leave(app);
     go(app);
     if app.asked.is_some() {
-        let _ = app.lp.insert_source(Timer::from_duration(CLEAR), |_, _, app: &mut App| {
-            if app.asked.is_some() {
-                super::end(app);
-                app.close_kind(Kind::Keybed);
-                go(app);
+        let _ = app.lp.insert_source(Timer::from_duration(CLEAR.max(hushes(app))), |_, _, app: &mut App| {
+            if app.asked.is_none() {
+                return TimeoutAction::Drop;
             }
-            TimeoutAction::Drop
+            super::end(app);
+            go(app);
+            // (Something else was closed meanwhile.)
+            TimeoutAction::ToDuration(hushes(app).max(Duration::from_millis(5)))
         });
     }
 }
 
+/// How much longer Hyprland fades what was closed last.
+fn hushes(app: &App) -> Duration {
+    app.hushed.map_or(Duration::ZERO, |t| HUSH.saturating_sub(t.elapsed()))
+}
+
 /// Asks for the screens' pictures as soon as nothing of ours is in the way.
 pub fn go(app: &mut App) {
-    if app.asked.is_none() || app.wins.iter().any(|w| matches!(w.kind, Kind::Print | Kind::Flight | Kind::Keybed)) {
+    if app.asked.is_none() || app.wins.iter().any(|w| matches!(w.kind, Kind::Print | Kind::Flight)) || !hushes(app).is_zero() {
         return;
     }
+    // (Once more: a tip may have been closed since.)
+    crate::keybed::off(app);
+    app.unfade();
     let Some((since, asker)) = app.asked.take() else { return };
     let Some(shooter) = app.shooter.clone() else { return };
     app.shots = app.shots.wrapping_add(1);
