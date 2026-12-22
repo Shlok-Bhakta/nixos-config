@@ -18,6 +18,7 @@
 pub mod sky;
 mod paint;
 mod layouts;
+pub mod thread;
 pub mod view;
 
 /// The blind's weave (3 px dots on the 4 px grid), for the bar's cloth.
@@ -114,6 +115,9 @@ pub struct Blind {
     /// Without, the few live seconds after a move need no frames.
     pub face_live: bool,
     pub ruler_live: bool,
+    /// The timer on today's hours, and whether the face shows it.
+    pub thread: thread::Thread,
+    pub face_thread: bool,
 }
 
 /// A damped spring, stepped finely so a long frame stays stable.
@@ -197,6 +201,10 @@ impl Blind {
             self.stage = s;
             self.landed_here = false;
             self.arrive(now);
+        }
+        if s == 0 {
+            // It closes: a thread in hand is let go of as it was.
+            self.thread.drop();
         }
         if s < CAL {
             self.unfolded = None;
@@ -287,14 +295,14 @@ impl Blind {
     /// until the morph is over.
     pub fn busy(&self, now: Instant) -> bool {
         let ripple = self.landed.is_some_and(|t| now < t + Duration::from_millis(RIPPLE_MS + 60));
-        self.monitor.is_some() && (self.moving() || ripple || (self.face_live && self.live_on(now)))
+        self.monitor.is_some() && (self.moving() || ripple || (self.face_live && self.live_on(now)) || (self.face_thread && self.thread.busy(now)))
     }
 
     /// Frames wanted by the bar it hangs from: only while the ruler comes or
     /// goes, and while the spark runs along it. The hem moving alone changes
     /// nothing on the bar, so the bar is not drawn for it.
     pub fn bar_busy(&self, now: Instant) -> bool {
-        self.monitor.is_some() && (self.open != self.open_target() || (self.open > 0.0 && self.ruler_live && self.live_on(now)))
+        self.monitor.is_some() && (self.open != self.open_target() || (self.open > 0.0 && ((self.ruler_live && self.live_on(now)) || self.thread.busy(now))))
     }
 
     /// The morph, eased: 0 the bar, 1 the ruler.
@@ -452,6 +460,13 @@ impl Blind {
         }
         if off.abs() > ZONE {
             self.drag.as_mut().unwrap().notch = None;
+        }
+    }
+
+    /// It was something else that was pulled: back to its notch.
+    pub fn let_be(&mut self) {
+        if self.drag.take().is_some() {
+            self.stepped = None;
         }
     }
 

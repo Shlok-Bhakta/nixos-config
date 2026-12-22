@@ -697,6 +697,10 @@ impl Guard {
         self.pixels.glows(at);
         assert!(self.pixels.found.is_empty(), "{:?}", self.pixels.found);
     }
+    /// Something flies over the rest there in the next frame.
+    pub fn flies(&mut self, over: Rect) {
+        self.pixels.flies(over);
+    }
     /// The next of a fixed run of random numbers, below `n`.
     pub fn dice(&mut self, n: u32) -> u32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);

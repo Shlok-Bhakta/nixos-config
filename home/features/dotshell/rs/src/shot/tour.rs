@@ -49,6 +49,11 @@
 //   <ms> job start <n> <id> [<secs ago>]   a long command in window n on
 //                                  workspace id, found to be there
 //   <ms> job end <n> <exit code> | job waiting <n>
+//   <ms> timer <words>             `dotshell msg timer <words>`: 25m tea,
+//                                  pomodoro, stop, add 5m
+//   <ms> later <secs>              the clock is that much further on
+//   <ms> plan <h:mm> <h:mm> <name> | plan drop <name>   a plan of today comes
+//                                  in (24 hours), or is taken off
 //   <ms> still <name>              the dropdown (or the toasts) as it is then,
 //                                  to DOTSHELL_TOUR_STILLS/<name>.png
 //   <ms> end
@@ -119,6 +124,10 @@ enum Do {
     JobStart(u32, i64, u64),
     JobEnd(u32, i32),
     JobWaits(u32),
+    Timer(String),
+    Later(i64),
+    Plan(i32, i32, String),
+    Drop(String),
     End,
 }
 
@@ -268,6 +277,17 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                     _ => return Err(bad()),
                 }));
             }
+            "timer" => v.push((at, Do::Timer(it.collect::<Vec<_>>().join(" ")))),
+            "later" => v.push((at, Do::Later(num(it.next()).ok_or_else(bad)? as i64))),
+            "plan" => {
+                let hm = |s: &str| s.split_once(':').and_then(|(h, m)| Some(h.parse::<i32>().ok()? * 60 + m.parse::<i32>().ok()?));
+                let from = it.next().ok_or_else(bad)?;
+                let to = it.next().ok_or_else(bad)?;
+                v.push((at, match (hm(from), hm(to)) {
+                    (Some(a), Some(b)) => Do::Plan(a, b, it.collect::<Vec<_>>().join(" ")),
+                    _ => Do::Drop(to.to_string()),
+                }));
+            }
             "end" => v.push((at, Do::End)),
             _ => return Err(bad()),
         }
@@ -334,6 +354,12 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut watch = std::env::var("DOTSHELL_TOUR_FLICKER").ok().map(Watch::new);
     // (A dot is 3 px: four times the size, one that blinks is seen.)
     let mut on_bar = watch.is_some().then(|| Small::new("the bar's workspaces", (0, 0, 480, crate::bar::HEIGHT as usize), 4));
+    // The timer's thread: the ruler's second half, and today's band on the
+    // blind (the week's and the day's).
+    const RULER: (i32, i32, usize, usize) = (1000, 0, 772, crate::bar::HEIGHT as usize);
+    const BAND: (i32, i32, usize, usize) = (1000, 136, 772, 124);
+    let mut on_ruler = watch.is_some().then(|| Small::new("the ruler", RULER, 4));
+    let mut on_band = watch.is_some().then(|| Small::new("today's band on the blind", BAND, 4));
     st.blind.floor = crate::blind::view::floor_for(H as f32);
     let today = sky::day_of(crate::when::now(st));
     let mut bar = crate::bar::BarView::new("DEMO".into());
@@ -584,6 +610,38 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     tell(ms, &format!("the command in window {n} waits for an answer"));
                     st.pilot.demo_wait(*n, &[st.bar.active[0].1]);
                 }
+                Do::Timer(words) => {
+                    caption = Some((format!("timer {words}"), ms));
+                    tell(ms, &format!("timer {words}"));
+                    let _ = crate::timer::command(st, &words.split(' ').collect::<Vec<_>>());
+                    dirty = true;
+                }
+                Do::Later(secs) => {
+                    tell(ms, &format!("{secs} s later"));
+                    st.fixed_now = st.fixed_now.map(|t| t + secs);
+                    let t = crate::when::local(crate::when::now(st));
+                    st.bar.time = format!("{:02}:{:02}", if CLOCK24 { t.hour } else { (t.hour + 11) % 12 + 1 }, t.min);
+                    if crate::timer::ring(st) {
+                        tell(ms, "the timer rings");
+                    } else {
+                        let now = crate::when::now(st);
+                        st.bar.timer = st.timer.current.as_ref().map(|t| t.look(now));
+                    }
+                    dirty = true;
+                }
+                Do::Plan(from, to, name) => {
+                    tell(ms, &format!("a plan comes in: {name}"));
+                    let day = sky::day_of(crate::when::now(st));
+                    let at = |m: i32| crate::blind::thread::at(day, m);
+                    st.calendar.events.push(crate::calendar::Event { cal: 0, start: at(*from), end: at(*to), all_day: false, title: name.clone(), location: String::new() });
+                    st.calendar.events.sort_by_key(|e| (e.start, !e.all_day));
+                    dirty = true;
+                }
+                Do::Drop(name) => {
+                    tell(ms, &format!("a plan is taken off: {name}"));
+                    st.calendar.events.retain(|e| !e.title.starts_with(name.as_str()));
+                    dirty = true;
+                }
                 Do::End => {}
             }
         }
@@ -824,14 +882,21 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
             if dirty || cx.st.blind.bar_busy(now) || bar.animating(now) {
                 let t = Instant::now();
-                bar_pm.clear();
-                bar.draw(&mut cx, &mut bar_pm);
+                drawn(gpu, &mut bar_pm, |pm| bar.draw(&mut cx, pm));
                 if let Some(c) = cost.as_mut() {
                     let _ = writeln!(c, "{ms},dotshell-bar,{W},{},{:.3}", crate::bar::HEIGHT, t.elapsed().as_secs_f64() * 1000.0);
                 }
             }
             if let Some(w) = on_bar.as_mut() {
-                w.look(&desk, &[(&bar_pm, 0, 0)], asked, finger);
+                // (Its workspaces: not while it is the ruler, or on its way.)
+                if cx.st.blind.open > 0.0 { w.pass() } else { w.look(&desk, &[(&bar_pm, 0, 0)], asked, finger) }
+            }
+            let air: Vec<_> = cx.st.blind.thread.flying(now).map(|(a, z)| (a.clamp(1000.0, 1772.0) as usize, z.clamp(1000.0, 1772.0) as usize)).collect();
+            if let Some(w) = on_ruler.as_mut() {
+                for (a, z) in &air {
+                    w.flies((*a, 0, z - a, RULER.3));
+                }
+                if cx.st.blind.open < 1.0 { w.pass() } else { w.look(&desk, &[(&bar_pm, 0, 0)], asked, finger) }
             }
             if let Some((v, pm)) = blind.as_mut() {
                 let (_, h) = v.size(&mut cx);
@@ -839,9 +904,15 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     *pm = Canvas::new(W, h).unwrap();
                 }
                 if dirty || cx.st.blind.busy(now) || v.animating(now) || pm.height() == h && f == 0 {
-                    pm.clear();
-                    v.draw(&mut cx, pm);
+                    drawn(gpu, pm, |pm| v.draw(&mut cx, pm));
                 }
+            }
+            if let Some(w) = on_band.as_mut() {
+                for (a, z) in &air {
+                    w.flies((*a, 136, z - a, BAND.3));
+                }
+                let shown: Vec<_> = blind.iter().map(|b| (&b.1, 0, strip as i32)).collect();
+                w.look(&desk, &shown, asked, finger);
             }
             if let Some((v, pm, x)) = tip.as_mut() {
                 let (w, h) = v.size(&mut cx);
@@ -929,12 +1000,38 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         if let Some(s) = on_bar {
             s.done(&format!("{file}.bar"));
         }
+        for (s, end) in [(on_ruler, "ruler"), (on_band, "band")] {
+            if let Some(s) = s {
+                s.done(&format!("{file}.{end}"));
+            }
+        }
         if let Some(s) = on_bed {
             s.done(&format!("{file}.bed"));
         }
     }
     eprintln!("tour: {} frames", frames + 1);
     0
+}
+
+/// `pm` drawn afresh, with the GPU renderer if that is asked for (read back).
+fn drawn(with: crate::gfx::Backend, pm: &mut Canvas, f: impl FnOnce(&mut Canvas)) {
+    crate::gfx::set_backend(with);
+    match Canvas::new(pm.width(), pm.height()) {
+        #[cfg(feature = "gpu")]
+        Some(mut c @ Canvas::Gpu(_)) => {
+            f(&mut c);
+            if let Canvas::Gpu(l) = &c {
+                if let Some(px) = crate::gfx::gpu::read_back(l) {
+                    *pm = Canvas::Cpu(px);
+                }
+            }
+        }
+        _ => {
+            pm.clear();
+            f(pm);
+        }
+    }
+    crate::gfx::set_backend(crate::gfx::Backend::Cpu);
 }
 
 /// A layer surface as app.rs keeps it (Win, open() and render()).
@@ -1183,18 +1280,26 @@ struct Small {
     n: u64,
     /// For how many frames nothing has been there.
     empty: u32,
+    /// The last frame, and for how many it has been the same.
+    last: (Vec<u8>, u32),
 }
 
 impl Small {
     fn new(name: &'static str, part: (i32, i32, usize, usize), times: usize) -> Small {
         let (how, at) = super::flicker::spoilt();
-        Small { name, part, times, pixels: Default::default(), spoil: (how, at.iter().map(|ms| ms * 60 / 1000).collect()), spoiled: vec![], n: 0, empty: 0 }
+        Small { name, part, times, pixels: Default::default(), spoil: (how, at.iter().map(|ms| ms * 60 / 1000).collect()), spoiled: vec![], n: 0, empty: 0, last: Default::default() }
     }
 
     /// Something flies over the rest here, on the screen.
     fn flies(&mut self, r: super::flicker::Rect) {
         let k = self.times;
         self.pixels.flies(((r.0 - self.part.0 as usize) * k, (r.1 - self.part.1 as usize) * k, r.2 * k, r.3 * k));
+    }
+
+    /// The next frame is not for this one: something else is there.
+    fn pass(&mut self) {
+        self.n += 1;
+        self.pixels.skip();
     }
 
     /// The next frame: these surfaces, at x and y on the screen, over the desktop.
@@ -1214,14 +1319,24 @@ impl Small {
             super::flicker::broken(p.data_mut(), w, &self.spoil.0);
             self.spoiled.push(self.n);
         }
+        (0..asked).for_each(|_| self.pixels.asked());
+        if finger {
+            self.pixels.finger();
+        }
+        // (All the checker looks back on is this same frame.)
+        if self.last.0 == p.data() {
+            self.last.1 += 1;
+            if self.last.1 > 8 {
+                self.n += 1;
+                return self.pixels.skip();
+            }
+        } else {
+            self.last = (p.data().to_vec(), 0);
+        }
         let mut big = Vec::with_capacity(w * h * k * k * 4);
         for row in p.data().chunks_exact(w * 4) {
             let wide: Vec<u8> = row.chunks_exact(4).flat_map(|p| std::iter::repeat_n(p, k).flatten()).copied().collect();
             (0..k).for_each(|_| big.extend_from_slice(&wide));
-        }
-        (0..asked).for_each(|_| self.pixels.asked());
-        if finger {
-            self.pixels.finger();
         }
         let had = self.pixels.found.len() + self.pixels.pops.len();
         self.pixels.push(&big, w * k, h * k, &[]);

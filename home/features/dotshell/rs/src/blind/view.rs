@@ -7,13 +7,14 @@
 use super::layouts::{self, Act, Hit, Row};
 use super::paint::{d2, d2w, g4, pocket_x, Axis, D2H, DOT, PIT, POCKET_W};
 use super::sky::{self, Day, Now};
+use super::thread::{self, Way};
 use super::{Blind, CAL, DAY, HEM, RIPPLE_MS, RULER, STRIP, WEEK};
 use crate::gfx::Canvas;
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::draw::{dots, halo, with_bloom, Rgba};
 use crate::ui::text::Text;
-use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View};
+use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
@@ -131,6 +132,8 @@ pub struct Ruler {
     spark: Option<(i32, i32)>,
     /// Today, as the bar writes it at the ruler's left ("SAT 19").
     date: String,
+    /// The timer's thread along it.
+    thread: Strand,
 }
 
 impl Ruler {
@@ -153,9 +156,20 @@ impl Ruler {
         }
     }
 
+    /// The timer's thread for the next frame; `left`: how far the clock at
+    /// now reaches.
+    pub fn thread(&mut self, look: Option<thread::Look>, w: f32, left: f32) {
+        self.thread.draw(look, w, crate::bar::STRIP as f32, left);
+    }
+
     /// Where now is along the bar, for the clock to ride to.
     pub fn now_x(&self) -> f32 {
         self.now_x
+    }
+
+    /// How wide it is (the bar).
+    pub fn width(&self) -> f32 {
+        self.pic.cv.as_ref().map_or(0.0, |c| c.width() as f32)
     }
 
     pub fn date(&self) -> &str {
@@ -168,16 +182,22 @@ impl Ruler {
     }
 
     /// Laid on the bar at `alpha` (the morph's second half), and the spark
-    /// running along it while `live`.
+    /// running along it while `live`. The timer's thread takes the place of
+    /// the line to the next plan.
     pub fn draw(&self, pm: &mut Canvas, alpha: f32, live: f32, t: f32) {
         if alpha <= 0.0 {
             return;
         }
         let w = pm.width() as i32;
         self.pic.lay(pm, 0.0, 0.0, [0, 0, w, crate::bar::STRIP as i32], alpha.min(1.0));
-        if let (Some((n0, n1)), true) = (self.spark, live * alpha > 0.02) {
-            spark(pm, n0, n1, &[17.0], live * alpha, t * 0.5);
+        let alone = alpha.min(1.0) * (1.0 - self.thread.look.as_ref().map_or(0.0, |l| l.veil));
+        if let Some((n0, n1)) = self.spark {
+            super::paint::fab(pm, n0 as f32 * PIT, 16.0, (n1 - n0) as f32 * PIT, PIT, PEACH.a(0.5 * alone));
+            if live * alone > 0.02 {
+                spark(pm, n0, n1, &[17.0], live * alone, t * 0.5);
+            }
         }
+        self.thread.lay(pm, 0.0, crate::bar::STRIP as i32, alpha.min(1.0));
     }
 }
 
@@ -297,6 +317,34 @@ struct Band {
     spark: Option<(i32, i32)>,
 }
 
+/// The timer's thread as a picture of its band, so the hem can cut it.
+#[derive(Default)]
+struct Strand {
+    pic: Cached,
+    look: Option<thread::Look>,
+}
+
+impl Strand {
+    /// Drawn afresh if it looks different: a band `w` wide and `h` tall.
+    fn draw(&mut self, look: Option<thread::Look>, w: f32, h: f32, left: f32) {
+        if let Some(l) = &look {
+            self.pic.ensure(key_of(l.key(), (w.to_bits(), left.to_bits())), w as u32, h as u32, |cv| {
+                l.draw(cv, h, left);
+                vec![]
+            });
+        }
+        self.look = look;
+    }
+
+    /// Laid with its top at `y`, down to `foot`: only where there is any.
+    fn lay(&self, pm: &mut Canvas, y: f32, foot: i32, alpha: f32) {
+        if let Some(l) = &self.look {
+            let (x0, x1) = l.reach();
+            self.pic.lay(pm, 0.0, y, [x0 as i32, 0, x1 as i32, foot], alpha);
+        }
+    }
+}
+
 pub struct BlindView {
     monitor: String,
     inset: (i32, i32),
@@ -312,6 +360,10 @@ pub struct BlindView {
     rings: [Cached; 2],
     /// Where the chosen day's row sits in the month (for its mark).
     rows: Vec<Row>,
+    /// The timer's thread on today's band, in the day and in the week.
+    threads: [Strand; 2],
+    /// A press on its handle, and what a click there does.
+    threading: Option<Option<Act>>,
     /// The bands where the spark and the rain run, per face.
     bands: [Vec<Band>; 3],
     face: Option<Face>,
@@ -355,6 +407,8 @@ impl BlindView {
             hem: Cached::default(),
             rings: Default::default(),
             rows: vec![],
+            threads: Default::default(),
+            threading: None,
             bands: Default::default(),
             face: None,
             fade: None,
@@ -481,6 +535,7 @@ impl BlindView {
         };
         cv.clear();
         self.lay_face(&mut cv, face, [0, 0, w as i32, h as i32], sel);
+        self.lay_thread(&mut cv, face, h as i32);
         Some(cv)
     }
 
@@ -498,18 +553,31 @@ impl BlindView {
         pm.draw_canvas_clipped(old, &pp, Transform::identity(), [0, 0, w, hem as i32]);
     }
 
-    /// Whether the face shown through `hem` has rain or a spark on it.
-    fn has_live(&self, face: Face, hem: f32) -> bool {
+    /// The timer's thread over a face, as it was last drawn on it.
+    fn lay_thread(&self, pm: &mut Canvas, face: Face, hem: i32) {
+        let (Some(i), Some((by, _))) = (strand_of(face), today_band(face, 0)) else { return };
+        self.threads[i].lay(pm, by, hem, 1.0);
+    }
+
+    /// Whether (x, y) is where the timer's thread is taken hold of.
+    fn on_thread(&self, st: &State, x: f32, y: f32) -> bool {
+        let band = self.face.and_then(|f| today_band(f, Now::of(st).day));
+        band.is_some_and(|(by, bh)| y >= by && y < (by + bh).min(self.shown_hem)) && thread::on_handle(st, x, self.width)
+    }
+
+    /// Whether the face shown through `hem` has rain or a spark on it (the
+    /// spark makes way for a timer's thread).
+    fn has_live(&self, face: Face, hem: f32, thread: bool) -> bool {
         let i = match face {
             Face::Day => 0,
             Face::Week => 1,
             Face::Month(..) => 2,
         };
-        self.bands[i].iter().any(|b| b.by + b.bh <= hem && (b.wet || b.spark.is_some_and(|(a, z)| z - a >= 2)))
+        self.bands[i].iter().any(|b| b.by + b.bh <= hem && (b.wet || (!thread && b.spark.is_some_and(|(a, z)| z - a >= 2))))
     }
 
     /// The spark and the rain over the face, while live.
-    fn live(&mut self, pm: &mut Canvas, face: Face, hem: f32, live: f32, t: f32, w: f32) {
+    fn live(&mut self, pm: &mut Canvas, face: Face, hem: f32, live: f32, veil: f32, t: f32, w: f32) {
         if live <= 0.02 {
             return;
         }
@@ -526,7 +594,7 @@ impl BlindView {
                 rain(&mut self.scratch, &ax, b.n, b.by, (b.bh / PIT) as i32, t);
             }
             if let Some((n0, n1)) = b.spark {
-                spark(pm, n0, n1, &[b.by + 1.0, b.by + b.bh - PIT + 1.0], live, t * 0.45);
+                spark(pm, n0, n1, &[b.by + 1.0, b.by + b.bh - PIT + 1.0], live * (1.0 - veil), t * 0.45);
             }
         }
         for (q, v) in self.scratch.iter().enumerate() {
@@ -678,6 +746,24 @@ impl BlindView {
     }
 }
 
+fn strand_of(face: Face) -> Option<usize> {
+    match face {
+        Face::Day => Some(0),
+        Face::Week => Some(1),
+        // (Names lie in the month's bands.)
+        Face::Month(..) => None,
+    }
+}
+
+/// Today's band on a face, top and height, where a thread runs along it.
+fn today_band(face: Face, today: i32) -> Option<(f32, f32)> {
+    match face {
+        Face::Day => Some(layouts::DAY_BAND),
+        Face::Week => layouts::week_rows(today).first().map(|r| layouts::band(r.y, r.h)).map(|b| (b.by, b.bh)),
+        Face::Month(..) => None,
+    }
+}
+
 /// A row's band, and whether rain or the spark runs on it.
 fn band_of(st: &State, r: &Row, ax: &Axis, now: &Now) -> Band {
     let b = layouts::band(r.y, r.h);
@@ -763,7 +849,23 @@ impl View for BlindView {
         if kept.is_none() {
             self.prepare(cx.st, cx.text, face, w);
         }
-        cx.st.blind.face_live = self.has_live(face, hem);
+        // Today's hours are out of sight in the month: what was held there
+        // is let go of.
+        let band = today_band(face, Now::of(cx.st).day);
+        if band.is_none() && self.threading.take().is_some() {
+            cx.st.blind.thread.drop();
+        }
+        let look = match band {
+            Some((by, _)) if hem > by => thread::look(cx.st, w, now),
+            _ => None,
+        };
+        cx.st.blind.face_thread = band.is_some_and(|(by, _)| hem > by);
+        cx.st.blind.face_live = self.has_live(face, hem, look.is_some());
+        let veil = look.as_ref().map_or(0.0, |l| l.veil);
+        if let (Some(i), Some((_, bh))) = (strand_of(face), band) {
+            let left = look.as_ref().map_or(0.0, |l| l.now_x());
+            self.threads[i].draw(look, w, bh, left);
+        }
         let st = &*cx.st;
         self.face = Some(face);
         self.width = w;
@@ -775,7 +877,8 @@ impl View for BlindView {
         if hem >= 1.0 {
             self.lay_face(pm, face, [0, 0, w as i32, hem as i32], sel);
             let live = st.blind.live(now);
-            self.live(pm, face, hem, live, clock(now), w);
+            self.live(pm, face, hem, live, veil, clock(now), w);
+            self.lay_thread(pm, face, hem as i32);
             self.fade_out(pm, hem, now);
             // Under the ruler: the weather now and what is next, until the
             // blind is pulled past them (over the day's strip only: not
@@ -868,7 +971,7 @@ impl View for BlindView {
     }
 
     fn clickable(&self, x: f32, y: f32) -> bool {
-        self.on_handle(x, y) || self.act_at(x, y).is_some()
+        self.on_handle(x, y) || self.act_at(x, y).is_some() || self.threading.is_some()
     }
 
     fn animating(&self, now: Instant) -> bool {
@@ -883,6 +986,25 @@ impl View for BlindView {
                 if self.dragging {
                     cx.st.blind.pull(y, now);
                 }
+                if let Some(click) = self.threading {
+                    match thread::pull(cx.st, x, y) {
+                        Way::Open => {}
+                        Way::Thread(changed) => {
+                            // (Not a click any more, however it ends.)
+                            self.threading = Some(None);
+                            if changed {
+                                cx.out.push(Out::Changed);
+                            }
+                        }
+                        // Not along the thread: it was what lies there.
+                        Way::Blind => {
+                            self.threading = None;
+                            if let Some(a) = click {
+                                self.act(cx, a);
+                            }
+                        }
+                    }
+                }
                 self.hot = self.on_handle(x, y);
                 self.hover = if self.dragging { None } else { self.name_at(x, y) };
                 self.hover_at = self.shown_hem;
@@ -890,8 +1012,16 @@ impl View for BlindView {
             Pointer::Leave => {
                 self.hot = false;
                 self.hover = None;
+                // (A pointer that is held does not leave: it was taken away.)
+                if self.threading.take().is_some() {
+                    cx.st.blind.thread.drop();
+                    cx.out.push(Out::Changed);
+                }
             }
-            Pointer::Press { x, y, .. } => {
+            // (Another button does nothing to a thread in hand.)
+            Pointer::Press { .. } if self.threading.is_some() => {}
+            Pointer::Release { button, .. } if self.threading.is_some() && button != BTN_LEFT => {}
+            Pointer::Press { x, y, button } => {
                 self.hover = None;
                 if let Some(k) = self.name_at(x, y) {
                     // A notch's name: straight there.
@@ -899,11 +1029,20 @@ impl View for BlindView {
                 } else if self.on_handle(x, y) {
                     self.dragging = true;
                     cx.st.blind.grab(y, now);
+                } else if button == BTN_LEFT && self.on_thread(cx.st, x, y) && thread::grab(cx.st, x, y, self.width) {
+                    self.threading = Some(self.act_at(x, y));
                 } else if let Some(a) = self.act_at(x, y) {
                     self.act(cx, a);
                 }
             }
             Pointer::Release { .. } => {
+                if let Some(click) = self.threading.take() {
+                    if thread::release(cx.st, now) {
+                        cx.out.push(Out::Changed);
+                    } else if let Some(a) = click {
+                        self.act(cx, a);
+                    }
+                }
                 if self.dragging {
                     self.dragging = false;
                     cx.st.blind.release(super::Tug::Next, now);
@@ -918,6 +1057,11 @@ impl View for BlindView {
     fn key(&mut self, cx: &mut Cx, k: &Key) {
         let now = cx.now;
         let today = Now::of(cx.st).day;
+        // Esc with the timer's thread in hand: never mind that.
+        if k.code == keys::ESC && cx.st.blind.thread.drop() {
+            cx.out.push(Out::Changed);
+            return;
+        }
         // The timers, from any notch, as their pills: 1-4 (5, 10, 25, 50
         // minutes) and P (a pomodoro); 0 stops one. While one runs, 1-4
         // and P do nothing (no silent restart).

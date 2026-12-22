@@ -210,6 +210,10 @@ fn file() -> std::path::PathBuf {
 }
 
 fn save(t: &Option<Timer>) {
+    // (A test's timers are not the shell's.)
+    if cfg!(test) {
+        return;
+    }
     match t {
         None => {
             let _ = std::fs::remove_file(file());
@@ -280,6 +284,22 @@ pub fn add(st: &mut State, secs: i64) {
     show(st);
 }
 
+/// The timer ends at this moment instead, started now if none runs; None:
+/// there is no timer. (The thread on the clock's ruler, blind/thread.rs.)
+pub fn until(st: &mut State, end: Option<i64>) {
+    let now = crate::when::now(st);
+    match (st.timer.current.as_mut(), end.filter(|e| *e > now)) {
+        (Some(t), Some(end)) if t.end == end => return,
+        (Some(t), Some(end)) => t.end = end,
+        (None, Some(end)) => st.timer.current = Some(Timer { start: now, end, label: String::new(), kind: Kind::Plain }),
+        (Some(_), None) => return stop(st),
+        (None, None) => return,
+    }
+    st.timer.armed = None;
+    save(&st.timer.current);
+    show(st);
+}
+
 pub fn run(st: &mut State, c: &Cmd) {
     match c {
         Cmd::Start(secs, label) => start(st, *secs, label, Kind::Plain),
@@ -306,7 +326,9 @@ pub fn tick(app: &mut App) {
     let Some(t) = app.st.timer.current.clone() else { return };
     let now = crate::when::now(&app.st);
     if now >= t.end {
-        finish(app, &t);
+        if ring(&mut app.st) {
+            app.dirty_all();
+        }
         return;
     }
     let look = Some(t.look(now));
@@ -326,8 +348,18 @@ pub fn tick(app: &mut App) {
     }
 }
 
-fn finish(app: &mut App, t: &Timer) {
-    let st = &mut app.st;
+/// Ends the timer if it has run out. (Not while its end is being pulled
+/// somewhere else.)
+pub fn ring(st: &mut State) -> bool {
+    let now = crate::when::now(st);
+    let over = st.timer.current.clone().filter(|t| now >= t.end && !st.blind.thread.moves(t));
+    if let Some(t) = &over {
+        finish(st, t);
+    }
+    over.is_some()
+}
+
+fn finish(st: &mut State, t: &Timer) {
     let at = {
         let tm = crate::when::local(t.end);
         let h = if crate::theme::CLOCK24 { tm.hour } else if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 };
@@ -364,7 +396,6 @@ fn finish(app: &mut App, t: &Timer) {
     };
     st.notifs.incoming(n, Instant::now());
     st.timer.flash = Some(Instant::now());
-    app.dirty_all();
 }
 
 /// A notification of ours.

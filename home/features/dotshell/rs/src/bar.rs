@@ -331,7 +331,7 @@ impl Cloth {
 
 /// To the weave's grid: dots at 4k + 1, so text laid there sits on the
 /// cloth's own dots (and moves in whole dots).
-fn on_grid(x: f32) -> f32 {
+pub fn on_grid(x: f32) -> f32 {
     ((x - 1.0) / PITCH).round() * PITCH + 1.0
 }
 
@@ -554,7 +554,8 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
 
 // ---- as a surface -------------------------------------------------------------------
 
-use crate::view::{Cx, Out, Pointer, Spec, View, BTN_MIDDLE};
+use crate::blind::thread::Way;
+use crate::view::{Cx, Out, Pointer, Spec, View, BTN_LEFT, BTN_MIDDLE};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 pub struct BarView {
@@ -590,6 +591,8 @@ pub struct BarView {
     ruler: crate::blind::view::Ruler,
     /// The ruler is being dragged: the blind follows.
     pulling: bool,
+    /// The press began on the now line or the end of the timer's thread.
+    threading: bool,
     /// The strip and its weave, kept as a layer.
     cloth: Cloth,
     /// How each workspace's number stands with what runs there (pilot.rs).
@@ -624,6 +627,7 @@ impl BarView {
             hot: None,
             ruler: Default::default(),
             pulling: false,
+            threading: false,
             cloth: Cloth::default(),
             looks: HashMap::new(),
             settling: false,
@@ -791,7 +795,11 @@ impl View for BarView {
         };
         if ruler_on {
             self.ruler.prepare(cx.st, pm.width() as f32);
-            cx.st.blind.ruler_live = self.ruler.sparks();
+            let thread = crate::blind::thread::look(cx.st, pm.width() as f32, now);
+            cx.st.blind.ruler_live = self.ruler.sparks() && thread.is_none();
+            // (Clear of the clock, on its backing at now.)
+            let left = on_grid(self.ruler.now_x() - 12.0 - led_text_w(&cx.st.bar.time).ceil()) - 9.0;
+            self.ruler.thread(thread, pm.width() as f32, left);
         } else if !cx.st.blind.on(&self.monitor) {
             self.ruler = Default::default();
         }
@@ -833,6 +841,22 @@ impl View for BarView {
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 self.pointer = Some(x);
+                // From the now line (or the end of the timer's thread): the
+                // blind goes with it, until it turns out to go sideways.
+                if self.threading {
+                    match crate::blind::thread::pull(cx.st, x, y) {
+                        Way::Open => {}
+                        Way::Thread(changed) => {
+                            if changed {
+                                cx.out.push(Out::Changed);
+                            }
+                            if std::mem::take(&mut self.pulling) {
+                                cx.st.blind.let_be();
+                            }
+                        }
+                        Way::Blind => self.threading = false,
+                    }
+                }
                 if self.pulling {
                     cx.st.blind.pull(y - STRIP as f32, cx.now);
                 }
@@ -862,6 +886,11 @@ impl View for BarView {
             }
             Pointer::Leave => {
                 self.pointer = None;
+                // (A pointer that is held does not leave: it was taken away.)
+                if std::mem::take(&mut self.threading) {
+                    cx.st.blind.thread.drop();
+                    cx.out.push(Out::Changed);
+                }
                 if self.cup_down.take().is_some() {
                     cx.st.bar.hold = None;
                 }
@@ -879,6 +908,10 @@ impl View for BarView {
                     cx.out.push(Out::Tip(Some((crate::tip::quip(), centre, Some(1800)))));
                 }
             }
+            // (Another button does nothing to a thread in hand.)
+            Pointer::Press { .. } if cx.st.blind.thread.held() => {}
+            Pointer::Release { button, .. } if cx.st.blind.thread.held() && button != BTN_LEFT => {}
+            Pointer::Release { .. } if std::mem::take(&mut self.threading) && crate::blind::thread::release(cx.st, cx.now) => cx.out.push(Out::Changed),
             Pointer::Release { .. } if self.pulling => {
                 self.pulling = false;
                 // A click (no real drag) rolls it all the way up.
@@ -917,6 +950,7 @@ impl View for BarView {
                             cx.out.push(Out::Tip(None));
                         }
                         self.pulling = true;
+                        self.threading = button == BTN_LEFT && a == Act::Ruler && crate::blind::thread::grab(cx.st, x, y, self.ruler.width());
                         cx.st.blind.grab(y - STRIP as f32, cx.now);
                     }
                     // A click on empty bar closes whatever is open.

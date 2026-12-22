@@ -2,7 +2,8 @@
 
 The whole desktop shell as one native process: the bar, the clock's blind
 (a click on the clock turns the bar into today and hangs a blind under it
-that pulls down notch by notch: the day, the week, the month), two
+that pulls down notch by notch: the day, the week, the month; pulling the
+now line to the right starts a timer that ends there), two
 dropdowns (notifications, and settings, whose pages are Wifi (with
 Bluetooth), Sound, Power, Sys, Phone and Body, under quick toggles and
 what's playing), notifications and

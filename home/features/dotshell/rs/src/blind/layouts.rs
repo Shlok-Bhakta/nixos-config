@@ -91,17 +91,13 @@ fn deg(t: i32) -> String {
 
 // ---- the ruler: the bar as today ---------------------------------------------------
 
-/// The bar turned into today: the day's sky with its plans lit, a peach
-/// thread from now to the next plan, the hours ticked along the foot, and
-/// now as a bright column. Clear behind (the bar's own cloth, with its
+/// The bar turned into today: the day's sky with its plans lit, the hours
+/// ticked along the foot, and now as a bright column (the line from now to
+/// the next plan is laid over it, view.rs). Clear behind (the bar's own cloth, with its
 /// weave, is under it); the date and the roll-up mark are the bar's (bar.rs).
 pub fn ruler(cv: &mut Canvas, today: &Day, ax: &Axis, now: &Now) {
     let s = crate::bar::STRIP as f32;
     sky_runs(cv, today, ax, 0.0, s, 1.2, now);
-    if let Some(p) = today.next(now.min) {
-        let (xa, xb) = (g4(ax.x(now.min as f32)) + PIT, g4(ax.x(p.from as f32)) - PIT);
-        fab(cv, xa, 16.0, xb - xa, PIT, PEACH.a(0.5));
-    }
     blocks(cv, today, ax, 0.0, 1.0, 8.0, 1.0, now, 0.8);
     let mut b = Batch::default();
     for h in 7..24 {
@@ -113,7 +109,7 @@ pub fn ruler(cv: &mut Canvas, today: &Day, ax: &Axis, now: &Now) {
 
 /// The two-second answers hanging under the ruler: the weather now left of
 /// now, what is next (and how long until it) right of it, a running timer
-/// at the far right.
+/// at the far right if there is room (its thread says so too).
 pub fn tags(cv: &mut Canvas, st: &State, today: &Day, ax: &Axis, now: &Now) {
     let xn = ax.x(now.min as f32);
     let y = 26.0;
@@ -127,19 +123,23 @@ pub fn tags(cv: &mut Canvas, st: &State, today: &Day, ax: &Axis, now: &Now) {
         d2(cv, x + iw + 8.0, y, &s, TEXT, 2.0);
     }
     let x = g4(xn) + 14.0;
-    if let Some(p) = today.current(now.min) {
-        let lw = d2(cv, x, y, &p.label(), p.color, 2.0);
-        d2(cv, x + lw + 12.0, y, &format!("TILL {}", sky::tshort(p.to)), PEACH, 2.0);
+    let till = if let Some(p) = today.current(now.min) {
+        let lw = d2(cv, x, y, &p.label(), p.color, 2.0) + 12.0;
+        lw + d2(cv, x + lw, y, &format!("TILL {}", sky::tshort(p.to)), PEACH, 2.0)
     } else if let Some(p) = today.next(now.min) {
-        let lw = d2(cv, x, y, &p.label(), p.color, 2.0);
-        d2(cv, x + lw + 12.0, y, &sky::until(p.from - now.min), PEACH, 2.0);
+        let lw = d2(cv, x, y, &p.label(), p.color, 2.0) + 12.0;
+        lw + d2(cv, x + lw, y, &sky::until(p.from - now.min), PEACH, 2.0)
     } else if st.calendar.shown() {
-        d2(cv, x, y, "NOTHING ELSE TODAY", OVERLAY1, 0.0);
-    }
+        d2(cv, x, y, "NOTHING ELSE TODAY", OVERLAY1, 0.0)
+    } else {
+        0.0
+    };
     if let Some(t) = &st.timer.current {
         let s = format!("{} {}", t.name().to_uppercase(), crate::timer::minutes(t.left(now.t)));
-        let sw = d2w(&s);
-        d2(cv, cv.width() as f32 - 16.0 - sw, y, &s, t.color(), 2.0);
+        let tx = cv.width() as f32 - 16.0 - d2w(&s);
+        if tx >= x + till + 20.0 {
+            d2(cv, tx, y, &s, t.color(), 2.0);
+        }
     }
 }
 
@@ -336,7 +336,10 @@ fn timers(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
             d2(cv, x, 56.0, &t.name().to_uppercase(), c, 2.0);
             let mins = ((t.left(now.t) + 59) / 60).to_string();
             let bw = big(cv, x, 84.0, &mins, c, 3.0);
-            d2(cv, x + bw + 8.0, 95.0, "MIN", SUBTEXT0, 0.0);
+            // (Hours of them leave less room for it.)
+            if let Some(unit) = ["MIN", "M"].iter().find(|u| x + bw + 8.0 + d2w(u) <= cv.width() as f32 - 12.0) {
+                d2(cv, x + bw + 8.0, 95.0, unit, SUBTEXT0, 0.0);
+            }
             let n = 12usize;
             let lit_n = t.lit(now.t, n);
             let mut b = Batch::default();
