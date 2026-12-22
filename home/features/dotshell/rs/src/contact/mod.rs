@@ -1,6 +1,6 @@
 // Contact Print: a screenshot you can pick up. `dotshell msg shot` freezes
 // the screens under a lattice of dots; drag a box, or click a window. On
-// release the picture is on the clipboard as a PNG, before anything moves,
+// (or with Print once more, for all of the screen) the picture is on the clipboard as a PNG, before anything moves,
 // and a small print of it flies to the bottom right corner: drag it into any
 // app, click it to save it as a file, or leave it, and in six seconds it is
 // gone with nothing kept.
@@ -77,13 +77,14 @@ impl Contact {
 
     /// The picture is taken: the lattices go, but for that screen's, which
     /// the print takes along. `full`: a fullscreen window has that screen,
-    /// and no print comes in front of it.
+    /// and no print comes in front of it: its
+    /// lattice says that the picture is taken.
     pub fn take(&mut self, monitor: &str, cut: [u32; 4], now: Instant, photo: impl FnOnce(u32, u32) -> tiny_skia::Pixmap) {
         let Some(sel) = self.sel.as_mut() else { return };
         let Some(f) = sel.field(monitor) else { return };
         let (size, place, full) = (f.size, f.place(cut), f.full);
         if full {
-            return sel.leave(None, now);
+            return sel.took(monitor, cut, now);
         }
         sel.leave(Some(monitor), now);
         let scrim = self.scrims.get(monitor).cloned().unwrap_or_default();
@@ -210,7 +211,7 @@ pub fn look(app: &mut App) {
 
 /// The session locks: the frozen screens go, and the print.
 pub fn purge(app: &mut App) {
-    app.shot = None;
+    capture::call_off(app);
     app.st.contact = Contact::default();
     for k in [Kind::Select, Kind::Flight, Kind::Print] {
         app.close_kind(k);

@@ -11,8 +11,8 @@ use crate::gfx::Canvas;
 use crate::osd::paint::Masks;
 use crate::theme::*;
 use crate::ui::dots::{led_text, led_text_w, LED_H};
-use crate::ui::draw::fill_rect;
-use crate::ui::flow::Glide;
+use crate::ui::draw::{fill_rect, Rgba};
+use crate::ui::flow::{Curve, Glide};
 use crate::ui::rrect;
 use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
@@ -26,6 +26,9 @@ const IN: u64 = 100;
 /// Escape, or a screen the box was not on.
 pub const OUT: u64 = 80;
 const MARK: u64 = 90;
+/// No print will come: the box, or the window's corners, stay for this long
+/// in green.
+const HELD: u64 = 160;
 /// A press that moves less is a click.
 const SLACK: f32 = 4.0;
 /// A window's corner, in dots along each side.
@@ -97,15 +100,25 @@ struct Drag {
 #[derive(Default)]
 pub struct Sel {
     pub fields: Vec<Field>,
+    /// Where you were.
+    home: String,
     pointer: Option<(String, f32, f32)>,
     drag: Option<Drag>,
     /// Let go of, or called off: nothing more to choose.
     pub over: bool,
+    /// What was taken where no print can say so.
+    took: Option<(String, [u32; 4])>,
 }
 
 impl Sel {
-    pub fn new(fields: Vec<Field>) -> Sel {
-        Sel { fields, ..Default::default() }
+    pub fn new(fields: Vec<Field>, home: String) -> Sel {
+        Sel { fields, home, ..Default::default() }
+    }
+
+    /// The one screen that has the keyboard, for Escape: where you were, or
+    /// another once that one is gone.
+    pub fn keyed(&self, monitor: &str) -> bool {
+        self.field(&self.home).or(self.fields.first()).is_some_and(|f| f.monitor == monitor)
     }
 
     pub fn field(&self, monitor: &str) -> Option<&Field> {
@@ -127,6 +140,25 @@ impl Sel {
         self.field(monitor)?.aim(*x, *y)
     }
 
+    /// All of the screen the pointer is on (or where you were), unless a box
+    /// is being drawn.
+    pub fn whole(&self) -> Option<(String, [u32; 4])> {
+        if self.over || self.drag.is_some() {
+            return None;
+        }
+        let f = self.pointer.as_ref().and_then(|p| self.field(&p.0)).or(self.field(&self.home)).or(self.fields.first())?;
+        Some((f.monitor.clone(), [0, 0, f.px.0, f.px.1]))
+    }
+
+    /// It is taken, and no print will show it: it says so here, and goes.
+    pub fn took(&mut self, monitor: &str, cut: [u32; 4], now: Instant) {
+        self.leave(Some(monitor), now);
+        self.took = Some((monitor.into(), cut));
+        for f in self.fields.iter_mut().filter(|f| f.monitor == monitor) {
+            f.lattice.go(0.0, now, HELD, OUT, Curve::Out);
+        }
+    }
+
     /// The lattices go, all or all but one screen's (the print leaves from
     /// there and takes its along).
     pub fn leave(&mut self, but: Option<&str>, now: Instant) {
@@ -146,6 +178,8 @@ pub struct Scrim {
     pub label: String,
     /// Windows' corners, and how lit they are.
     pub marks: Vec<(Rect, f32)>,
+    /// Taken: what says so is green.
+    pub took: bool,
 }
 
 /// The lattice over all of a w x h screen.
@@ -185,12 +219,14 @@ impl Scrim {
             }
         }
         for (r, on) in self.marks.iter().filter(|m| m.1 > 0.0) {
-            corners(cv, mask, *r, on * k);
+            corners(cv, mask, *r, if self.took { GREEN } else { MAUVE }, on * k);
         }
-        let Some([l, t, r, b]) = hole else { return };
+        let ink = if self.took { GREEN } else { TEXT };
+        // (With no box, the size is all of the screen's.)
+        let ([l, t, r, b], line) = (hole.unwrap_or([0, 0, w, h]), hole.is_some());
         // A line just outside what is taken, light with a dark one round it:
         // one of the two shows on any picture.
-        for (o, c) in [(2, CRUST.a(0.5 * k)), (1, TEXT.a(0.95 * k))] {
+        for (o, c) in [(2, CRUST.a(0.5 * k)), (1, ink.a(0.95 * k))].into_iter().filter(|_| line) {
             let (l, t, r, b) = ((l - o) as f32, (t - o) as f32, (r + o) as f32, (b + o) as f32);
             fill_rect(cv, l, t, r - l, 1.0, c);
             fill_rect(cv, l, b - 1.0, r - l, 1.0, c);
@@ -205,14 +241,14 @@ impl Scrim {
             let x = (r as f32 - pw).max(8.0).min(w as f32 - pw - 8.0);
             let y = (b as f32 + 10.0).min(h as f32 - ph - 8.0).max(8.0);
             rrect(cv, x, y, pw, ph, 8.0, CRUST.a(0.94 * k));
-            led_text(cv, x + 10.0, y + 8.0, &self.label, TEXT.a(k), 0.0, 0);
+            led_text(cv, x + 10.0, y + 8.0, &self.label, ink.a(k), 0.0, 0);
         }
     }
 }
 
 /// A window's four corners in dots, just inside it, dark dots round the light
 /// ones' far ends so they are found on a white page too.
-fn corners(cv: &mut Canvas, mask: &Masks, r: Rect, k: f32) {
+fn corners(cv: &mut Canvas, mask: &Masks, r: Rect, ink: Rgba, k: f32) {
     let p = crate::ui::dots::LED_DOT + crate::ui::dots::LED_GAP;
     let (l, t) = (r[0].round() + 5.5, r[1].round() + 5.5);
     let (rt, b) = (r[2].round() - 5.5, r[3].round() - 5.5);
@@ -229,9 +265,9 @@ fn corners(cv: &mut Canvas, mask: &Masks, r: Rect, k: f32) {
             fill_rect(cv, gx.min(gx + sx * len), gy.min(gy + sy * 8.0), len, 8.0, CRUST.a(0.85 * k));
             fill_rect(cv, gx.min(gx + sx * 8.0), (gy + sy * 8.0).min(gy + sy * len), 8.0, len - 8.0, CRUST.a(0.85 * k));
             for i in 0..arm {
-                dots.push((x + sx * i as f32 * p, y, MAUVE.a(k)));
+                dots.push((x + sx * i as f32 * p, y, ink.a(k)));
                 if i > 0 {
-                    dots.push((x, y + sy * i as f32 * p, MAUVE.a(k)));
+                    dots.push((x, y + sy * i as f32 * p, ink.a(k)));
                 }
             }
         }
@@ -250,8 +286,8 @@ pub struct SelectView {
 }
 
 impl SelectView {
-    pub fn new(monitor: String, keyed: bool) -> SelectView {
-        SelectView { monitor, keyed, mask: Masks::new(6), marks: vec![], busy: true, gone: false }
+    pub fn new(monitor: String) -> SelectView {
+        SelectView { monitor, keyed: false, mask: Masks::new(6), marks: vec![], busy: true, gone: false }
     }
 }
 
@@ -267,7 +303,11 @@ impl View for SelectView {
         }
     }
 
-    fn size(&mut self, _: &mut Cx) -> (u32, u32) {
+    fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
+        // (Asked before every frame, and before spec().)
+        if let Some(s) = &cx.st.contact.sel {
+            self.keyed = s.keyed(&self.monitor);
+        }
         (0, 0)
     }
 
@@ -300,8 +340,9 @@ impl View for SelectView {
         let dots = cx.st.contact.scrims.get(&self.monitor).and_then(|s| s.dots.clone()).or_else(|| lattice(cv.width(), cv.height()));
         let sel = cx.st.contact.sel.as_ref();
         let place = hole.and_then(|c| Some(sel?.field(&self.monitor)?.place(c)));
-        let label = hole.map_or(String::new(), |c| format!("{}X{}", c[2], c[3]));
-        let scrim = Scrim { dots, hole: place, label, marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
+        let took = sel.and_then(|s| s.took.as_ref()).filter(|t| t.0 == self.monitor).map(|t| t.1);
+        let label = hole.or(took).map_or(String::new(), |c| format!("{}X{}", c[2], c[3]));
+        let scrim = Scrim { dots, hole: place, label, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
         scrim.draw(cv, &self.mask, k);
         let lattice = sel.and_then(|s| s.field(&self.monitor)).map(|f| f.lattice);
         self.busy = lattice.is_some_and(|l| l.busy(now)) || self.marks.iter().any(|m| m.1.busy(now));

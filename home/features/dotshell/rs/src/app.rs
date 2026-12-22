@@ -347,18 +347,20 @@ impl App {
     /// for us: it would run on top of what we draw as things open.)
     fn fade_out(&mut self, which: impl Fn(&Win) -> bool) {
         let now = Instant::now();
+        let mut some = false;
         for w in self.wins.iter_mut().filter(|w| w.shown.is_some() && which(w)) {
             let Some(m) = &self.alpha else { break };
             let surface = w.layer.wl_surface();
             // (A frame's worth in: it moves at once.)
             w.fade = Some(Fade { since: now.checked_sub(Duration::from_millis(16)).unwrap_or(now), alpha: m.get_surface(surface, &self.qh, ()) });
             w.kind = Kind::Fading;
+            some = true;
             set_input(surface, &self.compositor, Some(vec![]));
             w.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             fade_step(w, &self.qh, now);
         }
         self.wins.retain(|w| w.kind == Kind::Fading || !which(w));
-        if self.wins.iter().any(|w| w.kind == Kind::Fading) {
+        if some {
             // (No frames come for a screen that is off.)
             let _ = self.lp.insert_source(Timer::from_duration(Duration::from_millis(3 * FADE_MS)), |_, _, app: &mut App| {
                 app.wins.retain(|w| w.fade.as_ref().is_none_or(|f| f.since.elapsed() < Duration::from_millis(2 * FADE_MS)));

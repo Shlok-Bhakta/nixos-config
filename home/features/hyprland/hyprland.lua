@@ -436,11 +436,11 @@ end
 -- them, but not behind their fully transparent parts.
 hl.layer_rule({
   name = "dotshell-blur",
-  -- Not the calendar blind, the dropdowns or the toasts: they are opaque,
-  -- and their surfaces keep all the room they may need (they never resize
+  -- Not the calendar blind, the dropdowns, the tip or the toasts: they are
+  -- opaque (or as good as), and their surfaces keep all the room they may need (they never resize
   -- while shown), so most of it is clear. And blur would come and go in one
   -- frame behind a card that is fading, as it passes ignore_alpha.
-  match = { namespace = "^dotshell-(bar|osd|launcher|cheats|idle|tip)$" },
+  match = { namespace = "^dotshell-(bar|osd|launcher|cheats|idle)$" },
   blur = true,
   blur_popups = true,
   ignore_alpha = 0.3,

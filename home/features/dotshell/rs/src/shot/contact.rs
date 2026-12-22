@@ -55,9 +55,9 @@ impl Shoot {
         let size = (screen.width(), screen.height());
         self.frozen = Some(screen);
         let field = Field { monitor: "DEMO".into(), size: (size.0 as f32, size.1 as f32), px: size, aims: self.aims.clone(), full: false, lattice: Glide::still(0.0) };
-        st.contact.sel = Some(Sel::new(vec![field]));
+        st.contact.sel = Some(Sel::new(vec![field], "DEMO".into()));
         st.contact.scrims.clear();
-        self.select = Some(Hung::open(Box::new(SelectView::new("DEMO".into(), true)), &mut cx(st, text, &mut vec![], now), f, with));
+        self.select = Some(Hung::open(Box::new(SelectView::new("DEMO".into())), &mut cx(st, text, &mut vec![], now), f, with));
     }
 
     /// The print goes, for the launcher or another shot.

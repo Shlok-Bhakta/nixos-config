@@ -404,6 +404,10 @@ impl View for FlightView {
         let Some(p) = cx.st.contact.print.as_mut() else { return };
         p.tick(cx.now);
         let k = 1.0 - (p.t(cx.now) / FADE).min(1.0);
+        if k <= 0.0 {
+            // (As large as the screen.)
+            p.scrim = Scrim::default();
+        }
         p.scrim.draw(cv, &self.mask, k * k * (3.0 - 2.0 * k) * (1.0 - p.dust.get(cx.now)));
         p.draw(cv, &self.mask, cx.now, (0.0, 0.0));
         self.busy = p.busy(cx.now);

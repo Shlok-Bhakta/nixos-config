@@ -110,6 +110,16 @@ pub fn ask(app: &mut App, asker: UnixStream) {
     // been held for this), and what was closed and is fading.
     crate::keybed::off(app);
     app.unfade();
+    // Print once more: all of this screen.
+    if app.shot.as_ref().is_some_and(|s| s.shown) {
+        if let Some((m, cut)) = app.st.contact.sel.as_ref().and_then(|s| s.whole()) {
+            super::take(app, &m, cut);
+        }
+    }
+    // Dropped, and the program has not said that it has it: no reason to wait.
+    if app.lift.as_ref().is_some_and(|l| l.dropped) {
+        super::hand::finished(app, None);
+    }
     if app.asked.is_some() || app.shot.is_some() || app.lift.is_some() || crate::idle::locked() {
         return crate::ipc::reply(&asker, "ok");
     }
@@ -138,10 +148,24 @@ fn hushes(app: &App) -> Duration {
     app.hushed.map_or(Duration::ZERO, |t| HUSH.saturating_sub(t.elapsed()))
 }
 
+/// Whoever asked is told that it is dealt with, whatever became of it: any
+/// other answer, or none, and the bind runs hyprshot, on the lock.
+pub fn call_off(app: &mut App) {
+    let waits = app.asked.take().map(|a| a.1);
+    let taken = app.shot.take().and_then(|mut s| s.asker.take());
+    for a in waits.iter().chain(&taken) {
+        crate::ipc::reply(a, "ok");
+    }
+}
+
 /// Asks for the screens' pictures as soon as nothing of ours is in the way.
 pub fn go(app: &mut App) {
     if app.asked.is_none() || app.wins.iter().any(|w| matches!(w.kind, Kind::Print | Kind::Flight)) || !hushes(app).is_zero() {
         return;
+    }
+    // Locked while it waited: no picture of that, and no other tool's either.
+    if crate::idle::locked() {
+        return call_off(app);
     }
     // (Once more: a tip may have been closed since.)
     crate::keybed::off(app);
@@ -175,14 +199,13 @@ pub fn go(app: &mut App) {
             Field { monitor: s.monitor.clone(), size: (s.size.0 as f32, s.size.1 as f32), px: (1, 1), aims: w.map_or(vec![], |w| w.1.clone()), full: w.is_some_and(|w| w.2), lattice: Glide::still(0.0) }
         })
         .collect();
-    let keyed = fields.iter().position(|f| f.monitor == focused).unwrap_or(0);
     let names: Vec<_> = fields.iter().map(|f| f.monitor.clone()).collect();
-    app.st.contact.sel = Some(Sel::new(fields));
+    app.st.contact.sel = Some(Sel::new(fields, focused));
     app.st.contact.scrims.clear();
     let lattices = |app: &mut App| {
-        for (i, m) in names.iter().enumerate() {
+        for m in &names {
             if let Some(o) = app.output_named(m) {
-                app.open(Kind::Select, o, Box::new(SelectView::new(m.clone(), i == keyed)));
+                app.open(Kind::Select, o, Box::new(SelectView::new(m.clone())));
             }
         }
     };
@@ -240,6 +263,9 @@ fn show(app: &mut App) {
     let Some(shot) = app.shot.as_mut().filter(|s| !s.shown) else { return };
     if !shot.screens.iter().all(Screen::whole) {
         return;
+    }
+    if crate::idle::locked() {
+        return super::purge(app);
     }
     for s in shot.screens.iter_mut() {
         let (lies, px) = (s.lies(), s.upright());
@@ -317,15 +343,17 @@ pub fn uncover(app: &mut App, monitor: &str) {
     if let Some(s) = app.st.contact.sel.as_mut() {
         s.fields.retain(|f| f.monitor != monitor);
     }
+    // (As large as the screen; the print has what it needs of it.)
+    app.st.contact.scrims.remove(monitor);
     if !last {
-        return;
+        // (Escape may have been heard there: another takes that over.)
+        return app.dirty_kind(Kind::Select);
     }
     if let Some(a) = app.shot.take().and_then(|mut s| s.asker.take()) {
         crate::ipc::reply(&a, "no picture");
     }
     app.st.contact.sel = None;
     if app.st.contact.print.is_none() {
-        app.st.contact.scrims.clear();
         app.close_kind(Kind::Flight);
     }
     app.shrink();
