@@ -103,6 +103,20 @@ enum Msg {
     Launcher(launcher::Fact),
 }
 
+/// The compositor's connection broke. A desktop without its bar is worse than
+/// one whose bar blinks: starts over, but not again and again. (If the
+/// compositor is gone, that ends as it starts.)
+fn again(started: std::time::Instant, e: &dyn std::fmt::Display) -> ! {
+    use std::os::unix::process::CommandExt;
+    eprintln!("dotshell: {e}");
+    if started.elapsed() > Duration::from_secs(20) {
+        let mut args = std::env::args_os();
+        let me = args.next().unwrap_or_else(|| "dotshell".into());
+        eprintln!("dotshell: starts over: {}", std::process::Command::new(me).args(args).exec());
+    }
+    std::process::exit(1)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // Before any thread: it may set the Vulkan loader's driver filter.
@@ -517,9 +531,12 @@ fn main() {
     let mut was_open: Option<String> = None;
     // Sleeps until something happens or a toast's clock runs out.
     let mut beat = std::time::Instant::now();
+    let started = beat;
     let mut wait = None;
     loop {
-        lp.dispatch(wait, &mut app).expect("dispatch");
+        if let Err(e) = lp.dispatch(wait, &mut app) {
+            again(started, &e);
+        }
         wait = toasts::tick(&mut app);
         // Services that work harder while their dropdown is open hear when it opens and closes.
         let open = app.st.open.as_ref().map(|o| o.panel.clone());

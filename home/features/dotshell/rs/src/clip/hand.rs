@@ -41,7 +41,9 @@ struct Gift {
 #[derive(Default)]
 pub struct Hand {
     manager: Option<Manager>,
-    /// Only for as long as it is needed: it is told of every copy anybody makes.
+    /// From the first hold on, and then for good: an offer on its way to one that
+    /// is let go of is lost with its number, and libwayland gives up the whole
+    /// connection at the next (wayland#74). Any copy makes such an offer.
     device: Option<Device>,
     given: Option<(Source, Arc<Gift>)>,
     _lock: Option<crate::lock_notify::Notification>,
@@ -78,13 +80,6 @@ impl Hand {
 
     pub fn can(&self) -> bool {
         self.device.is_some()
-    }
-
-    /// Nobody holds Super any more.
-    pub fn idle(&mut self) {
-        if let Some(d) = self.device.take() {
-            d.destroy();
-        }
     }
 
     pub fn copy(&mut self, qh: &QueueHandle<App>, data: Arc<Vec<u8>>, mime: Option<&'static str>) -> bool {
@@ -165,7 +160,11 @@ impl Dispatch<Device, ()> for App {
         match event {
             // What others offer is not for this.
             device::Event::Selection { id: Some(o) } | device::Event::PrimarySelection { id: Some(o) } => o.destroy(),
-            device::Event::Finished if app.strip.device.as_ref() == Some(d) => app.strip.idle(),
+            // (Nothing comes for it after this.)
+            device::Event::Finished if app.strip.device.as_ref() == Some(d) => {
+                d.destroy();
+                app.strip.device = None;
+            }
             _ => {}
         }
     }

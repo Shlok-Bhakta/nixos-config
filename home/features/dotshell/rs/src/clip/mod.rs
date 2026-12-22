@@ -458,7 +458,6 @@ pub fn leave(app: &mut App) {
     if !app.wins.iter().any(|w| w.kind == Kind::Strip) {
         app.st.reel.clear();
     }
-    app.strip.idle();
     app.dirty_kind(Kind::Strip);
 }
 
