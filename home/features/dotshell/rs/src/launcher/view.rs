@@ -111,6 +111,9 @@ pub struct LauncherView {
     since: Option<Instant>,
     /// The sheet as drawn, reused while the intro only scales and fades it.
     intro: Option<Canvas>,
+    /// The button went down here. (It may have on something that made way for
+    /// this: letting go of it then starts no program.)
+    pressed: bool,
     input: String,
     /// Cursor position in characters.
     cursor: usize,
@@ -220,6 +223,7 @@ impl LauncherView {
         LauncherView {
             since: None,
             intro: None,
+            pressed: false,
             input: String::new(),
             cursor: 0,
             sel: 0,
@@ -1127,9 +1131,9 @@ impl View for LauncherView {
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => self.pointer = Some(self.local(x, y)),
             Pointer::Leave => self.pointer = None,
-            Pointer::Press { .. } => {}
+            Pointer::Press { button, .. } => self.pressed |= button == BTN_LEFT,
             Pointer::Release { x, y, button } => {
-                if button != BTN_LEFT {
+                if button != BTN_LEFT || !std::mem::take(&mut self.pressed) {
                     return;
                 }
                 let (x, y) = self.local(x, y);
