@@ -83,6 +83,8 @@ pub struct Checker {
     /// (a surface that comes or goes does, see `swap`).
     pub pops: Vec<Flash>,
     swaps: Vec<u64>,
+    /// What flew over in which frame, faster than `REACH` can tell.
+    flew: Vec<(u64, Rect)>,
 }
 
 fn luma(p: &[u8]) -> f32 {
@@ -107,6 +109,17 @@ impl Checker {
     /// same picture that does is still asked.)
     pub fn finger(&mut self) {
         self.fingers.push(self.n);
+    }
+
+    /// In the next frame something flies over the rest here, by its own
+    /// account: what it covers for a moment is there again after it.
+    pub fn flies(&mut self, over: Rect) {
+        self.flew.push((self.n, over));
+    }
+
+    /// The next frame is the last one again.
+    pub fn skip(&mut self) {
+        self.n += 1;
     }
 
     /// A whole surface comes or goes with the next frame.
@@ -432,6 +445,10 @@ impl Checker {
                     if !(a + 1..z).all(|m| self.diff(&self.past[a], &self.past[m], x, y) > OTHER) {
                         continue;
                     }
+                    // Flown over in every one of the frames it was different in.
+                    if (from..from + (z - a - 1) as u64).all(|f| self.flew.iter().any(|(n, r)| *n == f && x + T > r.0 && x < r.0 + r.2 && y + T > r.1 && y < r.1 + r.3)) {
+                        continue;
+                    }
                     // Over plain ground something may just be passing.
                     let plain = self.busy(&self.past[a], x, y) < 40.0;
                     // (Only what was on its way can be called back: what
@@ -608,6 +625,11 @@ pub fn lively(panel: &str, x: i32, y: i32) -> Vec<Rect> {
     }
 }
 
+/// Where a view says something flies over the rest of it.
+pub fn flying(view: &dyn crate::view::View) -> impl Iterator<Item = Rect> + '_ {
+    view.hits().iter().filter(|h| h.id == "flying").map(|h| (h.x.max(0.0) as usize, h.y.max(0.0) as usize, h.w.ceil() as usize + 1, h.h.ceil() as usize + 1))
+}
+
 /// The edges of a surface that must not turn back: the dropdown's lower one,
 /// each card's, and the gaps between cards.
 pub fn edges(name: &str, view: &dyn crate::view::View) -> Vec<(String, f32)> {
@@ -654,6 +676,7 @@ impl Guard {
         })
     }
     pub fn look(&mut self, pm: &crate::gfx::Canvas, name: &str, view: &dyn crate::view::View, lively: &[Rect], asked: bool) {
+        flying(view).for_each(|r| self.pixels.flies(r));
         if asked {
             self.pixels.asked();
         }

@@ -96,7 +96,7 @@ impl Kernel {
 
 /// One radius's dot at the 16 quarter-pixel offsets: coverage round a
 /// centre at (c0 + fx / 4, c0 + fy / 4) in a side x side square.
-struct Masks {
+pub struct Masks {
     q: u16,
     c0: i32,
     side: usize,
@@ -104,7 +104,7 @@ struct Masks {
 }
 
 impl Masks {
-    fn new(q: u16) -> Masks {
+    pub fn new(q: u16) -> Masks {
         let r = q as f32 / 4.0;
         let c0 = (r + 2.0).ceil() as i32;
         let side = (2 * c0 + 1) as usize;
@@ -207,7 +207,7 @@ impl Painter {
 }
 
 /// One dot, source-over, straight into the pixels (premultiplied).
-fn stamp(pm: &mut tiny_skia::Pixmap, m: &Masks, x: f32, y: f32, c: Rgba) {
+pub fn stamp(pm: &mut tiny_skia::Pixmap, m: &Masks, x: f32, y: f32, c: Rgba) {
     let (mut ix, mut iy) = (x.floor() as i32, y.floor() as i32);
     let mut fx = ((x - ix as f32) * 4.0).round() as usize;
     let mut fy = ((y - iy as f32) * 4.0).round() as usize;

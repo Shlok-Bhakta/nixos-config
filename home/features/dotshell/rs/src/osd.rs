@@ -25,7 +25,7 @@
 // it shows over a fullscreen video (where the bar is hidden), and it never
 // covers the clock's dropdown, the toasts or a tip, which all live at the top.
 mod cone;
-mod paint;
+pub mod paint;
 
 use crate::app::{App, Kind};
 use crate::gfx::Canvas;
@@ -85,11 +85,7 @@ pub fn show(app: &mut App, what: What, level: f32, muted: bool) {
     if covered(app, &app.monitor_of(&out)) {
         // A dropdown or the blind is open there: it says it already, or is
         // what is being looked at. A cone still showing lets go.
-        if let Some(s) = app.st.osd.shown.as_mut().filter(|s| s.until > Instant::now()) {
-            s.until = Instant::now();
-            arm(app, 0);
-        }
-        return;
+        return let_go(app);
     }
     let osd = &mut app.st.osd;
     osd.changes = osd.changes.wrapping_add(1);
@@ -98,6 +94,14 @@ pub fn show(app: &mut App, what: What, level: f32, muted: bool) {
         app.open(Kind::Osd, out, Box::new(OsdView::default()));
     }
     arm(app, HOLD);
+}
+
+/// A cone that is showing goes now: something else comes in its place.
+pub fn let_go(app: &mut App) {
+    if let Some(s) = app.st.osd.shown.as_mut().filter(|s| s.until > Instant::now()) {
+        s.until = Instant::now();
+        arm(app, 0);
+    }
 }
 
 /// Whether a dropdown (any of them) or the clock's blind is open on `monitor`.

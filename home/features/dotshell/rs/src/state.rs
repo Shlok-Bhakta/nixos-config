@@ -50,6 +50,8 @@ pub struct State {
     pub osd: crate::osd::Osd,
     /// The long commands that run in terminals, for the bar's Pilot Lights.
     pub pilot: crate::pilot::Pilot,
+    /// The keyboard that shows while Super is held.
+    pub bed: crate::keybed::Bed,
     /// The pre-lock countdown while it runs.
     pub idle: crate::idle::Idle,
 }

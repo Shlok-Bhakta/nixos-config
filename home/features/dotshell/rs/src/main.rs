@@ -30,6 +30,7 @@ mod idle;
 mod imsg;
 mod ipc;
 mod kbd;
+mod keybed;
 mod media;
 mod net;
 mod machine;
@@ -338,11 +339,13 @@ fn main() {
                         Err(_) => return Ok(PostAction::Remove),
                     }
                 }
-                let (mut changed, mut moved) = (false, false);
+                let (mut changed, mut moved, mut stirred) = (false, false, false);
                 while let Some(i) = pending.find('\n') {
                     let line: String = pending.drain(..=i).collect();
                     let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
+                    stirred |= keybed::stirs(ev);
                     match ev {
+                        "custom" => keybed::event(app, ev, arg),
                         "urgent" => {
                             if let Some(id) = sources::window_space(arg) {
                                 if !app.st.bar.urgent.contains(&id) {
@@ -370,6 +373,9 @@ fn main() {
                     hypr_spaces(app);
                     pilot::refresh(app);
                     app.dirty_all();
+                }
+                if changed || stirred {
+                    keybed::refresh(app);
                 }
                 // Leaving the workspace closes the dropdown and rolls the blind up.
                 if moved {

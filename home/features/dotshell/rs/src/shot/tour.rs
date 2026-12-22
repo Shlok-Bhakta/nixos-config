@@ -41,6 +41,11 @@
 //   <ms> spaces <id> [<id>...]     the workspaces there are, and those with
 //                                  a letter (11 and up)
 //   <ms> go <id>                   to that workspace
+//   <ms> super down|up             Super held long enough on its own, and let go
+//   <ms> send <id>                 the window you are in goes to that
+//                                  workspace, and you with it (Super+Shift+key)
+//   <ms> window open <n> <id> | window close   one opens on workspace id, or
+//                                  the one you are in closes
 //   <ms> job start <n> <id> [<secs ago>]   a long command in window n on
 //                                  workspace id, found to be there
 //   <ms> job end <n> <exit code> | job waiting <n>
@@ -107,6 +112,10 @@ enum Do {
     Still(String),
     Spaces(Vec<i64>),
     Go(i64),
+    Super(bool),
+    Send(i64),
+    Opens(u32, i64),
+    Closes,
     JobStart(u32, i64, u64),
     JobEnd(u32, i32),
     JobWaits(u32),
@@ -241,6 +250,13 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
             "still" => v.push((at, Do::Still(it.next().ok_or_else(bad)?.to_string()))),
             "spaces" => v.push((at, Do::Spaces(it.map(|s| s.parse().map_err(|_| bad())).collect::<Result<_, _>>()?))),
             "go" => v.push((at, Do::Go(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
+            "super" => v.push((at, Do::Super(it.next() == Some("down")))),
+            "send" => v.push((at, Do::Send(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
+            "window" => match it.next() {
+                Some("open") => v.push((at, Do::Opens(it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?, it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?))),
+                Some("close") => v.push((at, Do::Closes)),
+                _ => return Err(bad()),
+            },
             "job" => {
                 let what = it.next().ok_or_else(bad)?;
                 let n = it.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
@@ -345,6 +361,10 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     // The dropdown and the toasts.
     let mut panel: Option<Hung> = None;
     let mut toasts: Option<Hung> = None;
+    // The keyboard while Super is held.
+    st.bed.map = crate::keybed::demo();
+    let mut bed: Option<Hung> = None;
+    let mut on_bed = watch.is_some().then(|| Small::new("the keyboard", (520, 820, 880, 236), 2));
     // One that is left there until the other has shown (Kind::Gone).
     let mut gone: Option<Hung> = None;
     let mut beat = 0u64;
@@ -525,6 +545,31 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     caption = Some((format!("to workspace {}", space_name(*id)), ms));
                     tell(ms, &format!("to workspace {}", space_name(*id)));
                     st.bar.active = vec![("DEMO".into(), *id)];
+                    st.bed.map.here = *id;
+                    dirty = true;
+                }
+                Do::Super(down) => {
+                    caption = Some((if *down { "Super held" } else { "Super let go" }.into(), ms));
+                    tell(ms, if *down { "Super held for 600 ms" } else { "Super let go" });
+                    st.bed.held = *down;
+                    dirty = true;
+                }
+                Do::Send(id) => {
+                    caption = Some((format!("Super+Shift+{}: the window goes there", space_name(*id)), ms));
+                    tell(ms, &format!("the window goes to {}", space_name(*id)));
+                    st.bed.map.demo_move(*id);
+                    st.bed.map.here = *id;
+                    st.bar.active = vec![("DEMO".into(), *id)];
+                    dirty = true;
+                }
+                Do::Opens(n, id) => {
+                    tell(ms, &format!("window {n} opens on {}", space_name(*id)));
+                    st.bed.map.demo_open(format!("{n:x}"), *id, [MAUVE, YELLOW, SKY, TEAL][*n as usize % 4]);
+                    dirty = true;
+                }
+                Do::Closes => {
+                    tell(ms, "the window closes");
+                    st.bed.map.demo_close();
                     dirty = true;
                 }
                 Do::JobStart(n, id, ago) => {
@@ -740,6 +785,27 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
             h.render(&mut cx, f, ms, cost.as_mut());
         }
+        if st.bed.held && bed.is_none() {
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            bed = Some(Hung::open(Box::new(crate::keybed::BedView::default()), &mut cx, f, (gpu, late)));
+        }
+        if let Some(h) = bed.as_mut() {
+            h.dirty |= dirty;
+            let mut cx = Cx { st, text, out: &mut outs, now, screen_w: W as f32, screen_h: H as f32 };
+            h.render(&mut cx, f, ms, cost.as_mut());
+        }
+        // (Let go of before it was there, or faded: App::render.)
+        if bed.as_ref().is_some_and(|h| h.view.done() || !st.bed.held && !h.sent) {
+            bed = None;
+        }
+        if let Some(w) = on_bed.as_mut() {
+            let at = bed.as_ref().map(Hung::origin).unwrap_or_default();
+            let shown: Vec<_> = bed.iter().filter_map(|h| Some((h.pm.as_ref()?, at.0, at.1))).collect();
+            if let Some(h) = bed.as_ref().filter(|h| h.pm.is_some()) {
+                super::flicker::flying(h.view.as_ref()).for_each(|r| w.flies((r.0 + at.0 as usize, r.1 + at.1 as usize, r.2, r.3)));
+            }
+            w.look(&desk, &shown, asked, finger);
+        }
         if toasts.as_ref().is_some_and(|h| h.view.done()) {
             toasts = None;
             st.notifs.hover(None, now);
@@ -815,7 +881,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             screen.draw_canvas(0, strip as i32, pm, &pp, Transform::identity());
         }
         screen.draw_canvas(0, 0, &bar_pm, &pp, Transform::identity());
-        for h in gone.iter().chain(&panel).chain(&toasts) {
+        for h in gone.iter().chain(&panel).chain(&toasts).chain(&bed) {
             if let Some(pm) = &h.pm {
                 let (x, y) = h.origin();
                 screen.draw_canvas(x, y, pm, &pp, Transform::identity());
@@ -839,7 +905,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 let a = (1.0 - (age as f32 - 1200.0).max(0.0) / 400.0).clamp(0.0, 1.0);
                 let style = Style::new(22.0, TEXT.a(a));
                 let (tw, th) = text.measure(s, style, None);
-                let (bx, by) = ((W as f32 - tw) / 2.0 - 18.0, H as f32 - 96.0);
+                // (Above the keyboard, where that is in it.)
+                let by = if script.iter().any(|s| matches!(s.1, Do::Super(_))) { 740.0 } else { H as f32 - 96.0 };
+                let bx = (W as f32 - tw) / 2.0 - 18.0;
                 crate::ui::rrect(&mut screen, bx, by, tw + 36.0, th + 18.0, 12.0, CRUST.a(0.85 * a));
                 text.draw(&mut screen, bx + 18.0, by + 9.0, s, style, None);
             }
@@ -860,6 +928,9 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
         w.done();
         if let Some(s) = on_bar {
             s.done(&format!("{file}.bar"));
+        }
+        if let Some(s) = on_bed {
+            s.done(&format!("{file}.bed"));
         }
     }
     eprintln!("tour: {} frames", frames + 1);
@@ -895,7 +966,10 @@ impl Hung {
 
     fn origin(&self) -> (i32, i32) {
         // (The bar's exclusive zone pushes it down.)
-        let w = self.pm.as_ref().map_or(self.asked.0, |p| p.width());
+        let (w, h) = self.pm.as_ref().map_or(self.asked, |p| (p.width(), p.height()));
+        if self.spec.anchor == smithay_client_toolkit::shell::wlr_layer::Anchor::BOTTOM {
+            return place(&self.spec, w, h);
+        }
         let (x, y) = place(&self.spec, w, 0);
         (x, y + crate::bar::STRIP as i32)
     }
@@ -1107,17 +1181,30 @@ struct Small {
     spoil: (String, Vec<u64>),
     spoiled: Vec<u64>,
     n: u64,
+    /// For how many frames nothing has been there.
+    empty: u32,
 }
 
 impl Small {
     fn new(name: &'static str, part: (i32, i32, usize, usize), times: usize) -> Small {
         let (how, at) = super::flicker::spoilt();
-        Small { name, part, times, pixels: Default::default(), spoil: (how, at.iter().map(|ms| ms * 60 / 1000).collect()), spoiled: vec![], n: 0 }
+        Small { name, part, times, pixels: Default::default(), spoil: (how, at.iter().map(|ms| ms * 60 / 1000).collect()), spoiled: vec![], n: 0, empty: 0 }
+    }
+
+    /// Something flies over the rest here, on the screen.
+    fn flies(&mut self, r: super::flicker::Rect) {
+        let k = self.times;
+        self.pixels.flies(((r.0 - self.part.0 as usize) * k, (r.1 - self.part.1 as usize) * k, r.2 * k, r.3 * k));
     }
 
     /// The next frame: these surfaces, at x and y on the screen, over the desktop.
     fn look(&mut self, desk: &Canvas, shown: &[(&Canvas, i32, i32)], asked: usize, finger: bool) {
         let ((px, py, w, h), k) = (self.part, self.times);
+        self.empty = if shown.is_empty() { self.empty + 1 } else { 0 };
+        if self.empty > 8 {
+            self.n += 1;
+            return self.pixels.skip();
+        }
         let Some(mut c) = Canvas::new(w as u32, h as u32) else { return };
         for (pm, x, y) in [(desk, 0, 0)].iter().chain(shown) {
             c.draw_canvas(x - px, y - py, pm, &PixmapPaint::default(), Transform::identity());

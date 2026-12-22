@@ -61,6 +61,8 @@ pub enum Kind {
     Idle,
     /// The clock's blind under the bar (blind/).
     Blind,
+    /// The keyboard that shows while Super is held (keybed/).
+    Keybed,
 }
 
 pub struct Win {
@@ -145,6 +147,11 @@ pub struct App {
 }
 
 impl Win {
+    /// A frame of it has been sent.
+    pub fn sent(&self) -> bool {
+        self.sent
+    }
+
     /// The card of a dropdown that has been on screen: from x, to x and its
     /// foot, from the screen's left edge and the bar's foot.
     pub fn card(&self) -> Option<(f32, f32, f32)> {
@@ -208,6 +215,10 @@ impl App {
 
     /// Creates a surface for `view` on `output`.
     pub fn open(&mut self, kind: Kind, output: wl_output::WlOutput, mut view: Box<dyn View>) {
+        // What is looked at instead of the keyboard, or stands in its place.
+        if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle | Kind::Osd) {
+            crate::keybed::leave(self);
+        }
         let monitor = self.monitor_of(&output);
         let size = self.outputs.info(&output).and_then(|i| i.logical_size);
         let screen_w = size.map_or(1920.0, |s| s.0 as f32);
@@ -363,6 +374,12 @@ impl App {
         #[cfg(target_env = "gnu")]
         unsafe {
             libc::malloc_trim(0);
+        }
+    }
+
+    pub fn dirty_kind(&mut self, kind: Kind) {
+        for w in self.wins.iter_mut().filter(|w| w.kind == kind) {
+            w.dirty = true;
         }
     }
 
@@ -538,6 +555,10 @@ impl App {
         // The blind rolled all the way up: its surface goes.
         if self.st.blind.gone() {
             self.close_kind(Kind::Blind);
+        }
+        // Super was let go of, and the keyboard has faded.
+        if self.wins.iter().any(|w| w.kind == Kind::Keybed && w.view.done()) {
+            self.close_kind(Kind::Keybed);
         }
         // The last toast has been seen leaving, or a dropdown has their place.
         if self.wins.iter().any(|w| w.kind == Kind::Toasts && w.view.done()) {

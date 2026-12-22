@@ -134,6 +134,11 @@ pub fn rows(json: &str) -> Vec<Row> {
         let key = s("key");
         let submap = s("submap");
         let desc = s("description");
+        // Binds that only help another along (a key's release, or one more
+        // on a key that something else has) are not for a person to press.
+        if desc.is_empty() && (b["release"].as_bool() == Some(true) || b["non_consuming"].as_bool() == Some(true)) {
+            continue;
+        }
         let (group, label) = match desc.split_once(": ") {
             Some((g, l)) if !g.is_empty() && g.len() <= 16 => (g.to_string(), l.to_string()),
             _ if !desc.is_empty() => (derive(&s("dispatcher"), &s("arg"), &key, &submap).1, desc.clone()),
@@ -143,7 +148,11 @@ pub fn rows(json: &str) -> Vec<Row> {
             }
         };
         let mods: Vec<&'static str> = MODS.iter().filter(|m| mask & m.0 != 0).map(|m| m.1).collect();
-        let cap = legend(&key, b["keycode"].as_u64().unwrap_or(0));
+        let mut cap = legend(&key, b["keycode"].as_u64().unwrap_or(0));
+        // A modifier on its own, held ("SUPER_L" is SUPER, and then nothing).
+        if b["longPress"].as_bool() == Some(true) && matches!(key.to_uppercase().as_str(), "SUPER_L" | "SUPER_R") {
+            cap = "HOLD".into();
+        }
         match out.iter_mut().find(|r| r.group == group && r.label == label) {
             Some(r) => match r.combos.iter_mut().find(|c| c.mods == mods) {
                 Some(c) => {
@@ -555,5 +564,20 @@ mod tests {
         assert_eq!(r[2].label, "Dotshell-lock");
         assert_eq!(r[2].combos[0].mods, vec!["SUPER", "CTRL"]);
         assert_eq!((r[3].group.as_str(), r[3].label.as_str()), ("Service mode", "Reload config"));
+    }
+
+    /// The keyboard's binds: the one you hold is listed, its helpers not.
+    #[test]
+    fn a_held_modifier_is_listed_once() {
+        let json = r#"[
+            {"modmask":64,"key":"SUPER_L","keycode":0,"release":false,"longPress":true,"non_consuming":true,"description":"Workspaces: Keyboard map","dispatcher":"HL.Dispatcher(event)","arg":"3","submap":""},
+            {"modmask":64,"key":"SUPER_L","keycode":0,"release":true,"longPress":false,"non_consuming":true,"description":"","dispatcher":"HL.Dispatcher(event)","arg":"4","submap":""},
+            {"modmask":64,"key":"mouse:272","keycode":0,"release":false,"longPress":false,"non_consuming":true,"description":"","dispatcher":"HL.Dispatcher(event)","arg":"5","submap":""},
+            {"modmask":64,"key":"mouse:272","keycode":0,"release":false,"longPress":false,"non_consuming":false,"description":"Windows: Drag","dispatcher":"HL.Dispatcher(drag)","arg":"6","submap":""}
+        ]"#;
+        let r = rows(json);
+        assert_eq!(r.len(), 2, "{r:#?}");
+        assert_eq!((r[0].label.as_str(), &r[0].combos), ("Keyboard map", &vec![Combo { mods: vec!["SUPER"], keys: vec!["HOLD".into()] }]));
+        assert_eq!(r[1].label, "Drag");
     }
 }

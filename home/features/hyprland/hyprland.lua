@@ -268,6 +268,7 @@ end
 --
 --   SUPER + 1-9, 0, A-Z (not H J K L V) focus workspace (follows it to its monitor)
 --   SUPER + SHIFT + same key            move window to that workspace
+--   SUPER held alone                    the keyboard, with what is on each key
 --   SUPER + H J K L / arrows            focus window in that direction
 --   SUPER + SHIFT + H J K L / arrows    move window in that direction
 --   SUPER + Tab                         back to previous workspace
@@ -305,6 +306,19 @@ for workspace, key in ipairs(workspaceKeys) do
   end
   bind(mod(key), hl.dsp.focus({ workspace = workspace }), "Workspaces: Go to workspace")
   bind(mod("SHIFT + " .. key), hl.dsp.window.move({ workspace = workspace }), "Workspaces: Move window there")
+end
+
+-- SUPER held alone for 600 ms (input:repeat_delay's default): dotshell shows
+-- the keyboard with the windows on each key (keybed/), until SUPER is let go.
+-- It hears so on the event socket; no process starts. Any key, button or
+-- scroll in between calls the long press off. Neither bind takes SUPER from
+-- anything (non_consuming), and the release is told after a chord or a scroll
+-- (transparent) and under the lock (locked) too, so the keyboard cannot stay.
+hl.bind("SUPER_L", hl.dsp.event("keybed down"), { long_press = true, non_consuming = true, description = "Workspaces: Keyboard map" })
+hl.bind("SUPER_L", hl.dsp.event("keybed up"), { release = true, non_consuming = true, transparent = true, locked = true })
+-- Once it is up, dragging or scrolling with SUPER puts it away.
+for _, key in ipairs({ "mouse:272", "mouse:273", "mouse_down", "mouse_up" }) do
+  hl.bind(mod(key), hl.dsp.event("keybed up"), { non_consuming = true })
 end
 
 local directions = {

@@ -593,6 +593,9 @@ pub struct BarView {
     cloth: Cloth,
     /// How each workspace's number stands with what runs there (pilot.rs).
     looks: HashMap<i64, Look>,
+    /// One of them was on its way in the last frame: it takes one more to
+    /// rest where it is.
+    settling: bool,
 }
 
 use std::time::Instant;
@@ -622,6 +625,7 @@ impl BarView {
             pulling: false,
             cloth: Cloth::default(),
             looks: HashMap::new(),
+            settling: false,
         }
     }
 
@@ -705,6 +709,7 @@ impl BarView {
     fn moving(&self, now: Instant, jolt: Option<(usize, Instant)>) -> bool {
         use crate::ui::anim::t;
         self.tweens.busy(now)
+            || self.settling
             || self.looks.values().any(|k| k.busy(now))
             || self.space_at.map_or(false, |(_, at)| t(at, now, 260) < 1.0)
             || self.bell_at.map_or(false, |at| t(at, now, 560) < 1.0)
@@ -802,6 +807,7 @@ impl View for BarView {
         self.cloth = cloth;
         self.hits = hits;
         self.jolt = jolt;
+        self.settling = self.looks.values().any(|k| k.busy(now));
         // A timer just ended: the strip pulses peach three times.
         self.flash = cx.st.timer.flash;
         if let Some(k) = crate::timer::flash(self.flash, now) {
@@ -1102,7 +1108,7 @@ mod tests {
             last.push(step(&was, &now));
             was = now;
         }
-        assert!(d.frames - n <= 31, "{} frames", d.frames - n);
+        assert!(d.frames - n <= 32, "{} frames", d.frames - n);
         let end = last.iter().rposition(|s| *s > 0).unwrap();
         assert!(last[end] <= 24, "ends with a jump: {last:?}");
     }

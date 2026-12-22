@@ -253,6 +253,14 @@ pub fn run(what: &str, out: &str) -> i32 {
                 }
             }
         }
+        // The keyboard while Super is held, with a light or two.
+        None if what == "keybed" => {
+            use crate::pilot::{Lamp, Light};
+            st.bed.map = crate::keybed::demo();
+            st.bed.held = true;
+            st.bar.lamps = [(5, Light::Done, "8"), (13, Light::Failed, "a"), (14, Light::Waiting, "c")].map(|(space, l, w)| Lamp { space, dots: 0, light: Some(l), window: w.into() }).into();
+            Box::new(crate::keybed::BedView::default())
+        }
         // The note under the privacy dots on hover.
         Some(("tip", "privacy")) => {
             st.privacy.pw = crate::pw::Capture { mic: vec!["Firefox".into()], camera: vec![], screen: vec!["Helium".into()] };
