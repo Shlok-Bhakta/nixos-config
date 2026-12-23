@@ -2,14 +2,15 @@
 // dim under the lattice, and one row of signs under what lies there: first
 // that one's own tools, then undo and redo, and away and done.
 //
-// This is the place, whatever lies on it. What does (Marks: a screenshot and
-// what is drawn on it) is asked how large it is; for its signs, what they look
-// like and do, and which keys they have; to take the pointer, in the
-// screen's pixels from its corner; to undo and to do again; and to draw itself.
+// This is the place, whatever lies on it (on.rs: a screenshot and what is
+// drawn on it, or a film and its pieces). That is asked for its signs, what
+// they look like and do, and which keys they have; whether it needs room under
+// it for something of its own; to take the pointer, in the screen's pixels
+// from its corner; to undo and to do again; and to draw itself.
 //
 // Where the compositor scales the screen the surface has the screen's pixels
 // all the same, so a screenshot is as sharp as it was.
-use super::marks::{self, Marks};
+use super::on::{self, On};
 use super::signs;
 use crate::contact::{lattice, Ask, Rect};
 use crate::gfx::Canvas;
@@ -19,6 +20,7 @@ use crate::ui::draw::fill_rect;
 use crate::ui::flow::{Curve, Glide};
 use crate::ui::{rrect, rrect_border};
 use crate::view::{keys, Cx, Key, Out, Pointer, Spec, View, BTN_LEFT};
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::rc::Rc;
 use std::time::Instant;
@@ -49,7 +51,7 @@ const NEAR: f32 = 10.0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Sign {
     /// Of what lies there.
-    On(marks::Sign),
+    On(on::Sign),
     Undo,
     Redo,
     Away,
@@ -57,9 +59,9 @@ pub enum Sign {
 }
 
 impl Sign {
-    fn rows(self, chosen: bool) -> &'static [&'static str] {
+    fn rows(self, on: &On, chosen: bool) -> &'static [&'static str] {
         match self {
-            Sign::On(s) => s.rows(chosen),
+            Sign::On(s) => on.rows(s, chosen),
             Sign::Undo => signs::UNDO,
             Sign::Redo => signs::REDO,
             Sign::Away => signs::AWAY,
@@ -68,8 +70,8 @@ impl Sign {
     }
 
     /// The room it has, whichever way it looks.
-    fn wide(self) -> f32 {
-        signs::wide(self.rows(true)) + 2.0 * PAD
+    fn wide(self, on: &On) -> f32 {
+        signs::wide(self.rows(on, true)) + 2.0 * PAD
     }
 
     /// The first of its kind.
@@ -82,7 +84,7 @@ impl Sign {
 
     pub fn name(self) -> String {
         match self {
-            Sign::On(s) => format!("{s:?}"),
+            Sign::On(s) => s.name(),
             s => format!("{s:?}"),
         }
         .to_lowercase()
@@ -95,7 +97,7 @@ pub struct Table {
     above: bool,
     /// Where it lies, in the screen's pixels.
     lies: [i32; 4],
-    pub on: Marks,
+    pub on: On,
     /// The desktop's dimming; the lattice, and what else was over a frozen
     /// screen; and there is still the box's hole in it.
     veil: Glide,
@@ -117,9 +119,10 @@ pub struct Table {
 }
 
 /// How large something is on the table, and how many times itself.
-fn fit((w, h): (u32, u32), (sw, sh): (f32, f32), k: f32) -> (i32, i32) {
+/// (`foot`: it has something of its own under it.)
+fn fit((w, h): (u32, u32), (sw, sh): (f32, f32), k: f32, foot: f32) -> (i32, i32) {
     let (w, h) = (w as f32, h as f32);
-    let (aw, ah) = ((sw - 2.0 * SIDE) * k, (sh - OVER - UNDER) * k);
+    let (aw, ah) = ((sw - 2.0 * SIDE) * k, (sh - OVER - UNDER - foot) * k);
     if w > aw || h > ah {
         let f = (aw / w).min(ah / h);
         return ((w * f).round().max(1.0) as i32, (h * f).round().max(1.0) as i32);
@@ -133,10 +136,10 @@ impl Table {
     /// For something of this many pixels, `k` to one of the shell's, on a
     /// screen `screen` large; `on` makes it, for the size it will have in the
     /// screen's pixels. `from`: it lies there now.
-    pub fn new(screen: (f32, f32), size: (u32, u32), k: f32, above: bool, from: Option<Rect>, on: impl FnOnce((i32, i32)) -> Marks) -> Table {
-        let (w, h) = fit(size, screen, k);
+    pub fn new(screen: (f32, f32), size: (u32, u32), k: f32, above: bool, from: Option<Rect>, foot: f32, on: impl FnOnce((i32, i32)) -> On) -> Table {
+        let (w, h) = fit(size, screen, k, foot);
         let x = ((screen.0 * k - w as f32) / 2.0).floor() as i32;
-        let y = (OVER * k + ((screen.1 - OVER - UNDER) * k - h as f32) / 2.0).floor() as i32;
+        let y = (OVER * k + ((screen.1 - OVER - UNDER - foot) * k - h as f32) / 2.0).floor() as i32;
         Table {
             k,
             above,
@@ -211,15 +214,15 @@ impl Table {
 
     /// The row of signs: its plate, and each one's place.
     fn row(&self, screen: (f32, f32)) -> (Rect, Vec<(Sign, Rect)>) {
-        let all_of: Vec<Sign> = marks::SIGNS.map(Sign::On).into_iter().chain([Sign::Undo, Sign::Redo, Sign::Away, Sign::Done]).collect();
-        let all: f32 = all_of.iter().map(|s| s.wide() + if s.begins() { SPACE } else { 0.0 }).sum::<f32>() + 8.0;
+        let all_of: Vec<Sign> = self.on.signs().into_iter().map(Sign::On).chain([Sign::Undo, Sign::Redo, Sign::Away, Sign::Done]).collect();
+        let all: f32 = all_of.iter().map(|s| s.wide(&self.on) + if s.begins() { SPACE } else { 0.0 }).sum::<f32>() + 8.0;
         let at = self.place();
         let x0 = ((at[0] + at[2] - all) / 2.0).clamp(4.0, (screen.0 - all - 4.0).max(4.0)).floor();
-        let y = (at[3] + GAP).min(screen.1 - ROW - 4.0).floor();
+        let y = (at[3] + GAP + self.on.foot()).min(screen.1 - ROW - 4.0).floor();
         let mut x = x0 + 4.0;
         let signs = all_of.into_iter().map(|s| {
             x += if s.begins() { SPACE } else { 0.0 };
-            let r = [x, y, x + s.wide(), y + ROW];
+            let r = [x, y, x + s.wide(&self.on), y + ROW];
             x = r[2];
             (s, r)
         });
@@ -231,11 +234,11 @@ impl Table {
         self.row(screen).1.into_iter().find(|(_, r)| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]).map(|s| s.0)
     }
 
-    fn does(&mut self, s: Sign) -> Option<Ask> {
+    fn does(&mut self, s: Sign, now: Instant) -> Option<Ask> {
         match s {
-            Sign::On(s) => self.on.does(s),
-            Sign::Undo => self.on.undo(),
-            Sign::Redo => self.on.redo(),
+            Sign::On(s) => self.on.does(s, now),
+            Sign::Undo => self.on.undo(now),
+            Sign::Redo => self.on.redo(now),
             Sign::Away => return Some(Ask::Back),
             Sign::Done => return Some(Ask::Done),
         }
@@ -243,7 +246,7 @@ impl Table {
     }
 
     fn busy(&self, now: Instant) -> bool {
-        self.veil.busy(now) || self.dots.busy(now) || self.rest.busy(now) || self.from.as_ref().is_some_and(|f| f.1.busy(now))
+        self.veil.busy(now) || self.dots.busy(now) || self.rest.busy(now) || self.from.as_ref().is_some_and(|f| f.1.busy(now)) || self.on.busy(now)
     }
 }
 
@@ -252,7 +255,7 @@ pub struct TableView {
     above: bool,
     k: f32,
     keyed: bool,
-    cross: bool,
+    points: Option<Shape>,
     hand: bool,
     busy: bool,
     /// The desktop's dimming with all of the lattice, kept.
@@ -263,7 +266,7 @@ pub struct TableView {
 
 impl TableView {
     pub fn new(t: &Table) -> TableView {
-        TableView { mask: Masks::new(6), above: t.above, k: t.k, keyed: t.open, cross: false, hand: false, busy: true, ground: None, hits: vec![], trace: std::env::var_os("DOTSHELL_TRACE").is_some() }
+        TableView { mask: Masks::new(6), above: t.above, k: t.k, keyed: t.open, points: None, hand: false, busy: true, ground: None, hits: vec![], trace: std::env::var_os("DOTSHELL_TRACE").is_some() }
     }
 
     /// What lies under it, as the shell counts.
@@ -305,7 +308,13 @@ impl TableView {
         if v <= 0.0 {
             return;
         }
-        let ([x, y, r, b], signs) = t.row((w as f32, h as f32));
+        let ([x, row, r, b], signs) = t.row((w as f32, h as f32));
+        let y = row;
+        // (What it has of its own is as wide as there is room for, and has one
+        // plate with the signs.)
+        let top = t.place()[3] + GAP;
+        let area = [2.0 * SIDE, top, w as f32 - 2.0 * SIDE, top + t.on.foot()];
+        let [x, y, r, b] = if t.on.foot() > 0.0 { [area[0] - 14.0, top - 4.0, area[2] + 14.0, b + 4.0] } else { [x, y, r, b] };
         rrect(cv, x, y, r - x, b - y, 12.0, CRUST.a(0.94 * v));
         rrect_border(cv, x, y, r - x, b - y, 12.0, SURFACE0.a(v));
         for (s, at) in signs {
@@ -326,9 +335,10 @@ impl TableView {
             if plate && (chosen || over) {
                 rrect(cv, x + 2.0, y + 4.0, w - 4.0, h - 8.0, 8.0, SURFACE0.a(v * if chosen { 1.0 } else { 0.6 }));
             }
-            signs::draw(cv, s.rows(chosen), (x, y, w, h), c.a(c.3 * v));
+            signs::draw(cv, s.rows(&t.on, chosen), (x, y, w, h), c.a(c.3 * v));
             self.hits.push(crate::ui::Hit { x, y, w, h, id: s.name() });
         }
+        t.on.draw_foot(cv, &self.mask, now, area, (row, ROW), v);
     }
 
     /// What lies there, in the screen's pixels.
@@ -350,7 +360,7 @@ impl TableView {
         for (x, y, w, h) in [(x - e, y - e, r - x + 2.0 * e, e), (x - e, b, r - x + 2.0 * e, e), (x - e, y, e, b - y), (r, y, e, b - y)] {
             fill_rect(cv, x, y, w, h, SURFACE2.a(v));
         }
-        t.on.draw(cv, at, a, !t.seen);
+        t.on.draw(cv, at, a, !t.seen, now);
     }
 }
 
@@ -405,8 +415,8 @@ impl View for TableView {
         self.busy
     }
 
-    fn cross(&self) -> bool {
-        self.cross
+    fn points(&self) -> Option<Shape> {
+        self.points
     }
 
     fn clickable(&self, _: f32, _: f32) -> bool {
@@ -426,32 +436,36 @@ impl View for TableView {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 let (at, far) = t.at(x, y);
                 t.within = far <= 0.0;
-                if t.on.pull(at) {
+                if t.on.pull(at, (x, y), cx.now) {
                     t.moved.get_or_insert(cx.now);
                 } else {
                     t.over = t.sign_at(screen, x, y);
+                    t.on.hover(t.over.is_none().then_some((x, y)), cx.now);
                 }
             }
-            Pointer::Leave => (t.over, t.down, t.within) = (None, None, false),
+            Pointer::Leave => {
+                (t.over, t.down, t.within) = (None, None, false);
+                t.on.hover(None, cx.now);
+            }
             Pointer::Press { x, y, button: BTN_LEFT } => {
                 t.down = t.sign_at(screen, x, y);
                 let (at, far) = t.at(x, y);
-                if t.down.is_none() && ready && far <= NEAR {
-                    t.on.press(at);
+                if t.down.is_none() && ready && !t.on.press_foot(x, y, cx.now) && far <= NEAR {
+                    t.on.press(at, cx.now);
                 }
             }
             Pointer::Release { x, y, button: BTN_LEFT } => {
-                if t.on.pull(t.at(x, y).0) {
-                    t.on.settle();
+                if t.on.pull(t.at(x, y).0, (x, y), cx.now) {
+                    t.on.settle(cx.now);
                 } else if let Some(s) = t.down.take().filter(|s| t.sign_at(screen, x, y) == Some(*s)) {
-                    cx.out.extend(t.does(s).map(Out::Contact));
+                    cx.out.extend(t.does(s, cx.now).map(Out::Contact));
                 }
             }
             // Any other button calls it off, as with the lattice.
             Pointer::Press { .. } => cx.out.push(Out::Contact(Ask::Back)),
             _ => {}
         }
-        self.cross = t.on.held() || t.within && t.over.is_none();
+        self.points = t.on.points(t.within && t.over.is_none());
         self.hand = t.over.is_some();
     }
 
@@ -468,10 +482,13 @@ impl View for TableView {
             (true, Z) => Some(if k.shift { Sign::Redo } else { Sign::Undo }),
             (true, Y) => Some(Sign::Redo),
             (true, _) => None,
-            _ => t.on.key(k).map(Sign::On),
+            _ => {
+                t.on.key(k, cx.now);
+                None
+            }
         };
         if let Some(s) = sign {
-            cx.out.extend(t.does(s).map(Out::Contact));
+            cx.out.extend(t.does(s, cx.now).map(Out::Contact));
         }
     }
 }

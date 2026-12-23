@@ -1,0 +1,236 @@
+use super::pieces::*;
+use super::reel::{parse, Reel};
+use super::strip::{clock, Spot, Strip};
+use super::*;
+use crate::take::child;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+struct Dice(u32);
+impl Dice {
+    fn roll(&mut self, n: u32) -> u32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 12) % n.max(1)
+    }
+}
+
+/// Something one might do, and what it must not do to the pieces.
+fn does(p: &mut Vec<Piece>, d: &mut Dice, long_: u32, id: u32) {
+    let i = d.roll(p.len() as u32) as usize;
+    match d.roll(8) {
+        0 | 1 => drop(split(p, d.roll(long(p) + 9), id)),
+        2 => drop(remove(p, i)),
+        3 => shift(p, i, d.roll(p.len() as u32) as usize),
+        4 => trim(p, i, false, d.roll(long_ + 40) as i64 - 20, long_),
+        5 => trim(p, i, true, d.roll(long_ + 40) as i64 - 20, long_),
+        6 => {
+            (p[i].ins, p[i].outs) = (d.roll(40), d.roll(40));
+            tidy(p);
+        }
+        _ => {
+            p[i].over = d.roll(30);
+            tidy(p);
+        }
+    }
+}
+
+#[test]
+fn whatever_is_done_the_pieces_are_whole() {
+    for seed in 0..400 {
+        let mut d = Dice(seed);
+        let mut p = vec![Piece::whole(0, 0, 200)];
+        for id in 1..40 {
+            does(&mut p, &mut d, 200, id);
+            let s = starts(&p);
+            assert!(!p.is_empty() && p[0].over == 0);
+            for (i, q) in p.iter().enumerate() {
+                assert!(q.a < q.b && q.b <= 200, "{p:?}");
+                assert!(q.ins + q.outs < q.long().max(2) + 1 && (q.outs == 0 || q.outs < q.long()), "{q:?}");
+                assert!(i == 0 || s[i] > s[i - 1], "they follow each other: {p:?}");
+                // No more than two are to be seen at once.
+                assert!(i + 1 >= p.len() || q.over + p[i + 1].over <= q.long(), "{p:?}");
+            }
+            assert!(p.iter().map(|q| q.id).collect::<std::collections::HashSet<_>>().len() == p.len());
+            // Every moment has a picture, of the piece that is there.
+            for n in 0..long(&p) {
+                let l = look(&p, n).unwrap();
+                let i = at(&p, n);
+                assert!(s[i] <= n && n < s[i] + p[i].long());
+                let own = p[i].a + n - s[i];
+                assert_eq!(l.over.map_or(l.at, |o| o.0), (0, own));
+                assert!((0.0..=1.0).contains(&l.light) && l.over.is_none_or(|o| (0.0..1.0).contains(&o.1)));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_takes_nothing_away_and_a_removal_only_what_it_says() {
+    let mut p = vec![Piece::whole(0, 0, 100)];
+    assert!(!split(&mut p, 0, 1) && !split(&mut p, 100, 1), "there is nothing to cut at the ends");
+    assert!(split(&mut p, 40, 1) && split(&mut p, 70, 2) && !split(&mut p, 40, 3));
+    assert_eq!((0..100).map(|n| look(&p, n).unwrap().at.1).collect::<Vec<_>>(), (0..100).collect::<Vec<_>>());
+    assert!(remove(&mut p, 1));
+    assert_eq!((0..long(&p)).map(|n| look(&p, n).unwrap().at.1).collect::<Vec<_>>(), (0..40).chain(70..100).collect::<Vec<_>>());
+    shift(&mut p, 0, 1);
+    assert_eq!((0..long(&p)).map(|n| look(&p, n).unwrap().at.1).collect::<Vec<_>>(), (70..100).chain(0..40).collect::<Vec<_>>());
+    assert!(remove(&mut p, 0) && !remove(&mut p, 0), "the last one stays");
+    // Pulled out again it has what it had.
+    trim(&mut p, 0, true, 5000, 100);
+    assert!(untouched(&p, 100));
+    trim(&mut p, 0, true, -5, 100);
+    assert_eq!(p[0].long(), 1);
+}
+
+#[test]
+fn a_film_that_stood_still_has_a_picture_at_every_moment() {
+    // Times in whole ms, one that is far from the next, B-pictures out of order.
+    let said = "packet|stream_index=1|pts_time=0.000000|flags=K__\npacket|stream_index=0|pts_time=0.021000|flags=K__\npacket|stream_index=0|pts_time=0.071000|flags=___\npacket|stream_index=0|pts_time=0.038000|flags=___\npacket|stream_index=0|pts_time=5.021000|flags=K__\nstream|index=1|codec_type=audio\nstream|index=0|codec_type=video|width=640|height=360|color_space=smpte170m\nformat|duration=6.000000\n";
+    let r = parse(said).unwrap();
+    assert_eq!((r.size, r.long, r.count(), r.keys.clone(), r.matrix), ((640, 360), 360, 4, vec![0, 3], "smpte170m"));
+    assert_eq!([0, 1, 2, 3, 4, 299, 300, 359, 9999].map(|n| r.picture(n)), [0, 1, 1, 2, 2, 2, 3, 3, 3]);
+    assert!(r.before(3) < 5.021 && r.before(3) > 0.071 && r.before(1) > 0.021 && r.before(0) < 0.021 + 1e-9);
+    assert!(parse("").is_none() && parse("stream|index=0|codec_type=video|width=640|height=360\nformat|duration=1\n").is_none());
+}
+
+fn ready() -> bool {
+    let there = Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if !there {
+        eprintln!("(no ffmpeg here: not tested)");
+    }
+    there
+}
+
+/// A film whose every picture has its number in it, in sixteen fields of
+/// black and white, but only those `keep` says; as Take leaves one.
+fn film(dir: &std::path::Path, name: &str, long: u32, keep: &str) -> PathBuf {
+    let to = dir.join(name);
+    let raw = dir.join(format!("{name}.mkv"));
+    let pic = "geq=lum='16+219*gt(bitand(N,pow(2,floor(X/8)+8*floor(Y/32))),0)':cb=100:cr=160";
+    let ok = |c: &mut Command| assert!(c.stdin(Stdio::null()).status().unwrap().success());
+    ok(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=s=64x64:r=60:d={},format=yuv420p,{pic},select='{keep}'", long as f64 / 60.0)]).args(["-fps_mode", "passthrough", "-c:v", "libx264", "-crf", "4", "-g", "60", "-bf", "2", "-pix_fmt", "yuv420p", "-f", "matroska"]).arg(&raw));
+    let f = child::finish(&raw, Some(Duration::from_secs_f64(long as f64 / 60.0)), Some(crate::take::reel::How::Gpu), Some((64, 64))).unwrap();
+    std::fs::rename(f, &to).unwrap();
+    to
+}
+
+/// The luma of each field, of every sixtieth of a film.
+fn fields(film: &std::path::Path) -> Vec<Vec<f32>> {
+    let out = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(film).args(["-vf", "fps=60:start_time=0:round=near,extractplanes=y", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"]).output().unwrap().stdout;
+    let mean = |p: &[u8], i: usize| (0..12).map(|k| p[(8 + i / 8 * 32 + k) * 64 + i % 8 * 8 + 3] as f32).sum::<f32>() / 12.0;
+    out.chunks_exact(64 * 64).map(|p| (0..16).map(|i| mean(p, i)).collect()).collect()
+}
+
+/// What `look` says is in the film that is written: every picture that should
+/// be there, no other, in order; and as dark, or as far over the other, as it
+/// should be.
+#[test]
+fn what_is_written_is_what_the_pieces_say() {
+    if !ready() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("dotshell-cut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // One with every picture, and one that hardly moved.
+    let quick = film(&dir, "a_dotshell.mp4", 200, "1");
+    let still = film(&dir, "b_dotshell.mp4", 200, "eq(n,0)+eq(n,9)+eq(n,10)+eq(n,71)+eq(n,150)");
+    let reels: Vec<Arc<Reel>> = [&quick, &still].map(|f| Arc::new(Reel::read(f).unwrap())).to_vec();
+    assert_eq!((reels[0].count(), reels[1].count()), (200, 5));
+    // (Out of order, its end is only as exact as that order.)
+    assert!(reels.iter().all(|r| (200..204).contains(&r.long)));
+    assert_eq!(reels[0].matrix, "smpte170m");
+    let before = std::fs::read(&quick).unwrap();
+    for seed in 0..9u32 {
+        let mut d = Dice(seed * 77 + 5);
+        let mut p = vec![Piece::whole(0, 0, 200), Piece::whole(1, 1, 200)];
+        (2..4 + seed * 2).for_each(|id| does(&mut p, &mut d, 200, id));
+        let to = write::write(&reels, &p, &Kid::default(), |_| ()).unwrap_or_else(|e| panic!("{e:?}: {p:?}\n{}", graph::graph(&reels, &p, 0, None).filter));
+        let got = fields(&to);
+        assert_eq!(got.len() as u32, long(&p), "{p:?}");
+        for (n, f) in got.iter().enumerate() {
+            let l = look(&p, n as u32).unwrap();
+            let shows = |(of, n): At, i: usize| {
+                let k = reels[of].slot(reels[of].picture(n));
+                if k >> i & 1 == 1 { 235.0 } else { 16.0 }
+            };
+            for (i, v) in f.iter().enumerate() {
+                let under = 16.0 + (shows(l.at, i) - 16.0) * l.light;
+                // (It has its own light, where it comes up over nothing black.)
+                let want = l.over.map_or(under, |(o, k)| under + (shows(o, i) - under) * k);
+                assert!((v - want).abs() < 6.0, "picture {n}, field {i}: {v} is not {want} of {l:?} in {p:?}");
+            }
+        }
+        let r = Reel::read(&to).unwrap();
+        assert_eq!((r.size, r.long, r.matrix), ((64, 64), long(&p), p.first().map(|q| reels[q.of].matrix).unwrap()));
+        // And from anywhere on, what is played is the same.
+        let from = d.roll(long(&p));
+        let play = eyes::Play::new(&reels, &p, from, (64, 64));
+        let mut n = from;
+        while let Ok(px) = play.pics.recv() {
+            let g = px.data()[(12 * 64 + 3) * 4 + 1] as f32;
+            let w = (got[n as usize][0] - 16.0) / 219.0 * 255.0;
+            assert!((g - w).abs() < 45.0, "played {n}: {g}, written {w} of {p:?}, from {from}");
+            n += 1;
+        }
+        assert_eq!(n, long(&p), "from {from} of {p:?}");
+        drop(play);
+    }
+    assert_eq!(std::fs::read(&quick).unwrap(), before, "the first film is as it was");
+    // One that is called off leaves nothing, nor does one that can't be.
+    let had = std::fs::read_dir(&dir).unwrap().count();
+    let kid = Kid::default();
+    let k = kid.clone();
+    let p = vec![Piece::whole(0, 0, 200); 9].into_iter().enumerate().map(|(i, q)| Piece { id: i as u32, ..q }).collect::<Vec<_>>();
+    let r = write::write(&reels, &p, &kid, move |_| k.over());
+    assert_eq!(r, Err(write::Fails::Off));
+    let mut gone = (*reels[0]).clone();
+    gone.path = dir.join("none.mp4");
+    let gone = Arc::new(gone);
+    assert_eq!(write::write(&[gone], &p, &Kid::default(), |_| ()), Err(write::Fails::Not));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), had, "no half films");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_child_that_is_over_is_dead_and_has_no_other() {
+    let kid = Kid::default();
+    let t = Instant::now();
+    assert!(kid.start(Command::new("sleep").arg("30")).is_some());
+    kid.over();
+    assert!(t.elapsed() < Duration::from_secs(2) && kid.is_over() && !kid.wait());
+    assert!(kid.start(Command::new("sleep").arg("30")).is_none());
+}
+
+#[test]
+#[allow(clippy::field_reassign_with_default)]
+fn the_strip_lies_where_it_is_taken_hold_of() {
+    let mut s = Strip::default();
+    s.area = [64.0, 700.0, 1064.0, 800.0];
+    let mut p = vec![Piece::whole(0, 0, 1000)];
+    split(&mut p, 300, 1);
+    split(&mut p, 600, 2);
+    let spots = s.fitted(&p);
+    assert_eq!(spots[1], Spot { id: 1, l: 364.0, r: 664.0 });
+    for n in [0, 1, 299, 300, 301, 599, 600, 999] {
+        assert_eq!(s.when(&p, &spots, 64.5 + n as f32), n);
+    }
+    assert_eq!((s.when(&p, &spots, 0.0), s.when(&p, &spots, 2000.0)), (0, 1000));
+    // Pulled past the middle of the next they change places, not before.
+    assert_eq!([100.0, 149.0, 151.0, 449.0, 1000.0].map(|by| s.lifts(&p, 0, by)), [0, 0, 1, 1, 2]);
+    assert_eq!([-100.0, -149.0, -151.0, -460.0, 151.0].map(|by| s.lifts(&p, 1, by)), [1, 1, 0, 0, 1]);
+    s.lift = None;
+    // Removed, they close up from where they were; asked for something else
+    // on the way, from there.
+    let t = Instant::now();
+    let (from, was) = (s.spots(&p, t), p.clone());
+    remove(&mut p, 0);
+    s.glide(from.clone(), &p, &was, t);
+    assert_eq!(s.spots(&p, t), from[1..].to_vec());
+    let mid = s.spots(&p, t + Duration::from_millis(90));
+    assert!(mid[0].l > 64.0 && mid[0].l < 364.0);
+    s.glide(mid.clone(), &was, &p, t + Duration::from_millis(90));
+    assert_eq!(s.spots(&was, t + Duration::from_millis(90))[1..], mid);
+    assert_eq!(s.spots(&was, t + Duration::from_millis(900)), from);
+    assert_eq!((clock(0), clock(61), clock(3723)), ("0:00.00".into(), "0:01.01".into(), "1:02.05".into()));
+}

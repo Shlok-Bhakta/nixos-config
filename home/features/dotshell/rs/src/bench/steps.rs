@@ -21,6 +21,10 @@ impl<T: Clone + PartialEq> Steps<T> {
     pub fn made(&self) -> &[T] {
         &self.all[..self.n]
     }
+    /// Those that were undone too.
+    pub fn every(&self) -> &[T] {
+        &self.all
+    }
     pub fn add(&mut self, step: T) {
         self.all.truncate(self.n);
         self.all.push(step);

@@ -220,10 +220,17 @@ pub fn room(dir: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
-fn ffmpeg() -> Command {
-    let mut c = Command::new("ffmpeg");
-    c.args(["-nostdin", "-v", "error", "-y"]).stdin(Stdio::null());
+/// One of ffmpeg's programs, which goes with the thread that starts it.
+pub fn tool(name: &str) -> Command {
+    let mut c = Command::new(name);
+    c.stdin(Stdio::null());
     tied(&mut c, libc::SIGKILL);
+    c
+}
+
+fn ffmpeg() -> Command {
+    let mut c = tool("ffmpeg");
+    c.args(["-nostdin", "-v", "error", "-y"]);
     c
 }
 
@@ -317,6 +324,11 @@ pub const RATE: u32 = 8;
 /// The start of a film as it was, for its print.
 pub fn plays(film: &Path, small: (u32, u32)) -> Vec<Pixmap> {
     frames(film, small, &format!("fps={RATE},scale"), PLAYS * RATE)
+}
+
+/// Its first picture.
+pub fn first(film: &Path, small: (u32, u32)) -> Vec<Pixmap> {
+    frames(film, small, "scale", 1)
 }
 
 /// The first `most` pictures of a film, `w` x `h`.

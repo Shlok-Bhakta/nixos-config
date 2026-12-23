@@ -7,10 +7,14 @@
 //
 //   table.rs  the place: the surface, the row of signs, the keys
 //   steps.rs  what was done there, to be undone
-//   marks/    what lies on it: a screenshot to be marked. With the pointer on
-//             a print its pencil brings it here, or E in the lattice
+//   on.rs     what lies on it, whichever it is
+//   marks/    a screenshot to be marked. With the pointer on a print its
+//             pencil brings it here, or E in the lattice
+//   film/     a film to be cut, which its print's scissors bring here
 //   signs.rs  the signs' dots
+pub mod film;
 pub mod marks;
+pub mod on;
 pub mod signs;
 pub mod steps;
 pub mod table;
@@ -23,7 +27,9 @@ use crate::contact::{capture, Rect};
 use crate::state::State;
 use smithay_client_toolkit::reexports::calloop::channel;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use film::Film;
 use marks::{Made, Marks, Raw};
+use on::On;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use table::{Table, TableView};
@@ -31,10 +37,13 @@ use table::{Table, TableView};
 /// The table's first frame, seen or not.
 const HIDDEN: Duration = Duration::from_millis(120);
 
-/// The pencil: the print in its corner is to be marked.
+/// The pencil: the print in its corner is to be marked. Or the scissors.
 pub fn mark(app: &mut App) {
-    let Some(p) = app.st.contact.print.as_ref().filter(|p| !p.leaving() && !p.away() && !p.lifted && p.film.is_none()) else { return };
+    let Some(p) = app.st.contact.print.as_ref().filter(|p| !p.leaving() && !p.away() && !p.lifted && !p.works()) else { return };
     let monitor = p.monitor.clone();
+    if p.film.is_some() {
+        return cut(app, &monitor);
+    }
     let Some(png) = app.negative.clone().or_else(|| match &app.png {
         Some(Goods::Picture(p)) => Some(p.clone()),
         _ => None,
@@ -54,6 +63,33 @@ pub fn mark(app: &mut App) {
         if let channel::Event::Msg(raw) = ev {
             laid(app, &of, raw);
         }
+    });
+}
+
+fn cut(app: &mut App, monitor: &str) {
+    let had = app.st.contact.print.as_ref().and_then(|p| p.film.as_ref()?.cut.clone());
+    let Some(Goods::File(film)) = app.png.clone() else { return };
+    let lie = |shown| On::Film(Box::new(Film::new(film, shown, had)));
+    if !open_with(app, monitor, None, film::strip::FOOT, lie) {
+        return;
+    }
+    let Some(f) = app.st.bench.as_mut().and_then(|t| t.on.film_mut()) else { return };
+    let (id, Some(rx)) = (f.id, f.listen()) else { return };
+    let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| {
+        let channel::Event::Msg(seen) = ev else { return };
+        let now = Instant::now();
+        // (Another's by now, or one that is on its way out.)
+        let Some(t) = app.st.bench.as_mut().filter(|t| t.open) else { return };
+        let was = t.on.laid();
+        let Some(f) = t.on.film_mut().filter(|f| f.id == id) else { return };
+        if !f.takes(seen, now) {
+            back(app);
+            return crate::take::say(app, false, "Not a film", "It can't be cut.");
+        }
+        if !was && t.on.laid() && t.seen {
+            app.st.contact.print.iter_mut().for_each(|p| p.go_on(now));
+        }
+        app.dirty_kind(Kind::Table);
     });
 }
 
@@ -92,9 +128,14 @@ pub fn begin(app: &mut App, from: Rect, raw: Raw) {
 }
 
 fn open(app: &mut App, monitor: &str, from: Option<Rect>) -> bool {
+    let Some((px, k, steps)) = app.st.contact.print.as_ref().map(|p| (p.px, p.k, p.steps.clone())) else { return false };
+    open_with(app, monitor, from, 0.0, |shown| On::Marks(Box::new(Marks::new(px, k, shown, steps))))
+}
+
+fn open_with(app: &mut App, monitor: &str, from: Option<Rect>, foot: f32, on: impl FnOnce((i32, i32)) -> On) -> bool {
     let (Some(out), Some(p)) = (app.output_named(monitor), app.st.contact.print.as_ref()) else { return false };
     let Some(size) = app.outputs.info(&out).and_then(|i| i.logical_size) else { return false };
-    let t = Table::new((size.0 as f32, size.1 as f32), p.px, p.k, p.above, from, |shown| Marks::new(p.px, p.k, shown, p.steps.clone()));
+    let t = Table::new((size.0 as f32, size.1 as f32), p.px, p.k, p.above, from, foot, on);
     app.close_kind(Kind::Table);
     let view = TableView::new(&t);
     app.st.bench = Some(t);
@@ -142,7 +183,11 @@ pub fn done(app: &mut App) {
         return crate::contact::purge(app);
     }
     if let Some(made) = goes_back(&mut app.st, true, Instant::now()) {
-        marks::give(app, made);
+        match made {
+            Made::Film(order) => film::write::give(app, Some(order)),
+            Made::Same if app.st.contact.print.as_ref().is_some_and(|p| p.film.is_some()) => film::write::give(app, None),
+            made => marks::give(app, made),
+        }
         lands(app);
     }
 }
@@ -160,9 +205,16 @@ pub fn back(app: &mut App) {
 /// done just now or without. None: there is no open table.
 pub fn goes_back(st: &mut State, keep: bool, now: Instant) -> Option<Made> {
     let (Some(t), Some(p)) = (st.bench.as_mut().filter(|t| t.open), st.contact.print.as_mut()) else { return None };
-    let made = if keep { t.on.make() } else { t.on.forget() };
+    let made = t.on.ends(keep, now);
     let photo = t.on.photo(&made, p.photo_size());
-    p.steps = t.on.steps.clone();
+    match &t.on {
+        On::Marks(m) => p.steps = m.steps.clone(),
+        On::Film(m) => {
+            if let (Some(f), Some(cut)) = (p.film.as_mut(), m.cut()) {
+                f.cut = Some(cut);
+            }
+        }
+    }
     p.come_back(t.is_at(now), photo, now);
     t.shut(now);
     Some(made)

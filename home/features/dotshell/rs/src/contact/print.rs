@@ -18,10 +18,13 @@
 //
 // With the pointer on it, that of a screenshot has two signs at its left
 // edge: a pencil, and it flies back out to be marked (bench/); a letter, and
-// the words in it are read. While they are, a row of dots goes over it; then
+// the words in it are read. A film's has one, scissors: it is cut there, and
+// while the new film is written its eight holes say how far that is.
+// While they are, a row of dots goes over it; then
 // they light up where they are.
 use super::select::{Rect, Scrim};
 use super::{put, Ask};
+use crate::bench::film::{eyes::Kid, Cut, SCISSORS};
 use crate::bench::{marks::ink::Mark, signs, steps::Steps};
 use crate::gfx::{Canvas, Pic};
 use crate::osd::paint::Masks;
@@ -53,6 +56,8 @@ const LAMP_STEP: f32 = 8.0;
 /// what a click there asks for. A screenshot can be marked and read.
 type Sign = (&'static [&'static str], Rgba, Ask);
 const PICTURE: &[Sign] = &[(signs::PENCIL, RED, Ask::Mark), (signs::LETTER, YELLOW, Ask::Words)];
+/// A film can be cut.
+const FILM: &[Sign] = &[(SCISSORS, LAVENDER, Ask::Mark)];
 
 /// It has landed, and it is a photo.
 pub const LAND: f32 = 260.0;
@@ -97,6 +102,16 @@ pub struct Film {
     /// How far it is to being thrown away.
     toss: Glide,
     tossed: bool,
+    /// Its pieces, if it has been cut; and the new film in the making.
+    pub cut: Option<Cut>,
+    pub works: Option<Works>,
+}
+
+/// A film that is being written, and how far that is.
+pub struct Works {
+    pub id: u32,
+    pub far: f32,
+    pub kid: Kid,
 }
 
 struct Grain {
@@ -200,7 +215,7 @@ impl Print {
     pub fn film(monitor: &str, screen: (f32, f32), from: Rect, frames: Vec<Pixmap>) -> Option<Print> {
         let first = frames.first()?.clone();
         let mut p = Print::make(monitor, screen, from, Scrim::default(), true, |_, _| first);
-        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false });
+        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false, cut: None, works: None });
         Some(p)
     }
 
@@ -211,6 +226,28 @@ impl Print {
             // (From the start, which is what it shows.)
             f.played = Duration::ZERO;
             f.plays = f.plays.map(|_| now);
+        }
+    }
+
+    /// Its film is still being made.
+    pub fn works(&self) -> bool {
+        self.film.as_ref().is_some_and(|f| f.works.is_some())
+    }
+
+    /// It is made, and this is its start. None: there is none.
+    pub fn worked(&mut self, first: Option<Vec<Pixmap>>, now: Instant) {
+        let Some(f) = self.film.as_mut() else { return };
+        f.works = None;
+        self.used = Duration::ZERO;
+        self.since = None;
+        match first {
+            Some(p) if !p.is_empty() => {
+                f.frames = p.into_iter().map(Pic::new).collect();
+                f.played = Duration::ZERO;
+                f.plays = f.plays.map(|_| now);
+            }
+            Some(_) => {}
+            None => self.saved = Saved::Failed,
         }
     }
 
@@ -340,6 +377,9 @@ impl Print {
         let t = self.t(now);
         if let Some(p) = photo {
             self.photo = Pic::new(p);
+            if let Some(f) = self.film.as_mut() {
+                f.frames = vec![self.photo.clone()];
+            }
         }
         self.spread(at);
         self.out = None;
@@ -436,7 +476,7 @@ impl Print {
             }
             return;
         }
-        let run = !reads && !self.away() && self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
+        let run = !reads && !self.works() && !self.away() && self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
         match (run, self.since) {
             (true, None) => self.since = Some(now),
             (false, Some(s)) => {
@@ -493,9 +533,13 @@ impl Print {
         }
     }
 
-    /// (A film's has none.)
+    /// (One that is still being made has none.)
     fn signs(&self) -> &'static [Sign] {
-        if self.film.is_none() { PICTURE } else { &[] }
+        match &self.film {
+            None => PICTURE,
+            Some(f) if f.works.is_none() => FILM,
+            _ => &[],
+        }
     }
 
     /// Where its signs are when they are out, from the card's corner.
@@ -602,12 +646,15 @@ impl Print {
         }
         if plate > 0.0 {
             let lit = self.lit(now);
+            let works = self.film.as_ref().and_then(|f| f.works.as_ref()).map(|w| (w.far * LAMPS as f32) as u32);
             let x0 = x + ((w - (LAMPS as f32 - 1.0) * LAMP_STEP - 3.0) / 2.0).floor();
             let y0 = y + h - if self.film.is_some() { HEM } else { PAD } - 3.0;
             put(cv, mask, &self.holes(now, (x, y, w, h), plate));
             let dots: Vec<_> = (0..LAMPS)
                 .map(|i| {
                     let c = match self.saved {
+                        _ if works.is_some_and(|w| i < w) => LAVENDER,
+                        _ if works.is_some() => TEXT.a(0.14),
                         Saved::Yes(_) => GREEN,
                         Saved::Failed => RED.a(if i < lit { 1.0 } else { 0.25 }),
                         Saved::No if i < lit => TEXT.a(0.85),

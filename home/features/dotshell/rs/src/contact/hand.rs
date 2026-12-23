@@ -314,7 +314,7 @@ impl App {
         self.copy_goods(Goods::Picture(png));
     }
 
-    fn copy_goods(&mut self, goods: Goods) {
+    pub fn copy_goods(&mut self, goods: Goods) {
         let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
         let source = m.create_copy_paste_source(&self.qh, goods.mimes(false).iter().copied());
         source.set_selection(dd, self.serial);
@@ -366,6 +366,10 @@ fn expire(app: &App, file: Arc<Mutex<Option<(PathBuf, Instant)>>>) {
 /// Picked up, by this point of its card.
 pub fn lift(app: &mut App, grip: (f32, f32)) {
     let now = Instant::now();
+    // (Not one that is still being made.)
+    if app.st.contact.print.as_ref().is_some_and(|p| p.works()) {
+        return;
+    }
     let Some(goods) = app.png.clone().filter(|_| app.lift.is_none()) else { return };
     let (Some(m), Some(dd)) = (app.clipboard.as_ref(), app.data_device.as_ref()) else { return };
     let Some(p) = app.st.contact.print.as_mut() else { return };
@@ -462,6 +466,9 @@ pub fn finished(app: &mut App, source: Option<&WlDataSource>) {
 /// Clicked: a file, where today's tool puts them. (A film has one: that is
 /// what one pastes now.)
 pub fn save(app: &mut App) {
+    if app.st.contact.print.as_ref().is_some_and(|p| p.works()) {
+        return;
+    }
     let png = match app.png.clone() {
         Some(Goods::Picture(p)) => p,
         Some(file) => {

@@ -4,6 +4,7 @@
 // Wayland or a service itself.
 use crate::state::State;
 use crate::ui::text::Text;
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::Instant;
 use crate::gfx::Canvas;
@@ -152,6 +153,10 @@ pub trait View {
     /// Pointer over something clickable (for the hand cursor).
     fn clickable(&self, _x: f32, _y: f32) -> bool {
         false
+    }
+    /// What the pointer looks like, if that is none of those below.
+    fn points(&self) -> Option<Shape> {
+        None
     }
     /// The pointer aims here: a crosshair.
     fn cross(&self) -> bool {

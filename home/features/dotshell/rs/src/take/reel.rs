@@ -58,8 +58,10 @@ pub struct Reel {
     pub monitor: String,
     /// What is filmed, as the compositor counts over all screens, whole.
     pub area: [i32; 4],
-    /// In the screen's own pixels, both even.
+    /// In the screen's own pixels, both even; and how many of those are one
+    /// of the shell's.
     pub px: (u32, u32),
+    pub k: f32,
     /// On its screen, and how large that is.
     pub place: Rect,
     pub size: (f32, f32),

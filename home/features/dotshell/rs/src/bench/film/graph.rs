@@ -1,0 +1,121 @@
+// The pieces as ffmpeg is told them: what it reads, from where on, and what
+// it makes of it. What is played on the bench and what is written are the
+// same but for the size, so what one sees is what one gets.
+use super::pieces::{self, Piece, RATE};
+use super::reel::Reel;
+use std::ffi::OsString;
+use std::fmt::Write;
+use std::sync::Arc;
+
+pub struct Graph {
+    /// What goes before `-filter_complex`.
+    pub reads: Vec<OsString>,
+    /// Its picture ends as [v].
+    pub filter: String,
+    /// So many pictures.
+    pub long: u32,
+}
+
+/// From where on the pieces have to be made so that `n` comes out right: a
+/// fade and what comes up over something are made from their start.
+fn begin(p: &[Piece], mut n: u32) -> u32 {
+    let s = pieces::starts(p);
+    loop {
+        let i = pieces::at(p, n);
+        if n > s[i] && n - s[i] < p[i].ins.max(p[i].over) {
+            n = s[i];
+        } else if n == s[i] && p[i].over > 0 {
+            // (The one under it, which may be in a fade itself.)
+            let j = n - s[i - 1];
+            if j > 0 && j < p[i - 1].ins.max(p[i - 1].over) {
+                n = s[i - 1];
+                continue;
+            }
+            return n;
+        } else {
+            return n;
+        }
+    }
+}
+
+/// What is left of the pieces from `n` on.
+fn rest(p: &[Piece], n: u32) -> Vec<Piece> {
+    let s = pieces::starts(p);
+    let mut v = vec![];
+    for (i, q) in p.iter().enumerate().filter(|(i, q)| s[*i] + q.long() > n) {
+        let off = n.saturating_sub(s[i]);
+        let mut q = *q;
+        if off > 0 {
+            (q.a, q.ins) = (q.a + off, 0);
+        }
+        if v.is_empty() {
+            q.over = 0;
+        }
+        v.push(q);
+    }
+    v
+}
+
+/// All of it from `from` on. `fit`: pictures so large, whatever theirs are.
+pub fn graph(reels: &[Arc<Reel>], p: &[Piece], from: u32, fit: Option<(u32, u32)>) -> Graph {
+    let begin = begin(p, from);
+    let p = rest(p, begin);
+    let (mut reads, mut f) = (vec![], String::new());
+    // (Each is read by a decoder of its own; they need not all be quick.)
+    let threads = if p.len() > 4 { "2" } else { "0" };
+    for (i, q) in p.iter().enumerate() {
+        let r = &reels[q.of];
+        let k = r.picture(q.a);
+        let (at, slot) = (r.before(k), r.slot(k));
+        let sec = |n: u32| n as f64 / RATE as f64;
+        reads.extend(["-threads", threads, "-ss", &format!("{at:.6}"), "-t", &format!("{:.6}", r.first() + sec(q.b) - at + 0.1), "-i"].map(OsString::from));
+        reads.push(r.path.clone().into());
+        // Every sixtieth has a picture from here on, the one that was there;
+        // and there are as many as the piece is long, exactly. (Counted from
+        // when that picture came: to `fps` it is not there any more, if it is
+        // the film's last one and the piece begins later.)
+        let _ = write!(
+            f,
+            "[{i}:v:0]setpts=PTS-{:.6}/TB,fps={RATE}:start_time={:.6}:round=near,tpad=stop_mode=clone:stop=-1,trim=start_frame={}:end_frame={},setpts=round(N/{RATE}/TB)",
+            r.first(),
+            sec(slot),
+            q.a - slot,
+            q.b - slot
+        );
+        let to = reels[p[0].of].size;
+        if r.size != to || r.matrix != reels[p[0].of].matrix {
+            let (w, h) = to;
+            let _ = write!(f, ",scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:in_color_matrix={}:out_color_matrix={}:flags=bicubic+accurate_rnd,pad={w}:{h}:-1:-1:black", r.matrix, reels[p[0].of].matrix);
+        }
+        if q.ins > 0 {
+            let _ = write!(f, ",fade=t=in:start_frame=0:nb_frames={}", q.ins);
+        }
+        if q.outs > 0 {
+            let _ = write!(f, ",fade=t=out:start_frame={}:nb_frames={}", q.long() - q.outs - 1, q.outs);
+        }
+        let _ = write!(f, ",format=yuv420p,setsar=1,fps={RATE}[p{i}];");
+    }
+    let mut had = "p0".to_string();
+    let mut n = p.first().map_or(0, |q| q.long());
+    for (i, q) in p.iter().enumerate().skip(1) {
+        let next = format!("j{i}");
+        if q.over > 0 {
+            n -= q.over;
+            let _ = write!(f, "[{had}][p{i}]xfade=transition=fade:duration={:.6}:offset={:.6},format=yuv420p,fps={RATE}[{next}];", q.over as f64 / RATE as f64, n as f64 / RATE as f64);
+        } else {
+            // (Counted again: concat takes one picture alone for none at all.)
+            let _ = write!(f, "[{had}][p{i}]concat=n=2:v=1:a=0,setpts=round(N/{RATE}/TB),format=yuv420p,fps={RATE}[{next}];");
+        }
+        n += q.long();
+        had = next;
+    }
+    let skip = from - begin;
+    // (The last `fps` also says how long each is there: without it the file
+    // ends with its last one's beginning.)
+    let _ = write!(f, "[{had}]trim=start_frame={skip}:end_frame={n},setpts=round(N/{RATE}/TB),format=yuv420p,fps={RATE}");
+    if let Some((w, h)) = fit {
+        let _ = write!(f, ",scale={w}:{h}:flags=area");
+    }
+    f += "[v]";
+    Graph { reads, filter: f, long: n - skip }
+}

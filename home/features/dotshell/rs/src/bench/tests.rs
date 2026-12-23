@@ -205,7 +205,7 @@ impl Desk {
     /// On the table and there.
     fn lay(&mut self, raw: &Raw) -> TableView {
         let p = self.print();
-        let mut t = Table::new(self.screen, p.px, p.k, false, None, |shown| Marks::new(p.px, p.k, shown, p.steps.clone()));
+        let mut t = Table::new(self.screen, p.px, p.k, false, None, 0.0, |shown| On::Marks(Box::new(Marks::new(p.px, p.k, shown, p.steps.clone()))));
         t.on.lay(raw.clone(), false);
         let v = TableView::new(&t);
         self.st.bench = Some(t);
@@ -259,7 +259,7 @@ impl Desk {
 
 #[test]
 fn it_lies_in_the_middle_as_large_as_it_was_or_as_fits() {
-    let at = |size: (u32, u32), screen: (f32, f32), k: f32| Table::new(screen, size, k, false, None, |shown| Marks::new(size, k, shown, Steps::default())).place();
+    let at = |size: (u32, u32), screen: (f32, f32), k: f32| Table::new(screen, size, k, false, None, 0.0, |shown| On::Marks(Box::new(Marks::new(size, k, shown, Steps::default())))).place();
     let full = (1920.0, 1080.0);
     // As it was; a whole screen as large as fits; small ones in whole steps.
     let p = at((900, 600), full, 1.0);
@@ -299,8 +299,8 @@ fn what_one_sees_is_what_one_gets() {
     }
     // The tiles that grew with the lines, and all of it made at once.
     let drawn = d.draw(&mut v);
-    let whole = d.table().on.develop().unwrap();
-    assert_eq!(d.table().on.steps.made().iter().map(|m| (m.tool, m.ink)).collect::<Vec<_>>(), [(Tool::Pencil, 0), (Tool::Arrow, 1), (Tool::Box, 2), (Tool::Hide, 0)]);
+    let whole = d.table().on.marks().unwrap().develop().unwrap();
+    assert_eq!(d.table().on.marks().unwrap().steps.made().iter().map(|m| (m.tool, m.ink)).collect::<Vec<_>>(), [(Tool::Pencil, 0), (Tool::Arrow, 1), (Tool::Box, 2), (Tool::Hide, 0)]);
     assert!(part(&drawn, &d) == whole);
     // Undone one by one it is the screenshot again.
     (0..4).for_each(|_| {
@@ -327,15 +327,16 @@ fn a_fitted_one_and_a_dense_screen_keep_up_with_the_line() {
         d.stroke(&mut v, (w * 0.2, h * 0.3), (w * 0.8, h * 0.6));
         d.key(&mut v, 35, false, false);
         d.stroke(&mut v, (w * 0.4, h * 0.1), (w * 0.9, h * 0.9));
-        assert!(!d.table().on.steps.made().is_empty(), "{size:?}");
+        assert!(!d.table().on.marks().unwrap().steps.made().is_empty(), "{size:?}");
         let grown = d.draw(&mut v);
         // The same marks on a table that is new.
-        let steps = d.table().on.steps.clone();
+        let steps = d.table().on.marks().unwrap().steps.clone();
         d.st.contact.print.as_mut().unwrap().steps = steps;
         let from = d.print().px;
-        let mut t = Table::new(screen, from, k, false, None, |shown| Marks::new(from, k, shown, d.print().steps.clone()));
+        let mut t = Table::new(screen, from, k, false, None, 0.0, |shown| On::Marks(Box::new(Marks::new(from, k, shown, d.print().steps.clone()))));
         t.on.lay(raw.clone(), false);
-        (t.on.tool, t.on.ink) = (d.table().on.tool, d.table().on.ink);
+        let m = t.on.marks_mut().unwrap();
+        (m.tool, m.ink) = (d.table().on.marks().unwrap().tool, d.table().on.marks().unwrap().ink);
         t.comes(d.now - ms(1000));
         let mut v2 = TableView::new(&t);
         d.st.bench = Some(t);
@@ -359,7 +360,7 @@ fn escape_leaves_it_as_it_was_and_the_marks_to_be_had_again() {
     d.now += ms(600);
     // Again: one more, and Escape.
     let mut v = d.lay(&raw);
-    assert_eq!(d.table().on.steps.made().len(), 1);
+    assert_eq!(d.table().on.marks().unwrap().steps.made().len(), 1);
     d.stroke(&mut v, (300.0, 10.0), (20.0, 200.0));
     // (With the button still down on a third.)
     let at = d.table().place();
@@ -372,7 +373,7 @@ fn escape_leaves_it_as_it_was_and_the_marks_to_be_had_again() {
     let mut v = d.lay(&raw);
     d.key(&mut v, 44, true, true);
     d.key(&mut v, 44, true, true);
-    assert_eq!(d.table().on.steps.made().len(), 3);
+    assert_eq!(d.table().on.marks().unwrap().steps.made().len(), 3);
     // All of it undone and done: the screenshot itself.
     (0..3).for_each(|_| {
         d.key(&mut v, 44, true, false);
@@ -399,12 +400,12 @@ fn all_of_it_can_be_done_by_the_mouse() {
     click(&mut d, &mut v, "tool(box)");
     click(&mut d, &mut v, "ink(2)");
     d.stroke(&mut v, (100.0, 100.0), (500.0, 400.0));
-    let m = &d.table().on.steps.made()[0];
+    let m = &d.table().on.marks().unwrap().steps.made()[0];
     assert!(m.tool == Tool::Box && m.ink == 2 && m.wide == width((900, 600), 1.0));
     click(&mut d, &mut v, "undo");
-    assert!(d.table().on.steps.made().is_empty());
+    assert!(d.table().on.marks().unwrap().steps.made().is_empty());
     click(&mut d, &mut v, "redo");
-    assert_eq!(d.table().on.steps.made().len(), 1);
+    assert_eq!(d.table().on.marks().unwrap().steps.made().len(), 1);
     assert_eq!(click(&mut d, &mut v, "done"), [Ask::Done]);
     assert_eq!(click(&mut d, &mut v, "away"), [Ask::Back]);
 }
@@ -428,7 +429,7 @@ fn a_print_that_leaves_takes_the_table_along() {
     assert!(goes_back(&mut d.st, true, now).is_none());
     assert!(d.key(&mut v, keys::ENTER, false, false).is_empty());
     d.stroke(&mut v, (10.0, 10.0), (100.0, 100.0));
-    assert!(d.table().on.steps.made().is_empty());
+    assert!(d.table().on.marks().unwrap().steps.made().is_empty());
     d.now += ms(80);
     assert!(d.print().over(d.now));
     assert!(d.draw(&mut v).data().iter().all(|b| *b == 0), "nothing of it is left on the screen");

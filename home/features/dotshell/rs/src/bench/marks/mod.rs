@@ -68,6 +68,8 @@ pub enum Made {
     /// All of it undone: that is the screenshot itself.
     Bare,
     Marked(Vec<u8>, (u32, u32)),
+    /// A film was cut (film/).
+    Film(super::film::Order),
 }
 
 pub struct Marks {
@@ -229,7 +231,7 @@ impl Marks {
     /// The print's photo of that, if it is another.
     pub fn photo(&self, made: &Made, size: (u32, u32)) -> Option<Pixmap> {
         match made {
-            Made::Same => None,
+            Made::Same | Made::Film(_) => None,
             Made::Bare => self.develop().map(|px| shrink(&px, self.size, size)),
             Made::Marked(px, of) => Some(shrink(px, *of, size)),
         }
@@ -319,7 +321,7 @@ impl Marks {
 /// Done: the marked picture is what one pastes now, and what the print is of.
 pub fn give(app: &mut App, made: Made) {
     match made {
-        Made::Same => {}
+        Made::Same | Made::Film(_) => {}
         Made::Bare => app.png = app.negative.clone().map(Goods::Picture),
         Made::Marked(px, size) => app.png = Some(Goods::Picture(encode(Arc::new(px), size))),
     }

@@ -3,8 +3,12 @@
 // configured, seen and closed as app.rs has them.
 use super::tour::Hung;
 use crate::bench;
+use crate::bench::film::eyes::{Kid, Seen};
+use crate::bench::film::Film;
 use crate::bench::marks::{Made, Marks, Raw};
+use crate::bench::on::On;
 use crate::bench::table::{Table, TableView};
+use crate::contact::print::Works;
 use crate::contact::{shrink, Ask, Field, FlightView, Print, PrintView, Rect, Saved, Sel, SelectView, To};
 use crate::gfx::Canvas;
 use crate::state::State;
@@ -12,6 +16,7 @@ use crate::ui::flow::Glide;
 use crate::ui::text::Text;
 use crate::view::{Cx, Out, Pointer};
 use crate::words::{self, lay, Reading};
+use smithay_client_toolkit::reexports::calloop::channel::Channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::{PixmapPaint, Transform};
@@ -43,6 +48,11 @@ pub struct Shoot {
     /// `dotshell msg take` (shot/take.rs).
     pub filmer: super::take::Filmer,
     film: bool,
+    /// A film to be cut in place of what is filmed (DOTSHELL_TOUR_FILM=<mp4>),
+    /// and until when the new one is written.
+    writes: Option<Instant>,
+    sees: Option<Channel<Seen>>,
+    waits: bool,
     /// Something stands there now, or no longer does.
     pub swapped: bool,
 }
@@ -100,8 +110,21 @@ impl Shoot {
 
     fn lay(&mut self, st: &mut State, text: &mut Text, now: Instant, f: u64, with: With, from: Option<Rect>) {
         let Some(p) = st.contact.print.as_ref() else { return };
-        let mut t = Table::new((1920.0, 1080.0), p.px, p.k, false, from, |shown| Marks::new(p.px, p.k, shown, p.steps.clone()));
-        if let Some(r) = &self.raw {
+        let film = p.film.as_ref().and_then(|f| Some((std::path::PathBuf::from(std::env::var_os("DOTSHELL_TOUR_FILM")?), f.cut.clone())));
+        if p.film.is_some() && film.is_none() {
+            return;
+        }
+        let foot = if film.is_some() { bench::film::strip::FOOT } else { 0.0 };
+        let mut t = Table::new((1920.0, 1080.0), p.px, p.k, false, from, foot, |shown| match film {
+            Some((path, had)) => {
+                let mut f = Film::new(path, shown, had);
+                f.patient = true;
+                (self.sees, self.waits) = (f.listen(), true);
+                On::Film(Box::new(f))
+            }
+            None => On::Marks(Box::new(Marks::new(p.px, p.k, shown, p.steps.clone()))),
+        });
+        if let Some(r) = self.raw.as_ref().filter(|_| p.film.is_none()) {
             t.on.lay(r.clone(), t.grows());
         }
         let v = TableView::new(&t);
@@ -115,6 +138,12 @@ impl Shoot {
         match bench::goes_back(st, keep, now) {
             Some(Made::Marked(px, size)) => self.marked = Some((Arc::new(px), size)),
             Some(Made::Bare) => self.marked = self.raw.clone(),
+            Some(Made::Film(o)) if !o.pieces.is_empty() => {
+                if let Some(f) = st.contact.print.as_mut().and_then(|p| p.film.as_mut()) {
+                    f.works = Some(Works { id: 0, far: 0.0, kid: Kid::default() });
+                    self.writes = Some(now);
+                }
+            }
             _ => {}
         }
         if let Some(h) = self.print.as_mut() {
@@ -280,6 +309,32 @@ impl Shoot {
         }
     }
 
+    /// What the films' eyes have seen, all of it that is on its way: the tour
+    /// is to be the same every time.
+    fn looks(&mut self, st: &mut State, now: Instant) {
+        if let Some(w) = self.writes {
+            let far = now.saturating_duration_since(w).as_secs_f32() / 1.4;
+            if let Some(p) = st.contact.print.as_mut() {
+                p.film.iter_mut().filter_map(|f| f.works.as_mut()).for_each(|w| w.far = far);
+                if far >= 1.0 {
+                    p.worked(Some(vec![]), now);
+                    self.writes = None;
+                }
+            }
+            self.print.iter_mut().for_each(|h| h.dirty = true);
+        }
+        let (Some(t), Some(rx)) = (st.bench.as_mut().filter(|t| t.open), self.sees.as_ref()) else { return };
+        let was = t.on.laid();
+        while let Some(f) = t.on.film_mut().filter(|f| f.waits()) {
+            let Ok(seen) = rx.recv() else { break };
+            f.takes(seen, now);
+            self.table.iter_mut().for_each(|h| h.dirty = true);
+        }
+        if !was && t.on.laid() && t.seen {
+            st.contact.print.iter_mut().for_each(|p| p.go_on(now));
+        }
+    }
+
     /// App::render, and contact::sweep after it.
     #[allow(clippy::too_many_arguments)]
     pub fn render(&mut self, st: &mut State, text: &mut Text, outs: &mut Vec<Out>, now: Instant, f: u64, ms: u64, dirty: bool, mut cost: Option<&mut std::io::BufWriter<std::fs::File>>) {
@@ -291,6 +346,7 @@ impl Shoot {
             self.print = Some(Hung::open(Box::new(v), &mut cx(st, text, outs, now), f, with));
         }
         self.filmer.render(st, text, outs, now, f, ms, cost.as_deref_mut());
+        self.looks(st, now);
         for (h, kind) in [(self.select.as_mut(), Kind::Select), (self.flight.as_mut(), Kind::Flight), (self.print.as_mut(), Kind::Print), (self.table.as_mut(), Kind::Table)] {
             let Some(h) = h else { continue };
             h.dirty |= dirty;

@@ -1,0 +1,760 @@
+// A film on the bench: the picture at the playhead, and under it the film
+// itself, as a strip of its own pictures between the rows of holes.
+//
+// The strip is cut into pieces (pieces.rs). The one that the playhead is in
+// is the one that is meant: it is bright, and has a grip at either end. What
+// the pointer has hold of changes the pieces as it goes, from how they were
+// when it took hold; let go of, that is one step. Between any two ways the
+// strip can lie the pieces glide, from wherever they are.
+//
+//   pieces.rs  what the clip is made of, in numbers
+//   reel.rs    what there is in a film's file
+//   eyes.rs    ffmpeg, looking into it
+//   graph.rs   the pieces as ffmpeg is told them
+//   strip.rs   how the strip is drawn, and what is where on it
+//   write.rs   done: the new film
+pub mod eyes;
+pub mod graph;
+pub mod pieces;
+pub mod reel;
+pub mod strip;
+#[cfg(test)]
+mod tests;
+pub mod write;
+
+use super::steps::Steps;
+use crate::art;
+use crate::contact::{shrink, Rect};
+use crate::gfx::{Canvas, Pic};
+use crate::theme::*;
+use crate::ui::draw::{fill_rect, Rgba};
+use crate::view::{keys, Key};
+use eyes::{Kid, Play, Seen, Sharp};
+use pieces::{At, Look, Piece, RATE};
+use reel::Reel;
+use smithay_client_toolkit::reexports::calloop::channel::{self, Channel, Sender};
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
+use strip::{Spot, Strip};
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+
+pub const SCISSORS: &[&str] = &["#.....#", ".#...#.", "..#.#..", "...#...", "###.###", "#.#.#.#", "###.###"];
+
+/// Its signs, in the row under it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sign {
+    Play,
+    Split,
+    Remove,
+}
+
+pub const SIGNS: [Sign; 3] = [Sign::Play, Sign::Split, Sign::Remove];
+
+/// What the print keeps of its film being cut: the films, as they are, and
+/// what has been done.
+#[derive(Clone)]
+pub struct Cut {
+    pub reels: Vec<Arc<Reel>>,
+    pub steps: Steps<Vec<Piece>>,
+}
+
+/// A new film that is to be written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Order {
+    pub reels: Vec<Arc<Reel>>,
+    pub pieces: Vec<Piece>,
+}
+
+/// So many bytes of large pictures are kept, those next to the playhead;
+/// and the small ones are so large.
+const KEPT: usize = 64 << 20;
+const SMALL: (u32, u32) = (320, 180);
+/// The picture that is there stays, rather than a small one that is nearer,
+/// if it is not further off than this.
+const CLOSE: u32 = RATE / 10;
+
+struct Small {
+    /// Which of its pictures they are.
+    which: Vec<u32>,
+    px: Vec<Option<(Pic, Instant)>>,
+    /// As large as in the strip.
+    thumbs: Vec<Option<Pic>>,
+}
+
+struct Playing {
+    by: Play,
+    from: u32,
+    /// So many have come, and since when they are shown.
+    n: u32,
+    since: Option<Instant>,
+}
+
+/// What the pointer has hold of, and how all was when it took it.
+struct Hold {
+    was: Vec<Piece>,
+    what: Grip,
+    /// Where the pointer took it, and the strip's scale and start then.
+    x: f32,
+    scale: f32,
+    origin: f32,
+    moved: bool,
+    /// Where it is now.
+    at: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Grip {
+    /// The playhead.
+    Head,
+    /// An end of a piece.
+    End(usize, bool),
+    /// A piece itself.
+    Piece(usize),
+}
+
+pub struct Film {
+    pub id: u32,
+    lies: bool,
+    /// As large as it is seen, in the screen's pixels.
+    shown: (u32, u32),
+    pub reels: Vec<Arc<Reel>>,
+    small: Vec<Small>,
+    kids: Vec<Kid>,
+    pub steps: Steps<Vec<Piece>>,
+    before: Steps<Vec<Piece>>,
+    /// As they are, with what the pointer is doing.
+    pub now: Vec<Piece>,
+    pub head: u32,
+    /// The playhead last went back.
+    back: bool,
+    ids: u32,
+    tx: Sender<Seen>,
+    rx: Option<Channel<Seen>>,
+    sharp: Vec<(At, Pic)>,
+    eye: Sharp,
+    asked: Option<At>,
+    /// It was asked for these and they never came.
+    blank: Vec<At>,
+    /// The one that was drawn last of those.
+    last: Option<At>,
+    play: Option<Playing>,
+    /// The last one played, for as long as nothing has changed.
+    still: Option<(u32, Pic)>,
+    hold: Option<Hold>,
+    over: Option<Grip>,
+    strip: Strip,
+    /// (For the tour: nothing is shown before it is there.)
+    pub patient: bool,
+    trace: bool,
+    asked_at: Instant,
+}
+
+impl Film {
+    /// `shown` large in the screen's pixels. `had`: it was here before.
+    pub fn new(first: PathBuf, shown: (i32, i32), had: Option<Cut>) -> Film {
+        static IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let (tx, rx) = channel::channel();
+        let mut f = Film {
+            id: IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            lies: false,
+            shown: (shown.0 as u32, shown.1 as u32),
+            reels: vec![],
+            small: vec![],
+            kids: vec![],
+            steps: Steps::default(),
+            before: Steps::default(),
+            now: vec![],
+            head: 0,
+            back: false,
+            ids: 1,
+            eye: Sharp::new(tx.clone()),
+            tx,
+            rx: Some(rx),
+            sharp: vec![],
+            asked: None,
+            blank: vec![],
+            last: None,
+            play: None,
+            still: None,
+            hold: None,
+            over: None,
+            strip: Strip::default(),
+            patient: false,
+            trace: std::env::var_os("DOTSHELL_TRACE").is_some(),
+            asked_at: Instant::now(),
+        };
+        match had {
+            Some(c) => {
+                f.ids = c.steps.every().iter().flatten().map(|p| p.id).max().unwrap_or(0) + 1;
+                (f.steps, f.before) = (c.steps.clone(), c.steps);
+                c.reels.into_iter().for_each(|r| f.add(r));
+                f.settled();
+            }
+            None => {
+                let tx = f.tx.clone();
+                let _ = std::thread::Builder::new().name("reel".into()).spawn(move || {
+                    let _ = tx.send(Seen::Film(Reel::read(&first).map(Arc::new)));
+                });
+            }
+        }
+        f
+    }
+
+    /// Where what its threads see comes out.
+    pub fn listen(&mut self) -> Option<Channel<Seen>> {
+        self.rx.take()
+    }
+
+    /// Another film to take pieces from.
+    fn add(&mut self, r: Arc<Reel>) {
+        let of = self.reels.len();
+        let (_, which) = eyes::some(&r);
+        let kid = Kid::default();
+        eyes::small(r.clone(), of, eyes::within(r.size, SMALL), kid.clone(), self.tx.clone());
+        self.kids.push(kid);
+        self.small.push(Small { px: vec![None; which.len()], thumbs: vec![None; which.len()], which });
+        self.reels.push(r);
+    }
+
+    /// Something has been seen. False: it is no film.
+    pub fn takes(&mut self, seen: Seen, now: Instant) -> bool {
+        match seen {
+            Seen::Film(None) => return false,
+            Seen::Film(Some(r)) => {
+                self.add(r);
+                self.settled();
+            }
+            Seen::Small { of, i, px } => {
+                if let Some(s) = self.small.get_mut(of).and_then(|s| s.px.get_mut(i)) {
+                    *s = Some((Pic::new(px), now));
+                }
+            }
+            Seen::Sharp { of, k, px } => {
+                if self.trace && self.picture().is_some_and(|l| l.at == (of, k)) {
+                    eprintln!("bench: picture {k} there {:.1} ms after it was asked for", self.asked_at.elapsed().as_secs_f64() * 1000.0);
+                }
+                self.keep((of, k), px);
+            }
+            Seen::Rests(of, k) => {
+                if self.sharp.iter().all(|s| s.0 != (of, k)) {
+                    self.blank.push((of, k));
+                }
+                self.asked = self.asked.filter(|a| *a != (of, k));
+            }
+        }
+        self.lies |= self.picture().is_some_and(|l| self.has(l.at));
+        self.want(now);
+        true
+    }
+
+    fn keep(&mut self, at: At, px: Pixmap) {
+        if self.sharp.iter().any(|s| s.0 == at) {
+            return;
+        }
+        self.sharp.push((at, Pic::new(px)));
+        let most = (KEPT / (self.shown.0 * self.shown.1 * 4).max(1) as usize).clamp(4, 60);
+        let Some(l) = self.picture() else { return };
+        while self.sharp.len() > most {
+            // The furthest from where one looks goes.
+            let far = |a: &At| if a.0 == l.at.0 { a.1.abs_diff(l.at.1) } else { u32::MAX };
+            let Some(i) = (0..self.sharp.len()).max_by_key(|i| far(&self.sharp[*i].0)) else { return };
+            self.sharp.swap_remove(i).1.forget();
+        }
+    }
+
+    /// What is to be seen now, by its films' own pictures.
+    fn picture(&self) -> Option<Look> {
+        let l = pieces::look(&self.now, self.head)?;
+        let own = |(of, n): At| (of, self.reels[of].picture(n));
+        Some(Look { at: own(l.at), over: l.over.map(|(a, k)| (own(a), k)), ..l })
+    }
+
+    fn has(&self, at: At) -> bool {
+        self.sharp.iter().any(|s| s.0 == at) || self.blank.contains(&at)
+    }
+
+    /// Has the eye look for what is missing: first what is to be seen, then
+    /// what one comes to next.
+    fn want(&mut self, now: Instant) {
+        if self.play.is_some() {
+            return;
+        }
+        let Some(l) = self.picture() else { return };
+        let mut at = [Some(l.at), l.over.map(|o| o.0)].into_iter().flatten().find(|a| !self.has(*a));
+        if at.is_none() {
+            let (of, k) = l.at;
+            let most = self.reels[of].count() - 1;
+            let next = |j: u32| if self.back { k.checked_sub(j) } else { Some(k + j).filter(|k| *k <= most) };
+            // (With so few kept there is no room for more than those.)
+            at = (1..=2).filter_map(next).map(|k| (of, k)).find(|a| !self.has(*a));
+        }
+        let Some((of, k)) = at.filter(|a| self.asked != Some(*a)) else { return };
+        self.asked = Some((of, k));
+        self.asked_at = now;
+        let size = eyes::within(self.reels[of].size, self.shown);
+        self.eye.ask(&self.reels[of], (of, k), size, self.back);
+    }
+
+    /// Whether a picture that will come is still to come.
+    pub fn waits(&self) -> bool {
+        !self.lies || self.asked.is_some() || self.small.iter().any(|s| s.px.iter().any(|p| p.is_none()))
+    }
+
+    /// Its first picture has come; it has one to show from then on.
+    pub fn laid(&self) -> bool {
+        self.lies
+    }
+
+    // ---- What was done, and what is ----
+
+    fn whole(&self) -> Vec<Piece> {
+        self.reels.first().map(|r| vec![Piece::whole(0, 0, r.long)]).unwrap_or_default()
+    }
+
+    /// The pieces are what the steps say.
+    fn settled(&mut self) {
+        self.now = self.steps.made().last().cloned().unwrap_or_else(|| self.whole());
+        self.head = self.head.min(pieces::long(&self.now));
+        self.still = None;
+    }
+
+    /// That was one step, if it changed anything.
+    fn step(&mut self) {
+        let was = self.steps.made().last().cloned().unwrap_or_else(|| self.whole());
+        if self.now != was {
+            self.steps.add(self.now.clone());
+        }
+        self.still = None;
+    }
+
+    /// The piece that is meant: the one the playhead is in.
+    pub fn chosen_piece(&self) -> usize {
+        pieces::at(&self.now, self.head)
+    }
+
+    fn go(&mut self, n: u32, now: Instant) {
+        self.stop(now);
+        let n = n.min(pieces::long(&self.now));
+        if n != self.head {
+            self.back = n < self.head;
+            self.head = n;
+            self.still = None;
+        }
+        self.want(now);
+    }
+
+    fn change(&mut self, now: Instant, f: impl FnOnce(&mut Self) -> bool) {
+        self.stop(now);
+        self.settle(now);
+        let (from, was) = (self.spots(now), self.now.clone());
+        if f(self) {
+            self.head = self.head.min(pieces::long(&self.now));
+            self.step();
+            self.strip.glide(from, &self.now, &was, now);
+        }
+        self.want(now);
+    }
+
+    // ---- Playing ----
+
+    pub fn plays(&self) -> bool {
+        self.play.is_some()
+    }
+
+    fn start(&mut self, now: Instant) {
+        self.settle(now);
+        if self.reels.is_empty() {
+            return;
+        }
+        if self.head >= pieces::long(&self.now) {
+            self.head = 0;
+        }
+        self.eye.rest();
+        self.asked = None;
+        self.back = false;
+        self.play = Some(Playing { by: Play::new(&self.reels, &self.now, self.head, self.shown), from: self.head, n: 0, since: None });
+    }
+
+    fn stop(&mut self, now: Instant) {
+        if self.play.take().is_some() {
+            self.want(now);
+        }
+    }
+
+    /// The picture that is due.
+    fn turn(&mut self, now: Instant) {
+        let Some(p) = self.play.as_mut() else { return };
+        let mut came = None;
+        let mut over = false;
+        loop {
+            let due = p.since.map_or(0, |t| (now.saturating_duration_since(t).as_secs_f64() * RATE as f64 + 0.01) as u32);
+            if p.n > due {
+                break;
+            }
+            let next = if self.patient { p.by.pics.recv().map_err(|_| mpsc::TryRecvError::Disconnected) } else { p.by.pics.try_recv() };
+            match next {
+                Ok(px) => {
+                    p.since.get_or_insert(now);
+                    p.n += 1;
+                    came = Some(px);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    // It is late: the clock waits for it.
+                    if p.since.is_some() {
+                        p.since = now.checked_sub(eyes::time(p.n));
+                    }
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    over = true;
+                    break;
+                }
+            }
+        }
+        if let Some(px) = came {
+            self.head = p.from + p.n - 1;
+            if let Some((_, old)) = self.still.replace((self.head, Pic::new(px))) {
+                old.forget();
+            }
+        }
+        if over {
+            let end = pieces::long(&self.now);
+            if p.n > 0 && self.head + 1 >= end {
+                self.head = end;
+                self.still.iter_mut().for_each(|s| s.0 = end);
+            }
+            self.stop(now);
+        }
+    }
+
+    // ---- What it is asked to do ----
+
+    pub fn does(&mut self, s: Sign, now: Instant) {
+        match s {
+            Sign::Play if self.play.is_some() => self.stop(now),
+            Sign::Play => self.start(now),
+            Sign::Split => {
+                let id = self.ids;
+                self.ids += 1;
+                self.change(now, |f| pieces::split(&mut f.now, f.head, id));
+            }
+            Sign::Remove => self.change(now, |f| {
+                let i = f.chosen_piece();
+                let at = pieces::starts(&f.now)[i];
+                pieces::remove(&mut f.now, i) && {
+                    f.head = at;
+                    true
+                }
+            }),
+        }
+    }
+
+    /// Space; the arrows, a second with Shift; Home and End; S, Delete, I
+    /// and O (where those letters are).
+    pub fn key(&mut self, k: &Key, now: Instant) {
+        const S: u32 = 31;
+        const I: u32 = 23;
+        const O: u32 = 24;
+        if self.reels.is_empty() {
+            return;
+        }
+        let by = if k.shift { RATE } else { 1 };
+        match k.code {
+            keys::SPACE => self.does(Sign::Play, now),
+            keys::LEFT => self.go(self.head.min(pieces::long(&self.now).max(1) - 1 + u32::from(k.shift)).saturating_sub(by), now),
+            keys::RIGHT => self.go((self.head + by).min(pieces::long(&self.now)), now),
+            keys::HOME => self.go(0, now),
+            keys::END => self.go(pieces::long(&self.now), now),
+            S => self.does(Sign::Split, now),
+            keys::DELETE | keys::BACKSPACE => self.does(Sign::Remove, now),
+            I | O => self.change(now, |f| {
+                let i = f.chosen_piece();
+                let (at, p) = (pieces::starts(&f.now)[i], f.now[i]);
+                let j = f.head - at;
+                // (The picture one sees is the first one, or the last.)
+                if k.code == I {
+                    pieces::trim(&mut f.now, i, false, (p.a + j) as i64, f.reels[p.of].long);
+                    f.head = pieces::starts(&f.now)[i];
+                } else {
+                    pieces::trim(&mut f.now, i, true, (p.a + j + 1) as i64, f.reels[p.of].long);
+                    f.head = pieces::starts(&f.now)[i] + f.now[i].long() - 1;
+                }
+                true
+            }),
+            _ => {}
+        }
+    }
+
+    pub fn undoes(&self) -> (bool, bool) {
+        (self.hold.as_ref().is_some_and(|h| h.moved) || !self.steps.made().is_empty(), self.steps.more())
+    }
+
+    pub fn undo(&mut self, now: Instant) {
+        self.again(now, |s| s.undo().is_some());
+    }
+
+    pub fn redo(&mut self, now: Instant) {
+        self.again(now, |s| s.redo().is_some());
+    }
+
+    fn again(&mut self, now: Instant, f: impl FnOnce(&mut Steps<Vec<Piece>>) -> bool) {
+        self.stop(now);
+        self.settle(now);
+        let (from, was) = (self.spots(now), self.now.clone());
+        if f(&mut self.steps) {
+            self.settled();
+            self.strip.glide(from, &self.now, &was, now);
+        }
+        self.want(now);
+    }
+
+    /// As it came. (What was done can be had back.)
+    pub fn forget(&mut self, now: Instant) {
+        self.end(now);
+        self.steps.back_to(&self.before);
+        self.settled();
+    }
+
+    /// What has become of it: None if nothing has, or an order for the new
+    /// film; an empty one, if it is the first film as it was.
+    pub fn make(&mut self, now: Instant) -> Option<Order> {
+        self.end(now);
+        if self.reels.is_empty() || self.steps.made() == self.before.made() {
+            return None;
+        }
+        let whole = pieces::untouched(&self.now, self.reels[0].long);
+        Some(Order { reels: self.reels.clone(), pieces: if whole { vec![] } else { self.now.clone() } })
+    }
+
+    /// Nobody looks at it any more: its children end, now.
+    fn end(&mut self, now: Instant) {
+        self.settle(now);
+        self.play = None;
+        self.eye.rest();
+        self.kids.iter().for_each(|k| k.over());
+    }
+
+    pub fn cut(&self) -> Option<Cut> {
+        (!self.reels.is_empty()).then(|| Cut { reels: self.reels.clone(), steps: self.steps.clone() })
+    }
+
+    /// The print's photo of it: its first picture.
+    pub fn photo(&self, size: (u32, u32)) -> Option<Pixmap> {
+        let p = self.now.first()?;
+        let k = self.reels[p.of].picture(p.a);
+        let of = self.sharp.iter().find(|s| s.0 == (p.of, k)).map(|s| &s.1).or_else(|| self.near(p.of, p.a))?;
+        // (One of another shape lies in the first one's, with black.)
+        let (w, h) = eyes::within((of.width(), of.height()), size);
+        let small = shrink(of.data(), (of.width(), of.height()), (w, h));
+        if (w, h) == size {
+            return Some(small);
+        }
+        let mut out = Pixmap::new(size.0, size.1)?;
+        out.fill(tiny_skia::Color::BLACK);
+        out.draw_pixmap(((size.0 - w) / 2) as i32, ((size.1 - h) / 2) as i32, small.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        Some(out)
+    }
+
+    // ---- The pointer on the strip ----
+
+    pub fn held(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// Over it, there.
+    pub fn hover(&mut self, at: Option<(f32, f32)>, now: Instant) {
+        self.over = at.and_then(|(x, y)| self.grip(x, y, now));
+    }
+
+    /// What a press there would take hold of; and what it has hold of.
+    pub fn grips(&self) -> Option<Grip> {
+        self.hold.as_ref().map(|h| h.what).or(self.over)
+    }
+
+    pub fn press(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        let Some(what) = self.grip(x, y, now) else { return false };
+        self.settle(now);
+        self.stop(now);
+        let spots = self.spots(now);
+        let (scale, origin) = self.strip.fits(&self.now);
+        match what {
+            Grip::Head => self.go(self.strip.when(&self.now, &spots, x), now),
+            Grip::End(i, right) => {
+                let s = pieces::starts(&self.now);
+                self.go(if right { s[i] + self.now[i].long() - 1 } else { s[i] }, now);
+            }
+            Grip::Piece(_) => self.go(self.strip.when(&self.now, &spots, x), now),
+        }
+        self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x });
+        true
+    }
+
+    /// The pointer pulls it there. False: it has hold of nothing.
+    pub fn pull(&mut self, x: f32, now: Instant) -> bool {
+        let Some(h) = self.hold.as_mut() else { return false };
+        let by = x - h.x;
+        // (A click is not a pull.)
+        if !h.moved && h.what != Grip::Head && by.abs() < 4.0 {
+            return true;
+        }
+        (h.moved, h.at) = (true, x);
+        let (what, was, scale) = (h.what, h.was.clone(), h.scale);
+        match what {
+            Grip::Head => {
+                let spots = self.spots(now);
+                self.go(self.strip.when(&self.now, &spots, x), now);
+            }
+            Grip::End(i, right) => {
+                let p = was[i];
+                let from = if right { p.b } else { p.a };
+                let to = from as i64 + self.strip.far(by, x, right, scale) as i64;
+                self.now = was;
+                pieces::trim(&mut self.now, i, right, to, self.reels[p.of].long);
+                let s = pieces::starts(&self.now);
+                let head = if right { s[i] + self.now[i].long() - 1 } else { s[i] };
+                self.back = head < self.head || !right && self.now[i].a < from;
+                self.head = head;
+                self.still = None;
+                self.want(now);
+            }
+            Grip::Piece(i) => {
+                let id = was[i].id;
+                let from = self.spots(now);
+                let to = self.strip.lifts(&was, i, by);
+                let mut next = was;
+                pieces::shift(&mut next, i, to);
+                if next.iter().map(|p| p.id).ne(self.now.iter().map(|p| p.id)) {
+                    let was = std::mem::replace(&mut self.now, next);
+                    self.strip.glide(from, &self.now, &was, now);
+                    let at = self.now.iter().position(|p| p.id == id).unwrap_or(0);
+                    self.head = pieces::starts(&self.now)[at];
+                    self.still = None;
+                    self.want(now);
+                }
+            }
+        }
+        true
+    }
+
+    /// It is let go of: that was a step.
+    pub fn settle(&mut self, now: Instant) {
+        let Some(h) = self.hold.take() else { return };
+        if h.what == Grip::Head || !h.moved {
+            return;
+        }
+        let from = self.strip.held(&self.now, &h, now);
+        self.strip.lift = None;
+        self.step();
+        let was = self.now.clone();
+        self.strip.glide(from, &self.now, &was, now);
+    }
+
+    // ---- How it is seen ----
+
+    /// Where the pieces are now.
+    fn spots(&self, now: Instant) -> Vec<Spot> {
+        match &self.hold {
+            Some(h) if h.moved => self.strip.held(&self.now, h, now),
+            _ => self.strip.spots(&self.now, now),
+        }
+    }
+
+    /// The small picture nearest to that, if it is there.
+    fn near(&self, of: usize, n: u32) -> Option<&Pic> {
+        let (r, s) = (&self.reels[of], self.small.get(of)?);
+        let there = s.which.iter().zip(&s.px).filter_map(|(k, p)| Some((r.slot(*k).abs_diff(n), &p.as_ref()?.0)));
+        there.min_by_key(|t| t.0).map(|t| t.1)
+    }
+
+    /// The best there is of this one: itself; the one that was there, if that
+    /// is close; a small one from nearby; whatever is nearest.
+    fn best(&self, at: At, n: u32) -> Option<(At, &Pic)> {
+        let get = |a: At| self.sharp.iter().find(|s| s.0 == a).map(|s| (s.0, &s.1));
+        let r = &self.reels[at.0];
+        get(at)
+            .or_else(|| self.last.filter(|l| l.0 == at.0 && r.slot(l.1).abs_diff(n) <= CLOSE).and_then(get))
+            .or_else(|| self.near(at.0, n).map(|p| (at, p)))
+            .or_else(|| self.sharp.iter().filter(|s| s.0 .0 == at.0).min_by_key(|s| s.0 .1.abs_diff(at.1)).map(|s| (s.0, &s.1)))
+    }
+
+    /// The picture, at `at` in the canvas's pixels.
+    pub fn draw(&mut self, cv: &mut Canvas, at: Rect, a: f32, now: Instant) {
+        self.turn(now);
+        let lay = |cv: &mut Canvas, p: &Pic, a: f32| {
+            let [x, y, r, b] = at.map(f32::round);
+            let k = ((r - x) / p.width() as f32).min((b - y) / p.height() as f32);
+            // (To the pixel, where it is as large as it is seen.)
+            let k = if (k - 1.0).abs() < 0.003 { 1.0 } else { k };
+            let (w, h) = (p.width() as f32 * k, p.height() as f32 * k);
+            let (dx, dy) = (((r - x - w) / 2.0).round(), ((b - y - h) / 2.0).round());
+            let quality = if k == 1.0 { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+            if w + 1.5 < r - x || h + 1.5 < b - y {
+                fill_rect(cv, x, y, r - x, b - y, Rgba(0, 0, 0, a));
+            }
+            cv.draw_image(0, 0, p, &PixmapPaint { opacity: a, quality, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, x + dx, y + dy));
+        };
+        if let Some((_, p)) = self.still.as_ref().filter(|s| s.0 == self.head || self.play.is_some()) {
+            return lay(cv, p, a);
+        }
+        let (Some(l), Some(n)) = (self.picture(), pieces::look(&self.now, self.head)) else { return };
+        let mut drawn = self.last;
+        if let Some((k, p)) = self.best(l.at, n.at.1) {
+            lay(cv, p, a);
+            drawn = Some(k);
+        }
+        if l.light < 1.0 {
+            let [x, y, r, b] = at.map(f32::round);
+            fill_rect(cv, x, y, r - x, b - y, Rgba(0, 0, 0, a * (1.0 - l.light)));
+        }
+        if let (Some((o, k)), Some((m, _))) = (l.over, n.over) {
+            if let Some((_, p)) = self.best(o, m.1) {
+                lay(cv, p, a * k);
+            }
+        }
+        self.last = drawn;
+    }
+
+    pub fn busy(&self, now: Instant) -> bool {
+        self.play.is_some() || self.strip.busy(now) || self.small.iter().any(|s| s.px.iter().flatten().any(|p| now.saturating_duration_since(p.1).as_millis() < strip::COMES as u128))
+    }
+
+    pub fn sign(&self, s: Sign) -> &'static [&'static str] {
+        match s {
+            Sign::Play if self.plays() => art::PAUSE,
+            Sign::Play => art::PLAY,
+            Sign::Split => SCISSORS,
+            Sign::Remove => art::TRASH,
+        }
+    }
+
+    pub fn color(&self, s: Sign, over: bool) -> Rgba {
+        let can = match s {
+            Sign::Play => true,
+            Sign::Split => {
+                let mut p = self.now.clone();
+                pieces::split(&mut p, self.head, 0)
+            }
+            Sign::Remove => self.now.len() > 1,
+        };
+        match s {
+            _ if !can => SURFACE2.a(0.6),
+            Sign::Remove if over => RED,
+            _ if over => TEXT,
+            _ => OVERLAY1,
+        }
+    }
+}
+
+impl Drop for Film {
+    fn drop(&mut self) {
+        self.kids.iter().for_each(|k| k.over());
+        // (The GPU's copies.)
+        self.sharp.drain(..).for_each(|s| s.1.forget());
+        self.still.take().into_iter().for_each(|s| s.1.forget());
+        for s in self.small.drain(..) {
+            s.px.into_iter().flatten().for_each(|p| p.0.forget());
+            s.thumbs.into_iter().flatten().for_each(Pic::forget);
+        }
+    }
+}

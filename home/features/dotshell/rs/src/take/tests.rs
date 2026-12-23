@@ -15,7 +15,7 @@ fn ms(n: u64) -> Duration {
 }
 
 fn reel() -> Reel {
-    Reel { id: 1, monitor: "A".into(), area: [0, 0, 64, 64], px: (64, 64), place: [0.0, 0.0, 64.0, 64.0], size: (1920.0, 1080.0), phase: Phase::Clearing, how: None, since: None, until: None }
+    Reel { id: 1, monitor: "A".into(), area: [0, 0, 64, 64], px: (64, 64), k: 1.0, place: [0.0, 0.0, 64.0, 64.0], size: (1920.0, 1080.0), phase: Phase::Clearing, how: None, since: None, until: None }
 }
 
 /// All that comes of these, one after the other.

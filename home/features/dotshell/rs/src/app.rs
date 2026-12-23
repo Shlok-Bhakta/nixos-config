@@ -1308,7 +1308,7 @@ impl PointerHandler for App {
                 PointerEventKind::Enter { serial } => {
                     self.enter_serial = serial;
                     self.pointer_on = Some(ev.surface.clone());
-                    self.hand = if self.wins[i].view.cross() { Shape::Crosshair } else { Shape::Default };
+                    self.hand = self.wins[i].view.points().unwrap_or(if self.wins[i].view.cross() { Shape::Crosshair } else { Shape::Default });
                     if let Some(s) = &self.shape {
                         s.set_shape(serial, self.hand);
                     }
@@ -1359,7 +1359,9 @@ impl PointerHandler for App {
             };
             if matches!(p, Pointer::Motion(..) | Pointer::Enter(..)) {
                 let v = &self.wins[i].view;
-                let hand = if v.cross() {
+                let hand = if let Some(s) = v.points() {
+                    s
+                } else if v.cross() {
                     Shape::Crosshair
                 } else if v.pulls(x, y) {
                     Shape::EwResize

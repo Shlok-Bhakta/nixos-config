@@ -104,7 +104,7 @@ pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
     t.why = None;
     t.raw = child::fresh(&dir);
     let area = [area[0] + at.0, area[1] + at.1, area[2], area[3]];
-    t.reel = Some(Reel { id: t.ids, monitor: monitor.into(), area, px: even, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
+    t.reel = Some(Reel { id: t.ids, monitor: monitor.into(), area, px: even, k: px.0 as f32 / size.0.max(1.0), place, size, phase: Phase::Clearing, how: None, since: None, until: None });
     app.close_kind(Kind::Marks);
     app.st.take.marks = Some(Marks::new(place, now));
     if let Some(out) = app.output_named(monitor) {
@@ -401,6 +401,7 @@ pub fn late(app: &mut App) {
     if broke {
         print.saved = contact::Saved::Failed;
     }
+    (print.px, print.k) = (r.px, r.k);
     contact::end(app);
     app.st.contact.print = Some(print);
     contact::send(app, hand::Goods::File(film), &r.monitor);
@@ -410,6 +411,12 @@ pub fn late(app: &mut App) {
 
 /// Its print was held down: the film goes to the trash.
 pub fn toss(app: &mut App) {
+    // (Being cut: only that ends. The film it is cut from is another.)
+    if let Some(w) = app.st.contact.print.as_ref().and_then(|p| p.film.as_ref()?.works.as_ref()) {
+        w.kid.over();
+        app.st.contact.print.iter_mut().for_each(|p| p.leave(Instant::now(), false));
+        return app.dirty_kind(Kind::Print);
+    }
     let Some(hand::Goods::File(film)) = app.png.clone() else { return };
     let data = std::env::var("XDG_DATA_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")));
     let t = crate::when::local(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));

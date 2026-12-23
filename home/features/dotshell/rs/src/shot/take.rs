@@ -52,7 +52,7 @@ impl Filmer {
         let place = [a[0] as f32, a[1] as f32, (a[0] + a[2]) as f32, (a[1] + a[3]) as f32];
         self.cut = [a[0] as u32, a[1] as u32, px.0, px.1];
         self.frames = photo(self.cut, screen).into_iter().collect();
-        st.take.reel = Some(Reel { id: 1, monitor: "DEMO".into(), area: a, px, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
+        st.take.reel = Some(Reel { id: 1, monitor: "DEMO".into(), area: a, px, k: 1.0, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
         st.take.marks = Some(Marks::new(place, now));
         self.sides = sides(place, size).into_iter().map(|s| Hung::open(Box::new(MarksView::new(s)), &mut cx(st, text, &mut vec![], now), f, with)).collect();
     }

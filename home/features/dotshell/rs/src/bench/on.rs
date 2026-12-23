@@ -1,0 +1,260 @@
+// What lies on the bench: a screenshot to be marked, or a film to be cut.
+// The table asks it for its signs and hands it what the pointer and the keys
+// do; this passes that on to whichever it is.
+use super::film::{self, Film};
+use super::marks::{self, Made, Marks, Raw};
+use crate::contact::Rect;
+use crate::gfx::Canvas;
+use crate::osd::paint::Masks;
+use crate::ui::draw::Rgba;
+use crate::view::Key;
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+use std::time::Instant;
+use tiny_skia::Pixmap;
+
+pub enum On {
+    Marks(Box<Marks>),
+    Film(Box<Film>),
+}
+
+/// One of its signs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sign {
+    Marks(marks::Sign),
+    Film(film::Sign),
+}
+
+impl Sign {
+    /// It shows with a plate behind it that the pointer is there, or that it
+    /// is the one.
+    pub fn plate(self) -> bool {
+        match self {
+            Sign::Marks(s) => s.plate(),
+            Sign::Film(_) => true,
+        }
+    }
+
+    /// The first of its kind.
+    pub fn begins(self) -> bool {
+        matches!(self, Sign::Marks(s) if s.begins())
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            Sign::Marks(s) => format!("{s:?}"),
+            Sign::Film(s) => format!("{s:?}"),
+        }
+    }
+}
+
+impl On {
+    #[cfg(test)]
+    pub fn marks(&self) -> Option<&Marks> {
+        match self {
+            On::Marks(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn marks_mut(&mut self) -> Option<&mut Marks> {
+        match self {
+            On::Marks(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn film_mut(&mut self) -> Option<&mut Film> {
+        match self {
+            On::Film(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    pub fn lay(&mut self, raw: Raw, grows: bool) {
+        if let On::Marks(m) = self {
+            m.lay(raw, grows);
+        }
+    }
+
+    pub fn laid(&self) -> bool {
+        match self {
+            On::Marks(m) => m.laid(),
+            On::Film(f) => f.laid(),
+        }
+    }
+
+    pub fn lies(&mut self) {
+        if let On::Marks(m) = self {
+            m.lies();
+        }
+    }
+
+    /// The room it needs under the picture for itself.
+    pub fn foot(&self) -> f32 {
+        match self {
+            On::Marks(_) => 0.0,
+            On::Film(_) => film::strip::FOOT,
+        }
+    }
+
+    pub fn signs(&self) -> Vec<Sign> {
+        match self {
+            On::Marks(_) => marks::SIGNS.map(Sign::Marks).to_vec(),
+            On::Film(_) => film::SIGNS.map(Sign::Film).to_vec(),
+        }
+    }
+
+    pub fn rows(&self, s: Sign, chosen: bool) -> &'static [&'static str] {
+        match (self, s) {
+            (On::Film(f), Sign::Film(s)) => f.sign(s),
+            (_, Sign::Marks(s)) => s.rows(chosen),
+            _ => &[],
+        }
+    }
+
+    pub fn chosen(&self, s: Sign) -> bool {
+        matches!((self, s), (On::Marks(m), Sign::Marks(s)) if m.chosen(s))
+    }
+
+    pub fn color(&self, s: Sign, over: bool) -> Rgba {
+        match (self, s) {
+            (On::Marks(m), Sign::Marks(s)) => m.color(s, over),
+            (On::Film(f), Sign::Film(s)) => f.color(s, over),
+            _ => crate::theme::OVERLAY1,
+        }
+    }
+
+    pub fn does(&mut self, s: Sign, now: Instant) {
+        match (self, s) {
+            (On::Marks(m), Sign::Marks(s)) => m.does(s),
+            (On::Film(f), Sign::Film(s)) => f.does(s, now),
+            _ => {}
+        }
+    }
+
+    pub fn key(&mut self, k: &Key, now: Instant) {
+        match self {
+            On::Marks(m) => {
+                if let Some(s) = m.key(k) {
+                    m.does(s);
+                }
+            }
+            On::Film(f) => f.key(k, now),
+        }
+    }
+
+    /// The button is down on the picture, there in the screen's pixels.
+    pub fn press(&mut self, at: (f32, f32), now: Instant) {
+        match self {
+            On::Marks(m) => m.press(at),
+            // (As with any player.)
+            On::Film(f) => f.does(film::Sign::Play, now),
+        }
+    }
+
+    /// Or on what it has under the picture, as the shell counts. False: there
+    /// is nothing there.
+    pub fn press_foot(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        self.film_mut().is_some_and(|f| f.press(x, y, now))
+    }
+
+    /// The pointer is there and has hold of nothing; None: it is over
+    /// something else.
+    pub fn hover(&mut self, at: Option<(f32, f32)>, now: Instant) {
+        if let On::Film(f) = self {
+            f.hover(at, now);
+        }
+    }
+
+    /// The pointer pulls: there on the picture, in the screen's pixels, and
+    /// there on the screen. False: it has hold of nothing.
+    pub fn pull(&mut self, at: (f32, f32), (x, _): (f32, f32), now: Instant) -> bool {
+        match self {
+            On::Marks(m) => m.pull(at),
+            On::Film(f) => f.pull(x, now),
+        }
+    }
+
+    pub fn settle(&mut self, now: Instant) {
+        match self {
+            On::Marks(m) => m.settle(),
+            On::Film(f) => f.settle(now),
+        }
+    }
+
+    /// What the pointer looks like. `within`: it is over the picture.
+    pub fn points(&self, within: bool) -> Option<Shape> {
+        match self {
+            On::Marks(m) => (m.held() || within).then_some(Shape::Crosshair),
+            On::Film(f) => f.grips().map(|g| match g {
+                film::Grip::Head => Shape::ColResize,
+                film::Grip::End(..) => Shape::EwResize,
+                film::Grip::Piece(_) if f.held() => Shape::Grabbing,
+                film::Grip::Piece(_) => Shape::Grab,
+            }),
+        }
+    }
+
+    pub fn undoes(&self) -> (bool, bool) {
+        match self {
+            On::Marks(m) => m.undoes(),
+            On::Film(f) => f.undoes(),
+        }
+    }
+
+    pub fn undo(&mut self, now: Instant) {
+        match self {
+            On::Marks(m) => m.undo(),
+            On::Film(f) => f.undo(now),
+        }
+    }
+
+    pub fn redo(&mut self, now: Instant) {
+        match self {
+            On::Marks(m) => m.redo(),
+            On::Film(f) => f.redo(now),
+        }
+    }
+
+    /// What has become of it, or as it came.
+    pub fn ends(&mut self, keep: bool, now: Instant) -> Made {
+        match self {
+            On::Marks(m) if keep => m.make(),
+            On::Marks(m) => m.forget(),
+            On::Film(f) if keep => f.make(now).map_or(Made::Same, Made::Film),
+            On::Film(f) => {
+                f.forget(now);
+                Made::Same
+            }
+        }
+    }
+
+    /// The print's photo of that, if it is another.
+    pub fn photo(&self, made: &Made, size: (u32, u32)) -> Option<Pixmap> {
+        match self {
+            On::Marks(m) => m.photo(made, size),
+            On::Film(f) => (*made != Made::Same).then(|| f.photo(size)).flatten(),
+        }
+    }
+
+    pub fn draw(&mut self, cv: &mut Canvas, at: Rect, a: f32, still: bool, now: Instant) {
+        match self {
+            On::Marks(m) => m.draw(cv, at, a, still),
+            On::Film(f) => f.draw(cv, at, a, now),
+        }
+    }
+
+    /// What it has under the picture, in `area`; `row` is where the signs
+    /// are.
+    pub fn draw_foot(&mut self, cv: &mut Canvas, mask: &Masks, now: Instant, area: Rect, row: (f32, f32), a: f32) {
+        if let On::Film(f) = self {
+            f.stands(area);
+            f.foot(cv, mask, now, row, a);
+        }
+    }
+
+    pub fn busy(&self, now: Instant) -> bool {
+        matches!(self, On::Film(f) if f.busy(now))
+    }
+}
