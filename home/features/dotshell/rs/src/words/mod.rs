@@ -189,8 +189,33 @@ impl Reader {
     }
 }
 
-/// The picture's words. Blocks.
+/// A first look at it may take this long, and there is time for another.
+const QUICK: Duration = Duration::from_millis(2_800);
+
+/// The picture's words. Blocks. Two windows beside each other are looked at
+/// once more, one after the other: their lines are not each other's.
 fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Leash>) -> End {
+    let began = Instant::now();
+    let mut words = match look(program, rgba, (w, h), k, leash) {
+        Ok(words) => words,
+        Err(end) => return end,
+    };
+    if let Some(x) = lay::cut(&words).map(|x| x as u32).filter(|x| *x > 0 && *x < w && began.elapsed() < QUICK) {
+        words.clear();
+        for (n, (l, r)) in [(0, x), (x, w)].into_iter().enumerate() {
+            let part: Vec<u8> = rgba.chunks_exact(w as usize * 4).flat_map(|row| &row[l as usize * 4..r as usize * 4]).copied().collect();
+            match look(program, &part, (r - l, h), k, leash) {
+                Ok(more) => words.extend(more.into_iter().map(|w| w.moved(l as f32, n as u32 * 1000))),
+                Err(end) => return end,
+            }
+        }
+    }
+    let (words, text) = lay::lay(words);
+    End::Words(words, text)
+}
+
+/// One look at one picture.
+fn look(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Leash>) -> Result<Vec<lay::Word>, End> {
     let page = prep::page(rgba, (w as usize, h as usize), k);
     let mut c = Command::new(program);
     // (Its page as one block: its own idea of columns drops lines of a
@@ -214,12 +239,12 @@ fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Le
     let (to, from) = {
         let mut l = held(leash);
         if l.off {
-            return End::Failed;
+            return Err(End::Failed);
         }
         let mut child = match c.spawn() {
             Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return End::Missing,
-            Err(_) => return End::Failed,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(End::Missing),
+            Err(_) => return Err(End::Failed),
         };
         let pipes = (child.stdin.take(), child.stdout.take());
         l.child = Some(child);
@@ -235,10 +260,9 @@ fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Le
     }
     let child = held(leash).child.take();
     if !child.and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success()) {
-        return End::Failed;
+        return Err(End::Failed);
     }
-    let (words, text) = lay::lay(lay::words(&String::from_utf8_lossy(&out), page.times as f32, prep::RIM as f32));
-    End::Words(words, text)
+    Ok(lay::words(&String::from_utf8_lossy(&out), page.times as f32, prep::RIM as f32))
 }
 
 /// `dotshell --read <png> [pixels to one of the shell's]`: prints them.

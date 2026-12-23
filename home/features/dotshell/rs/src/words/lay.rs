@@ -12,6 +12,16 @@ pub struct Word {
     line: [u32; 3],
 }
 
+impl Word {
+    /// So far to the right in a larger picture, in the block of that number
+    /// and on.
+    pub fn moved(mut self, x: f32, blocks: u32) -> Word {
+        (self.at[0], self.at[2]) = (self.at[0] + x, self.at[2] + x);
+        self.line[0] += blocks;
+        self
+    }
+}
+
 /// Less sure than this (of 100) of a sign or two, and it was an icon or an
 /// edge; a long word it is unsure of is one with a letter wrong. And if it is
 /// this sure of no real word and of few of the others, there are none: it
@@ -55,8 +65,53 @@ fn middle(mut v: Vec<f32>) -> Option<f32> {
     v.get(v.len() / 2).copied()
 }
 
-/// In reading order, and as text.
+/// Two windows beside each other, and between which x. A table's columns
+/// stand on the same lines, and are none.
+pub fn cut(words: &[Word]) -> Option<f32> {
+    let high = middle(words.iter().map(|w| w.at[3] - w.at[1]).collect())?.max(1.0);
+    let mut by_x: Vec<&Word> = words.iter().collect();
+    by_x.sort_by(|a, b| a.at[0].total_cmp(&b.at[0]));
+    let mut end = by_x[0].at[2];
+    for (i, w) in by_x.iter().enumerate() {
+        if w.at[0] - end > 1.5 * high {
+            let (left, right) = by_x.split_at(i);
+            // Each line there, and the one nearest to it here.
+            let (mut lines, mut off, mut seen) = (0, 0, vec![]);
+            for r in right.iter().filter(|r| r.text.chars().any(char::is_alphanumeric)) {
+                if seen.contains(&r.line) {
+                    continue;
+                }
+                let apart = |l: &&&Word| (l.at[1] - r.at[1]).abs().min((l.at[3] - r.at[3]).abs());
+                if let Some(d) = left.iter().filter(|l| l.at[1] < r.at[3] && l.at[3] > r.at[1]).map(|l| apart(&l)).min_by(f32::total_cmp) {
+                    seen.push(r.line);
+                    lines += 1;
+                    off += usize::from(d > 0.3 * high);
+                }
+            }
+            if off >= 3 && off * 4 >= lines {
+                return Some((end + w.at[0]) / 2.0);
+            }
+        }
+        end = end.max(w.at[2]);
+    }
+    None
+}
+
+/// In reading order, and as text: one window's after the other's.
 pub fn lay(words: Vec<Word>) -> (Vec<Word>, String) {
+    if words.is_empty() {
+        return (words, String::new());
+    }
+    let Some(x) = cut(&words) else { return pane(words) };
+    let (left, right) = words.into_iter().partition(|w| w.at[0] < x);
+    let ((mut all, mut text), (more, rest)) = (pane(left), lay(right));
+    all.extend(more);
+    text += "\n\n";
+    text += &rest;
+    (all, text)
+}
+
+fn pane(words: Vec<Word>) -> (Vec<Word>, String) {
     // Lines as they were read; those beside each other are one.
     let mut lines: Vec<Row> = vec![];
     let mut last = None;
@@ -160,6 +215,21 @@ mod tests {
         assert_eq!(words("5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t41.0\tWwW\n5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t90.0\t|\n", 1.0, 0.0), []);
         let t = "5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t12.0\t~\n5\t1\t1\t1\t1\t2\t25\t5\t9\t9\t80.0\t\u{201c}ok\u{2019}\n";
         assert_eq!(lay(words(t, 1.0, 0.0)).1, "\"ok'");
+    }
+
+    #[test]
+    fn two_windows_are_read_one_after_the_other() {
+        let window = |block: u32, x: f32, pitch: f32, lines: &[&str]| -> Vec<Word> {
+            lines.iter().enumerate().map(|(n, l)| {
+                let y = 40.0 + n as f32 * pitch;
+                Word { at: [x, y, x + l.len() as f32 * 8.0, y + 12.0], text: l.to_string(), line: [block, 1, n as u32] }
+            }).collect()
+        };
+        let (a, b) = (["ab", "cdefgh", "ijk", "lmno", "pq", "rst", "uvw", "xyz"], ["one", "two", "three", "four", "five", "six", "seven", "eight"]);
+        let both = |pitch| [window(1, 10.0, 22.0, &a), window(2, 400.0, pitch, &b)].concat();
+        assert_eq!(lay(both(19.0)).1, format!("{}\n\n{}", a.join("\n"), b.join("\n")));
+        // On the same lines they are a table's columns.
+        assert_eq!(lay(both(22.0)).1.lines().count(), 8);
     }
 
     #[test]
