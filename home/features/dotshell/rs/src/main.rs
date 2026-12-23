@@ -9,6 +9,17 @@
 //   dotshell --bench     time one bar render
 //   dotshell --shot <what> <out.png>   draw a surface offscreen from demo data
 //   dotshell lock        lock the session (its own process and loop)
+mod lock;
+
+/// A line for the log. The one that Rust has ends the program when it cannot
+/// be written: a full disk took the whole shell along.
+macro_rules! eprintln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 mod app;
 mod art;
 mod audio;
@@ -44,7 +55,6 @@ mod notify;
 mod osd;
 mod join;
 mod launcher;
-mod lock;
 mod lock_notify;
 mod messages;
 mod panels;
