@@ -39,11 +39,13 @@ const GPU: &str = "/dev/dri/renderD128";
 /// So much is left free on the disk.
 const ROOM: u64 = 64 << 20;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Fails {
     /// It was called off.
     Off,
     Full,
+    /// One of its films is not there any more, or is another.
+    Gone(String),
     Not,
 }
 
@@ -99,6 +101,11 @@ impl Drop for File {
     }
 }
 
+/// What is said of a film that is not the one that was read.
+pub fn gone(film: &Path) -> String {
+    format!("{} is gone, or is not what it was.", film.file_name().unwrap_or_default().to_string_lossy())
+}
+
 /// x_dotshell.mp4 cut is x_dotshell-cut.mp4, and then -cut-2.
 fn names(of: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     let stem = of.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -113,9 +120,16 @@ pub fn write(reels: &[Arc<Reel>], pieces: &[Piece], kid: &Kid, tell: impl Fn(f32
     if full() {
         return Err(Fails::Full);
     }
+    let other = || {
+        let r = reels.iter().enumerate().find(|(i, r)| pieces.iter().any(|p| p.of == *i) && !r.there())?.1;
+        Some(Fails::Gone(r.path.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+    };
+    if let Some(g) = other() {
+        return Err(g);
+    }
     let file = File::new(dir).map_err(|_| Fails::Not)?;
     let g = graph::graph(reels, pieces, 0, None);
-    let lead = &reels[pieces[0].of];
+    let lead = &reels[0];
     let gpu = std::fs::metadata(GPU).is_ok();
     for gpu in [gpu, false].into_iter().skip(usize::from(!gpu)) {
         let mut c = child::tool("ffmpeg");
@@ -165,6 +179,10 @@ pub fn write(reels: &[Arc<Reel>], pieces: &[Piece], kid: &Kid, tell: impl Fn(f32
         let done = kid.wait();
         if kid.is_over() || done.is_some_and(|s| by_hand(s, n)) {
             return Err(Fails::Off);
+        }
+        // (What it read meanwhile may have been anything.)
+        if let Some(g) = other() {
+            return Err(g);
         }
         // (All of it, or it is not that film.)
         if done.is_some_and(|s| s.success()) && n == g.long {
@@ -360,6 +378,7 @@ fn there(app: &mut App, id: u32, film: Result<PathBuf, Fails>) {
         Ok(f) => take::say(app, true, "Cut", &f.file_name().unwrap_or_default().to_string_lossy()),
         Err(Fails::Off) => {}
         Err(Fails::Full) => take::say(app, false, "Not cut", "The disk is full. The recording is as it was."),
+        Err(Fails::Gone(name)) => take::say(app, false, "Not cut", &gone(Path::new(&name))),
         Err(Fails::Not) => take::say(app, false, "Not cut", "The recording is as it was."),
     }
 }

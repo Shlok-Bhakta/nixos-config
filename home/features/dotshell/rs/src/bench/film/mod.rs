@@ -11,6 +11,7 @@
 //   reel.rs    what there is in a film's file
 //   eyes.rs    ffmpeg, looking into it
 //   graph.rs   the pieces as ffmpeg is told them
+//   shelf.rs   other films to go on it: the plus at its end
 //   strip.rs   how the strip is drawn, and what is where on it
 //   heard.rs   its sound, while it plays
 //   write.rs   done: the new film
@@ -19,6 +20,7 @@ pub mod graph;
 pub mod heard;
 pub mod pieces;
 pub mod reel;
+pub mod shelf;
 pub mod strip;
 #[cfg(test)]
 mod tests;
@@ -36,9 +38,11 @@ use eyes::{Kid, Play, Seen, Sharp};
 use pieces::{At, Look, Piece, RATE};
 use reel::Reel;
 use smithay_client_toolkit::reexports::calloop::channel::{self, Channel, Sender};
+use crate::ui::flow::{Curve, Glide};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use shelf::Shelf;
 use strip::{Spot, Strip};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
@@ -96,6 +100,12 @@ const SMALL: (u32, u32) = (320, 180);
 /// The picture that is there stays, rather than a small one that is nearer,
 /// if it is not further off than this.
 const CLOSE: u32 = RATE / 10;
+
+/// Of the first film so many small pictures are kept, of all the others
+/// together so many as well, but of none more than half of that; and there
+/// are no more films than this.
+const SMALLS: usize = 120;
+const MANY: usize = 24;
 
 struct Small {
     /// Which of its pictures they are.
@@ -162,6 +172,8 @@ pub enum Grip {
     Loud(usize),
     /// A piece itself.
     Piece(usize),
+    /// The plus at its end.
+    More,
     /// The large picture: pulled, it goes to and fro as the playhead does.
     Picture,
 }
@@ -177,6 +189,16 @@ pub struct Film {
     waves: Vec<Vec<u8>>,
     /// There is something to be heard, and room for it to be seen.
     pub loud: bool,
+    /// How much of that room is there, and how high that makes it all.
+    lane: Glide,
+    tall: f32,
+    /// Others that are being read: so many times; and what has been, until
+    /// the pointer lets go.
+    reading: usize,
+    read: Vec<(Option<u32>, Vec<Arc<Reel>>)>,
+    pub shelf: Shelf,
+    /// Something is held over it, and would go before this one.
+    drop: Option<usize>,
     kids: Vec<Kid>,
     pub steps: Steps<Vec<Piece>>,
     before: Steps<Vec<Piece>>,
@@ -208,6 +230,9 @@ pub struct Film {
     asked_at: Instant,
 }
 
+/// The letter for the plus.
+const A: u32 = 30;
+
 impl Film {
     /// `shown` large in the screen's pixels. `had`: it was here before.
     pub fn new(first: PathBuf, shown: (i32, i32), had: Option<Cut>, loud: bool) -> Film {
@@ -221,6 +246,12 @@ impl Film {
             small: vec![],
             waves: vec![],
             loud,
+            lane: Glide::still(f32::from(u8::from(loud))),
+            tall: strip::foot(loud),
+            reading: 0,
+            read: vec![],
+            shelf: Shelf::default(),
+            drop: None,
             kids: vec![],
             steps: Steps::default(),
             before: Steps::default(),
@@ -240,11 +271,12 @@ impl Film {
             still: None,
             hold: None,
             over: None,
-            strip: Strip::new(loud),
+            strip: Strip::new(),
             patient: false,
             trace: std::env::var_os("DOTSHELL_TRACE").is_some(),
             asked_at: Instant::now(),
         };
+        f.strip.lane(f.lane.end());
         match had {
             Some(c) => {
                 f.ids = c.steps.every().iter().flatten().map(|p| p.id).max().unwrap_or(0) + 1;
@@ -270,9 +302,11 @@ impl Film {
     /// Another film to take pieces from.
     fn add(&mut self, r: Arc<Reel>) {
         let of = self.reels.len();
-        let (_, which) = eyes::some(&r);
+        // (The more there are the less room each has on the strip.)
+        let most = if of == 0 { SMALLS } else { (SMALLS / of).clamp(SMALLS / 6, SMALLS / 2) };
+        let (_, which) = eyes::some(&r, most);
         let kid = Kid::default();
-        eyes::small(r.clone(), of, eyes::within(r.size, SMALL), kid.clone(), self.tx.clone());
+        eyes::small(r.clone(), of, most, eyes::within(r.size, SMALL), kid.clone(), self.tx.clone());
         self.kids.push(kid);
         self.waves.push(vec![]);
         if self.loud && r.sound {
@@ -308,6 +342,15 @@ impl Film {
                     *w = peaks;
                 }
             }
+            Seen::Others { before, reels, .. } => {
+                self.reading = self.reading.saturating_sub(1);
+                if !reels.is_empty() {
+                    self.read.push((before, reels));
+                    self.puts(now);
+                }
+            }
+            Seen::Shelf(id, films) => self.shelf.stands(id, films, now),
+            Seen::Glance { id, i, px, long } => self.shelf.glance(id, i, px, long, now),
             Seen::Rests(of, k, by_itself) => {
                 if by_itself && self.sharp.iter().all(|s| s.0 != (of, k)) {
                     self.blank.push((of, k));
@@ -320,9 +363,129 @@ impl Film {
         true
     }
 
-    fn keep(&mut self, at: At, px: Pixmap) {
-        if self.sharp.iter().any(|s| s.0 == at) {
+    // ---- Other films ----
+
+    /// They are read, and then they go before that piece, or to the end.
+    pub fn bring(&mut self, films: Vec<PathBuf>, before: Option<u32>) {
+        let room = MANY.saturating_sub(self.reels.len());
+        if self.reels.is_empty() || films.is_empty() {
             return;
+        }
+        self.reading += 1;
+        let (kid, tx) = (Kid::default(), self.tx.clone());
+        self.kids.push(kid.clone());
+        let _ = std::thread::Builder::new().name("others".into()).spawn(move || {
+            let (mut reels, mut not) = (vec![], vec![]);
+            for (i, f) in films.iter().enumerate() {
+                if kid.is_over() {
+                    return;
+                }
+                match Reel::others(f, &kid).filter(|_| i < room) {
+                    Some(r) => reels.push(Arc::new(r)),
+                    None => not.push(f.file_name().unwrap_or(f.as_os_str()).to_string_lossy().into_owned()),
+                }
+                if i >= room {
+                    break;
+                }
+            }
+            let _ = tx.send(Seen::Others { before, reels, not });
+        });
+    }
+
+    /// Some are on their way: they are to be part of it.
+    pub fn reads(&self) -> bool {
+        self.reading > 0 || !self.read.is_empty()
+    }
+
+    /// What has been read takes its place, once the pointer has let go. Each
+    /// time that is one step.
+    fn puts(&mut self, now: Instant) {
+        if self.hold.is_some() {
+            return;
+        }
+        for (before, reels) in std::mem::take(&mut self.read) {
+            if !self.loud && reels.iter().any(|r| r.sound) {
+                self.loud = true;
+                self.lane.go(1.0, now, 0, strip::SETTLE, Curve::Out);
+            }
+            let mut new = vec![];
+            for r in reels {
+                // (One that is here already is the same one.)
+                let of = self.reels.iter().position(|h| (&h.path, h.stamp) == (&r.path, r.stamp) && h.other == r.other);
+                let of = of.unwrap_or_else(|| {
+                    self.add(r.clone());
+                    self.reels.len() - 1
+                });
+                new.push(Piece::whole(self.ids, of, r.long));
+                self.ids += 1;
+            }
+            self.change(now, |f| {
+                let at = before.and_then(|id| f.now.iter().position(|p| p.id == id)).unwrap_or(f.now.len());
+                pieces::put(&mut f.now, at, new);
+                f.head = pieces::starts(&f.now)[at];
+                true
+            });
+        }
+    }
+
+    /// Something that could go on the strip is held over it there; None: not
+    /// any more.
+    pub fn held_over(&mut self, at: Option<(f32, f32)>, now: Instant) {
+        if at.is_some() && self.shelf.open {
+            self.shelf.shut(now);
+        }
+        self.drop = at.filter(|_| !self.reels.is_empty()).map(|(x, y)| self.between(x, y, now));
+    }
+
+    /// It is let go of: before which piece that is.
+    pub fn dropped(&mut self) -> Option<u32> {
+        self.drop.take().and_then(|i| self.now.get(i)).map(|p| p.id)
+    }
+
+    /// How high it is with what is under the pieces, by now.
+    pub fn grows(&mut self, now: Instant) {
+        let k = self.lane.get(now);
+        self.strip.lane(k);
+        self.tall = strip::under(k);
+    }
+
+    pub fn tall(&self) -> f32 {
+        self.tall
+    }
+
+    /// How much of its room a sign has.
+    pub fn room(&self, s: Sign) -> f32 {
+        if s == Sign::Mute { ((self.tall - strip::foot(false)) / (strip::foot(true) - strip::foot(false))).clamp(0.0, 1.0) } else { 1.0 }
+    }
+
+    /// The large picture has another size from now on.
+    pub fn sized(&mut self, (w, h): (i32, i32), now: Instant) {
+        if self.shown == (w as u32, h as u32) || self.lane.busy(now) {
+            return;
+        }
+        self.shown = (w as u32, h as u32);
+        // (What there is stays until it is there as large as it is seen.)
+        self.asked = None;
+        self.blank.clear();
+        let stays: Vec<At> = self.picture().iter().flat_map(|l| [Some(l.at), l.over.map(|o| o.0), self.last]).flatten().collect();
+        let (is, not) = std::mem::take(&mut self.sharp).into_iter().partition(|s| stays.contains(&s.0));
+        self.sharp = is;
+        not.into_iter().for_each(|s: (At, Pic)| s.1.forget());
+        self.want(now);
+    }
+
+    /// As large as one of its pictures is seen.
+    fn size(&self, of: usize) -> (u32, u32) {
+        eyes::within(self.reels[of].size, self.shown)
+    }
+
+    fn keep(&mut self, at: At, px: Pixmap) {
+        let old = self.sharp.iter().position(|s| s.0 == at);
+        if old.is_some_and(|i| (self.sharp[i].1.width(), self.sharp[i].1.height()) == self.size(at.0) || (px.width(), px.height()) != self.size(at.0)) {
+            return;
+        }
+        if let Some(i) = old {
+            self.sharp.swap_remove(i).1.forget();
         }
         self.sharp.push((at, Pic::new(px)));
         let most = (KEPT / (self.shown.0 * self.shown.1 * 4).max(1) as usize).clamp(4, 60);
@@ -352,7 +515,7 @@ impl Film {
     }
 
     fn has(&self, at: At) -> bool {
-        self.sharp.iter().any(|s| s.0 == at) || self.blank.contains(&at)
+        self.sharp.iter().any(|s| s.0 == at && (s.1.width(), s.1.height()) == self.size(at.0)) || self.blank.contains(&at)
     }
 
     /// Has the eye look for what is missing: first what is to be seen, then
@@ -373,13 +536,13 @@ impl Film {
         let Some((of, k)) = at.filter(|a| self.asked != Some(*a)) else { return };
         self.asked = Some((of, k));
         self.asked_at = now;
-        let size = eyes::within(self.reels[of].size, self.shown);
+        let size = self.size(of);
         self.eye.ask(&self.reels[of], (of, k), size, self.back);
     }
 
     /// Whether a picture that will come is still to come.
     pub fn waits(&self) -> bool {
-        !self.lies || self.asked.is_some() || self.small.iter().any(|s| s.px.iter().any(|p| p.is_none()))
+        !self.lies || self.asked.is_some() || self.reads() || self.shelf.waits() || self.small.iter().any(|s| s.px.iter().any(|p| p.is_none()))
     }
 
     /// Its first picture has come; it has one to show from then on.
@@ -585,6 +748,9 @@ impl Film {
         const MORE: u32 = 13;
         const I: u32 = 23;
         const O: u32 = 24;
+        if self.shelf_key(k, now) {
+            return;
+        }
         if self.reels.is_empty() {
             return;
         }
@@ -604,6 +770,7 @@ impl Film {
             S => self.does(Sign::Split, now),
             X => self.does(Sign::Cross, now),
             M => self.does(Sign::Mute, now),
+            A => self.shelve(now),
             LESS | MORE if self.loud => {
                 // (Held down or pressed again at once, it is one step.)
                 let id = self.now[self.chosen_piece()].id;
@@ -700,6 +867,9 @@ impl Film {
         self.settle(now);
         self.play = None;
         self.eye.rest();
+        (self.reading, self.drop) = (0, None);
+        self.read.clear();
+        self.shelf.shut(now);
         self.kids.iter().for_each(|k| k.over());
     }
 
@@ -733,7 +903,11 @@ impl Film {
 
     /// Over it, there.
     pub fn hover(&mut self, at: Option<(f32, f32)>, now: Instant) {
-        self.over = at.and_then(|(x, y)| self.grip(x, y, now));
+        self.over = at.filter(|_| !self.shelf.open).and_then(|(x, y)| self.grip(x, y, now));
+        if let Some((x, y)) = at.filter(|_| self.shelf.open) {
+            self.shelf.over(x, y);
+            self.over = self.plus(x, y).then_some(Grip::More);
+        }
     }
 
     /// What a press there would take hold of; and what it has hold of.
@@ -742,7 +916,15 @@ impl Film {
     }
 
     pub fn press(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        if self.shelf.open {
+            self.picks(x, y, now);
+            return true;
+        }
         let Some(g) = self.grip(x, y, now) else { return false };
+        if g == Grip::More {
+            self.shelve(now);
+            return true;
+        }
         self.take(g, x, now);
         self.hold.iter_mut().for_each(|h| h.y = (y, y));
         true
@@ -759,6 +941,7 @@ impl Film {
     pub fn release(&mut self, now: Instant) {
         let clicked = self.hold.as_ref().is_some_and(|h| h.what == Grip::Picture && !h.moved);
         self.settle(now);
+        self.puts(now);
         if clicked {
             self.does(Sign::Play, now);
         }
@@ -772,7 +955,7 @@ impl Film {
         let spots = self.spots(now);
         let (scale, origin) = self.strip.fits(&self.now);
         match what {
-            Grip::Picture => {}
+            Grip::Picture | Grip::More => {}
             Grip::Head => self.go(self.strip.when(&self.now, &spots, x), now),
             Grip::End(i, right) => {
                 let s = pieces::starts(&self.now);
@@ -805,6 +988,7 @@ impl Film {
         (h.moved, h.at) = (true, x);
         let (what, was, scale, from) = (h.what, h.was.clone(), h.scale, h.from);
         match what {
+            Grip::More => {}
             Grip::Picture => {
                 // (As far as on the strip, but from where it is.)
                 self.stop(now);
@@ -967,7 +1151,7 @@ impl Film {
     }
 
     pub fn busy(&self, now: Instant) -> bool {
-        self.play.is_some() || self.strip.busy(now) || self.small.iter().any(|s| s.px.iter().flatten().any(|p| now.saturating_duration_since(p.1).as_millis() < strip::COMES as u128))
+        self.play.is_some() || self.strip.busy(now) || self.lane.busy(now) || self.shelf.busy(now) || self.small.iter().any(|s| s.px.iter().flatten().any(|p| now.saturating_duration_since(p.1).as_millis() < strip::COMES as u128))
     }
 
     pub fn signs(&self) -> Vec<Sign> {
@@ -1009,6 +1193,7 @@ impl Drop for Film {
         self.kids.iter().for_each(|k| k.over());
         // (The GPU's copies.)
         self.sharp.drain(..).for_each(|s| s.1.forget());
+        self.shelf.clear();
         self.still.take().into_iter().for_each(|s| s.1.forget());
         for s in self.small.drain(..) {
             s.px.into_iter().flatten().for_each(|p| p.0.forget());

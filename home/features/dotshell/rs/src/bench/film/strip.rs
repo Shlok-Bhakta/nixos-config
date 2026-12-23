@@ -6,7 +6,7 @@
 // glides to where it will lie. The pictures in it belong to the film, not to
 // the piece: an end that moves uncovers them, it does not move them.
 use super::pieces::{self, Piece, RATE};
-use super::{Film, Grip, Hold};
+use super::{shelf, Film, Grip, Hold};
 use crate::contact::{put, shrink, Rect};
 use crate::gfx::{Canvas, Pic};
 use crate::osd::paint::Masks;
@@ -28,11 +28,12 @@ const LANE: f32 = 34.0;
 
 /// All of it, with the air under it.
 pub fn foot(loud: bool) -> f32 {
-    RULE + tall(loud) + 14.0
+    under(f32::from(u8::from(loud)))
 }
 
-fn tall(loud: bool) -> f32 {
-    if loud { LONG + LANE } else { LONG }
+/// With so much of the lane under it.
+pub fn under(lane: f32) -> f32 {
+    RULE + LONG + LANE * lane + 14.0
 }
 
 /// Between two pieces, and the grip at an end.
@@ -48,7 +49,7 @@ const DOT: f32 = 4.0;
 /// end if there is none yet, and this far around that.
 const CORNER: f32 = 14.0;
 const AROUND_IT: f32 = 9.0;
-const SETTLE: u64 = 200;
+pub const SETTLE: u64 = 200;
 const AROUND: u64 = 140;
 const LIGHT: u64 = 120;
 /// How long a picture takes to come up.
@@ -89,8 +90,19 @@ pub struct Strip {
 }
 
 impl Strip {
-    pub fn new(loud: bool) -> Strip {
-        Strip { tall: tall(loud), area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None, said: None, more: false }
+    pub fn new() -> Strip {
+        Strip { tall: LONG, area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None, said: None, more: false }
+    }
+}
+
+impl Strip {
+    /// So much of the lane is there.
+    pub fn lane(&mut self, k: f32) {
+        self.tall = LONG + LANE * k;
+    }
+
+    pub fn high(&self) -> f32 {
+        self.tall
     }
 }
 
@@ -236,13 +248,27 @@ pub fn clock(n: u32) -> String {
 impl Film {
     /// Its place is there, over `y`s of its own.
     pub fn stands(&mut self, area: Rect) {
-        self.strip.area = area;
+        let [l, t, r, _] = area;
+        self.strip.area = [l, t, r - shelf::ROOM, area[3]];
+        self.shelf.all = [l, t, r, t + RULE + self.strip.tall];
+    }
+
+    /// Between which two something at this place would go: before the ith.
+    pub fn between(&self, x: f32, y: f32, now: Instant) -> usize {
+        let ([_, t, r, _], n) = (self.strip.area, self.now.len());
+        if y < t - 6.0 || y > t + RULE + self.strip.tall + 6.0 || x > r {
+            return n;
+        }
+        self.spots(now).iter().filter(|s| (s.l + s.r) / 2.0 < x).count()
     }
 
     /// What there is to take hold of at this place.
     pub fn grip(&self, x: f32, y: f32, now: Instant) -> Option<Grip> {
         let [l, t, r, _] = self.strip.area;
         let top = t + RULE;
+        if !self.reels.is_empty() && self.plus(x, y) {
+            return Some(Grip::More);
+        }
         if self.reels.is_empty() || y < t - 6.0 || y >= top + self.strip.tall + 6.0 || x < l - 16.0 || x > r + 16.0 {
             return None;
         }
@@ -471,7 +497,7 @@ impl Film {
             Self::fades(cv, mask, q, Spot { l, r, ..s }, top, a * (0.5 + 0.5 * light));
         }
         if tall > LONG {
-            self.wave(cv, mask, q, Spot { l, r, ..s }, top + LONG, a, light, now);
+            self.wave(cv, mask, q, Spot { l, r, ..s }, top + LONG, a * ((tall - LONG) / LANE).min(1.0), light, now);
         }
         // Its holes, which are the film's too.
         let scale = (s.r - s.l) / q.long() as f32;
@@ -604,10 +630,19 @@ impl Film {
             }
             put(cv, mask, &dots);
         }
+        // Where what is held over it would go.
+        if let Some(i) = self.drop {
+            let x = spots.get(i).map_or_else(|| spots.last().map_or(0.0, |s| s.r), |s| s.l).round() + 0.5;
+            fill_rect(cv, x - 4.0, t, 8.0, RULE + self.strip.tall + 4.0, CRUST.a(0.8 * a));
+            let n = ((RULE + self.strip.tall) / DOT) as i32;
+            let dots: Vec<_> = (0..=n).flat_map(|j| [-0.5, 0.5].map(|d| (x + d * DOT, t + 2.0 + j as f32 * DOT, LAVENDER.a(a)))).collect();
+            put(cv, mask, &dots);
+        }
+        self.draw_shelf(cv, now, a);
         let (y, h) = row;
         let y = y + ((h - 27.0) / 2.0).floor();
         led_text(cv, self.strip.area[0] + 2.0, y, &clock(self.head), TEXT.a(a), 0.0, 1);
         let end = clock(all);
-        led_text(cv, self.strip.area[2] - 2.0 - crate::ui::dots::led_text_w(&end), y, &end, OVERLAY1.a(a), 0.0, 1);
+        led_text(cv, self.shelf.all[2] - 2.0 - crate::ui::dots::led_text_w(&end), y, &end, OVERLAY1.a(a), 0.0, 1);
     }
 }

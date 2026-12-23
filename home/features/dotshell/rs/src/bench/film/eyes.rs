@@ -28,6 +28,12 @@ pub enum Seen {
     Sharp { of: usize, k: u32, px: Pixmap },
     /// How loud its film is, for every sixtieth.
     Wave { of: usize, peaks: Vec<u8> },
+    /// Others that were asked for, and before which piece they are to go;
+    /// and the names of those that are none.
+    Others { before: Option<u32>, reels: Vec<Arc<Reel>>, not: Vec<String> },
+    /// The films on the shelf, the newest last; and one of them.
+    Shelf(u32, Vec<std::path::PathBuf>),
+    Glance { id: u32, i: usize, px: Pixmap, long: u32 },
     /// The child that was asked for this picture has come to its end; true:
     /// by itself, so it never will show it.
     Rests(usize, u32, bool),
@@ -117,18 +123,24 @@ pub fn within(of: (u32, u32), size: (u32, u32)) -> (u32, u32) {
 
 /// Which pictures of a film are kept small: some from all over it. In a
 /// long one only those that stand alone, or all of it would have to be read.
-pub fn some(r: &Reel) -> (bool, Vec<u32>) {
-    const MOST: usize = 120;
+/// No more than `most`.
+pub fn some(r: &Reel, most: usize) -> (bool, Vec<u32>) {
     let all: Vec<u32> = (0..r.count()).collect();
     let keys = r.count() > 1500 && r.keys.len() >= 24;
     let of = if keys { &r.keys } else { &all };
-    let step = of.len().div_ceil(MOST).max(1);
+    let step = of.len().div_ceil(most).max(1);
     (keys, of.iter().step_by(step).copied().collect())
 }
 
-pub fn small(r: Arc<Reel>, of: usize, size: (u32, u32), kid: Kid, tx: Sender<Seen>) {
+/// How they are made as large as that; of one that says nothing of its
+/// colours, as it is taken to be.
+fn scale(r: &Reel, (w, h): (u32, u32)) -> String {
+    format!("scale={w}:{h}:flags=area{}", if r.other && r.unsaid { format!(":in_color_matrix={}", r.matrix) } else { String::new() })
+}
+
+pub fn small(r: Arc<Reel>, of: usize, most: usize, size: (u32, u32), kid: Kid, tx: Sender<Seen>) {
     let _ = std::thread::Builder::new().name("small".into()).spawn(move || {
-        let (keys, which) = some(&r);
+        let (keys, which) = some(&r, most);
         let every = if keys { r.keys.len() } else { r.count() as usize }.div_ceil(which.len()).max(1);
         let every = if which.len() < 2 { 1 } else { every.max(1) };
         let mut c = child::tool("ffmpeg");
@@ -137,7 +149,7 @@ pub fn small(r: Arc<Reel>, of: usize, size: (u32, u32), kid: Kid, tx: Sender<See
             c.args(["-skip_frame", "nokey"]);
         }
         c.arg("-i").arg(&r.path);
-        c.args(["-map", "0:v:0", "-fps_mode", "passthrough", "-vf", &format!("select=not(mod(n\\,{every})),scale={}:{}:flags=area", size.0, size.1)]).args(RAW).stderr(Stdio::null());
+        c.args(["-map", "0:v:0", "-fps_mode", "passthrough", "-vf", &format!("select=not(mod(n\\,{every})),{}", scale(&r, size))]).args(RAW).stderr(Stdio::null());
         let Some(mut out) = kid.start(&mut c) else { return };
         for i in 0..which.len() {
             let Some(px) = picture(&mut out, size) else { break };
@@ -217,7 +229,7 @@ impl Sharp {
                 c.args(["-ss", &format!("{:.6}", r.before(k0))]);
             }
             c.arg("-i").arg(&r.path);
-            c.args(["-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v", &(k1 - k0 + 1).to_string(), "-vf", &format!("scale={}:{}:flags=area", size.0, size.1)]).args(RAW).stderr(Stdio::null());
+            c.args(["-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v", &(k1 - k0 + 1).to_string(), "-vf", &scale(&r, size)]).args(RAW).stderr(Stdio::null());
             if let Some(mut out) = kid.start(&mut c) {
                 for k_ in k0..=k1 {
                     let Some(px) = picture(&mut out, size) else { break };

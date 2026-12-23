@@ -226,6 +226,28 @@ pub fn uri(p: &std::path::Path) -> String {
     s
 }
 
+/// The files of a text/uri-list, and the first that is none here.
+pub fn paths(list: &str) -> (Vec<std::path::PathBuf>, Option<String>) {
+    use std::os::unix::ffi::OsStringExt;
+    let (mut v, mut not) = (vec![], None);
+    for l in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        // (file:///x, and with a host's name before that: it is this one.)
+        let path = l.strip_prefix("file://").and_then(|p| p.find('/').map(|i| &p[i..]));
+        let Some(p) = path else {
+            not.get_or_insert_with(|| l.chars().take(60).collect());
+            continue;
+        };
+        let (b, mut out, mut i) = (p.as_bytes(), vec![], 0);
+        while i < b.len() {
+            let hex = b.get(i + 1..i + 3).filter(|_| b[i] == b'%').and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+            out.push(hex.unwrap_or(b[i]));
+            i += if hex.is_some() { 3 } else { 1 };
+        }
+        v.push(std::ffi::OsString::from_vec(out).into());
+    }
+    (v, not)
+}
+
 /// All of `data` into a pipe whose reader may be slow, or never come.
 pub fn pour(fd: OwnedFd, data: &[u8]) {
     let raw = fd.as_raw_fd();
@@ -559,6 +581,9 @@ mod tests {
         assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(uri(std::path::Path::new("/run/a b/\u{e9}#1.png")), "file:///run/a%20b/%C3%A9%231.png");
+        let (v, not) = paths("# a list\r\nfile:///run/a%20b/%C3%A9%231.png\r\nfile://host/x%zz.mp4\nhttps://a.b/c.mp4\r\n\r\n");
+        assert_eq!((v, not), (vec!["/run/a b/\u{e9}#1.png".into(), "/x%zz.mp4".into()], Some("https://a.b/c.mp4".into())));
+        assert_eq!(paths("file://\0garbage\n%"), (vec![], Some("file://\0garbage".into())));
     }
 
     #[test]

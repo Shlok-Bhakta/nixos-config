@@ -120,6 +120,13 @@ pub(super) fn rest(p: &[Piece], n: u32) -> Vec<Piece> {
     v
 }
 
+/// One of another size as large as it can be in a frame, and even.
+pub fn inside((w, h): (u32, u32), to: (u32, u32)) -> (u32, u32) {
+    let k = (to.0 as f64 / w as f64).min(to.1 as f64 / h as f64);
+    let even = |v: u32, most: u32| ((((v as f64 * k) / 2.0).round() as u32) * 2).clamp(2, (most / 2 * 2).max(2));
+    (even(w, to.0), even(h, to.1))
+}
+
 /// All of it from `from` on. `fit`: pictures so large, whatever theirs are.
 pub fn graph(reels: &[Arc<Reel>], p: &[Piece], from: u32, fit: Option<(u32, u32)>) -> Graph {
     let begin = begin(p, from);
@@ -132,7 +139,7 @@ pub fn graph(reels: &[Arc<Reel>], p: &[Piece], from: u32, fit: Option<(u32, u32)
         let k = r.picture(q.a);
         let (at, slot) = (r.before(k), r.slot(k));
         let sec = |n: u32| n as f64 / RATE as f64;
-        reads.extend(["-threads", threads, "-ss", &format!("{at:.6}"), "-t", &format!("{:.6}", r.first() + sec(q.b) - at + 0.1), "-i"].map(OsString::from));
+        reads.extend(["-threads", threads, "-ss", &format!("{at:.6}"), "-t", &format!("{:.6}", r.first() - r.start + sec(q.b) - at + 0.1), "-i"].map(OsString::from));
         reads.push(r.path.clone().into());
         // Every sixtieth has a picture from here on, the one that was there;
         // and there are as many as the piece is long, exactly. (Counted from
@@ -146,10 +153,13 @@ pub fn graph(reels: &[Arc<Reel>], p: &[Piece], from: u32, fit: Option<(u32, u32)
             q.a - slot,
             q.b - slot
         );
-        let to = reels[p[0].of].size;
-        if r.size != to || r.matrix != reels[p[0].of].matrix {
-            let (w, h) = to;
-            let _ = write!(f, ",scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:in_color_matrix={}:out_color_matrix={}:flags=bicubic+accurate_rnd,pad={w}:{h}:-1:-1:black", r.matrix, reels[p[0].of].matrix);
+        // Another lies in the first one's frame, as large as it can, with
+        // black round it, and its colours are made as those are.
+        let lead = &reels[0];
+        if r.other || r.size != lead.size || r.matrix != lead.matrix {
+            let ((w, h), (iw, ih)) = (lead.size, inside(r.size, lead.size));
+            let (from, to) = (if r.full { "pc" } else { "tv" }, lead.matrix);
+            let _ = write!(f, ",scale={iw}:{ih}:in_color_matrix={}:out_color_matrix={to}:in_range={from}:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p,setparams=range=tv:colorspace={to},pad={w}:{h}:{}:{}:black", r.matrix, (w - iw) / 4 * 2, (h - ih) / 4 * 2);
         }
         if q.ins > 0 {
             let _ = write!(f, ",fade=t=in:start_frame=0:nb_frames={}", q.ins);

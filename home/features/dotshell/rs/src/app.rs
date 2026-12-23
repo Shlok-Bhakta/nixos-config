@@ -1503,15 +1503,30 @@ impl App {
     /// owner, and gives it to the focused surface when the pipe closes.
     fn paste(&mut self) {
         let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
-        let want = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+        // (Files, for a film on the bench.)
+        let films = self.key_on.clone().and_then(|s| self.win_of(&s)).is_some_and(|i| self.wins[i].kind == Kind::Table) && crate::bench::film_there(self).is_some();
+        let want: &[&str] = if films { &[crate::contact::hand::URIS] } else { &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"] };
         let Some(mime) = offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string())) else { return };
         let Ok(pipe) = offer.receive(mime) else { return };
-        let fd: std::os::fd::OwnedFd = pipe.into();
+        self.drain(pipe.into(), move |app, got| {
+            if films {
+                return crate::bench::bring(app, &got, None);
+            }
+            let text = String::from_utf8_lossy(&got).into_owned();
+            if let Some(i) = app.key_on.clone().and_then(|s| app.win_of(&s)) {
+                app.to_view(i, |v, cx| v.paste(cx, &text));
+                app.render();
+            }
+        });
+    }
+
+    /// All that comes out of another program's pipe, once it is all there.
+    fn drain(&mut self, fd: std::os::fd::OwnedFd, then: impl FnOnce(&mut App, Vec<u8>) + 'static) {
         unsafe {
             let flags = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_GETFL);
             libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
-        let mut got: Vec<u8> = vec![];
+        let (mut got, mut then): (Vec<u8>, _) = (vec![], Some(then));
         let src = smithay_client_toolkit::reexports::calloop::generic::Generic::new(fd, smithay_client_toolkit::reexports::calloop::Interest::READ, smithay_client_toolkit::reexports::calloop::Mode::Level);
         let _ = self.lp.insert_source(src, move |_, fd, app: &mut App| {
             let mut buf = [0u8; 8192];
@@ -1529,15 +1544,53 @@ impl App {
                 }
                 break;
             }
-            let text = String::from_utf8_lossy(&got).into_owned();
-            if let Some(i) = app.key_on.clone().and_then(|s| app.win_of(&s)) {
-                app.to_view(i, |v, cx| v.paste(cx, &text));
-                app.render();
+            if let Some(then) = then.take() {
+                then(app, std::mem::take(&mut got));
             }
             Ok(smithay_client_toolkit::reexports::calloop::PostAction::Remove)
         });
     }
+
+    /// Something is dragged over one of our surfaces: only the bench takes
+    /// anything, and only files.
+    fn dragged(&mut self, x: f64, y: f64) {
+        let Some(o) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
+        let bench = self.win_of(&o.surface).is_some_and(|i| self.wins[i].kind == Kind::Table);
+        let files = o.with_mime_types(|m| m.iter().any(|x| x == crate::contact::hand::URIS));
+        let there = bench && files && crate::bench::film_there(self).is_some();
+        o.accept_mime_type(o.serial, there.then(|| crate::contact::hand::URIS.into()));
+        let copy = if there { DndAction::Copy } else { DndAction::empty() };
+        o.set_actions(copy, copy);
+        self.dragged_to(there.then_some((x as f32, y as f32)));
+    }
+
+    fn dragged_to(&mut self, at: Option<(f32, f32)>) {
+        if let Some(f) = crate::bench::film_there(self) {
+            f.held_over(at, Instant::now());
+            self.dirty_kind(Kind::Table);
+        }
+    }
+
+    /// It is let go of there.
+    fn dragged_in(&mut self) {
+        let Some(o) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
+        let bench = self.win_of(&o.surface).is_some_and(|i| self.wins[i].kind == Kind::Table);
+        // (Asked to finish what it never took, the compositor ends us.)
+        let takes = bench && o.selected_action == DndAction::Copy;
+        let Some(before) = crate::bench::film_there(self).filter(|_| takes).map(|f| f.dropped()) else { return o.destroy() };
+        self.dirty_kind(Kind::Table);
+        match o.receive(crate::contact::hand::URIS.into()) {
+            Ok(pipe) => self.drain(pipe.into(), move |app, got| {
+                o.finish();
+                o.destroy();
+                crate::bench::bring(app, &got, before);
+            }),
+            Err(_) => o.destroy(),
+        }
+    }
 }
+
+use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
 
 impl App {
     /// Offers `text` as the clipboard, from this process (no wl-copy).
@@ -1550,11 +1603,19 @@ impl App {
 }
 
 impl DataDeviceHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, _: f64, _: f64, _: &wl_surface::WlSurface) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {}
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, _: f64, _: f64) {}
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, x: f64, y: f64, _: &wl_surface::WlSurface) {
+        self.dragged(x, y);
+    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {
+        self.dragged_to(None);
+    }
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, x: f64, y: f64) {
+        self.dragged(x, y);
+    }
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {}
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {
+        self.dragged_in();
+    }
 }
 
 impl DataOfferHandler for App {

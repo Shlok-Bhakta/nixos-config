@@ -71,7 +71,8 @@ impl Sign {
 
     /// The room it has, whichever way it looks.
     fn wide(self, on: &On) -> f32 {
-        signs::wide(self.rows(on, true)) + 2.0 * PAD
+        let all = signs::wide(self.rows(on, true)) + 2.0 * PAD;
+        if let Sign::On(s) = self { all * on.room(s) } else { all }
     }
 
     /// The first of its kind.
@@ -95,6 +96,9 @@ pub struct Table {
     /// Its screen's pixels to one of the shell's.
     k: f32,
     above: bool,
+    /// What it is laid by: the thing's pixels, the screen, and the room under
+    /// it.
+    by: ((u32, u32), (f32, f32), f32),
     /// Where it lies, in the screen's pixels.
     lies: [i32; 4],
     pub on: On,
@@ -137,18 +141,26 @@ fn fit((w, h): (u32, u32), (sw, sh): (f32, f32), k: f32, foot: f32) -> (i32, i32
     ((w * n) as i32, (h * n) as i32)
 }
 
+/// And where that is.
+fn lay(size: (u32, u32), screen: (f32, f32), k: f32, foot: f32) -> [i32; 4] {
+    let (w, h) = fit(size, screen, k, foot);
+    let x = ((screen.0 * k - w as f32) / 2.0).floor() as i32;
+    let y = (OVER * k + ((screen.1 - OVER - UNDER - foot) * k - h as f32) / 2.0).floor() as i32;
+    [x, y, x + w, y + h]
+}
+
 impl Table {
     /// For something of this many pixels, `k` to one of the shell's, on a
     /// screen `screen` large; `on` makes it, for the size it will have in the
     /// screen's pixels. `from`: it lies there now.
     pub fn new(screen: (f32, f32), size: (u32, u32), k: f32, above: bool, from: Option<Rect>, foot: f32, on: impl FnOnce((i32, i32)) -> On) -> Table {
-        let (w, h) = fit(size, screen, k, foot);
-        let x = ((screen.0 * k - w as f32) / 2.0).floor() as i32;
-        let y = (OVER * k + ((screen.1 - OVER - UNDER - foot) * k - h as f32) / 2.0).floor() as i32;
+        let lies = lay(size, screen, k, foot);
+        let (w, h) = (lies[2] - lies[0], lies[3] - lies[1]);
         Table {
             k,
             above,
-            lies: [x, y, x + w, y + h],
+            by: (size, screen, foot),
+            lies,
             on: on((w, h)),
             veil: Glide::still(0.0),
             dots: Glide::still(if from.is_some() { 1.0 } else { 0.0 }),
@@ -164,6 +176,17 @@ impl Table {
             within: false,
             moved: None,
         }
+    }
+
+    /// What is under it needs another room than it had: it makes that.
+    fn grows_foot(&mut self, now: Instant) {
+        self.on.grows(now);
+        let (size, screen, foot) = self.by;
+        if self.on.foot() != foot {
+            self.by.2 = self.on.foot();
+            self.lies = lay(size, screen, self.k, self.by.2);
+        }
+        self.on.sized((self.lies[2] - self.lies[0], self.lies[3] - self.lies[1]), now);
     }
 
     /// Where it lies, as the shell counts.
@@ -271,6 +294,7 @@ impl Table {
             Sign::Redo if self.on.laid() => self.on.redo(now),
             Sign::Undo | Sign::Redo => {}
             Sign::Away => return Some(Ask::Back),
+            Sign::Done if self.on.reads() => {}
             Sign::Done => return Some(Ask::Done),
         }
         None
@@ -308,6 +332,9 @@ impl TableView {
         let stays = 1.0 - p.dust(now);
         let v = t.veil.get(now) * stays;
         let whole = [0, 0, w as i32, h as i32];
+        if t.open {
+            t.grows_foot(now);
+        }
         t.hole &= v < 1.0;
         // Out of a frozen screen: its lattice is there from the start, but
         // for the box.
@@ -359,6 +386,7 @@ impl TableView {
                 Sign::Undo if !t.on.undoes().0 => SURFACE2.a(0.6),
                 Sign::Redo if !t.on.undoes().1 => SURFACE2.a(0.6),
                 // (Lit once there is something to be had from it.)
+                Sign::Done if t.on.reads() => SURFACE2.a(0.6),
                 Sign::Done if over || t.on.marked() => GREEN,
                 _ if over => TEXT,
                 _ => OVERLAY1,
@@ -367,7 +395,8 @@ impl TableView {
             if plate && (chosen || over) {
                 rrect(cv, x + 2.0, y + 4.0, w - 4.0, h - 8.0, 8.0, SURFACE0.a(v * if chosen { 1.0 } else { 0.6 }));
             }
-            signs::draw(cv, s.rows(&t.on, chosen), (x, y, w, h), c.a(c.3 * v));
+            let up = if let Sign::On(s) = s { t.on.room(s) } else { 1.0 };
+            signs::draw(cv, s.rows(&t.on, chosen), (x, y, w, h), c.a(c.3 * v * up));
             self.hits.push(crate::ui::Hit { x, y, w, h, id: s.name() });
         }
         t.on.draw_foot(cv, &self.mask, now, area, (row, ROW), v);
@@ -483,6 +512,9 @@ impl View for TableView {
             Pointer::Press { x, y, button: BTN_LEFT } => {
                 t.down = t.sign_at(screen, x, y);
                 let (at, far) = t.at(x, y);
+                if t.down.is_some() {
+                    t.on.shuts(cx.now);
+                }
                 if t.down.is_none() && t.seen && t.on.laid() && !t.on.press_foot(x, y, cx.now) && far <= NEAR {
                     if !ready {
                         // It need not land first: whoever draws has it there.
@@ -501,6 +533,7 @@ impl View for TableView {
                 }
             }
             // Any other button calls it off, as with the lattice.
+            Pointer::Press { .. } if t.on.shuts(cx.now) => {}
             Pointer::Press { .. } => cx.out.push(Out::Contact(Ask::Back)),
             _ => {}
         }
@@ -514,6 +547,9 @@ impl View for TableView {
         const C: u32 = 46;
         const Y: u32 = 21;
         const Z: u32 = 44;
+        if !k.alt && !k.logo && t.on.first(k, cx.now) {
+            return;
+        }
         let sign = match (k.ctrl, k.code) {
             _ if k.alt || k.logo => None,
             (false, keys::ESC) => Some(Sign::Away),

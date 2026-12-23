@@ -94,7 +94,7 @@ impl On {
     pub fn foot(&self) -> f32 {
         match self {
             On::Marks(_) => 0.0,
-            On::Film(f) => film::strip::foot(f.loud),
+            On::Film(f) => f.tall(),
         }
     }
 
@@ -123,6 +123,44 @@ impl On {
             (On::Film(f), Sign::Film(s)) => f.color(s, over),
             _ => crate::theme::OVERLAY1,
         }
+    }
+
+    /// How much of its room this one has: one may only be on its way.
+    pub fn room(&self, s: Sign) -> f32 {
+        match (self, s) {
+            (On::Film(f), Sign::Film(s)) => f.room(s),
+            _ => 1.0,
+        }
+    }
+
+    /// What is under it may need more room than before, by now.
+    pub fn grows(&mut self, now: Instant) {
+        if let On::Film(f) = self {
+            f.grows(now);
+        }
+    }
+
+    pub fn sized(&mut self, size: (i32, i32), now: Instant) {
+        if let On::Film(f) = self {
+            f.sized(size, now);
+        }
+    }
+
+    /// It has something open of its own, that Escape and Enter are for first.
+    pub fn first(&mut self, k: &Key, now: Instant) -> bool {
+        self.film_mut().is_some_and(|f| f.shelf_key(k, now))
+    }
+
+    /// The same for another button of the pointer.
+    pub fn shuts(&mut self, now: Instant) -> bool {
+        let Some(f) = self.film_mut().filter(|f| f.shelf.open) else { return false };
+        f.shelf.shut(now);
+        true
+    }
+
+    /// It can't be done yet: something is still being read for it.
+    pub fn reads(&self) -> bool {
+        matches!(self, On::Film(f) if f.reads())
     }
 
     pub fn does(&mut self, s: Sign, now: Instant) {
@@ -188,6 +226,7 @@ impl On {
         match self {
             On::Marks(m) => (m.held() || within).then_some(Shape::Crosshair),
             On::Film(f) => f.grips().map(|g| match g {
+                film::Grip::More => Shape::Pointer,
                 film::Grip::Head | film::Grip::Picture => Shape::ColResize,
                 film::Grip::Loud(_) => Shape::NsResize,
                 film::Grip::End(..) => Shape::EwResize,

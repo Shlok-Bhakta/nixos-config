@@ -214,7 +214,7 @@ fn what_is_written_is_what_the_pieces_say() {
             }
         }
         let r = Reel::read(&to).unwrap();
-        assert_eq!((r.size, r.long, r.matrix), ((64, 64), long(&p), p.first().map(|q| reels[q.of].matrix).unwrap()));
+        assert_eq!((r.size, r.long, r.matrix), ((64, 64), long(&p), reels[0].matrix));
         // And from anywhere on, what is played is the same.
         let from = d.roll(long(&p));
         let play = eyes::Play::new(&reels, &p, from, (64, 64), false);
@@ -259,7 +259,7 @@ fn what_is_written_is_what_the_pieces_say() {
     let mut gone = (*reels[0]).clone();
     gone.path = dir.join("none.mp4");
     let gone = Arc::new(gone);
-    assert_eq!(write::write(&[gone], &p, &Kid::default(), |_| ()), Err(write::Fails::Not));
+    assert_eq!(write::write(&[gone], &p, &Kid::default(), |_| ()), Err(write::Fails::Gone("none.mp4".into())));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), had, "no half films");
     // From within a fade it goes on as dark as it is there, not from its start.
     let mut p = vec![Piece::whole(0, 0, 200), Piece { a: 20, b: 120, ins: 40, ..Piece::whole(1, 0, 200) }];
@@ -288,7 +288,7 @@ fn a_child_that_is_over_is_dead_and_has_no_other() {
 #[test]
 #[allow(clippy::field_reassign_with_default)]
 fn the_strip_lies_where_it_is_taken_hold_of() {
-    let mut s = Strip::new(false);
+    let mut s = Strip::new();
     s.area = [64.0, 700.0, 1064.0, 800.0];
     let mut p = vec![Piece::whole(0, 0, 1000)];
     split(&mut p, 300, 1);
@@ -324,7 +324,7 @@ fn the_strip_lies_where_it_is_taken_hold_of() {
 fn a_hand_on_the_strip_does_what_it_shows() {
     let mut f = five();
     let mut now = std::time::Instant::now();
-    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
     let (corner, middle) = (18.0 + 9.0, 18.0 + 40.0);
     let mut pull = |f: &mut Film, x: f32, y: f32, by: f32| {
         now += Duration::from_secs(1);
@@ -386,7 +386,7 @@ fn a_piece_is_as_loud_as_it_is_pulled() {
     let key = |c: char| crate::view::Key { code: if c == 'm' { 50 } else { 0x1_0000 | c as u32 }, ch: Some(c), ctrl: false, shift: false, alt: false, logo: false };
     // Without sound there is nothing of it: no lane, no sign, no key.
     let mut f = five();
-    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
     f.does(Sign::Mute, now);
     ['m', '-', '='].into_iter().for_each(|c| {
         f.key(&key(c), now);
@@ -405,7 +405,7 @@ fn a_piece_is_as_loud_as_it_is_pulled() {
     assert!(!f.press(450.0, 99.0, now) && !f.marked() && !f.plays());
 
     let mut f = aloud();
-    f.stands([0.0, 0.0, 900.0, strip::foot(true)]);
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(true)]);
     let lane = 18.0 + 64.0 + 17.0;
     assert_eq!((strip::foot(true) - strip::foot(false), f.grip(450.0, lane, now)), (34.0, Some(Grip::Loud(0))));
     f.head = 150;
@@ -471,7 +471,7 @@ fn nothing_flashes_as_the_pieces_change() {
     // The pictures' part of the strip, and where something else is.
     let look = |f: &mut Film, now| {
         let mut cv = Canvas::Cpu(Pixmap::new(1000, 160).unwrap());
-        f.stands([50.0, 0.0, 950.0, strip::foot(false)]);
+        f.stands([50.0, 0.0, 950.0 + shelf::ROOM, strip::foot(false)]);
         f.foot(&mut cv, &mask, now, (strip::foot(false), 43.0), 1.0);
         let px = cv.pixmap().unwrap();
         let light = |x: u32| (40..70).map(|y| px.pixel(x, y).unwrap().green() as f32).sum::<f32>() / 30.0;
@@ -481,7 +481,7 @@ fn nothing_flashes_as_the_pieces_change() {
     };
     f.head = 120;
     type Act = fn(&mut Film, std::time::Instant);
-    let acts: [(&str, Act); 13] = [
+    let acts: [(&str, Act); 16] = [
         ("split", |f, t| f.does(Sign::Split, t)),
         ("undo it", |f, t| f.undo(t)),
         ("redo it", |f, t| f.redo(t)),
@@ -495,6 +495,9 @@ fn nothing_flashes_as_the_pieces_change() {
         ("undo the removal", |f, t| f.undo(t)),
         ("redo the removal", |f, t| f.redo(t)),
         ("undo it once more", |f, t| f.undo(t)),
+        ("another film", |f, t| assert!(f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", false)], not: vec![] }, t))),
+        ("undo that one", |f, t| f.undo(t)),
+        ("redo that one", |f, t| f.redo(t)),
     ];
     for (what, act) in acts {
         for i in 0..40 {
@@ -556,7 +559,7 @@ fn a_fade_is_pulled_by_what_it_ends_with() {
         px.fill(tiny_skia::Color::from_rgba8(f.small[0].which[i].min(250) as u8, 0, 0, 255));
         f.takes(Seen::Small { of: 0, i, px }, now);
     }
-    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
     let red = |f: &Film| f.photo((160, 90)).unwrap().pixel(80, 45).unwrap().red();
     assert!(red(&f) < 8);
     assert!(f.press(14.0, 27.0, now) && f.pull(194.0, now));
@@ -578,7 +581,7 @@ fn what_is_looked_at_stays() {
     let l = f.picture().unwrap();
     assert_eq!((l.at.1, l.over.unwrap().0 .1), (85, 215));
     for k in (78..=92).chain([215]) {
-        f.takes(Seen::Sharp { of: 0, k, px: Pixmap::new(2, 2).unwrap() }, now);
+        f.takes(Seen::Sharp { of: 0, k, px: Pixmap::new(1920, 1080).unwrap() }, now);
     }
     assert!(f.sharp.len() < 12 && f.has((0, 85)) && f.has((0, 215)));
     f.takes(Seen::Rests(0, 40, false), now);
@@ -599,7 +602,7 @@ fn what_is_looked_at_stays() {
 #[test]
 fn the_large_picture_scrubs() {
     let (mut f, now) = (five(), std::time::Instant::now());
-    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
     f.head = 150;
     f.does(Sign::Split, now);
     let was = f.now.clone();
@@ -776,4 +779,294 @@ fn no_cut_clicks() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Somebody else's: turned, stretched, without a word on its colours, with
+/// all its bits, with times that begin late. Each is as it should look, in
+/// the first one's frame, with black round it; and what is no film is none.
+#[test]
+fn another_film_is_made_as_the_first_one_is() {
+    if !ready() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("dotshell-others-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lead = film(&dir, "a_dotshell.mp4", 60, "1");
+    // Three colours beside each other, and the fourth quarter under them.
+    let make = |name: &str, size: &str, how: &str, args: &[&str]| {
+        let to = dir.join(name);
+        let src = format!("color=red:s={size}:r=30:d=1[a];color=lime:s={size}:r=30:d=1[b];color=blue:s={size}:r=30:d=1[c];[a][b][c]hstack=3,format=gbrp{how}");
+        let ok = Command::new("ffmpeg").args(["-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", &src]).args(args).arg(&to).status().unwrap();
+        assert!(ok.success(), "{name}");
+        to
+    };
+    const X: [&str; 6] = ["-c:v", "libx264", "-crf", "1", "-pix_fmt", "yuv420p"];
+    let m709 = ",scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=colorspace=bt709:range=tv";
+    let full = ",scale=out_color_matrix=bt709:out_range=pc,format=yuv420p,setparams=colorspace=bt709:range=pc";
+    let old = ",scale=out_color_matrix=smpte170m:out_range=tv,format=yuv420p,setparams=colorspace=unknown:range=unknown";
+    let plain = make("plain.mp4", "32x48", m709, &X);
+    let turned = dir.join("turned.mp4");
+    assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-nostdin", "-display_rotation", "90", "-i"]).arg(&plain).args(["-c", "copy"]).arg(&turned).status().unwrap().success());
+    let films: Vec<(PathBuf, (u32, u32))> = vec![
+        (plain, (96, 48)),
+        (turned, (48, 96)),
+        (make("wide.mp4", "32x96", &format!("{m709},setsar=2"), &X), (192, 96)),
+        (make("full.mp4", "32x48", full, &X), (96, 48)),
+        (make("old.mp4", "32x48", old, &X), (96, 48)),
+        (make("late.mkv", "32x48", m709, &[&X[..], &["-output_ts_offset", "3.5"]].concat()), (96, 48)),
+        (make("old.avi", "32x48", old, &["-c:v", "mpeg4", "-q:v", "1", "-bf", "2"]), (96, 48)),
+        (make("odd.mkv", "33x49", old, &["-c:v", "ffv1"]), (99, 49)),
+    ];
+    let mut reels = vec![Arc::new(Reel::read(&lead).unwrap())];
+    let mut p = vec![Piece { b: 30, ..Piece::whole(0, 0, 60) }];
+    for (i, (f, size)) in films.iter().enumerate() {
+        let r = Reel::others(f, &Kid::default()).unwrap_or_else(|| panic!("{f:?}"));
+        // (The AVI's first is not at its start.)
+        assert_eq!((r.size, r.long), (*size, if f.ends_with("old.avi") { 59 } else { 60 }), "{f:?}");
+        assert_eq!(r.picture(59), 29);
+        reels.push(Arc::new(r));
+        // (Not from its start: what is passed over counts from there.)
+        p.push(Piece { a: 21, b: 51, ..Piece::whole(i as u32 + 1, i + 1, 60) });
+    }
+    let to = write::write(&reels, &p, &Kid::default(), |_| ()).unwrap();
+    let r = Reel::read(&to).unwrap();
+    assert_eq!((r.size, r.long, r.matrix, r.full), ((64, 64), long(&p), reels[0].matrix, false));
+    let look = |f: &std::path::Path, how: &str| Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(f).args(["-vf", how, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+    let all = look(&to, "scale=in_color_matrix=smpte170m:flags=neighbor");
+    let play = eyes::Play::new(&reels, &p, 0, (64, 64), false);
+    let played: Vec<Pixmap> = std::iter::from_fn(|| play.pics.recv().ok()).collect();
+    assert_eq!((all.len(), played.len() as u32), (long(&p) as usize * 64 * 64 * 3, long(&p)));
+    let (red, green, blue, black) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]);
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 26);
+    let eye = |r: &Reel| -> Vec<[u8; 3]> {
+        let (tx, rx) = channel::channel();
+        let mut lp = smithay_client_toolkit::reexports::calloop::EventLoop::<Option<Pixmap>>::try_new().unwrap();
+        lp.handle().insert_source(rx, |ev, _, got| if let channel::Event::Msg(Seen::Sharp { px, .. }) = ev { *got = Some(px) }).unwrap();
+        let eye = Sharp::new(tx);
+        eye.ask(&Arc::new(r.clone()), (0, 12), eyes::within(r.size, (64, 64)), false);
+        let mut got = None;
+        (0..200).for_each(|_| if got.is_none() { lp.dispatch(Duration::from_millis(50), &mut got).unwrap() });
+        let px = got.unwrap();
+        let (w, h) = (px.width(), px.height());
+        [(1, 6), (3, 6), (5, 6)].map(|(a, b)| if w > h { (w * a / b, h / 2) } else { (w / 2, h * a / b) }).map(|(x, y)| px.pixel(x, y).unwrap()).map(|c| [c.red(), c.green(), c.blue()]).to_vec()
+    };
+    for (i, (f, _)) in films.iter().enumerate() {
+        for n in [0, 15, 29] {
+            let n = 30 + i * 30 + n;
+            let at = |x: usize, y: usize| {
+                let j = (n * 64 * 64 + y * 64 + x) * 3;
+                let c = played[n].pixel(x as u32, y as u32).unwrap();
+                ([all[j], all[j + 1], all[j + 2]], [c.red(), c.green(), c.blue()])
+            };
+            // (Turned to the left: the first of them is below.)
+            let (places, edge) = if f.ends_with("turned.mp4") { ([(32, 53), (32, 32), (32, 10)], [(4, 32), (59, 32)]) } else { ([(10, 32), (32, 32), (53, 32)], [(32, 4), (32, 59)]) };
+            for ((x, y), want) in places.into_iter().zip([red, green, blue]).chain(edge.into_iter().zip([black, black])) {
+                let (a, b) = at(x, y);
+                assert!(near(a, want) && near(b, want), "{f:?}, picture {n} at {x},{y}: written {a:?}, played {b:?}, not {want:?}");
+            }
+        }
+        let mut seen = eye(&reels[i + 1]);
+        if f.ends_with("turned.mp4") {
+            seen.reverse();
+        }
+        assert!(seen.iter().zip([red, green, blue]).all(|(a, b)| near(*a, b)), "{f:?}: at the playhead {seen:?}");
+    }
+    // What is none.
+    let no = |name: &str, args: &[&str]| {
+        let to = dir.join(name);
+        assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-nostdin"]).args(args).arg(&to).status().unwrap().success());
+        assert!(Reel::others(&to, &Kid::default()).is_none(), "{name}");
+    };
+    no("p.png", &["-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1"]);
+    no("p.jpg", &["-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1"]);
+    no("s.wav", &["-f", "lavfi", "-i", "sine=d=1"]);
+    let half = std::fs::read(&films[0].0).unwrap();
+    for (name, what) in [("t.txt", &b"no film"[..]), ("empty.mp4", &b""[..]), ("half.mp4", &half[..half.len() / 2]), ("l.m3u8", format!("#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXTINF:1,\n{}\n#EXT-X-ENDLIST\n", films[5].0.display()).as_bytes())] {
+        std::fs::write(dir.join(name), what).unwrap();
+        assert!(Reel::others(&dir.join(name), &Kid::default()).is_none(), "{name}");
+    }
+    assert!(Reel::others(&dir, &Kid::default()).is_none() && Reel::others(&dir.join("not there"), &Kid::default()).is_none());
+    // One that is another by now, or goes: nothing is written.
+    let had = std::fs::read_dir(&dir).unwrap().count();
+    let was = std::fs::read(&films[3].0).unwrap();
+    std::fs::write(&films[3].0, &was).unwrap();
+    assert_eq!(write::write(&reels, &p, &Kid::default(), |_| ()), Err(write::Fails::Gone("full.mp4".into())));
+    assert!(write::write(&reels, &p[..3], &Kid::default(), |_| ()).is_ok(), "it is of none of these");
+    let (path, once) = (films[1].0.clone(), std::cell::Cell::new(true));
+    let r = write::write(&reels, &p[..3], &Kid::default(), move |_| if once.take() { std::fs::remove_file(&path).unwrap() });
+    assert_eq!(r, Err(write::Fails::Gone("turned.mp4".into())));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), had, "one more, one less");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Another film of five seconds.
+fn other(name: &str, sound: bool) -> Arc<Reel> {
+    let mut r = (*five().reels[0]).clone();
+    (r.path, r.sound) = (name.into(), sound);
+    Arc::new(r)
+}
+
+/// Others take their place where they are wanted, each time as one step that
+/// can be undone; not while the pointer has hold of something, nor if they
+/// come when nobody waits any more.
+#[test]
+fn others_take_their_place() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
+    let come = |f: &mut Film, before, reels: Vec<Arc<Reel>>| assert!(f.takes(Seen::Others { before, reels, not: vec![] }, now));
+    f.head = 100;
+    f.does(Sign::Split, now);
+    let second = f.now[1].id;
+    come(&mut f, Some(second), vec![other("y.mp4", false), other("z.mp4", false)]);
+    assert_eq!(f.now.iter().map(|p| (p.of, p.a, p.b)).collect::<Vec<_>>(), [(0, 0, 100), (1, 0, 300), (2, 0, 300), (0, 100, 300)]);
+    assert_eq!((f.head, f.steps.made().len(), f.reels.len(), f.small.len(), f.waves.len()), (100, 2, 3, 3, 3));
+    assert!(f.now.iter().map(|p| p.id).collect::<std::collections::HashSet<_>>().len() == 4);
+    // The same one again is that one. A place that is gone is the end.
+    come(&mut f, Some(777), vec![other("y.mp4", false)]);
+    assert_eq!((f.now.last().unwrap().of, f.now.len(), f.reels.len()), (1, 5, 3));
+    f.undo(now);
+    f.undo(now);
+    assert_eq!((f.now.len(), pieces::long(&f.now)), (2, 300));
+    f.redo(now);
+    assert_eq!(f.now.len(), 4);
+    // One that comes up over the other does so no longer, if one is between.
+    f.undo(now);
+    f.does(Sign::Cross, now);
+    assert!(f.now[1].over > 0);
+    let second = f.now[1].id;
+    come(&mut f, Some(second), vec![other("y.mp4", false)]);
+    assert!(f.now.iter().all(|p| p.over == 0) && f.now.len() == 3);
+    // Not under the pointer's hand.
+    let (was, steps) = (f.now.clone(), f.steps.made().len());
+    assert!(f.press(100.0, 60.0, now) && f.pull(120.0, now));
+    come(&mut f, None, vec![other("w.mp4", false)]);
+    assert!(f.now.len() == was.len() && f.reads());
+    f.pull(100.0, now);
+    f.release(now);
+    assert!(f.now.len() == was.len() + 1 && !f.reads() && f.steps.made().len() == steps + 1);
+    // What can't be read changes nothing.
+    f.reading = 1;
+    let was = f.now.clone();
+    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: vec!["a.txt".into()] }, now) && f.now == was && !f.reads());
+    // Left and taken up again: as before, with all of them.
+    let cut = f.cut().unwrap();
+    let mut again = Film::new("x.mp4".into(), (640, 360), Some(cut), false);
+    assert!(again.now == was && again.reels.len() == 4 && !again.marked());
+    come(&mut again, None, vec![other("v.mp4", false)]);
+    again.forget(now);
+    assert!(again.now == was && again.undoes().1);
+    // Away from the strip is the end, on it the nearest place.
+    f.now = vec![Piece::whole(0, 0, 300), Piece::whole(1, 1, 300)];
+    let ends = [(10.0, 50.0), (240.0, 50.0), (660.0, 50.0), (690.0, 50.0), (10.0, -300.0), (920.0, 50.0)].map(|(x, y)| f.between(x, y, now + Duration::from_secs(9)));
+    assert_eq!(ends, [0, 1, 1, 2, 2, 2]);
+}
+
+/// One with sound comes to a film without: from then on there is a lane and
+/// a sign for it, which come up, and the first one is silent beside it.
+#[test]
+fn one_with_sound_brings_the_lane() {
+    let (mut f, mut now) = (five(), std::time::Instant::now());
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
+    f.grows(now);
+    assert_eq!((f.tall(), f.room(Sign::Mute)), (strip::foot(false), 0.0));
+    f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", true)], not: vec![] }, now);
+    f.grows(now);
+    assert!(f.loud && f.signs().contains(&Sign::Mute) && f.tall() == strip::foot(false));
+    f.sized((600, 340), now);
+    assert_eq!(f.shown, (640, 360), "not on its way there");
+    now += Duration::from_millis(80);
+    f.grows(now);
+    assert!(f.tall() > strip::foot(false) && f.tall() < strip::foot(true) && f.busy(now));
+    now += Duration::from_secs(1);
+    f.grows(now);
+    assert_eq!((f.tall(), f.room(Sign::Mute)), (strip::foot(true), 1.0));
+    // The large picture is smaller now: what there is stays until it is there anew.
+    f.shown = (4, 4);
+    f.lies = true;
+    let at = f.picture().unwrap().at;
+    f.sharp = vec![(at, Pic::new(Pixmap::new(4, 2).unwrap()))];
+    assert!(f.has(at));
+    f.sized((8, 8), now);
+    assert!(!f.has(at) && f.best(at, 0).is_some());
+    f.keep(at, Pixmap::new(4, 2).unwrap());
+    assert!(!f.has(at) && f.sharp.len() == 1);
+    let size = f.size(at.0);
+    f.keep(at, Pixmap::new(size.0, size.1).unwrap());
+    assert!(f.has(at) && f.sharp.len() == 1);
+    let g = graph::graph(&f.reels, &f.now, 0, None);
+    assert!(g.sound.as_ref().is_some_and(|s| s.contains("anullsrc") && s.contains("[1:a:0]")));
+    // Without it there is nothing of that, and the first film is as it was.
+    f.undo(now);
+    assert!(graph::graph(&f.reels, &f.now, 0, None).sound.is_none());
+    assert!(f.make(now).is_none());
+}
+
+#[test]
+fn the_shelf_has_what_take_and_the_bench_made() {
+    let is = |n: &str| shelf::ours(std::path::Path::new(n));
+    for n in ["2026-12-22-160512_dotshell.mp4", "/a/2026-12-22-160512-2_dotshell.mp4", "2026-12-22-160512_dotshell-cut.mp4", "2026-12-22-160512-12_dotshell-cut-31.mp4", "2026-12-22-160512_dotshell-cut-2-cut-cut-9.mp4"] {
+        assert!(is(n), "{n}");
+    }
+    for n in ["holiday.mp4", "2026-12-22-160512_dotshell.mkv", "2026-12-22-160512_dotshell.mp4.part", "2026-12-22-160512_dotshell-cut-.mp4", "2026-12-22-160512_dotshell-2.mp4", "2026-12-22-160512_dotshell-cut2.mp4", "x2026-12-22-160512_dotshell.mp4", "_dotshell.mp4", "-cut.mp4", ".mp4", "2026-12-22-160512_dotshell-my.mp4"] {
+        assert!(!is(n), "{n}");
+    }
+    let dir = std::env::temp_dir().join(format!("dotshell-shelf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("2026-12-22-160500_dotshell.mp4")).unwrap();
+    let name = |i: u32| dir.join(format!("2026-12-22-16051{i}_dotshell.mp4"));
+    let t = std::time::SystemTime::now();
+    for i in 0..8 {
+        let f = std::fs::File::create(name(i)).unwrap();
+        // (By when it was made, not by its name.)
+        f.set_modified(t - Duration::from_secs(100 * (i as u64 ^ 1))).unwrap();
+    }
+    std::fs::write(dir.join("holiday.mp4"), "").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", dir.join("2026-12-23-160512_dotshell.mp4")).unwrap();
+    assert_eq!(shelf::last(&dir, &name(0)), [5, 2, 3, 1].map(name).iter().fold(vec![name(4)], |mut v, n| { v.push(n.clone()); v }));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(shelf::last(&dir, &name(0)).is_empty());
+}
+
+/// A click or Enter takes one; Escape and a click beside it put them away,
+/// and nothing else is done by that.
+#[test]
+fn the_shelf_is_open_until_one_is_taken() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    let late = now + Duration::from_secs(1);
+    let key = |code| Key { code, ch: None, shift: false, ctrl: false, alt: false, logo: false };
+    let area = [64.0, 700.0, 1856.0, 700.0 + strip::foot(false)];
+    f.stands(area);
+    assert!(!f.shelf_key(&key(keys::ESC), now), "it is the bench's");
+    let plus = (1856.0 - 10.0, 760.0);
+    f.hover(Some(plus), now);
+    assert!(f.grips() == Some(Grip::More) && f.press(plus.0, plus.1, now) && f.shelf.open && !f.held());
+    let films: Vec<PathBuf> = ["a", "b", "c"].map(PathBuf::from).to_vec();
+    // (That of one that was put away before it had come.)
+    f.takes(Seen::Shelf(0, films.clone()), now);
+    assert!(f.shelf.waits());
+    f.takes(Seen::Shelf(1, films.clone()), now);
+    f.takes(Seen::Glance { id: 1, i: 0, px: Pixmap::new(96, 54).unwrap(), long: 90 }, now);
+    f.takes(Seen::Glance { id: 1, i: 9, px: Pixmap::new(96, 54).unwrap(), long: 90 }, now);
+    let was = f.now.clone();
+    assert!(f.press(300.0, 760.0, late) && !f.shelf.open && !f.held() && f.now == was && !f.reads());
+    // By keys: the newest first.
+    f.key(&key(30), late);
+    f.takes(Seen::Shelf(2, films.clone()), late);
+    for k in [keys::LEFT, keys::LEFT, keys::LEFT, keys::RIGHT] {
+        assert!(f.shelf_key(&key(k), late));
+    }
+    assert!(f.head == 0 && f.shelf_key(&key(keys::ENTER), late) && f.reads() && !f.shelf.open);
+    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: vec!["b".into()] }, late));
+    f.key(&key(30), late);
+    f.takes(Seen::Shelf(3, vec![]), late);
+    for k in [keys::LEFT, keys::RIGHT, keys::HOME, keys::END] {
+        assert!(f.shelf_key(&key(k), late));
+    }
+    assert!(f.shelf_key(&key(keys::ESC), late) && !f.shelf.open && !f.shelf_key(&key(keys::ESC), late));
+    // Another key is the strip's.
+    f.key(&key(30), late);
+    f.key(&key(keys::END), late);
+    f.key(&key(31), late);
+    assert!(!f.shelf.open);
 }

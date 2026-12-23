@@ -153,6 +153,16 @@ pub fn remove(p: &mut Vec<Piece>, i: usize) -> bool {
     true
 }
 
+/// Others come in before the ith, or after the last.
+pub fn put(p: &mut Vec<Piece>, i: usize, new: Vec<Piece>) {
+    let i = i.min(p.len());
+    if let Some(next) = p.get_mut(i) {
+        next.over = 0;
+    }
+    p.splice(i..i, new);
+    tidy(p);
+}
+
 /// To another place among the others.
 pub fn shift(p: &mut Vec<Piece>, from: usize, to: usize) {
     if from == to || from >= p.len() {
