@@ -196,6 +196,14 @@ impl On {
         }
     }
 
+    /// It is not as it came.
+    pub fn marked(&self) -> bool {
+        match self {
+            On::Marks(m) => m.marked(),
+            On::Film(f) => f.marked(),
+        }
+    }
+
     pub fn undoes(&self) -> (bool, bool) {
         match self {
             On::Marks(m) => m.undoes(),

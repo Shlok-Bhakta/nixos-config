@@ -189,6 +189,11 @@ impl Marks {
         }
     }
 
+    /// It is not as it came.
+    pub fn marked(&self) -> bool {
+        self.held() || self.steps.made() != self.before.made()
+    }
+
     /// Whether there is something to undo, and to do again.
     pub fn undoes(&self) -> (bool, bool) {
         (self.held() || !self.steps.made().is_empty(), self.steps.more())
@@ -275,7 +280,9 @@ impl Marks {
     }
 
     fn touch(&mut self, was: Option<&Mark>, now: Option<&Mark>) {
-        let p = Paper { px: &[], w: self.size.0 as i32, h: self.size.1 as i32 };
+        // (Nothing of it is baked before it is there.)
+        let Some(raw) = self.raw.clone() else { return };
+        let p = paper(&raw);
         for part in changed(was, now, &p) {
             self.stale(part);
         }

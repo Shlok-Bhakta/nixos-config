@@ -486,6 +486,11 @@ impl Film {
         }
     }
 
+    /// It is not as it came.
+    pub fn marked(&self) -> bool {
+        self.hold.as_ref().is_some_and(|h| h.moved) || self.steps.made() != self.before.made()
+    }
+
     pub fn undoes(&self) -> (bool, bool) {
         (self.hold.as_ref().is_some_and(|h| h.moved) || !self.steps.made().is_empty(), self.steps.more())
     }

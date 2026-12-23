@@ -324,7 +324,12 @@ impl App {
         if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
             crate::clip::leave(self);
             crate::cut::leave(self);
-            crate::contact::send_off(self, true);
+            // (A table is put away, and what is on it is kept.)
+            if kind != Kind::Idle && self.st.bench.as_ref().is_some_and(|t| t.open) {
+                crate::bench::back(self);
+            } else {
+                crate::contact::send_off(self, true);
+            }
             crate::contact::cancel(self);
         }
         // (What is only looked at in between puts a table away, not its print.)

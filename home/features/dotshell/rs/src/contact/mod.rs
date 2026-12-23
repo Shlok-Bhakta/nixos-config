@@ -161,7 +161,7 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
         app.flush();
     }
     app.st.contact.take(monitor, cut, now, |w, h| shrink(&rgba, size, (w, h)));
-    (app.png, app.negative) = (None, None);
+    (app.png, app.negative, app.reader) = (None, None, None);
     let place = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| f.place(cut));
     match place.filter(|_| app.st.contact.print.is_some()) {
         Some(from) if to == To::Mark => {

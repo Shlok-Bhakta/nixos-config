@@ -153,8 +153,8 @@ impl Shoot {
     }
 
     fn sets_off(&mut self, st: &mut State, now: Instant) {
-        if st.bench.as_mut().is_some_and(|t| t.takes()) {
-            self.print.iter_mut().for_each(|h| h.dirty = true);
+        if bench::takes(st, now) {
+            self.table.iter_mut().chain(&mut self.print).for_each(|h| h.dirty = true);
         }
         if bench::sets_off(st, now) {
             self.uncover(st);

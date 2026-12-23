@@ -165,10 +165,20 @@ pub fn seen(app: &mut App) {
 /// A frame of the table's has been on screen: the first, or perhaps the first
 /// with the print in it, which goes from its corner then.
 pub fn shown(app: &mut App) {
-    if app.st.bench.as_mut().is_some_and(Table::takes) {
+    if takes(&mut app.st, Instant::now()) {
         app.dirty_kind(Kind::Print);
+        app.dirty_kind(Kind::Table);
     }
     seen(app);
+}
+
+/// True: with this frame the table has the print, and both begin to move.
+pub fn takes(st: &mut State, now: Instant) -> bool {
+    let takes = st.bench.as_mut().is_some_and(|t| t.takes(now));
+    if let Some(p) = st.contact.print.as_mut().filter(|_| takes) {
+        p.sets_out(now);
+    }
+    takes
 }
 
 /// False: it has already.
@@ -191,7 +201,10 @@ pub fn done(app: &mut App) {
     if crate::idle::locked() {
         return crate::contact::purge(app);
     }
-    if let Some(made) = goes_back(&mut app.st, true, Instant::now()) {
+    // (Then the clock: a large picture takes a while to be made, and the way
+    // back would be half over.)
+    let Some(work) = works(&mut app.st, true, Instant::now()) else { return };
+    if let Some(made) = goes_home(&mut app.st, work, Instant::now()) {
         match made {
             Made::Film(order) => film::write::give(app, Some(order)),
             Made::Same if app.st.contact.print.as_ref().is_some_and(|p| p.film.is_some()) => film::write::give(app, None),
@@ -213,9 +226,20 @@ pub fn back(app: &mut App) {
 /// The table is shut and the print on its way to its corner, with what was
 /// done just now or without. None: there is no open table.
 pub fn goes_back(st: &mut State, keep: bool, now: Instant) -> Option<Made> {
-    let (Some(t), Some(p)) = (st.bench.as_mut().filter(|t| t.open), st.contact.print.as_mut()) else { return None };
+    works(st, keep, now).and_then(|w| goes_home(st, w, now))
+}
+
+type Work = (Made, Option<tiny_skia::Pixmap>);
+
+fn works(st: &mut State, keep: bool, now: Instant) -> Option<Work> {
+    let (Some(t), Some(p)) = (st.bench.as_mut().filter(|t| t.open), st.contact.print.as_ref()) else { return None };
     let made = t.on.ends(keep, now);
     let photo = t.on.photo(&made, p.photo_size());
+    Some((made, photo))
+}
+
+fn goes_home(st: &mut State, (made, photo): Work, now: Instant) -> Option<Made> {
+    let (Some(t), Some(p)) = (st.bench.as_mut().filter(|t| t.open), st.contact.print.as_mut()) else { return None };
     match &t.on {
         On::Marks(m) => p.steps = m.steps.clone(),
         On::Film(m) => {
