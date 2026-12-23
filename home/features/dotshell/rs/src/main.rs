@@ -143,6 +143,7 @@ fn main() {
         Some("--bench") => return bar::bench(),
         Some("--capture") => return privacy::watch(),
         Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
+        Some("--codes") => std::process::exit(words::code::run()),
         Some("--read") if args.len() > 2 => std::process::exit(words::run(&args[2], args.get(3).and_then(|k| k.parse().ok()).unwrap_or(1.0))),
         #[cfg(feature = "gpu")]
         Some("--gpu-probe") => std::process::exit(gfx::probe::run()),
