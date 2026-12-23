@@ -179,10 +179,15 @@ enum Said {
 
 /// The bench is done with it. An order for nothing: the first film as it is.
 pub fn give(app: &mut App, order: Option<Order>) {
+    app.st.contact.print.iter_mut().filter_map(|p| p.film.as_mut()).for_each(|f| f.stays = false);
     let order = match order {
         // Nothing was done: that is what one pastes.
         None => return app.st.contact.print.is_some().then(|| copy(app)).unwrap_or_default(),
         Some(o) if o.pieces.is_empty() => {
+            // (Whatever was owed is not any more.)
+            if let Some(p) = app.st.contact.print.as_mut() {
+                p.worked(true);
+            }
             let film = o.reels[0].path.clone();
             app.png = Some(Goods::File(film.clone()));
             plays(app, film);

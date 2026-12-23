@@ -120,7 +120,10 @@ pub fn handle(app: &mut App, ask: Ask) {
         Ask::Mark => bench::mark(app),
         Ask::Words => words::ask(app),
         Ask::Done => bench::done(app),
-        Ask::Back => bench::back(app),
+        Ask::Back => {
+            bench::back(app);
+            app.st.contact.print.iter_mut().filter_map(|p| p.film.as_mut()).for_each(|f| f.stays = false);
+        }
     }
 }
 

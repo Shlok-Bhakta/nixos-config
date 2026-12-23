@@ -490,7 +490,7 @@ impl View for TableView {
                         t.on.lies();
                         cx.st.contact.print.iter_mut().for_each(|p| p.be_out(cx.now));
                     }
-                    t.on.press(at, cx.now);
+                    t.on.press(at, x, cx.now);
                 }
             }
             Pointer::Release { x, y, button: BTN_LEFT } => {

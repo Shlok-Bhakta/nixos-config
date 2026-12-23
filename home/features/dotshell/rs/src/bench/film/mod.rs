@@ -114,6 +114,8 @@ struct Hold {
     /// A piece lies over the one beside it: which comes up over the one
     /// before, and in how many.
     over: Vec<(usize, u32)>,
+    /// The playhead was there.
+    from: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -126,6 +128,8 @@ pub enum Grip {
     Fade(usize, bool),
     /// A piece itself.
     Piece(usize),
+    /// The large picture: pulled, it goes to and fro as the playhead does.
+    Picture,
 }
 
 pub struct Film {
@@ -253,8 +257,8 @@ impl Film {
                 }
                 self.keep((of, k), px);
             }
-            Seen::Rests(of, k) => {
-                if self.sharp.iter().all(|s| s.0 != (of, k)) {
+            Seen::Rests(of, k, by_itself) => {
+                if by_itself && self.sharp.iter().all(|s| s.0 != (of, k)) {
                     self.blank.push((of, k));
                 }
                 self.asked = self.asked.filter(|a| *a != (of, k));
@@ -274,7 +278,8 @@ impl Film {
         let Some(l) = self.picture() else { return };
         while self.sharp.len() > most {
             // The furthest from where one looks goes.
-            let far = |a: &At| if a.0 == l.at.0 { a.1.abs_diff(l.at.1) } else { u32::MAX };
+            // (Not what one looks at, of which there may be two.)
+            let far = |a: &At| if *a == l.at || l.over.is_some_and(|o| o.0 == *a) { 0 } else if a.0 == l.at.0 { a.1.abs_diff(l.at.1) } else { u32::MAX };
             let Some(i) = (0..self.sharp.len()).max_by_key(|i| far(&self.sharp[*i].0)) else { return };
             self.sharp.swap_remove(i).1.forget();
         }
@@ -365,6 +370,8 @@ impl Film {
             self.back = n < self.head;
             self.head = n;
             self.still = None;
+            // (What never came is asked for once more.)
+            self.blank.clear();
         }
         self.want(now);
     }
@@ -394,6 +401,7 @@ impl Film {
         }
         if self.head >= pieces::long(&self.now) {
             self.head = 0;
+            self.still = None;
         }
         self.eye.rest();
         self.asked = None;
@@ -513,6 +521,9 @@ impl Film {
             I | O => self.change(now, |f| {
                 let i = f.chosen_piece();
                 let (at, p) = (pieces::starts(&f.now)[i], f.now[i]);
+                if k.code == I && f.head >= at + p.long() {
+                    return false;
+                }
                 // (At the very end one sees the last one still.)
                 let j = (f.head - at).min(p.long() - 1);
                 // (The picture one sees is the first one, or the last.)
@@ -529,13 +540,18 @@ impl Film {
         }
     }
 
+    /// The pointer is changing something.
+    fn changes(&self) -> bool {
+        self.hold.as_ref().is_some_and(|h| h.moved && !matches!(h.what, Grip::Head | Grip::Picture))
+    }
+
     /// It is not as it came.
     pub fn marked(&self) -> bool {
-        self.hold.as_ref().is_some_and(|h| h.moved) || self.due || self.steps.made() != self.before.made()
+        self.changes() || self.due || self.steps.made() != self.before.made()
     }
 
     pub fn undoes(&self) -> (bool, bool) {
-        (self.hold.as_ref().is_some_and(|h| h.moved) || !self.steps.made().is_empty(), self.steps.more())
+        (self.changes() || !self.steps.made().is_empty(), self.steps.more())
     }
 
     pub fn undo(&mut self, now: Instant) {
@@ -623,12 +639,34 @@ impl Film {
     }
 
     pub fn press(&mut self, x: f32, y: f32, now: Instant) -> bool {
-        let Some(what) = self.grip(x, y, now) else { return false };
+        self.grip(x, y, now).map(|g| self.take(g, x, now)).is_some()
+    }
+
+    /// The large picture is pressed.
+    pub fn press_picture(&mut self, x: f32, now: Instant) {
+        if !self.reels.is_empty() {
+            self.take(Grip::Picture, x, now);
+        }
+    }
+
+    /// The pointer lets go. A click on the picture plays, or stops.
+    pub fn release(&mut self, now: Instant) {
+        let clicked = self.hold.as_ref().is_some_and(|h| h.what == Grip::Picture && !h.moved);
         self.settle(now);
-        self.stop(now);
+        if clicked {
+            self.does(Sign::Play, now);
+        }
+    }
+
+    fn take(&mut self, what: Grip, x: f32, now: Instant) {
+        self.settle(now);
+        if what != Grip::Picture {
+            self.stop(now);
+        }
         let spots = self.spots(now);
         let (scale, origin) = self.strip.fits(&self.now);
         match what {
+            Grip::Picture => {}
             Grip::Head => self.go(self.strip.when(&self.now, &spots, x), now),
             Grip::End(i, right) => {
                 let s = pieces::starts(&self.now);
@@ -639,9 +677,8 @@ impl Film {
             Grip::Fade(..) => {}
             Grip::Piece(_) => self.go(self.strip.when(&self.now, &spots, x), now),
         }
-        self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x, over: vec![] });
+        self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x, over: vec![], from: self.head });
         self.want(now);
-        true
     }
 
     /// The pointer pulls it there. False: it has hold of nothing.
@@ -653,8 +690,13 @@ impl Film {
             return true;
         }
         (h.moved, h.at) = (true, x);
-        let (what, was, scale) = (h.what, h.was.clone(), h.scale);
+        let (what, was, scale, from) = (h.what, h.was.clone(), h.scale, h.from);
         match what {
+            Grip::Picture => {
+                // (As far as on the strip, but from where it is.)
+                self.stop(now);
+                self.go((from as f32 + by / scale).round().max(0.0) as u32, now);
+            }
             Grip::Head => {
                 let spots = self.spots(now);
                 self.go(self.strip.when(&self.now, &spots, x), now);
@@ -720,7 +762,7 @@ impl Film {
     pub fn settle(&mut self, now: Instant) {
         let Some(h) = self.hold.take() else { return };
         self.want(now);
-        if h.what == Grip::Head || !h.moved {
+        if matches!(h.what, Grip::Head | Grip::Picture) || !h.moved {
             return;
         }
         let from = self.strip.held(&self.now, &h, now);

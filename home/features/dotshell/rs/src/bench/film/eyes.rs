@@ -25,8 +25,9 @@ pub enum Seen {
     Film(Option<Arc<Reel>>),
     Small { of: usize, i: usize, px: Pixmap },
     Sharp { of: usize, k: u32, px: Pixmap },
-    /// The child that was asked for this picture has come to its end.
-    Rests(usize, u32),
+    /// The child that was asked for this picture has come to its end; true:
+    /// by itself, so it never will show it.
+    Rests(usize, u32, bool),
 }
 
 /// A child that anybody may end, once and for all.
@@ -157,6 +158,8 @@ struct Wish {
     /// The film, its picture, the size; and whether it is going back.
     want: Option<(Arc<Reel>, usize, u32, (u32, u32), bool)>,
     over: bool,
+    /// How often it was called off.
+    off: u32,
 }
 
 /// So many come with the one asked for, on the side it is moving to.
@@ -167,14 +170,14 @@ impl Sharp {
         let s = Sharp { wish: Default::default(), kid: Kid::default() };
         let (wish, kid) = (s.wish.clone(), s.kid.clone());
         let _ = std::thread::Builder::new().name("sharp".into()).spawn(move || loop {
-            let (r, of, k, size, back) = {
+            let ((r, of, k, size, back), off) = {
                 let mut w = wish.0.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
                     if w.over {
                         return;
                     }
                     if let Some(x) = w.want.take() {
-                        break x;
+                        break (x, w.off);
                     }
                     w = wish.1.wait(w).unwrap_or_else(|e| e.into_inner());
                 }
@@ -205,7 +208,8 @@ impl Sharp {
                 drop(out);
                 kid.stop();
             }
-            if tx.send(Seen::Rests(of, k)).is_err() {
+            let by_itself = wish.0.lock().unwrap_or_else(|e| e.into_inner()).off == off;
+            if tx.send(Seen::Rests(of, k, by_itself)).is_err() {
                 return;
             }
         });
@@ -219,7 +223,9 @@ impl Sharp {
 
     /// Nothing is wanted any more, for now.
     pub fn rest(&self) {
-        self.wish.0.lock().unwrap_or_else(|e| e.into_inner()).want = None;
+        let mut w = self.wish.0.lock().unwrap_or_else(|e| e.into_inner());
+        (w.want, w.off) = (None, w.off + 1);
+        drop(w);
         self.kid.stop();
     }
 }

@@ -178,6 +178,26 @@ fn what_is_written_is_what_the_pieces_say() {
         drop(play);
     }
     assert_eq!(std::fs::read(&quick).unwrap(), before, "the first film is as it was");
+    // A look that is called off is no picture that can't be seen.
+    let (tx, rx) = channel::channel();
+    let eye = Sharp::new(tx);
+    let all = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let mut lp = smithay_client_toolkit::reexports::calloop::EventLoop::<()>::try_new().unwrap();
+    let to_ = all.clone();
+    lp.handle().insert_source(rx, move |ev, _, _| to_.borrow_mut().extend(if let channel::Event::Msg(s) = ev { Some(s) } else { None })).unwrap();
+    for i in 0..16u32 {
+        eye.ask(&reels[0], (0, 190 - i * 9), (640, 640), false);
+        std::thread::sleep(Duration::from_millis(i as u64 * 4));
+        eye.rest();
+        lp.dispatch(Duration::from_millis(60), &mut ()).unwrap();
+    }
+    eye.ask(&reels[0], (0, 3), (64, 64), false);
+    std::thread::sleep(Duration::from_millis(600));
+    lp.dispatch(Duration::from_millis(60), &mut ()).unwrap();
+    let came = |k: u32| all.borrow().iter().any(|s| matches!(s, Seen::Sharp { k: j, .. } if *j == k));
+    let gone: Vec<(u32, bool)> = all.borrow().iter().filter_map(|s| if let Seen::Rests(_, k, by) = s { Some((*k, *by)) } else { None }).collect();
+    assert!(gone.iter().all(|(k, by)| !by || came(*k)) && gone.iter().any(|g| !came(g.0)), "{gone:?}");
+    assert!(came(3) && gone.last() == Some(&(3, true)), "{gone:?}");
     // One that is called off leaves nothing, nor does one that can't be.
     let had = std::fs::read_dir(&dir).unwrap().count();
     let kid = Kid::default();
@@ -372,8 +392,7 @@ fn nothing_comes_back_that_was_cut_off() {
     assert_eq!((f.now[0].b, f.steps.made().len()), (200, 1), "O at the end");
     f.head = 200;
     key(&mut f, 23);
-    assert_eq!((f.now[0].a, f.now[0].b), (199, 200), "I there keeps the last one");
-    f.undo(now);
+    assert_eq!((f.now[0].a, f.now[0].b), (0, 200), "I there does nothing");
     f.head = 100;
     f.does(Sign::Split, now);
     f.does(Sign::Cross, now);
@@ -410,4 +429,53 @@ fn a_fade_is_pulled_by_what_it_ends_with() {
     assert!((50..70).contains(&red(&f)), "{}", red(&f));
     assert!(f.press(886.0, 27.0, now) && f.pull(796.0, now));
     assert_eq!((f.now[0].outs, f.head, f.picture().map(|l| (l.at.1, l.light))), (30, 0, Some((269, 1.0))));
+}
+
+/// What one looks at is not thrown out for want of room, nor taken for
+/// blank because looking for it was called off.
+#[test]
+fn what_is_looked_at_stays() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    f.shown = (1920, 1080);
+    (f.now, f.head) = (vec![Piece { b: 100, ..Piece::whole(0, 0, 300) }, Piece { a: 200, over: 30, ..Piece::whole(1, 0, 300) }], 85);
+    let l = f.picture().unwrap();
+    assert_eq!((l.at.1, l.over.unwrap().0 .1), (85, 215));
+    for k in (78..=92).chain([215]) {
+        f.takes(Seen::Sharp { of: 0, k, px: Pixmap::new(2, 2).unwrap() }, now);
+    }
+    assert!(f.sharp.len() < 12 && f.has((0, 85)) && f.has((0, 215)));
+    f.takes(Seen::Rests(0, 40, false), now);
+    assert!(!f.has((0, 40)));
+    f.takes(Seen::Rests(0, 40, true), now);
+    assert!(f.has((0, 40)));
+    f.go(41, now);
+    assert!(!f.has((0, 40)), "asked once more");
+    // At the end; played again, that is not what one sees until it begins.
+    f.head = long(&f.now);
+    f.still = Some((f.head, Pic::new(Pixmap::new(2, 2).unwrap())));
+    f.start(now);
+    assert!(f.still.is_none() && f.head == 0 && f.plays());
+}
+
+/// The large picture: a click plays; pulled, it goes to and fro, however
+/// many pieces there are, and moves none.
+#[test]
+fn the_large_picture_scrubs() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    f.stands([0.0, 0.0, 900.0, strip::FOOT]);
+    f.head = 150;
+    f.does(Sign::Split, now);
+    let was = f.now.clone();
+    f.press_picture(400.0, now);
+    assert!(f.pull(340.0, now) && f.head == 130 && !f.changes());
+    assert!(f.pull(-4000.0, now) && f.head == 0);
+    f.release(now);
+    assert!(f.now == was && !f.plays() && f.steps.made().len() == 1);
+    f.press_picture(400.0, now);
+    f.pull(402.0, now);
+    f.release(now);
+    assert!(f.plays());
+    f.press_picture(400.0, now);
+    f.release(now);
+    assert!(!f.plays());
 }

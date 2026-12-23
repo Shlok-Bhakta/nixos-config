@@ -105,6 +105,9 @@ pub struct Film {
     /// Its pieces, if it has been cut; and the new film in the making.
     pub cut: Option<Cut>,
     pub works: Option<Works>,
+    /// The bench was put away by something else, with cuts on it: it stays
+    /// until somebody comes back to it.
+    pub stays: bool,
 }
 
 /// A film that is being written, and how far that is.
@@ -215,7 +218,7 @@ impl Print {
     pub fn film(monitor: &str, screen: (f32, f32), from: Rect, frames: Vec<Pixmap>) -> Option<Print> {
         let first = frames.first()?.clone();
         let mut p = Print::make(monitor, screen, from, Scrim::default(), true, |_, _| first);
-        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false, cut: None, works: None });
+        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false, cut: None, works: None, stays: false });
         Some(p)
     }
 
@@ -486,7 +489,8 @@ impl Print {
             }
             return;
         }
-        let run = !reads && !self.works() && !self.away() && self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
+        let stays = self.film.as_ref().is_some_and(|f| f.stays);
+        let run = !reads && !stays && !self.works() && !self.away() && self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
         match (run, self.since) {
             (true, None) => self.since = Some(now),
             (false, Some(s)) => {

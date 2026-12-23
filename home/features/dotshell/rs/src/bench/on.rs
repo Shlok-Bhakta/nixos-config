@@ -144,12 +144,12 @@ impl On {
         }
     }
 
-    /// The button is down on the picture, there in the screen's pixels.
-    pub fn press(&mut self, at: (f32, f32), now: Instant) {
+    /// The button is down on the picture, there in the screen's pixels; `x`
+    /// as the shell counts.
+    pub fn press(&mut self, at: (f32, f32), x: f32, now: Instant) {
         match self {
             On::Marks(m) => m.press(at),
-            // (As with any player.)
-            On::Film(f) => f.does(film::Sign::Play, now),
+            On::Film(f) => f.press_picture(x, now),
         }
     }
 
@@ -179,7 +179,7 @@ impl On {
     pub fn settle(&mut self, now: Instant) {
         match self {
             On::Marks(m) => m.settle(),
-            On::Film(f) => f.settle(now),
+            On::Film(f) => f.release(now),
         }
     }
 
@@ -188,7 +188,7 @@ impl On {
         match self {
             On::Marks(m) => (m.held() || within).then_some(Shape::Crosshair),
             On::Film(f) => f.grips().map(|g| match g {
-                film::Grip::Head => Shape::ColResize,
+                film::Grip::Head | film::Grip::Picture => Shape::ColResize,
                 film::Grip::End(..) => Shape::EwResize,
                 film::Grip::Fade(_, false) => Shape::NeswResize,
                 film::Grip::Fade(_, true) => Shape::NwseResize,

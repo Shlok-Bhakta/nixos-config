@@ -218,7 +218,9 @@ pub fn done(app: &mut App) {
 /// just now can be had back with Ctrl+Shift+Z.
 pub fn back(app: &mut App) {
     seen(app);
+    let cuts = app.st.bench.as_ref().is_some_and(|t| t.open && matches!(t.on, On::Film(_)) && t.on.marked());
     if goes_back(&mut app.st, false, Instant::now()).is_some() {
+        app.st.contact.print.iter_mut().filter_map(|p| p.film.as_mut()).for_each(|f| f.stays = cuts);
         lands(app);
     }
 }
