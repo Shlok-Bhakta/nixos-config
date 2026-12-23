@@ -361,7 +361,13 @@ fn main() {
                     if line == "shot" {
                         clip::off(app);
                         cut::off(app);
-                        contact::capture::ask(app, stream, false);
+                        contact::capture::ask(app, stream, contact::What::Picture);
+                        continue;
+                    }
+                    if line == "pick" {
+                        clip::off(app);
+                        cut::off(app);
+                        contact::capture::ask(app, stream, contact::What::Colour);
                         continue;
                     }
                     // The same to film; and what is being filmed ends.
@@ -372,7 +378,7 @@ fn main() {
                             ipc::reply(&stream, "ok");
                         } else {
                             take::hush(app);
-                            contact::capture::ask(app, stream, true);
+                            contact::capture::ask(app, stream, contact::What::Film);
                         }
                         continue;
                     }

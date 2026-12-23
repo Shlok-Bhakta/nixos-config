@@ -215,6 +215,8 @@ impl Shoot {
     pub fn handle(&mut self, st: &mut State, text: &mut Text, now: Instant, f: u64, with: With, ask: Ask) {
         let mut outs = vec![];
         match ask {
+            // (Not in the tour.)
+            Ask::Look | Ask::Step(..) | Ask::Pick => {}
             Ask::Ready(_) if st.contact.sel.as_ref().is_some_and(|s| s.to == To::Mark) => {}
             Ask::Ready(_) => self.flight = Some(Hung::open(Box::new(FlightView::new(false)), &mut cx(st, text, &mut outs, now), f, with)),
             Ask::Cancel => self.cancel(st, now),

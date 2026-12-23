@@ -146,6 +146,76 @@ fn sound_is_asked_for_each_time() {
     assert!(!d.st.contact.sel.as_ref().unwrap().sound);
 }
 
+/// The loupe: what is round a pixel, and no more than there is.
+#[test]
+fn the_loupe_shows_the_pixels_there_are() {
+    use super::loupe::{hex, name, Loupe, FAR, SIDE};
+    let px = (40u32, 30u32);
+    // Every pixel says where it is.
+    let cut = |[x, y, w, h]: [u32; 4]| (y..y + h).flat_map(|v| (x..x + w).flat_map(move |u| [u as u8, v as u8, 7, 255])).collect::<Vec<u8>>();
+    let mut l = Loupe::default();
+    for at in [(0, 0), (39, 29), (20, 15), (39, 0), (3, 29)] {
+        let p = Loupe::patch(at, px);
+        assert!(p[0] + p[2] <= px.0 && p[1] + p[3] <= px.1);
+        l.sees(at, p, &cut(p), Instant::now());
+        assert_eq!(l.colour(), Some([at.0 as u8, at.1 as u8, 7]));
+        for (i, c) in l.cells.iter().enumerate() {
+            let (u, v) = (at.0 as i32 + i as i32 % SIDE - FAR, at.1 as i32 + i as i32 / SIDE - FAR);
+            let there = u >= 0 && v >= 0 && u < px.0 as i32 && v < px.1 as i32;
+            assert_eq!(*c, there.then_some([u as u8, v as u8, 7]), "{u},{v} round {at:?}");
+        }
+    }
+    assert_eq!((hex([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf8])), ("#cba6f7".into(), Some("MAUVE"), None));
+}
+
+/// By hand and by key, and once.
+#[test]
+fn a_click_picks_the_colour_under_it() {
+    use super::loupe::Loupe;
+    let key = |code, shift| Key { code, ch: None, ctrl: false, shift, alt: false, logo: false };
+    let (mut d, mut v) = Desk::new(vec![[0.0, 0.0, 200.0, 200.0]]);
+    d.st.contact.sel.as_mut().unwrap().turn(What::Colour);
+    assert!(v.bare(&d.st));
+    assert_eq!(d.with(|cx| v.pointer(cx, &Pointer::Enter(100.4, 90.0))), [Ask::Look]);
+    assert_eq!(d.with(|cx| v.pointer(cx, &Pointer::Motion(100.4, 90.0))), []);
+    assert_eq!(d.st.contact.sel.as_ref().unwrap().under(), Some(("A".into(), (100, 90))));
+    assert_eq!(d.with(|cx| v.key(cx, &key(keys::LEFT, false))), [Ask::Step(-1, 0)]);
+    assert_eq!(d.with(|cx| v.key(cx, &key(keys::DOWN, true))), [Ask::Step(0, 10)]);
+    assert_eq!(d.with(|cx| v.key(cx, &key(18, false))), [], "nothing is marked");
+    assert_eq!(d.with(|cx| v.pointer(cx, &Pointer::Press { x: 100.0, y: 90.0, button: 0x111 })), [Ask::Cancel]);
+    assert_eq!(d.with(|cx| v.pointer(cx, &Pointer::Press { x: 100.0, y: 90.0, button: BTN_LEFT })), [Ask::Pick]);
+    assert_eq!(d.with(|cx| v.pointer(cx, &Pointer::Release { x: 150.0, y: 120.0, button: BTN_LEFT })), [], "nor is there a box");
+    // Nothing has been seen yet: there is nothing to take.
+    let t = d.now;
+    assert_eq!(d.st.contact.sel.as_mut().unwrap().picked(t), None);
+    let (at, blue) = ((100, 90), [0x89, 0xb4, 0xfa]);
+    let see = |l: &mut Loupe, now| {
+        let p = Loupe::patch(at, (400, 300));
+        let px: Vec<u8> = (0..p[2] * p[3]).flat_map(|i| if i == p[2] * p[3] / 2 { [blue[0], blue[1], blue[2], 255] } else { [200, 30, 30, 255] }).collect();
+        l.sees(at, p, &px, now);
+        l.at = Some(("A".into(), at));
+    };
+    see(d.st.contact.sel.as_mut().unwrap().loupe.as_mut().unwrap(), t);
+    d.draw(&mut v, 400, 300);
+    d.now = t + ms(400);
+    let of = |p: &tiny_skia::Pixmap, x, y| p.pixel(x, y).map(|c| [c.red(), c.green(), c.blue()]).unwrap();
+    let p = d.draw(&mut v, 400, 300);
+    assert_eq!((of(&p, 100, 90), of(&p, 111, 90), p.pixel(300, 200).unwrap().alpha()), (blue, [200, 30, 30], 0));
+    assert!(!v.animating(d.now) && !v.done());
+    // It runs out over the others, and all of it goes.
+    let now = d.now;
+    assert_eq!(d.st.contact.sel.as_mut().unwrap().picked(now), Some(blue));
+    assert_eq!(d.st.contact.sel.as_mut().unwrap().picked(now), None, "once");
+    d.now = now + ms(60);
+    let p = d.draw(&mut v, 400, 300);
+    assert_eq!((of(&p, 111, 90), of(&p, 100 + 55, 90)), (blue, [200, 30, 30]));
+    d.now = now + ms(180);
+    assert_eq!(of(&d.draw(&mut v, 400, 300), 100 + 55, 90), blue);
+    d.now = now + ms(310);
+    let p = d.draw(&mut v, 400, 300);
+    assert!(v.done() && p.data().iter().all(|b| *b == 0));
+}
+
 #[test]
 fn a_drag_takes_a_box_and_a_click_a_window() {
     let take = |cut| Ask::Take { monitor: "A".into(), cut };

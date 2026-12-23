@@ -166,6 +166,8 @@ pub struct App {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     enter_serial: u32,
     hand: Shape,
+    /// There is none to be seen.
+    bare: bool,
     turned: f64,
     pointer_on: Option<wl_surface::WlSurface>,
     key_on: Option<wl_surface::WlSurface>,
@@ -182,7 +184,7 @@ pub struct App {
     /// the one being taken, and how many there were (contact/).
     pub shooter: Option<smithay_client_toolkit::reexports::protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
     pub viewporter: Option<smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter>,
-    pub asked: Option<(Instant, std::os::unix::net::UnixStream, bool)>,
+    pub asked: Option<(Instant, std::os::unix::net::UnixStream, crate::contact::What)>,
     pub shot: Option<crate::contact::capture::Shot>,
     pub shots: u32,
     /// When something was closed last that Hyprland fades out by itself.
@@ -258,6 +260,7 @@ impl App {
             keyboard: None,
             enter_serial: 0,
             hand: Shape::Default,
+            bare: false,
             turned: 0.0,
             pointer_on: None,
             key_on: None,
@@ -1334,9 +1337,8 @@ impl PointerHandler for App {
                     self.enter_serial = serial;
                     self.pointer_on = Some(ev.surface.clone());
                     self.hand = self.wins[i].view.points().unwrap_or(if self.wins[i].view.cross() { Shape::Crosshair } else { Shape::Default });
-                    if let Some(s) = &self.shape {
-                        s.set_shape(serial, self.hand);
-                    }
+                    self.bare = self.wins[i].view.bare(&self.st);
+                    self.point();
                     Pointer::Enter(x, y)
                 }
                 PointerEventKind::Leave { .. } => {
@@ -1395,11 +1397,10 @@ impl PointerHandler for App {
                 } else {
                     Shape::Default
                 };
-                if hand != self.hand {
-                    self.hand = hand;
-                    if let Some(s) = &self.shape {
-                        s.set_shape(self.enter_serial, hand);
-                    }
+                let bare = v.bare(&self.st);
+                if hand != self.hand || bare != self.bare {
+                    (self.hand, self.bare) = (hand, bare);
+                    self.point();
                 }
             }
             self.to_view(i, |v, cx| v.pointer(cx, &p));
@@ -1485,7 +1486,8 @@ impl App {
         // Nor does what is switched on and off by one: on the frozen screens
         // all of them, on a film Space, X and M.
         let film = self.st.bench.as_mut().is_some_and(|t| t.on.film_mut().is_some());
-        if self.st.contact.sel.is_some() || film && matches!(k.code, 57 | 45 | 50) {
+        // (The loupe goes on, pixel by pixel.)
+        if self.st.contact.sel.as_ref().is_some_and(|s| s.what() != crate::contact::What::Colour || !matches!(k.code, 103 | 105 | 106 | 108)) || film && matches!(k.code, 57 | 45 | 50) {
             return;
         }
         let every = Duration::from_millis((1000 / self.kbd.rate.max(1)) as u64);
@@ -1540,6 +1542,15 @@ impl App {
 }
 
 impl App {
+    /// The pointer looks as it is to.
+    fn point(&self) {
+        match (&self.shape, &self.pointer) {
+            (_, Some(p)) if self.bare => p.set_cursor(self.enter_serial, None, 0, 0),
+            (Some(s), _) => s.set_shape(self.enter_serial, self.hand),
+            _ => {}
+        }
+    }
+
     /// Offers `text` as the clipboard, from this process (no wl-copy).
     pub fn copy(&mut self, text: String) {
         let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
