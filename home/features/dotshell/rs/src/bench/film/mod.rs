@@ -230,6 +230,13 @@ pub struct Film {
     asked_at: Instant,
 }
 
+/// What is said of those that are no films: the first two by name.
+fn nameless(names: &[String]) -> Option<(&'static str, String)> {
+    let more = names.len().saturating_sub(2);
+    let first = names.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+    (!names.is_empty()).then(|| ("Not a film", if more > 0 { format!("{first} and {more} more") } else { first }))
+}
+
 /// The letter for the plus.
 const A: u32 = 30;
 
@@ -375,19 +382,22 @@ impl Film {
         let (kid, tx) = (Kid::default(), self.tx.clone());
         self.kids.push(kid.clone());
         let _ = std::thread::Builder::new().name("others".into()).spawn(move || {
-            let (mut reels, mut not) = (vec![], vec![]);
-            for (i, f) in films.iter().enumerate() {
+            let (mut reels, mut none, mut many) = (vec![], vec![], false);
+            for f in &films {
                 if kid.is_over() {
                     return;
                 }
-                match Reel::others(f, &kid).filter(|_| i < room) {
+                match Reel::others(f, &kid) {
+                    _ if kid.is_over() => return,
+                    Some(_) if reels.len() >= room => {
+                        many = true;
+                        break;
+                    }
                     Some(r) => reels.push(Arc::new(r)),
-                    None => not.push(f.file_name().unwrap_or(f.as_os_str()).to_string_lossy().into_owned()),
-                }
-                if i >= room {
-                    break;
+                    None => none.push(f.file_name().unwrap_or(f.as_os_str()).to_string_lossy().into_owned()),
                 }
             }
+            let not = if many { Some(("Too many", format!("{MANY} films is the most."))) } else { nameless(&none) };
             let _ = tx.send(Seen::Others { before, reels, not });
         });
     }

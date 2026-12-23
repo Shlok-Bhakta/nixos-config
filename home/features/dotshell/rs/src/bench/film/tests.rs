@@ -495,7 +495,7 @@ fn nothing_flashes_as_the_pieces_change() {
         ("undo the removal", |f, t| f.undo(t)),
         ("redo the removal", |f, t| f.redo(t)),
         ("undo it once more", |f, t| f.undo(t)),
-        ("another film", |f, t| assert!(f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", false)], not: vec![] }, t))),
+        ("another film", |f, t| assert!(f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", false)], not: None }, t))),
         ("undo that one", |f, t| f.undo(t)),
         ("redo that one", |f, t| f.redo(t)),
     ];
@@ -688,13 +688,19 @@ fn what_is_heard_is_in_step_with_what_is_seen() {
     let loud = dir.join("s_dotshell.mp4");
     let ok = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-y", "-i"]).arg(&mute).args(["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*(300*t+150*t*t)):s=44100:d=3.34", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]).arg(&loud).status();
     assert!(ok.unwrap().success());
-    let reels: Vec<Arc<Reel>> = [&loud, &mute].map(|f| Arc::new(Reel::read(f).unwrap())).to_vec();
-    assert_eq!((reels[0].sound, reels[1].sound), (true, false));
+    // (And one whose times begin somewhere.)
+    let late = dir.join("late.mkv");
+    assert!(Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-y", "-i"]).arg(&loud).args(["-c", "copy", "-output_ts_offset", "3.5"]).arg(&late).status().unwrap().success());
+    let reels: Vec<Arc<Reel>> = [Reel::read(&loud), Reel::read(&mute), Reel::others(&late, &Kid::default())].map(|r| Arc::new(r.unwrap())).to_vec();
+    assert_eq!((reels[0].sound, reels[1].sound, reels[2].sound, reels[2].start > 3.4), (true, false, true, true));
     for seed in 0..8u32 {
         let mut d = Dice(seed * 91 + 3);
         let mut p = vec![Piece::whole(0, 0, 200), Piece::whole(1, 0, 200)];
         if seed > 3 {
             p.push(Piece::whole(20, 1, 200));
+        }
+        if seed % 2 == 0 {
+            p.push(Piece::whole(21, 2, 200));
         }
         (2..3 + seed * 2).for_each(|id| does(&mut p, &mut d, 200, id));
         p[0].loud = 50 + 25 * d.roll(4);
@@ -733,6 +739,8 @@ fn what_is_heard_is_in_step_with_what_is_seen() {
             // (Where a part of it is silent, or two are heard, that says little.)
             let thirds = w.chunks(1_600).map(power).fold(f64::MAX, f64::min);
             let cross = p.iter().enumerate().any(|(i, q)| q.over > 0 && (s[i] as usize * 800) < at + 9_600 && (s[i] + q.over) as usize * 800 > at);
+            // (Nor does it where two meet of a film with whole ms.)
+            let cross = cross || p.iter().zip(&s).skip(1).any(|(q, s)| reels[q.of].coarse && (*s as usize * 800).abs_diff(at + 4_800) < 5_100);
             assert!(thirds < 0.1 || cross || best.abs() <= 96, "{at}: {} ms off, of {p:?}", best as f64 / 48.0);
         }
     }
@@ -914,7 +922,7 @@ fn other(name: &str, sound: bool) -> Arc<Reel> {
 fn others_take_their_place() {
     let (mut f, now) = (five(), std::time::Instant::now());
     f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
-    let come = |f: &mut Film, before, reels: Vec<Arc<Reel>>| assert!(f.takes(Seen::Others { before, reels, not: vec![] }, now));
+    let come = |f: &mut Film, before, reels: Vec<Arc<Reel>>| assert!(f.takes(Seen::Others { before, reels, not: None }, now));
     f.head = 100;
     f.does(Sign::Split, now);
     let second = f.now[1].id;
@@ -948,7 +956,9 @@ fn others_take_their_place() {
     // What can't be read changes nothing.
     f.reading = 1;
     let was = f.now.clone();
-    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: vec!["a.txt".into()] }, now) && f.now == was && !f.reads());
+    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: nameless(&["a.txt".into()]) }, now) && f.now == was && !f.reads());
+    let names = |n: usize| nameless(&(0..n).map(|i| format!("{i}.txt")).collect::<Vec<_>>()).map(|n| n.1);
+    assert_eq!([0, 1, 2, 300].map(names), [None, Some("0.txt".into()), Some("0.txt, 1.txt".into()), Some("0.txt, 1.txt and 298 more".into())]);
     // Left and taken up again: as before, with all of them.
     let cut = f.cut().unwrap();
     let mut again = Film::new("x.mp4".into(), (640, 360), Some(cut), false);
@@ -970,7 +980,7 @@ fn one_with_sound_brings_the_lane() {
     f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
     f.grows(now);
     assert_eq!((f.tall(), f.room(Sign::Mute)), (strip::foot(false), 0.0));
-    f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", true)], not: vec![] }, now);
+    f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", true)], not: None }, now);
     f.grows(now);
     assert!(f.loud && f.signs().contains(&Sign::Mute) && f.tall() == strip::foot(false));
     f.sized((600, 340), now);
@@ -1057,7 +1067,7 @@ fn the_shelf_is_open_until_one_is_taken() {
         assert!(f.shelf_key(&key(k), late));
     }
     assert!(f.head == 0 && f.shelf_key(&key(keys::ENTER), late) && f.reads() && !f.shelf.open);
-    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: vec!["b".into()] }, late));
+    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: None }, late));
     f.key(&key(30), late);
     f.takes(Seen::Shelf(3, vec![]), late);
     for k in [keys::LEFT, keys::RIGHT, keys::HOME, keys::END] {

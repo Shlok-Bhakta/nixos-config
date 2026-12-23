@@ -87,7 +87,7 @@ fn cut(app: &mut App, monitor: &str) {
         // (Another's by now, or one that is on its way out.)
         let Some(t) = app.st.bench.as_mut().filter(|t| t.open) else { return };
         let was = t.on.laid();
-        let not = if let film::eyes::Seen::Others { not, .. } = &seen { not.join(", ") } else { String::new() };
+        let not = if let film::eyes::Seen::Others { not, .. } = &seen { not.clone() } else { None };
         let Some(f) = t.on.film_mut().filter(|f| f.id == id) else { return };
         if !f.takes(seen, now) {
             back(app);
@@ -97,8 +97,8 @@ fn cut(app: &mut App, monitor: &str) {
             app.st.contact.print.iter_mut().for_each(|p| p.go_on(now));
         }
         app.dirty_kind(Kind::Table);
-        if !not.is_empty() {
-            crate::take::say(app, false, "Not a film", &not);
+        if let Some((what, more)) = not {
+            crate::take::say(app, false, what, &more);
         }
     });
 }

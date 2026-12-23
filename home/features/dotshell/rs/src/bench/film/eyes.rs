@@ -29,8 +29,8 @@ pub enum Seen {
     /// How loud its film is, for every sixtieth.
     Wave { of: usize, peaks: Vec<u8> },
     /// Others that were asked for, and before which piece they are to go;
-    /// and the names of those that are none.
-    Others { before: Option<u32>, reels: Vec<Arc<Reel>>, not: Vec<String> },
+    /// and what is to be said of those that do not.
+    Others { before: Option<u32>, reels: Vec<Arc<Reel>>, not: Option<(&'static str, String)> },
     /// The films on the shelf, the newest last; and one of them.
     Shelf(u32, Vec<std::path::PathBuf>),
     Glance { id: u32, i: usize, px: Pixmap, long: u32 },

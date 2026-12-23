@@ -38,6 +38,9 @@ pub struct Reel {
     pub full: bool,
     /// It does not say how its colours are made.
     pub unsaid: bool,
+    /// Its times are whole milliseconds: two parts of its sound that go on
+    /// where the other ends do not quite.
+    pub coarse: bool,
     pub stamp: Option<Stamp>,
 }
 
@@ -180,6 +183,7 @@ impl Reel {
             other: has != size,
             full: get(stream, "color_range").as_deref() == Some("pc"),
             unsaid: !matches!(get(stream, "color_space").as_deref(), Some("bt709" | "smpte170m" | "bt470bg" | "bt2020nc" | "bt2020c" | "smpte240m" | "fcc")),
+            coarse: get(format, "format_name").is_some_and(|f| ["matroska", "flv", "avi", "asf"].iter().any(|n| f.contains(n))),
             stamp: None,
             sound: said.lines().any(|l| l.starts_with("stream|") && get(l, "codec_type").as_deref() == Some("audio")),
             matrix: match get(stream, "color_space").as_deref() {
