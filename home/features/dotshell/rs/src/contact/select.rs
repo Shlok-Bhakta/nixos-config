@@ -202,6 +202,11 @@ impl Sel {
         self.drag = None;
     }
 
+    /// Where the pointer is on its screen.
+    pub fn pointed(&self) -> Option<(f32, f32)> {
+        self.pointer.as_ref().map(|p| (p.1, p.2))
+    }
+
     /// The pixel under the pointer, and its screen.
     pub fn under(&self) -> Option<(String, (u32, u32))> {
         let (m, x, y) = self.pointer.as_ref()?;
@@ -558,7 +563,9 @@ impl View for SelectView {
                 Pointer::Enter(x, y) | Pointer::Motion(x, y) | Pointer::Press { x, y, .. } => at(*x, *y),
                 _ => return,
             };
-            let moved = sel.pointer.replace((self.monitor.clone(), x, y)) != sel.pointer;
+            let was = sel.pointer.replace((self.monitor.clone(), x, y));
+            let still = sel.loupe.as_ref().and_then(|l| l.stepped).is_some_and(|p| (p.0 - x).hypot(p.1 - y) < SLACK);
+            let moved = !still && was != sel.pointer;
             return cx.out.extend(match ev {
                 Pointer::Press { button: BTN_LEFT, .. } => vec![Ask::Pick],
                 Pointer::Press { .. } => vec![Ask::Cancel],

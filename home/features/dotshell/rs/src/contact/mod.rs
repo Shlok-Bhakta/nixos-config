@@ -141,7 +141,9 @@ pub fn handle(app: &mut App, ask: Ask) {
 pub fn peek(app: &mut App, by: Option<(i32, i32)>) {
     let Some(s) = app.st.contact.sel.as_mut().filter(|s| !s.over) else { return };
     let under = s.under();
+    let pointer = s.pointed();
     let Some((was, l)) = s.loupe.as_mut().map(|l| (l.at.clone(), l)) else { return };
+    l.stepped = if by.is_some() { l.stepped.or(pointer) } else { None };
     let Some((m, mut at)) = (if by.is_some() { was.or(under) } else { under }) else { return };
     let Some(px) = s.fields.iter().find(|f| f.monitor == m).map(|f| f.px) else { return };
     if let Some((x, y)) = by {

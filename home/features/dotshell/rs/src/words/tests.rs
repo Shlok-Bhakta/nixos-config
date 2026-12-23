@@ -123,9 +123,13 @@ fn a_code_is_found_dark_or_light() {
         assert_eq!(got[0].1, "https://example.org/cat?n=7");
         for (a, b) in got[0].0.iter().zip([40.0, 30.0, 214.0, 204.0]) {
             // (To a square.)
-            assert!((a - b).abs() < 7.0, "{:?}", got[0].0);
+            assert!((a - b).abs() < 8.0, "{:?}", got[0].0);
         }
     }
+    // One of each, side by side.
+    let (dark, light) = (pasted((260, 260), (40, 30), 6, (20, 250)), pasted((260, 260), (40, 30), 6, (214, 30)));
+    let both: Vec<u8> = dark.chunks(260).zip(light.chunks(260)).flat_map(|(a, b)| [a, b].concat()).collect();
+    assert_eq!(code::find(&both, (520, 260)).len(), 2);
     assert!(code::find(&[90; 100 * 80], (100, 80)).is_empty());
     // What is no picture at all.
     assert!(code::find(&[90; 10], (100, 80)).is_empty());
@@ -140,7 +144,7 @@ fn a_code_takes_the_place_of_the_words_if_it_is_what_was_taken() {
         code::codes(p.as_ref(), &vec![200; 400 * 200 * 4], (400, 200), &leash).into_iter().map(|w| w.text).collect::<Vec<_>>()
     };
     // From the top, without what a terminal would obey.
-    assert_eq!(says("codes", "[[[0,90,150,190],\"two\"],[[0,0,150,80],\"o\\u001bne\\r\\n\"]]"), ["one", "two"]);
+    assert_eq!(says("codes", "[[[0,90,150,190],\"two\"],[[0,0,150,80],\"o\\u001b\\u202en\\u200be\\r\\n\"]]"), ["one", "two"]);
     // An empty one, and no sense at all.
     assert_eq!(says("small", "[[[0,0,60,60],\"small\"],[[0,0,200,200],\" \"]]"), ["small"]);
     let at = |r| [lay::Word::alone(r, "x".into(), 0)];

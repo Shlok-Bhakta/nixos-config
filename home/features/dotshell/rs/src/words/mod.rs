@@ -47,13 +47,13 @@ pub struct Reading {
     since: Instant,
     /// When they came, and where they stand (in parts of the picture).
     got: Option<(Instant, Vec<[f32; 4]>, usize)>,
-    /// It was a code, not words.
-    pub code: bool,
+    /// It was a code, not words: what is said of it.
+    pub code: Option<String>,
 }
 
 impl Reading {
     pub fn new(now: Instant) -> Reading {
-        Reading { since: now, got: None, code: false }
+        Reading { since: now, got: None, code: None }
     }
 
     /// They are there; seen from `at` on.
@@ -121,12 +121,17 @@ impl Reading {
         if over > 0.0 {
             let (x, y, w, _) = card;
             let long = match n {
-                _ if self.code => "QR".to_string(),
+                _ if self.code.is_some() => self.code.clone().unwrap_or_default(),
                 0 => "NO WORDS".to_string(),
                 1 => "1 WORD".to_string(),
                 n => format!("{n} WORDS"),
             };
-            let text = if led_text_w(&long) + 24.0 <= w { long } else { n.to_string() };
+            let fits = |s: &str| led_text_w(s) + 24.0 <= w;
+            let text = match &self.code {
+                _ if fits(&long) => long,
+                Some(_) => "QR".into(),
+                None => n.to_string(),
+            };
             let (tw, th) = (led_text_w(&text), LED_H);
             let mid = p[1] + p[3] / 2.0;
             let (bw, bh) = (tw + 16.0, th + 12.0);
@@ -399,7 +404,10 @@ fn came(app: &mut App, id: u32, end: End) {
     }
     let now = Instant::now();
     let Some(p) = app.st.contact.print.as_mut().filter(|p| !p.leaving()) else { return };
-    let code = matches!(end, End::Code(..));
+    let code = match &end {
+        End::Code(_, text) => Some(crate::pocket::host(text).unwrap_or_else(|| "QR".into())),
+        _ => None,
+    };
     match end {
         End::Words(words, text) | End::Code(words, text) => {
             let at = now.max(p.sharp(now));

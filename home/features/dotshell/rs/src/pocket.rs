@@ -19,9 +19,11 @@ use qrcodegen::{QrCode, QrCodeEcc, QrSegment, Version};
 use smithay_client_toolkit::reexports::calloop::channel;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::io::Read;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+const NAME: &str = "dotshell-pocket";
 /// More squares than this to a side, and a phone has to come too close.
 const MOST: u8 = 20;
 /// No code of that size has more bytes (858, with the least to spare).
@@ -36,6 +38,10 @@ const TURN: f32 = 160.0;
 const WAVE: f32 = 200.0;
 /// Why there is no code stands there for so long.
 const READ: f32 = 1600.0;
+
+/// Asked for so many times. What an earlier asking brings, or one from before
+/// a lock, comes too late.
+static ASKED: AtomicU32 = AtomicU32::new(0);
 
 /// Why there is no code.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,12 +62,26 @@ fn code(text: &str) -> Result<QrCode, Not> {
     [QrCodeEcc::Medium, QrCodeEcc::Low].into_iter().find_map(|e| QrCode::encode_segments_advanced(&parts, e, Version::MIN, Version::new(MOST), None, true).ok()).ok_or(Not::Short)
 }
 
+/// Where a link leads.
+pub fn host(text: &str) -> Option<String> {
+    let (_, rest) = text.trim().split_once("://").filter(|(s, _)| matches!(s.to_ascii_lowercase().as_str(), "http" | "https"))?;
+    let h = rest.split(['/', '\\', '?', '#', ' ', '\n']).next()?;
+    let h = h.rsplit('@').next().filter(|h| !h.is_empty() && h.is_ascii())?;
+    let h = h.to_uppercase();
+    Some(h.strip_prefix("WWW.").unwrap_or(&h).to_string())
+}
+
+/// As much of one as there is room for: whose it is stands at its end.
+pub fn cut(host: &str, room: f32) -> String {
+    let fits = |s: &String| led_text_w(s) <= room;
+    (0..host.len()).map(|n| if n == 0 { host.to_string() } else { format!("..{}", host[n..].trim_start_matches('.')) }).find(fits).unwrap_or_default()
+}
+
 /// What it is, in a word: where a link leads, or how much there is.
 fn says(text: &str) -> String {
     let text = text.trim();
-    let host = text.split_once("://").filter(|(s, _)| matches!(*s, "http" | "https")).and_then(|(_, r)| r.split(['/', '?', '#', ' ', '\n']).next());
-    if let Some(h) = host.map(|h| h.rsplit('@').next().unwrap_or(h)).filter(|h| !h.is_empty() && h.is_ascii()) {
-        return h.strip_prefix("www.").unwrap_or(h).to_uppercase();
+    if let Some(h) = host(text) {
+        return h;
     }
     match text.chars().count() {
         1 => "1 LETTER".into(),
@@ -71,15 +91,16 @@ fn says(text: &str) -> String {
 
 /// `dotshell msg pocket`: the code comes, or goes.
 pub fn toggle(app: &mut App) {
-    if app.wins.iter().any(|w| w.kind == Kind::Sheet) {
+    if app.sheet_is(NAME) {
         return app.close_kind(Kind::Sheet);
     }
     if crate::idle::locked() {
         return;
     }
+    let n = ASKED.fetch_add(1, Relaxed) + 1;
     let (tx, rx) = channel::channel::<Option<String>>();
-    let _ = app.lp.insert_source(rx, |ev, _, app: &mut App| {
-        if let channel::Event::Msg(text) = ev {
+    let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| {
+        if let (channel::Event::Msg(text), true) = (ev, ASKED.load(Relaxed) == n) {
             show(app, text.as_deref().unwrap_or(""));
         }
     });
@@ -91,22 +112,33 @@ pub fn toggle(app: &mut App) {
 
 /// The session locks: what was copied may be a password.
 pub fn off(app: &mut App) {
+    ASKED.fetch_add(1, Relaxed);
     app.close_kind(Kind::Sheet);
 }
 
+/// Its text, if it has any as such: the page a picture comes from is none.
 fn clipboard() -> Option<String> {
-    let mut c = Command::new("timeout").args(["2", "wl-paste", "--no-newline", "--type", "text"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let types = ask(&["--list-types"])?;
+    let plain = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"].into_iter().find(|t| types.lines().any(|l| l == *t))?;
+    ask(&["--no-newline", "--type", plain])
+}
+
+/// All of the answer or, of one that is far too long, enough to say so.
+fn ask(args: &[&str]) -> Option<String> {
+    let mut c = Command::new("timeout").args(["1", "wl-paste"]).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = vec![];
-    // (A whole novel is not read to its end to say that it is too long.)
-    let read = c.stdout.take()?.take(LONG as u64 * 4 + 1).read_to_end(&mut out);
-    let _ = c.kill();
-    let _ = c.wait();
+    const ENOUGH: usize = LONG * 4;
+    let read = c.stdout.take()?.take(ENOUGH as u64).read_to_end(&mut out);
+    if out.len() == ENOUGH {
+        let _ = c.kill();
+    }
+    let whole = c.wait().is_ok_and(|s| s.success());
     read.ok()?;
-    Some(String::from_utf8_lossy(&out).into_owned())
+    (whole || out.len() == ENOUGH).then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 fn show(app: &mut App, text: &str) {
-    if crate::idle::locked() || app.shot.is_some() || app.wins.iter().any(|w| matches!(w.kind, Kind::Sheet | Kind::Idle)) {
+    if crate::idle::locked() || app.shot.is_some() || app.wins.iter().any(|w| matches!(w.kind, Kind::Launcher | Kind::Idle)) {
         return;
     }
     app.sheet(Box::new(PocketView::new(text)));
@@ -166,7 +198,7 @@ fn corner(x: i32, y: i32, n: i32) -> bool {
 
 impl View for PocketView {
     fn spec(&self) -> Spec {
-        Spec { layer: Layer::Overlay, anchor: Anchor::empty(), exclusive: -1, keyboard: KeyboardInteractivity::Exclusive, namespace: "dotshell-pocket", margin: (0, 0, 0, 0) }
+        Spec { layer: Layer::Overlay, anchor: Anchor::empty(), exclusive: -1, keyboard: KeyboardInteractivity::Exclusive, namespace: NAME, margin: (0, 0, 0, 0) }
     }
 
     fn size(&mut self, _: &mut Cx) -> (u32, u32) {
@@ -182,10 +214,7 @@ impl View for PocketView {
         let (w, h) = (pm.width() as f32, pm.height() as f32);
         rrect(pm, 0.0, 0.0, w, h, 16.0, CRUST);
         rrect_border(pm, 0.0, 0.0, w, h, 16.0, TEXT.a(0.1));
-        let mut line = self.says.clone();
-        while led_text_w(&line) > w - 2.0 * PAD {
-            line.pop();
-        }
+        let line = cut(&self.says, w - 2.0 * PAD);
         let foot = if self.code.is_ok() { FOOT } else { h };
         led_text(pm, ((w - led_text_w(&line)) / 2.0).round(), (h - foot + (foot - LED_H) / 2.0).round(), &line, if self.code.is_ok() { SUBTEXT0 } else { RED }, 0.0, 0);
         let Some((n, m)) = self.grid() else {
@@ -231,8 +260,14 @@ impl View for PocketView {
         }
     }
 
+    /// (Ctrl+V comes as this.)
+    fn paste(&mut self, cx: &mut Cx, _: &str) {
+        cx.out.push(Out::Close);
+    }
+
+    /// (And one more frame, with all of them whole.)
     fn animating(&self, now: Instant) -> bool {
-        self.code.is_ok() && self.since.is_some_and(|s| now.saturating_duration_since(s) < Duration::from_millis((TURN + WAVE) as u64))
+        self.code.is_ok() && self.since.is_some_and(|s| now.saturating_duration_since(s) < Duration::from_millis((TURN + WAVE) as u64 + 34))
     }
 }
 
@@ -263,7 +298,7 @@ mod tests {
 
     #[test]
     fn what_was_copied_can_be_read_from_the_dots() {
-        for text in ["xyz", "https://example.org/cat?n=7", "WIFI:T:WPA;S:Cat Cafe;P:meow meow 9;;", "Grüße, 猫 🐈\nzweite Zeile", &"long ".repeat(60), &"y".repeat(850)] {
+        for text in ["x", "https://example.org/cat?n=7", "WIFI:T:WPA;S:Cat Cafe;P:meow meow 9;;", "Grüße, 猫 🐈\nzweite Zeile", &"long ".repeat(60), &"y".repeat(850)] {
             assert_eq!(read(&sheet(text, 5000)), [text], "{} bytes", text.len());
         }
         // And nothing before it has sorted itself.
@@ -283,10 +318,15 @@ mod tests {
 
     #[test]
     fn its_line_says_where_or_how_much() {
-        assert_eq!(says("https://www.example.org/a?b=c"), "EXAMPLE.ORG");
+        assert_eq!(says("HTTPS://WWW.example.org/a?b=c"), "EXAMPLE.ORG");
         assert_eq!(says("http://me:secret@example.org:80#x"), "EXAMPLE.ORG:80");
         assert_eq!(says("https://"), "8 LETTERS");
         assert_eq!(says(" a "), "1 LETTER");
         assert_eq!(says("hunter2"), "7 LETTERS");
+        // What is cut off is never its end.
+        assert_eq!(host("https://example.org\\@evil.test/").as_deref(), Some("EXAMPLE.ORG"));
+        let room = led_text_w("..COUNTS.EXAMPLE.ORG");
+        assert_eq!(cut("ACCOUNTS.EXAMPLE.ORG", 1000.0), "ACCOUNTS.EXAMPLE.ORG");
+        assert_eq!(cut("AACCOUNTS.EXAMPLE.ORG", room), "..COUNTS.EXAMPLE.ORG");
     }
 }

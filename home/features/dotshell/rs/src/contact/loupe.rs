@@ -109,6 +109,9 @@ pub struct Loupe {
     /// Those round it, row by row. None: the screen has ended.
     pub cells: Vec<Option<Colour>>,
     called: Option<(&'static str, Glide)>,
+    /// Where the pointer was as an arrow moved it: a click's tremble does
+    /// not take it back there.
+    pub stepped: Option<(f32, f32)>,
     /// It is this one.
     pub taken: Option<(Colour, Instant)>,
 }

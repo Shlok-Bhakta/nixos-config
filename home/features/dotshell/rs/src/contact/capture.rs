@@ -123,6 +123,7 @@ pub fn ask(app: &mut App, asker: UnixStream, what: What) {
                 s.turn(what);
                 app.close_kind(Kind::Flight);
                 super::peek(app, None);
+                app.aim();
                 app.dirty_kind(Kind::Select);
             }
             Some(_) if what == What::Colour => super::handle(app, super::Ask::Pick),
