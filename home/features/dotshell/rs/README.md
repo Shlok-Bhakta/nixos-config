@@ -66,8 +66,30 @@ and libvulkan at run time (the Nix package sets the RUNPATH); without it
     dotshell --gpu-probe          can the GPU renderer present on this display?
     tools/ab.sh                   live CPU-vs-GPU renderer comparison (CPU%, PSS, RAPL)
 
-    cargo build --profile fast
+## Building it, fast
+
+While working on it, in this folder:
+
+    cargo check --profile fast          does it compile
+    cargo build --profile fast          the program, to try it: target/fast/dotshell
+    cargo test --profile fast clip::    the tests of what you are at (src/clip)
+    cargo test --profile fast           all of them
     cargo build --profile fast --no-default-features --target x86_64-unknown-linux-musl   (CPU only, static)
+
+A changed line takes 7 seconds to the program and 5 to the tests; all the
+tests run in 50, one module's in a few (8 cores, `-j4`). The first build takes
+three to five minutes, and the tests compile the dependencies once more (they
+unwind, the program aborts).
+
+Stay with one profile and one set of flags: another RUSTFLAGS, feature or
+target compiles the dependencies again. `--profile fast` is not what ships
+(no LTO, many units): measure with `--release`.
+
+CI (.github/workflows/cache.yml) builds what the hosts install and puts it in
+the binary cache, on every push to dotshell or main. The dependencies are a
+derivation of their own there (../rust-deps.nix), kept from run to run: they
+are compiled again only when Cargo.toml, Cargo.lock or nixpkgs change. The
+tests run beside it and hold nothing up.
 
 ## Measured on the ThinkPad (i7-8650U), RAPL package power
 

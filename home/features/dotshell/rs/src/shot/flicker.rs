@@ -59,6 +59,9 @@ pub struct Checker {
     h: usize,
     /// The last few frames, newest last, as RGB (over black).
     past: Vec<Vec<u8>>,
+    /// For how many frames each tile has been the same to the pixel: most of
+    /// them are, and need no closer look.
+    still: Vec<u8>,
     n: u64,
     /// The frames something was asked for on.
     asked: Vec<u64>,
@@ -206,19 +209,41 @@ impl Checker {
             (self.w, self.h) = (w, h);
             self.past.clear();
         }
-        let mut rgb = Vec::with_capacity(w * h * 3);
-        for p in px.chunks_exact(4) {
-            rgb.extend_from_slice(&p[..3]);
+        let mut rgb = vec![0; w * h * 3];
+        for (o, p) in rgb.chunks_exact_mut(3).zip(px.chunks_exact(4)) {
+            o.copy_from_slice(&p[..3]);
         }
         if self.past.len() == LAST + 3 {
             self.past.remove(0);
         }
         self.past.push(rgb);
+        self.stills();
         self.look(lively);
         self.jumps(lively);
         self.holes();
         self.at_once(lively);
         self.n += 1;
+    }
+
+    fn stills(&mut self) {
+        let cols = self.w.div_ceil(T);
+        self.still.resize(cols * self.h.div_ceil(T), 0);
+        let [.., a, b] = &self.past[..] else { return self.still.fill(0) };
+        for (y, tiles) in self.still.chunks_mut(cols.max(1)).enumerate() {
+            let rows = y * T..((y + 1) * T).min(self.h);
+            for (x, n) in tiles.iter_mut().enumerate() {
+                let same = rows.clone().all(|r| {
+                    let at = (r * self.w + x * T) * 3..(r * self.w + ((x + 1) * T).min(self.w)) * 3;
+                    a[at.clone()] == b[at]
+                });
+                *n = if same { n.saturating_add(1) } else { 0 };
+            }
+        }
+    }
+
+    /// Whether the tile was the same in the last `n` frames and the one before.
+    fn stood(&self, x: usize, y: usize, n: usize) -> bool {
+        self.still[y / T * self.w.div_ceil(T) + x / T] as usize >= n
     }
 
     /// Several tiles as one find, if they are enough.
@@ -251,7 +276,7 @@ impl Checker {
         let (mut off, mut all) = (vec![], 0);
         for y in (0..self.h).step_by(T) {
             for x in (0..self.w).step_by(T) {
-                if !inside(x, y) && self.diff(a, m, x, y) > OTHER {
+                if !self.stood(x, y, 2) && !inside(x, y) && self.diff(a, m, x, y) > OTHER {
                     all += 1;
                     if self.diff(a, z, x, y) <= SAME {
                         off.push((x, y));
@@ -350,7 +375,7 @@ impl Checker {
         let mut hit = vec![];
         for y in (0..self.h).step_by(T) {
             for x in (0..self.w).step_by(T) {
-                if !inside(x, y) && self.diff(f(1), f(2), x, y) > OTHER && calm(x, y) && !near(x, y) {
+                if !self.stood(x, y, 2) && !inside(x, y) && self.diff(f(1), f(2), x, y) > OTHER && calm(x, y) && !near(x, y) {
                     hit.push((x, y));
                 }
             }
@@ -472,6 +497,14 @@ impl Checker {
     fn look(&mut self, lively: &[Rect]) {
         let n = self.past.len();
         let inside = |x: usize, y: usize| lively.iter().any(|r| x + T > r.0 && x < r.0 + r.2 && y + T > r.1 && y < r.1 + r.3);
+        // All of it, and what glows by design: how much light each of the
+        // frames has there.
+        let whole = (0, 0, self.w, self.h);
+        let light = |f: &Vec<u8>, r: &Rect| {
+            let row = |y: usize| f[(y * self.w + r.0) * 3..(y * self.w + (r.0 + r.2).min(self.w)) * 3].iter().map(|v| *v as u32).sum::<u32>() as u64;
+            (r.1..(r.1 + r.3).min(self.h)).map(row).sum::<u64>() as f32 + 1.0
+        };
+        let lights: Vec<(Rect, Vec<f32>)> = lively.iter().chain([&whole]).map(|r| (*r, self.past.iter().map(|f| light(f, r)).collect())).collect();
         for k in 1..=LAST {
             if n < k + 2 {
                 return;
@@ -485,7 +518,7 @@ impl Checker {
             let soon = (a + 1..=z).any(|i| self.asked_at(i, 4));
             for y in (0..self.h).step_by(T) {
                 for x in (0..self.w).step_by(T) {
-                    if inside(x, y) || self.diff(&self.past[a], &self.past[z], x, y) > SAME {
+                    if self.stood(x, y, k + 1) || inside(x, y) || self.diff(&self.past[a], &self.past[z], x, y) > SAME {
                         continue;
                     }
                     if !(a + 1..z).all(|m| self.diff(&self.past[a], &self.past[m], x, y) > OTHER) {
@@ -552,21 +585,14 @@ impl Checker {
             // (Or a line that it had just brought in at the edge.)
             let f = f.filter(|f| !finger || f.tiles * 12 * T * T > f.at.2 * f.at.3 && f.at.3 > T);
             self.found.extend(f);
-            // All of it, and what glows by design: its light as a whole.
+            // Its light as a whole.
             // (What was called back half-way may have grown and shrunk; it
             // may not have gone.)
-            let whole = (0, 0, self.w, self.h);
             let held = if called { (0.3, 3.0) } else if k == 1 { (0.94, 1.06) } else { (0.8, 1.25) };
-            for (r, (low, high)) in lively.iter().map(|r| (r, if called { held } else { (0.75, 1.3) })).chain([(&whole, held)]) {
-                let light = |f: &[u8]| {
-                    let mut s = 0u64;
-                    for y in r.1..(r.1 + r.3).min(self.h) {
-                        s += f[(y * self.w + r.0) * 3..(y * self.w + (r.0 + r.2).min(self.w)) * 3].iter().map(|v| *v as u64).sum::<u64>();
-                    }
-                    s as f32 + 1.0
-                };
-                let (la, lz) = (light(&self.past[a]), light(&self.past[z]));
-                let mids: Vec<f32> = (a + 1..z).map(|m| light(&self.past[m])).collect();
+            for (i, (r, light)) in lights.iter().enumerate() {
+                let (low, high) = if called || i == lively.len() { held } else { (0.75, 1.3) };
+                let (la, lz) = (light[a], light[z]);
+                let mids = &light[a + 1..z];
                 let blinks = mids.iter().all(|m| *m < low * la.min(lz)) || mids.iter().all(|m| *m > high * la.max(lz));
                 // (A dropdown opened over another and closed again at once.)
                 if blinks && *r != whole && self.there_and_back(a, z) {
@@ -730,7 +756,13 @@ impl Guard {
             self.pixels.finger();
         }
         // Over a dark desktop.
-        let px: Vec<u8> = pm.pixmap().unwrap().data().chunks_exact(4).flat_map(|p| [0, 1, 2, 3].map(|c| p[c] + ([24, 24, 37, 255][c] * (255 - p[3] as u32) / 255) as u8)).collect();
+        let mut px = pm.pixmap().unwrap().data().to_vec();
+        for p in px.chunks_exact_mut(4) {
+            let clear = 255 - p[3] as u32;
+            for (c, under) in [24, 24, 37, 255].into_iter().enumerate() {
+                p[c] += (under * clear / 255) as u8;
+            }
+        }
         self.pixels.push(&px, pm.width() as usize, pm.height() as usize, lively);
         self.edges.push(asked, self.finger, edges(name, view).into_iter());
         if let (false, Ok(dir)) = (self.pixels.found.is_empty(), std::env::var("DOTSHELL_FLICKER_SEEN")) {

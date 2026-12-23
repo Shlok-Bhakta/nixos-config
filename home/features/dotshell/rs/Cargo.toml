@@ -47,12 +47,19 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tz-syste
 qrcodegen = "1.8.0"
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "qrcode", "multi_barcode_readers", "encoding_rs"] }
 
-# For iterating: optimised, but quick to link.
+# For iterating: optimised, but an edit compiles only the units it is in. So
+# the crate is cut into many, and nothing is optimised across them afterwards:
+# "off", for `false` still does that among a crate's own, and one line in what
+# is inlined everywhere (ui/draw.rs) then takes 40 seconds, not 7.
 [profile.fast]
 inherits = "release"
-lto = false
-codegen-units = 16
+lto = "off"
+codegen-units = 256
 incremental = true
+
+# (These never change, and are what draws.)
+[profile.fast.package."*"]
+codegen-units = 1
 
 # Small code for everything but what draws: D-Bus, TLS, the calculator and
 # the decoders run rarely; dots, blur and glyphs run every frame.
@@ -74,9 +81,12 @@ opt-level = 3
 [profile.release.package.cosmic-text]
 opt-level = 3
 
+# 4 units: compiled side by side, then LTO makes one program of them. As fast
+# as 1 to the instruction (within 1%), in two thirds of the time. Thin LTO is
+# quicker still, but its program is a fifth bigger and works up to 5% harder.
 [profile.release]
 opt-level = 3
 lto = true
-codegen-units = 1
+codegen-units = 4
 panic = "abort"
 strip = true

@@ -27,14 +27,76 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      LIVE: https://shlok-bhakta.github.io/nixos-config
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
 
+      # What the live site has already is taken over as it is (a deploy
+      # replaces all of it); only the rest is built.
+      - name: See what is new
+        id: plan
+        run: |
+          nix eval --json .#packages.x86_64-linux --apply 'p: {
+            dotshell = p.dotshell.outPath;
+            dotmirror = p.dotmirror.outPath;
+            deps = p.dotshell.deps.target.outPath;
+            vendor = p.dotshell.deps.cargoDeps.outPath;
+          }' > paths.json
+          jq . paths.json
+          mkdir -p _site/nar
+          echo 'StoreDir: /nix/store' > _site/nix-cache-info
+          build=
+          for pkg in dotshell dotmirror; do
+            hash=$(jq -r ".$pkg" paths.json | cut -c12-43)
+            if curl -sf --retry 2 "$LIVE/$hash.narinfo" -o info \
+              && url=$(sed -n 's/^URL: //p' info) \
+              && curl -sf --retry 2 "$LIVE/$url" -o "_site/$url" \
+              && [ "$(sed -n 's/^FileHash: //p' info)" = "sha256:$(nix-hash --type sha256 --flat --base32 "_site/$url")" ]; then
+              mv info "_site/$hash.narinfo"
+              echo "$pkg: live already"
+            else
+              build="$build .#$pkg"
+              echo "$pkg: to build"
+            fi
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "deps=$(jq -r '.deps + .vendor' paths.json | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
+
+      # dotshell's compiled dependencies and their sources (rust-deps.nix),
+      # as a small binary cache of the runner's own.
+      - name: Fetch the dependencies
+        id: deps
+        if: contains(steps.plan.outputs.build, 'dotshell')
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/deps
+          key: dotshell-deps-${{ steps.plan.outputs.deps }}
+
+      - name: Build the dependencies
+        if: contains(steps.plan.outputs.build, 'dotshell') && steps.deps.outputs.cache-hit != 'true'
+        run: |
+          nix build -L .#dotshell.deps.target .#dotshell.deps.cargoDeps --no-link
+          nix copy --to "file://$HOME/deps?compression=zstd&parallel-compression=true" \
+            $(jq -r '.deps, .vendor' paths.json)
+
+      # Before the crate, which may not compile.
+      - name: Keep the dependencies
+        if: contains(steps.plan.outputs.build, 'dotshell') && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/deps
+          key: dotshell-deps-${{ steps.plan.outputs.deps }}
+
       - name: Build
-        run: nix build -L .#dotshell .#dotmirror --no-link --print-out-paths > out-paths
+        if: steps.plan.outputs.build
+        run: |
+          nix build -L ${{ steps.plan.outputs.build }} --no-link --print-out-paths \
+            --extra-substituters "file://$HOME/deps?trusted=true" > out-paths
 
       - name: Sign and export to a binary cache folder
+        if: steps.plan.outputs.build
         env:
           NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
         run: |
@@ -49,15 +111,68 @@ jobs:
               rm -f "_site/$(sed -n 's/^URL: //p' "$info")" "$info"
             fi
           done
-          echo "Published:"; grep -h '^StorePath' _site/*.narinfo
+
+      # Both packages are there, and all they refer to is there or at
+      # cache.nixos.org: no host has anything to compile.
+      - name: Check what is published
+        run: |
+          grep -h '^StorePath' _site/*.narinfo
+          for pkg in dotshell dotmirror; do
+            test -e "_site/$(jq -r ".$pkg" paths.json | cut -c12-43).narinfo"
+          done
+          for ref in $(sed -n 's/^References: //p' _site/*.narinfo); do
+            test -e "_site/${ref%%-*}.narinfo" \
+              || curl -sfI --retry 2 -o /dev/null "https://cache.nixos.org/${ref%%-*}.narinfo" \
+              || { echo "nobody has $ref"; exit 1; }
+          done
           du -sh _site
 
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
+  # On its own, so that it never holds up the cache. (The package's build has
+  # no fonts, and the tests draw text.)
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: home/features/dotshell/rs
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which compiler
+        id: rust
+        run: rustc -V | tr ' ()' '-' | sed 's/^/version=/' >> "$GITHUB_OUTPUT"
+      - id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            home/features/dotshell/rs/target
+          key: dotshell-test-${{ steps.rust.outputs.version }}-${{ hashFiles('home/features/dotshell/rs/Cargo.*') }}
+      - name: Compile
+        run: cargo test --profile fast --no-run
+      - name: Test
+        run: cargo test --profile fast
+      - name: Leave the dependencies only
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: cargo clean --profile fast -p dotshell
+      - uses: actions/cache/save@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            home/features/dotshell/rs/target
+          key: dotshell-test-${{ steps.rust.outputs.version }}-${{ hashFiles('home/features/dotshell/rs/Cargo.*') }}
+
   deploy:
     needs: build
+    # The site is the live cache: a run of another branch only builds.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dotshell'
     runs-on: ubuntu-latest
     # One deployment at a time.
     concurrency:
