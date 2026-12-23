@@ -150,6 +150,15 @@ pub struct Win {
     prev: Vec<u8>,
 }
 
+/// A page of the shell that the key list came over.
+enum Back {
+    Launcher(crate::launcher::Mode),
+    /// Which one, on which monitor, under which x.
+    Panel(String, String, f32),
+    /// On which monitor, how far down, and the day that was chosen.
+    Blind(String, usize, i32),
+}
+
 pub struct App {
     pub registry: RegistryState,
     pub seat: SeatState,
@@ -190,6 +199,8 @@ pub struct App {
     pub shots: u32,
     /// When something was closed last that Hyprland fades out by itself.
     pub hushed: Option<Instant>,
+    /// What the key list came over; and it shows that page's keys, not all.
+    back: Option<(Back, bool)>,
     /// The print's picture, and the print while the pointer has it.
     pub png: Option<crate::contact::hand::Goods>,
     /// The screenshot under a marked one.
@@ -279,6 +290,7 @@ impl App {
             shot: None,
             shots: 0,
             hushed: None,
+            back: None,
             child: None,
             png: None,
             negative: None,
@@ -458,6 +470,9 @@ impl App {
             self.fade_out(|w| w.kind == kind);
         } else {
             self.wins.retain(|w| w.kind != kind);
+        }
+        if kind == Kind::Sheet {
+            self.back = None;
         }
         if had && matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
             self.hushed = Some(Instant::now());
@@ -887,6 +902,7 @@ impl App {
     pub fn handle(&mut self, outs: Vec<Out>, from: Option<Kind>) {
         for o in outs {
             match o {
+                Out::Close if from == Some(Kind::Sheet) => self.put_back(),
                 Out::Close => {
                     if let Some(k) = from {
                         self.close_kind(k);
@@ -1145,9 +1161,9 @@ impl App {
                 self.st.bench.iter_mut().for_each(|t| t.keys(Instant::now()));
                 self.dirty_kind(Kind::Table);
             }
-            ["cheats", "toggle"] => self.cheats(None),
-            ["cheats", "open"] => self.cheats(Some(true)),
-            ["cheats", "close"] => self.cheats(Some(false)),
+            ["cheats", "toggle"] => self.keys(),
+            ["cheats", "open"] => self.cheats(true),
+            ["cheats", "close"] => self.cheats(false),
             ["pocket"] => crate::pocket::toggle(self),
             ["timer", rest @ ..] => {
                 if let Err(e) = crate::timer::command(&mut self.st, rest) {
@@ -1192,17 +1208,70 @@ impl App {
 impl App {
     /// The keybind cheatsheet: open (Some(true)), close, or toggle. The binds
     /// are read from Hyprland now, every time, so they are never stale.
-    fn cheats(&mut self, want: Option<bool>) {
-        let open = self.sheet_is("dotshell-cheats");
-        if want.unwrap_or(!open) == open {
+    /// Super+/: the keys of the page that is open, then all of them, then that
+    /// page again.
+    fn keys(&mut self) {
+        use crate::hints::Page;
+        if self.sheet_is("dotshell-cheats") {
+            // (`all` closes the sheet, and forgets where it came from.)
+            match self.back.take() {
+                Some((b, true)) => {
+                    self.all_keys();
+                    self.back = Some((b, false));
+                }
+                b => {
+                    self.back = b;
+                    self.put_back();
+                }
+            }
             return;
         }
-        if open {
-            self.close_kind(Kind::Sheet);
-            return;
+        let there = |k: Kind| self.wins.iter().any(|w| w.kind == k);
+        let from = if there(Kind::Launcher) {
+            Some((Page::Launcher, Back::Launcher(self.st.launcher.mode)))
+        } else if let Some(o) = self.st.open.as_ref().filter(|_| there(Kind::Panel)) {
+            let page = if crate::panels::settings_page(&o.panel).is_some() { Page::Settings } else { Page::Notifications };
+            Some((page, Back::Panel(o.panel.clone(), o.monitor.clone(), o.x)))
+        } else if let Some(m) = self.st.blind.monitor.clone().filter(|_| self.st.blind.stage > 0) {
+            Some((Page::Clock, Back::Blind(m, self.st.blind.stage, self.st.blind.sel)))
+        } else {
+            None
+        };
+        match from {
+            Some((page, back)) => {
+                self.sheet(Box::new(crate::cheats::CheatsView::over(page.title(), page.rows())));
+                self.back = Some((back, true));
+            }
+            None => self.all_keys(),
         }
+    }
+
+    /// Closes the sheet, and has what it came over there again.
+    fn put_back(&mut self) {
+        let back = self.back.take();
+        self.close_kind(Kind::Sheet);
+        match back.map(|b| b.0) {
+            Some(Back::Launcher(m)) => self.launcher(Some(m.name())),
+            Some(Back::Panel(name, monitor, x)) => self.toggle_panel(&name, &monitor, x),
+            Some(Back::Blind(monitor, stage, day)) => {
+                self.toggle_blind(&monitor, (stage == crate::blind::CAL).then_some(day));
+                self.st.blind.set_stage(stage, Instant::now());
+            }
+            None => {}
+        }
+    }
+
+    fn all_keys(&mut self) {
         let rows = crate::cheats::rows(&crate::sources::hypr("j/binds").unwrap_or_default());
         self.sheet(Box::new(crate::cheats::CheatsView::new(rows)));
+    }
+
+    fn cheats(&mut self, want: bool) {
+        match (want, self.sheet_is("dotshell-cheats")) {
+            (true, false) => self.all_keys(),
+            (false, true) => self.close_kind(Kind::Sheet),
+            _ => {}
+        }
     }
 
     /// Which of them is there.

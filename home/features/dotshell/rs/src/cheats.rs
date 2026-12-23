@@ -4,6 +4,10 @@
 // group and label are worked out from the dispatcher. Binds that share a
 // label share a row ("H / ←"), and long runs of keys collapse to a range
 // ("1-Z"). Typing filters; Escape (or Super+/ again) closes.
+//
+// Over a page of the shell (the launcher, a dropdown, the clock's blind) it is
+// that page's keys first (hints.rs), then all of them; and closed, it is that
+// page again.
 use crate::theme::*;
 use crate::ui::chip::{keycap, keycap_w, mini, mini_w, CAP_H};
 use crate::ui::dots;
@@ -251,16 +255,23 @@ pub struct CheatsView {
     top: f32,
     /// Another page's than the desktop's (hints.rs): its name.
     title: Option<&'static str>,
+    /// What is said on its right until something is typed.
+    hint: &'static str,
 }
 
 impl CheatsView {
     pub fn new(rows: Vec<Row>) -> CheatsView {
-        CheatsView { rows, filter: String::new(), since: None, card: None, size: (600.0, 300.0), keys_w: 0.0, label_w: 220.0, cols: 1, top: 0.0, title: None }
+        CheatsView { rows, filter: String::new(), since: None, card: None, size: (600.0, 300.0), keys_w: 0.0, label_w: 220.0, cols: 1, top: 0.0, title: None, hint: "type to filter" }
     }
 
     /// The keys of one page, which draws the sheet itself.
     pub fn page(title: &'static str, rows: Vec<Row>) -> CheatsView {
-        CheatsView { title: Some(title), ..CheatsView::new(rows) }
+        CheatsView { title: Some(title), hint: "? closes", ..CheatsView::new(rows) }
+    }
+
+    /// The same on a surface of its own, over a page that has gone for it.
+    pub fn over(title: &'static str, rows: Vec<Row>) -> CheatsView {
+        CheatsView { hint: "Super+/ for all keys", ..CheatsView::page(title, rows) }
     }
 
     /// That sheet, and where on the screen its corner goes.
@@ -273,6 +284,11 @@ impl CheatsView {
             });
         }
         (((cx.screen_w - self.size.0) / 2.0, self.top), self.card.as_ref())
+    }
+
+    #[cfg(test)]
+    pub fn wide(r: &Row) -> f32 {
+        pieces_w(&pieces(r))
     }
 
     fn groups(&self) -> Vec<String> {
@@ -299,6 +315,8 @@ impl CheatsView {
     /// fewer than two of its rows left at the bottom; one that runs over
     /// carries its title into the next column.
     fn flow(&self, idx: &[usize], room: f32) -> Vec<Vec<Item>> {
+        // (A page's groups are short, and stay whole.)
+        let least = if self.title.is_some() { usize::MAX } else { 2 };
         let groups = self.groups();
         let mut cols: Vec<Vec<Item>> = vec![vec![]];
         let mut y = 0.0;
@@ -306,7 +324,7 @@ impl CheatsView {
         for (n, &i) in idx.iter().enumerate() {
             let g = groups.iter().position(|g| *g == self.rows[i].group).unwrap_or(0);
             let fresh = last != Some(g);
-            let left_in_group = idx[n..].iter().take_while(|&&j| self.rows[j].group == self.rows[i].group).count().min(2) as f32;
+            let left_in_group = idx[n..].iter().take_while(|&&j| self.rows[j].group == self.rows[i].group).count().min(least) as f32;
             let need = if fresh { GROUP_H + ROW_H * left_in_group } else { ROW_H };
             if y + need > room && !cols.last().unwrap().is_empty() {
                 cols.push(vec![]);
@@ -350,7 +368,7 @@ impl CheatsView {
         // Title, and the filter (or how to use it) on the right.
         let ty = PAD;
         dots::text(pm, PAD, ty, self.title.unwrap_or("KEYBINDS"), MAUVE, GLOW, 1);
-        let (hint, c) = if self.title.is_some() { ("? closes".to_string(), OVERLAY0) } else if self.filter.is_empty() { ("type to filter".to_string(), OVERLAY0) } else { (format!("{}▏", self.filter), TEXT) };
+        let (hint, c) = if self.filter.is_empty() { (self.hint.to_string(), OVERLAY0) } else { (format!("{}▏", self.filter), TEXT) };
         let st = Style::new(14.0, c);
         let (hw, hh) = cx.text.measure(&hint, st, None);
         cx.text.draw(pm, w - PAD - hw, ty + (dots::TEXT_H - hh) / 2.0, &hint, st, None);
@@ -397,7 +415,7 @@ impl CheatsView {
                             }
                             if cap {
                                 // Modifiers dimmer than the key that does it.
-                                let modkey = MODS.iter().any(|m| m.1 == s) || self.title.is_some() && matches!(s.as_str(), "DRAG" | "CLICK");
+                                let modkey = MODS.iter().any(|m| m.1 == s) || self.title.is_some() && crate::hints::WAYS.contains(&s.as_str());
                                 kx += keycap(pm, kx, ky, &s, if modkey { SUBTEXT0 } else { group_color(g) }) + SEP;
                             } else {
                                 mini(pm, kx, ky + 3.0, &s, 2.0, 1.0, OVERLAY0, 0.0);
@@ -590,6 +608,19 @@ mod tests {
         assert_eq!(r[2].label, "Dotshell-lock");
         assert_eq!(r[2].combos[0].mods, vec!["SUPER", "CTRL"]);
         assert_eq!((r[3].group.as_str(), r[3].label.as_str()), ("Service mode", "Reload config"));
+    }
+
+    #[test]
+    fn a_pages_groups_stay_whole() {
+        use crate::hints::{film, marks, Page};
+        let pages = [Page::Launcher, Page::Notifications, Page::Settings, Page::Clock].map(|p| p.rows());
+        for rows in pages.into_iter().chain([marks(), film(true), film(false)]) {
+            let n = rows.len();
+            let mut v = CheatsView::page("A PAGE", rows);
+            v.layout(1920.0, 1080.0);
+            let cols = v.flow(&(0..n).collect::<Vec<_>>(), v.size.1 - 2.0 * PAD - HEAD_H + 1.0);
+            assert!(cols.iter().flatten().all(|i| !matches!(i, Item::Group(_, true))) && cols.len() == v.cols && v.cols <= 3, "{}", cols.len());
+        }
     }
 
     /// The keyboard's binds: the one you hold is listed, its helpers not.

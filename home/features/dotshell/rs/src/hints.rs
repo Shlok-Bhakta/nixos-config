@@ -6,6 +6,8 @@
 // - The bench's signs (bench/table.rs) say what they are and which key does
 //   the same, once the pointer rests on one. `?` has all of its keys on a
 //   sheet, the one Super+/ has for the desktop's (cheats.rs).
+// - The launcher, the dropdowns and the clock's blind have theirs on that
+//   sheet too: Super+/ there (App::keys).
 // - The print in its corner (contact/print.rs) says what it is good for.
 use crate::cheats::{CheatsView, Combo, Row};
 use crate::contact::What;
@@ -258,15 +260,88 @@ impl Sheet {
     }
 }
 
+/// What is done to a thing that is no key.
+pub const WAYS: [&str; 4] = ["DRAG", "CLICK", "HOLD", "M CLICK"];
+
 /// "Group: what it does" by keys: "CTRL+Z" is one combo, "A|B" are two.
 fn rows(all: &[(&str, &str, &str)]) -> Vec<Row> {
     let combo = |c: &str| {
         let mut keys: Vec<&str> = c.split('+').collect();
         let key = keys.pop().unwrap_or("").to_string();
-        let mods = keys.iter().filter_map(|m| ["SUPER", "CTRL", "ALT", "SHIFT", "DRAG", "CLICK"].into_iter().find(|n| n == m)).collect();
+        let mods = keys.iter().filter_map(|m| ["SUPER", "CTRL", "ALT", "SHIFT"].into_iter().chain(WAYS).find(|n| n == m)).collect();
         Combo { mods, keys: vec![key] }
     };
     all.iter().map(|(group, keys, label)| Row { group: (*group).into(), label: (*label).into(), combos: keys.split('|').map(combo).collect() }).collect()
+}
+
+/// A page of the shell that has keys of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    Launcher,
+    Notifications,
+    Settings,
+    Clock,
+}
+
+impl Page {
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Launcher => "LAUNCHER",
+            Page::Notifications => "NOTIFICATIONS",
+            Page::Settings => "SETTINGS",
+            Page::Clock => "CLOCK",
+        }
+    }
+
+    pub fn rows(self) -> Vec<Row> {
+        rows(match self {
+            Page::Launcher => &[
+                ("Type first", "@", "Windows"),
+                ("Type first", ">", "Run a command"),
+                ("Type first", "$", "Run it in a terminal"),
+                ("Type first", "?", "Search the web"),
+                ("Type first", "~", "Folders"),
+                ("Lists", "TAB", "Next list"),
+                ("Lists", "SHIFT+TAB", "The one before"),
+                ("Lists", "↑|↓|CTRL+P|N", "Up, down"),
+                ("Lists", "BKSP", "Back to the apps"),
+                ("Open", "ENTER", "Open, or copy it"),
+                ("Open", "CTRL+ENTER", "In a terminal"),
+            ],
+            Page::Notifications => &[
+                ("Cards", "↑|↓", "One up, down"),
+                ("Cards", "ENTER", "Open it"),
+                ("Cards", "TAB", "Its buttons"),
+                ("Cards", "→", "All of it, or its stack"),
+                ("Cards", "←", "Fold it again"),
+                ("Dismiss", "DEL", "The one chosen"),
+                ("Dismiss", "DRAG+CARD", "Sideways, off the edge"),
+                ("Dismiss", "M CLICK+CARD", "At once"),
+                ("Bar", "M CLICK+BELL", "Quiet on, off"),
+            ],
+            Page::Settings => &[
+                ("Pages", "↑|↓", "One up, down"),
+                ("Pages", "ENTER", "More of it"),
+                ("Pages", "ESC", "Back"),
+                ("Pages", "TAB", "Through its buttons"),
+                ("On a page", "←|→|WHEEL", "Turn the dial"),
+                ("On a page", "SPACE", "Switch it on, off"),
+                ("Power", "HOLD+CAFFEINATE", "On with the lid shut"),
+            ],
+            Page::Clock => &[
+                ("Blind", "↓|↑|DRAG+RING", "Day, week, month"),
+                ("Blind", "←|→", "Another day"),
+                ("Blind", "T", "Today"),
+                ("Month", "ENTER", "Open the day"),
+                ("Month", "W", "Open the week"),
+                ("Month", "[|]", "Another month"),
+                ("Timer", "DRAG+NOW LINE", "Ends where you let go"),
+                ("Timer", "1|2|3|4", "5, 10, 25, 50 minutes"),
+                ("Timer", "P", "Pomodoro"),
+                ("Timer", "0", "Stop it"),
+            ],
+        })
+    }
 }
 
 /// A screenshot's.
@@ -380,6 +455,24 @@ mod tests {
         assert!(t.over(Some(3), at(1350)).is_none() && t.up.end() == 1.0);
         t.over(None, at(1600));
         assert_eq!(t.over(Some(1), at(2100)), Some(401));
+    }
+
+    #[test]
+    fn every_page_has_its_keys_whole() {
+        let mut text = Text::default();
+        for p in [Page::Launcher, Page::Notifications, Page::Settings, Page::Clock] {
+            let rows = p.rows();
+            assert!(rows.iter().all(|r| CheatsView::wide(r) <= 300.0), "{p:?}: a key would be cut off");
+            assert!(rows.iter().all(|r| text.measure(&r.label, letters(TEXT), None).0 <= 230.0), "{p:?}: a word would be");
+            assert!(rows.iter().flat_map(|r| &r.combos).all(|c| c.mods.len() + c.keys.len() > 0 && !c.keys.contains(&String::new())), "{p:?}");
+        }
+        // (A sign the dots do not have would be a question mark.)
+        for c in "@>$~[]=-".chars() {
+            assert_ne!(crate::art::small_glyph(c), crate::art::small_glyph('?'), "{c}");
+        }
+        // What is no key keeps its name, and stands by what it is done to.
+        let r = &Page::Notifications.rows()[7];
+        assert_eq!((r.combos[0].mods[0], r.combos[0].keys[0].as_str()), ("M CLICK", "CARD"));
     }
 
     #[test]

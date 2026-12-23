@@ -31,7 +31,8 @@ each piece is, and other films beside it (src/bench/film). On the frozen
 screen E goes there at once, and S has a recording hear what is played.
 `?` has the keys of the page one is on; a sign says what it is once the
 pointer rests on it, and so does the frozen screen once nothing has been done
-for a moment (src/hints.rs).
+for a moment (src/hints.rs). Super+/ on the launcher, a dropdown or the
+clock's blind has the keys of that; again, and it is all of them.
 
 Layer surfaces are drawn only when what they show changes, by one of two
 renderers: on the GPU (Vulkan, the default) or with tiny-skia into
