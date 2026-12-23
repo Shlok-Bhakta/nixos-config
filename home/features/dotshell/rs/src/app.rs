@@ -1575,13 +1575,16 @@ impl App {
     fn dragged_in(&mut self) {
         let Some(o) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
         let bench = self.win_of(&o.surface).is_some_and(|i| self.wins[i].kind == Kind::Table);
-        // (Asked to finish what it never took, the compositor ends us.)
-        let takes = bench && o.selected_action == DndAction::Copy;
-        let Some(before) = crate::bench::film_there(self).filter(|_| takes).map(|f| f.dropped()) else { return o.destroy() };
+        let files = o.with_mime_types(|m| m.iter().any(|x| x == crate::contact::hand::URIS));
+        let Some(before) = crate::bench::film_there(self).filter(|_| bench && files).map(|f| f.dropped()) else { return o.destroy() };
+        // (Asked to finish what it never let us have, a compositor ends us.)
+        let ends = o.selected_action == DndAction::Copy;
         self.dirty_kind(Kind::Table);
         match o.receive(crate::contact::hand::URIS.into()) {
             Ok(pipe) => self.drain(pipe.into(), move |app, got| {
-                o.finish();
+                if ends {
+                    o.finish();
+                }
                 o.destroy();
                 crate::bench::bring(app, &got, before);
             }),
