@@ -88,7 +88,7 @@ pub fn stirs(ev: &str) -> bool {
 
 fn down(app: &mut App) {
     // Under the lock nothing shows, and these are being looked at.
-    if crate::idle::locked() || app.wins.iter().any(|w| matches!(w.kind, Kind::Launcher | Kind::Sheet | Kind::Idle | Kind::Strip | Kind::Cut | Kind::Select)) {
+    if crate::idle::locked() || app.wins.iter().any(|w| matches!(w.kind, Kind::Launcher | Kind::Sheet | Kind::Idle | Kind::Cut | Kind::Select)) {
         return;
     }
     let Some(map) = read().filter(|m| !m.1) else { return };

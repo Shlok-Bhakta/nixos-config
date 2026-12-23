@@ -106,7 +106,7 @@ pub fn let_go(app: &mut App) {
 
 /// Whether a dropdown (any of them) or the clock's blind is open on `monitor`.
 fn covered(app: &App, monitor: &str) -> bool {
-    app.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Blind | Kind::Strip | Kind::Cut) && w.monitor == monitor)
+    app.wins.iter().any(|w| matches!(w.kind, Kind::Panel | Kind::Blind | Kind::Cut) && w.monitor == monitor)
         || app.st.open.as_ref().map_or(false, |o| o.monitor == monitor)
         || (app.st.blind.stage > 0 && app.st.blind.monitor.as_deref() == Some(monitor))
 }

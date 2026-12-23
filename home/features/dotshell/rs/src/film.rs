@@ -4,9 +4,8 @@
 // frame that is in the middle, which goes to where the taps have sent it from
 // wherever it is; nothing waits for anything.
 //
-// Two things come on it: old clips (clip/, the Clip Strip) and the windows
-// last used (cut/, Cutaway). What they have on their frames, and how large a
-// frame is, is theirs (Stock); how the film stands is a Reel.
+// The windows last used come on it (cut/, Cutaway). What is on a frame, and
+// how large it is, is theirs (Stock); how the film stands is a Reel.
 //
 // The surface has its size from the start: the film, and above it the room
 // the grains need as they go.
@@ -25,6 +24,18 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
+
+/// CLOCK_MONOTONIC in ms, as the keys' times are.
+pub fn clock() -> u32 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    (t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000) as u32
+}
+
+/// How long ago a key was, if it tells the time as we do.
+pub fn since(key: u32) -> Option<u32> {
+    Some(clock().wrapping_sub(key)).filter(|ms| key != 0 && *ms < 60_000)
+}
 
 /// The holes' edge above and below the frames.
 const EDGE: i32 = 20;

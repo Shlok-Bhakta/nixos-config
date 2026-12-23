@@ -284,7 +284,7 @@ end
 -- Apps and actions live on SUPER + CTRL so every plain letter stays free:
 --   SUPER + Space     launcher           SUPER + Return     terminal (Ghostty)
 --   SUPER + CTRL + B  browser            SUPER + CTRL + E   files
---   SUPER + CTRL + Y  VS Code            SUPER + V          clipboard (V V: paste an older one)
+--   SUPER + CTRL + Y  VS Code            SUPER + V          clipboard
 --   SUPER + CTRL + R  calculator         SUPER + CTRL + Space  emoji
 --   CTRL + ALT + Delete  power menu (the launcher's last list)
 --   SUPER + CTRL + S  screenshot         SUPER + CTRL + C   color picker
@@ -321,13 +321,9 @@ end
 hl.bind("SUPER_L", hl.dsp.event("keybed down"), { long_press = true, non_consuming = true, description = "Workspaces: Keyboard map" })
 hl.bind("SUPER_L", hl.dsp.event("keybed up"), { release = true, non_consuming = true, transparent = true, locked = true })
 
--- Two things are shown for as long as a modifier is held, and one key steps
--- through them:
+-- Something is shown for as long as a modifier is held, and one key steps
+-- through it:
 --
---   SUPER + V  and let go: the clipboard list. Keep SUPER down and tap V again:
---              dotshell's Clip Strip (src/clip) comes up on the clip before the
---              newest one; V goes older, SHIFT + V newer, letting go of SUPER
---              pastes.
 --   ALT + Tab  the windows as they were last used (src/cut). Tab goes older,
 --              SHIFT + Tab newer, letting go of ALT focuses the one in the gate.
 --              Which windows, in which order, and which one is in the gate is
@@ -460,7 +456,7 @@ local function heldTap(of, newer)
   end
   -- (The modifier is on a key nobody knows: there will be no letting go of it.)
   if not heldDown(of) then
-    return of.alone()
+    return
   end
   callOff()
   endHold()
@@ -476,33 +472,6 @@ local function heldTap(of, newer)
   end
   of.begin(hold, newer)
 end
-
--- (kb_layout is us everywhere: V is 55.)
-local clip = { name = "clip", mods = { [133] = true, [134] = true }, key = 55 }
-
-function clip.alone()
-  hl.exec_cmd(home .. "/.config/hypr/clipboard.sh")
-end
-
-function clip.begin()
-  tell(clip, "ready")
-end
-
-function clip.step(h, newer)
-  tell(clip, (newer and "newer " or "older ") .. h.at)
-end
-
-function clip.up(h, time)
-  if h.taps > 1 and #hl.get_layers({ namespace = "dotshell-bar" }) > 0 then
-    tell(clip, "paste " .. time)
-  else
-    clip.alone()
-  end
-end
-
-bind(mod("V"), function()
-  heldTap(clip, false)
-end, "Launch: Clipboard, V V for older")
 
 -- The windows. Told to dotshell, by their stable ids (which are what their
 -- pictures are asked for by):
@@ -561,8 +530,6 @@ local function reel(h)
   end
   return table.concat(ids, " ")
 end
-
-function cut.alone() end
 
 function cut.begin(h, newer)
   h.from = hl.get_active_window()
@@ -646,12 +613,6 @@ bind("ALT + SHIFT + Tab", function()
 end)
 
 holdBinds = {
-  -- (After the first V this is nobody's yet, and before it never seen here.)
-  hl.bind(mod("SHIFT + V"), function()
-    if hold and not hold.over and hold.of == clip and hold.taps > 1 then
-      heldTap(clip, true)
-    end
-  end),
   -- heldKey has called it off. This only keeps the key from the window.
   hl.bind("Escape", function()
     return { pass_event = not hold }
@@ -718,6 +679,7 @@ bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"), "Launch: VS Code")
 -- The launcher's other lists, opened straight to; the same keys close them.
 bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"), "Launch: Calculator")
 bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "Launch: Emoji")
+bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"), "Launch: Clipboard")
 -- A screenshot you can pick up (dotshell's src/contact). `dotshell msg shot`
 -- answers once the screens are frozen; when the shell is not there or cannot
 -- take the picture it fails, and hyprshot does it. (It takes the keyboard map
@@ -805,7 +767,7 @@ hl.layer_rule({
 -- fade, a short one, for the dimming round them to come and go with.
 hl.layer_rule({
   name = "dotshell-no-anim",
-  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|clip|cut|frozen|shot|print|take|bench)$" },
+  match = { namespace = "^dotshell-(bar|panel|toasts|tip|osd|blind|keybed|cut|frozen|shot|print|take|bench)$" },
   no_anim = true,
 })
 

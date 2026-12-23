@@ -91,11 +91,6 @@ pub const TAKES: f32 = 100.0;
 const CLICK: u64 = 350;
 const TOSS: u64 = 450;
 
-/// What can be done with a picture's, and as much of it as a small one has
-/// room for.
-const ALL: &str = "Drag, click to save, hold to delete";
-const SHORT: &str = "Hold to delete";
-
 /// What makes a print one of a film.
 pub struct Film {
     /// Its start, `take::RATE` a second.
@@ -589,7 +584,7 @@ impl Print {
         match (self.saved, &self.film) {
             (Saved::Yes(_), _) => None,
             (Saved::Failed, _) => Some("Click to try again"),
-            (Saved::No, None) => Some(ALL),
+            (Saved::No, None) => Some("Click saves, hold deletes"),
             (Saved::No, Some(_)) => Some("Drag it out, hold to delete"),
         }
     }
@@ -914,10 +909,7 @@ impl View for PrintView {
         }
         if let Some((what, a)) = self.tip.shows(now) {
             let (w, h) = self.size;
-            let mut say = |what| hints::note(cv, cx.text, (what, ""), (AIR + w / 2.0, AIR + h - 17.0 - hints::NOTE), (AIR + 4.0, AIR + w - 4.0), 12.5, a);
-            if !say(what) && what == ALL {
-                say(SHORT);
-            }
+            hints::note(cv, cx.text, (what, ""), (AIR + w / 2.0, AIR + h - 17.0 - hints::NOTE), (AIR + 4.0, AIR + w - 4.0), 12.5, a);
         }
         self.busy = p.busy(now) || self.tip.busy(now);
         // Still but for the next of its eight dots: one redraw, then.

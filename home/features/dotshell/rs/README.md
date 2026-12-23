@@ -15,7 +15,6 @@ Held keys (Hyprland's side of them is in ../../hyprland/hyprland.lua, which
 says how each one ends):
 
 - Super: the keyboard, with where your windows are on it (src/keybed)
-- Super+V, V: the clipboard's past as film; letting go pastes (src/clip)
 - Alt+Tab, held: your windows as film; letting go takes you there (src/cut).
   The film itself is src/film.rs.
 
@@ -72,7 +71,7 @@ While working on it, in this folder:
 
     cargo check --profile fast          does it compile
     cargo build --profile fast          the program, to try it: target/fast/dotshell
-    cargo test --profile fast clip::    the tests of what you are at (src/clip)
+    cargo test --profile fast cut::     the tests of what you are at (src/cut)
     cargo test --profile fast           all of them
     cargo build --profile fast --no-default-features --target x86_64-unknown-linux-musl   (CPU only, static)
 

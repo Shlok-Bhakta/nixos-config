@@ -52,8 +52,6 @@ pub struct State {
     pub pilot: crate::pilot::Pilot,
     /// The keyboard that shows while Super is held.
     pub bed: crate::keybed::Bed,
-    /// The film of old clips, while Super is held with V.
-    pub reel: crate::clip::Reel,
     /// The film of windows, while Alt is held with Tab.
     pub cut: crate::cut::Reel,
     /// The screenshot being taken, and the print of the last one.

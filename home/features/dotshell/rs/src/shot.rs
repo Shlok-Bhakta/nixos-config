@@ -31,7 +31,6 @@ use crate::view::{Cx, View};
 use std::time::{Duration, Instant};
 use crate::gfx::Canvas;
 
-pub mod clip;
 pub mod cut;
 pub mod flicker;
 mod contact;
@@ -86,13 +85,6 @@ fn present(cv: &mut Canvas, buf: &mut Vec<u8>) {
         #[cfg(feature = "gpu")]
         Canvas::Gpu(l) => crate::gfx::gpu::bench_frame(l),
     }
-}
-
-fn clip_view(st: &mut State, n: &str) -> Box<dyn View> {
-    let (clips, frames) = clip::demo();
-    st.reel.show(clips, frames, &vec![1; n.parse().unwrap_or(1)]);
-    st.reel.toward = (-300.0, -500.0);
-    Box::new(crate::clip::FilmView::default())
 }
 
 fn cut_view(st: &mut State, n: &str) -> Box<dyn View> {
@@ -284,9 +276,6 @@ pub fn run(what: &str, out: &str) -> i32 {
             st.bar.lamps = [(5, Light::Done, "8"), (13, Light::Failed, "a"), (14, Light::Waiting, "c")].map(|(space, l, w)| Lamp { space, dots: 0, light: Some(l), window: w.into() }).into();
             Box::new(crate::keybed::BedView::default())
         }
-        // The film of old clips, its gate on the nth (clip:3).
-        None if what == "clip" => clip_view(&mut st, "1"),
-        Some(("clip", n)) => clip_view(&mut st, n),
         // The film of windows, its gate on the nth (cut:3).
         None if what == "cut" => cut_view(&mut st, "2"),
         Some(("cut", n)) => cut_view(&mut st, n),

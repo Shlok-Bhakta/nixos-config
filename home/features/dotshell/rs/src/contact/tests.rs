@@ -514,20 +514,22 @@ fn a_picture_is_held_down_to_throw_it_away() {
     assert_eq!(d.with(|cx| v.pointer(cx, &up)), []);
 }
 
-/// What can be done with it is said in full if there is room, and that it can
-/// be thrown away on small ones.
+/// What can be done with it is said, and there is room for it.
 #[test]
-fn the_words_on_a_print_fit() {
+fn a_print_says_what_it_is_good_for() {
     for (w, h) in [(640, 420), (1900, 1000), (200, 160)] {
         let (mut d, mut v) = landed(w, h);
         frame(&mut d, &mut v);
-        let bare = frame(&mut d, &mut v);
         d.with(|cx| v.pointer(cx, &Pointer::Enter(60.0, 60.0)));
-        d.now += ms(900);
+        d.now += ms(100);
         frame(&mut d, &mut v);
-        d.now += ms(400);
+        // (Its pencil is out, and there are no words yet.)
+        d.now += ms(200);
+        let bare = frame(&mut d, &mut v);
+        d.now += ms(500);
+        frame(&mut d, &mut v);
+        d.now += ms(200);
         let said = frame(&mut d, &mut v);
-        let _ = std::env::var("DOTSHELL_SHOTS").map(|to| said.save_png(format!("{to}/print-{w}.png")));
         assert!(said.data() != bare.data());
     }
 }

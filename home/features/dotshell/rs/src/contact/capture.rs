@@ -623,6 +623,7 @@ impl Dispatch<crate::lock_notify::Notification, ()> for App {
         if matches!(event, crate::lock_notify::Event::Locked) {
             super::purge(app);
             crate::cut::off(app);
+            crate::pocket::off(app);
             crate::take::lock(app);
         }
     }

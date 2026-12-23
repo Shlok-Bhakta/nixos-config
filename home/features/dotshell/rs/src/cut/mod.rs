@@ -1,6 +1,6 @@
 // Cutaway: hold Alt, tap Tab, and the windows you were in come up as frames
 // of film, the last one in the gate. Tab goes older, Shift+Tab newer; let go
-// of Alt and you are there. It is the Clip Strip's film (film.rs).
+// of Alt and you are there. The film is film.rs.
 //
 //   face.rs   what a window's frame looks like
 //   pics.rs   the pictures of the windows, from the compositor
@@ -24,16 +24,15 @@
 // takes no focus and no pointer.
 //
 // The pictures are of what is on the windows, so they are in memory while the
-// film is up, small, and nowhere else: no log, no file. It goes as the Clip
-// Strip goes, but for a change of workspace, which is how it lands.
+// film is up, small, and nowhere else: no log, no file. A change of workspace
+// does not put it away: that is how it lands.
 mod face;
 mod pics;
 #[cfg(test)]
 mod tests;
 
 use crate::app::{App, Kind};
-use crate::clip::{clock, since};
-use crate::film::{self, Named, Phase};
+use crate::film::{self, clock, since, Named, Phase};
 use crate::pilot::{Light, Pilot};
 pub use face::{FilmView, Windows, FH, FW};
 #[cfg_attr(not(test), allow(unused_imports))]

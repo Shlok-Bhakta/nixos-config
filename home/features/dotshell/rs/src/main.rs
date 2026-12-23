@@ -31,7 +31,6 @@ mod bus;
 mod cards;
 mod calendar;
 mod cheats;
-mod clip;
 mod coffee;
 mod contact;
 mod cut;
@@ -381,20 +380,17 @@ fn main() {
                     }
                     // So does a screenshot: once the screens are frozen.
                     if line == "shot" {
-                        clip::off(app);
                         cut::off(app);
                         contact::capture::ask(app, stream, contact::What::Picture);
                         continue;
                     }
                     if line == "pick" {
-                        clip::off(app);
                         cut::off(app);
                         contact::capture::ask(app, stream, contact::What::Colour);
                         continue;
                     }
                     // The same to film; and what is being filmed ends.
                     if line == "take" {
-                        clip::off(app);
                         cut::off(app);
                         if take::end(app) {
                             ipc::reply(&stream, "ok");
@@ -465,9 +461,6 @@ fn main() {
         }
         if app.wins.iter().any(|w| w.kind == app::Kind::Sheet) && idle::locked() {
             pocket::off(app);
-        }
-        if clip::any(app) && idle::locked() {
-            clip::off(app);
         }
         if cut::any(app) && idle::locked() {
             cut::off(app);
@@ -599,7 +592,6 @@ fn hypr_events(app: &mut App) -> bool {
             match ev {
                 "custom" => {
                     keybed::event(app, ev, arg);
-                    clip::event(app, arg);
                     cut::event(app, arg);
                 }
                 "urgent" => {
@@ -619,7 +611,6 @@ fn hypr_events(app: &mut App) -> bool {
                     app.st.gaps_out = sources::gaps_out().unwrap_or(app.st.gaps_out);
                     changed = true;
                     // (It knows of no key held any more.)
-                    clip::leave(app);
                     cut::leave(app);
                 }
                 // A dropdown would stay over it, and the bar does not.
@@ -647,7 +638,6 @@ fn hypr_events(app: &mut App) -> bool {
             app.close_kind(app::Kind::Panel);
         }
         if moved {
-            clip::leave(app);
             app.roll_up();
         }
         Ok(PostAction::Continue)
@@ -666,7 +656,6 @@ fn hypr_back(app: &mut App, wait: Duration) {
         }
         // (No key held any more that it knows of: that may have been said.)
         keybed::leave(app);
-        clip::leave(app);
         cut::leave(app);
         hypr_spaces(app);
         pilot::refresh(app);

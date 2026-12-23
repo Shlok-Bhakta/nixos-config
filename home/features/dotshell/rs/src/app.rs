@@ -67,8 +67,6 @@ pub enum Kind {
     Blind,
     /// The keyboard that shows while Super is held (keybed/).
     Keybed,
-    /// The film of old clips while Super is held with V (clip/).
-    Strip,
     /// The film of windows while Alt is held with Tab (cut/).
     Cut,
     /// The lattice over a frozen screen, the print on its way from there,
@@ -213,9 +211,6 @@ pub struct App {
     pub child: Option<crate::take::child::Child>,
     /// Hyprland says when the session locks.
     _lock: Option<crate::lock_notify::Notification>,
-    /// Super held with V, and what puts a clip on the clipboard (clip/).
-    pub hold: crate::clip::Hold,
-    pub strip: crate::clip::hand::Hand,
     /// Alt held with Tab (cut/).
     pub cut: crate::cut::Hold,
     /// The focus grab and the surface kind it closes when cleared.
@@ -298,8 +293,6 @@ impl App {
             lift: None,
             given: vec![],
             _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
-            hold: Default::default(),
-            strip: crate::clip::hand::Hand::new(globals, &qh),
             cut: Default::default(),
             grab: None,
             wins: vec![],
@@ -318,11 +311,6 @@ impl App {
         }
     }
 
-    /// The keyboard is on one of these surfaces, not on a window.
-    pub fn has_keys(&self) -> bool {
-        self.key_on.is_some()
-    }
-
     pub fn monitor_of(&self, output: &wl_output::WlOutput) -> String {
         self.outputs.info(output).and_then(|i| i.name).unwrap_or_default()
     }
@@ -339,7 +327,6 @@ impl App {
         }
         // Nor does the print stay beside them, or a screenshot half taken.
         if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
-            crate::clip::leave(self);
             crate::cut::leave(self);
             // (A table is put away, and what is on it is kept. The warning
             // before the lock is over it: it may be called off, and then all
@@ -353,7 +340,7 @@ impl App {
             crate::contact::cancel(self);
         }
         // (What is only looked at in between puts a table away, not its print.)
-        if matches!(kind, Kind::Panel | Kind::Blind | Kind::Cut | Kind::Strip | Kind::Select) {
+        if matches!(kind, Kind::Panel | Kind::Blind | Kind::Cut | Kind::Select) {
             crate::bench::back(self);
         }
         let monitor = self.monitor_of(&output);
@@ -489,7 +476,7 @@ impl App {
             self.st.blind.reset();
             self.dirty_all();
         }
-        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Print | Kind::Table | Kind::Strip | Kind::Cut) {
+        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Print | Kind::Table | Kind::Cut) {
             self.shrink();
         }
     }
@@ -831,7 +818,6 @@ impl App {
             self.close_kind(Kind::Toasts);
             self.st.notifs.hover(None, now);
         }
-        crate::clip::sweep(self);
         crate::cut::sweep(self);
         crate::contact::sweep(self);
         self.listen();
@@ -1192,7 +1178,6 @@ impl App {
             // Before a screenshot (hyprland.lua).
             ["keybed", "off"] => {
                 crate::keybed::off(self);
-                crate::clip::off(self);
                 crate::cut::off(self);
             }
             // hypridle, just before it locks, and on any input after.
