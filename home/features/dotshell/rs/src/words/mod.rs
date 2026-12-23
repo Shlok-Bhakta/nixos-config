@@ -223,7 +223,7 @@ fn missing() -> i32 {
 }
 
 /// This program. (DOTSHELL_ME: where another one runs it.)
-fn me() -> std::ffi::OsString {
+pub fn me() -> std::ffi::OsString {
     std::env::var_os("DOTSHELL_ME").or_else(|| Some(std::env::current_exe().ok()?.into())).unwrap_or_else(|| "dotshell".into())
 }
 

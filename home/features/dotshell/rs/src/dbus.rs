@@ -184,6 +184,51 @@ async fn inhibit(c: &Connection, what: &str, why: &str) -> Option<OwnedFd> {
     m.body().deserialize::<OwnedFd>().ok()
 }
 
+/// A second lock on the lid, of a process of its own. If this program alone had
+/// one, the laptop would sleep with its lid down as soon as the shell crashed or
+/// an update started it again. That process ends a while after the shell does
+/// (its stdin), and at once if it is told to. (A copy of the shell's lock would
+/// not do: logind passes over the lock of a process that is no more.)
+struct Second(std::process::Child);
+
+/// How long the lid is held for a shell that is to come back.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
+impl Second {
+    fn on() -> Option<Second> {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        // (A group of its own: what ends the shell's does not end it.)
+        let c = Command::new(crate::words::me()).arg("--hold").stdin(Stdio::piped()).stdout(Stdio::null()).process_group(0).spawn();
+        c.map_err(|e| eprintln!("dotshell: nobody else holds the lid: {e}")).ok().map(Second)
+    }
+}
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `dotshell --hold`: that process.
+pub fn second() {
+    let lock = futures_lite::future::block_on(async {
+        let c = Connection::system().await.ok()?;
+        Some((inhibit(&c, "handle-lid-switch", "Caffeinate, while the shell starts again").await?, c))
+    });
+    if lock.is_none() {
+        return eprintln!("dotshell: nobody else holds the lid");
+    }
+    outlive(std::io::stdin(), GRACE);
+}
+
+/// Returns so long after the other end is gone.
+fn outlive(mut from: impl std::io::Read, grace: std::time::Duration) {
+    let _ = std::io::copy(&mut from, &mut std::io::sink());
+    std::thread::sleep(grace);
+}
+
 /// Starts the D-Bus thread. Facts go to `send`; asks come back on the returned channel.
 pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sender<Ask> {
     let (tx, rx) = async_channel::unbounded::<Ask>();
@@ -214,6 +259,7 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
             })
             .detach();
             let mut held: Option<OwnedFd>;
+            let mut _second: Option<Second> = None;
             let mut _film: Option<OwnedFd> = None;
             let mut mode = Awake::Off;
             let mut power: Option<bool> = None;
@@ -229,6 +275,7 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
                         _ => None,
                     };
                     mode = if new.is_some() { to } else { Awake::Off };
+                    _second = if mode == Awake::Super { Second::on() } else { None };
                     held = new;
                     if let Some(m) = awake_marker() {
                         let _ = if held.is_some() { std::fs::write(&m, mode.word()) } else { std::fs::remove_file(&m) };
@@ -271,6 +318,21 @@ pub fn start(send: impl Fn(Fact) + Send + Clone + 'static) -> async_channel::Sen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lid_is_held_a_while_longer_than_the_shell_lives() {
+        use std::time::{Duration, Instant};
+        let (shell, second) = std::os::unix::net::UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            outlive(second, Duration::from_millis(150));
+            Instant::now()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!t.is_finished());
+        let gone = Instant::now();
+        drop(shell);
+        assert!(t.join().unwrap() - gone >= Duration::from_millis(150));
+    }
 
     #[test]
     fn super_needs_mains_and_survives_a_restart() {
