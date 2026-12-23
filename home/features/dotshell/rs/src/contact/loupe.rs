@@ -67,6 +67,31 @@ pub fn hex(c: Colour) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
+/// A text that is a colour and no more: "#cba6f7", as it is copied here.
+pub fn parse(s: &str) -> Option<Colour> {
+    let h = s.trim().strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let [_, r, g, b] = u32::from_str_radix(h, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+/// A place full of dots in a colour, as the loupe has them: how the
+/// clipboard's history shows one.
+pub fn field(cv: &mut Canvas, [l, t, r, b]: Rect, dot: f32, c: Colour) {
+    let pitch = dot + 2.0;
+    let of = |from: f32, to: f32| {
+        let n = ((to - from + 2.0) / pitch).floor();
+        (n as i32, from + ((to - from - n * pitch + 2.0) / 2.0).round())
+    };
+    let ((cols, x), (rows, y)) = (of(l, r), of(t, b));
+    // (A dark one is no hole.)
+    if c.iter().all(|v| *v < 0x38) {
+        rrect(cv, l, t, r - l, b - t, 5.0, SURFACE2);
+    }
+    for i in 0..cols * rows {
+        rrect(cv, x + (i % cols) as f32 * pitch, y + (i / cols) as f32 * pitch, dot, dot, dot / 2.0, ink(c));
+    }
+}
+
 /// What Mocha calls it, if it is one of hers.
 pub fn name(c: Colour) -> Option<&'static str> {
     let v = u32::from_be_bytes([0, c[0], c[1], c[2]]);

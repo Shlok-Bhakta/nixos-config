@@ -5,6 +5,7 @@
 use super::apps::{self, EMBLEM_N, PALETTE};
 use super::calc::{self, Answer};
 use super::{emoji, Ask, Data, Mode, MODES};
+use crate::contact::loupe;
 use crate::timer;
 use crate::ui::chip;
 use crate::art;
@@ -72,6 +73,8 @@ struct Row {
     icon: &'static [&'static str],
     /// A picture clip whose picture is ready.
     image: Option<String>,
+    /// A clip that is a colour.
+    colour: Option<loupe::Colour>,
     /// A text clip.
     clip_id: String,
     act: Act,
@@ -79,7 +82,7 @@ struct Row {
 
 impl Row {
     fn new(title: String, note: String, act: Act) -> Row {
-        Row { title, note, value: String::new(), lit: vec![], app: None, glyph: "", icon: &[], image: None, clip_id: String::new(), act }
+        Row { title, note, value: String::new(), lit: vec![], app: None, glyph: "", icon: &[], image: None, colour: None, clip_id: String::new(), act }
     }
 }
 
@@ -392,6 +395,7 @@ impl LauncherView {
                         None => {
                             let mut r = Row::new(c.text.trim().to_string(), String::new(), Act::Clip(c.id.clone()));
                             r.clip_id = c.id.clone();
+                            r.colour = loupe::parse(&c.text);
                             r
                         }
                     })
@@ -769,7 +773,10 @@ impl LauncherView {
                 let c = if on { accent } else if mode == Mode::Apps { PEACH } else { OVERLAY1 };
                 dots::icon_sized(pm, ix, cy - ih / 2.0, item.icon, 2.0, 1.0, c, if on { GLOW } else { 0.0 });
             }
-            let thumb = item.image.is_some();
+            let thumb = item.image.is_some() || item.colour.is_some();
+            if let Some(c) = item.colour {
+                loupe::field(pm, [lx + 88.0, cy - 17.0, lx + 144.0, cy + 17.0], 6.0, c);
+            }
             if let Some(id) = &item.image {
                 rrect(pm, lx + 88.0, cy - 17.0, 56.0, 34.0, 5.0, SURFACE0);
                 if let Some(p) = d.thumbs.get(id) {

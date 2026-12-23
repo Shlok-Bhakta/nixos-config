@@ -165,6 +165,9 @@ fn the_loupe_shows_the_pixels_there_are() {
             assert_eq!(*c, there.then_some([u as u8, v as u8, 7]), "{u},{v} round {at:?}");
         }
     }
+    // And back, from the clipboard's history; nothing else is a colour.
+    assert_eq!(super::loupe::parse(" #CBA6f7\n"), Some([0xcb, 0xa6, 0xf7]));
+    assert!(["cba6f7", "#cba6f", "#cba6f7ff", "#+ba6f7", "#cba6f7 is mauve", "#ééé"].iter().all(|s| super::loupe::parse(s).is_none()));
     assert_eq!((hex([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf8])), ("#cba6f7".into(), Some("MAUVE"), None));
 }
 
