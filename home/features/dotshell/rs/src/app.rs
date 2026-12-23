@@ -331,11 +331,14 @@ impl App {
         if matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
             crate::clip::leave(self);
             crate::cut::leave(self);
-            // (A table is put away, and what is on it is kept.)
-            if kind != Kind::Idle && self.st.bench.as_ref().is_some_and(|t| t.open) {
-                crate::bench::back(self);
-            } else {
-                crate::contact::send_off(self, true);
+            // (A table is put away, and what is on it is kept. The warning
+            // before the lock is over it: it may be called off, and then all
+            // is as it was. Nor does what is in no file yet go for that.)
+            let holds = self.st.contact.print.as_ref().is_some_and(|p| p.holds());
+            match self.st.bench.as_ref().is_some_and(|t| t.open) {
+                true if kind != Kind::Idle => crate::bench::back(self),
+                false if kind != Kind::Idle || !holds => crate::contact::send_off(self, true),
+                _ => {}
             }
             crate::contact::cancel(self);
         }
@@ -557,8 +560,9 @@ impl App {
 
     /// Whenever a surface of ours goes (a toast, the volume, a print), Hyprland
     /// gives the keyboard to the window under the pointer, or the last one,
-    /// though the launcher or the key list is there to have it alone: what
-    /// was typed went into that window. It has to be asked for again.
+    /// though the launcher, the frozen screen or a table is there to have it
+    /// alone: what was typed went into that window. It has to be asked for
+    /// again.
     fn listen(&mut self) {
         let now: Vec<_> = self.wins.iter().map(|w| w.layer.wl_surface().id()).collect();
         let gone = self.stood.iter().any(|s| !now.contains(s));
@@ -566,19 +570,35 @@ impl App {
         if !gone {
             return;
         }
-        let Some(kind) = self.wins.iter().map(|w| w.kind).find(|k| matches!(k, Kind::Launcher | Kind::Sheet)) else { return };
+        // (The last to come, if there are two.)
+        let alone = |w: &&Win| !w.kind.left() && w.spec.keyboard == KeyboardInteractivity::Exclusive;
+        let Some(kind) = self.wins.iter().rev().find(alone).map(|w| w.kind) else { return };
         // (Its grab would take this for a click somewhere else, and close it.)
-        if let Some((g, _)) = self.grab.take() {
+        let grabs = matches!(kind, Kind::Launcher | Kind::Sheet);
+        if let Some((g, _)) = self.grab.take_if(|_| grabs) {
             g.destroy();
         }
-        for w in self.wins.iter().filter(|w| w.kind == kind) {
+        for w in self.wins.iter().filter(alone).filter(|w| w.kind == kind) {
             for k in [KeyboardInteractivity::None, KeyboardInteractivity::Exclusive] {
                 w.layer.set_keyboard_interactivity(k);
                 w.layer.commit();
             }
         }
-        self.grab_for(kind);
+        if grabs {
+            self.grab_for(kind);
+        }
         self.flush();
+    }
+
+    /// Its screen is gone, or the compositor took it away: what goes with it
+    /// is put back too (the grab, what is open), not only the surface.
+    fn lost(&mut self, which: impl Fn(&Win) -> bool) {
+        for kind in [Kind::Blind, Kind::Panel, Kind::Launcher, Kind::Sheet] {
+            if self.wins.iter().any(|w| w.kind == kind && which(w)) {
+                self.close_kind(kind);
+            }
+        }
+        self.wins.retain(|w| !which(w));
     }
 
     /// The next frame of these counts as their first.
@@ -1263,10 +1283,7 @@ fn apply_spec(layer: &LayerSurface, s: &Spec) {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         crate::contact::capture::closed(self, layer);
-        if self.wins.iter().any(|w| &w.layer == layer && w.kind == Kind::Blind) {
-            self.close_kind(Kind::Blind);
-        }
-        self.wins.retain(|w| &w.layer != layer);
+        self.lost(|w| &w.layer == layer);
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
         if crate::contact::capture::configured(self, layer, &cfg) {
@@ -1352,10 +1369,7 @@ impl OutputHandler for App {
         }
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        if self.wins.iter().any(|w| w.output == output && w.kind == Kind::Blind) {
-            self.close_kind(Kind::Blind);
-        }
-        self.wins.retain(|w| w.output != output);
+        self.lost(|w| w.output == output);
         let monitor = self.monitor_of(&output);
         crate::contact::screen_gone(self, &monitor);
         crate::take::screen_gone(self, &monitor);
@@ -1522,7 +1536,7 @@ impl App {
         // all of them, on a film Space, X, M and A; and one V is one film more.
         let film = self.st.bench.as_mut().is_some_and(|t| t.on.film_mut().is_some());
         // (The loupe goes on, pixel by pixel.)
-        if self.st.contact.sel.as_ref().is_some_and(|s| s.what() != crate::contact::What::Colour || !matches!(k.code, 103 | 105 | 106 | 108)) || film && matches!(k.code, 57 | 45 | 50 | 30 | 47) {
+        if self.st.contact.sel.as_ref().is_some_and(|s| s.what() != crate::contact::What::Colour || !matches!(k.code, 103 | 105 | 106 | 108)) || film && matches!(k.code, 57 | 45 | 50 | 30 | 47 | 110) {
             return;
         }
         let every = Duration::from_millis((1000 / self.kbd.rate.max(1)) as u64);

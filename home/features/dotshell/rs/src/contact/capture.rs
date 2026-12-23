@@ -146,6 +146,12 @@ pub fn ask(app: &mut App, asker: UnixStream, what: What) {
     if app.shooter.is_none() || app.viewporter.is_none() || !app.can_copy() {
         return crate::ipc::reply(&asker, "cannot take a picture here");
     }
+    // (With something done on a table, that is put away first, to its corner.
+    // Pressed once more, this is meant.)
+    if app.st.bench.as_ref().is_some_and(|t| t.open && t.on.marked()) {
+        crate::bench::back(app);
+        return crate::ipc::reply(&asker, "ok");
+    }
     app.asked = Some((since, asker, what));
     // Nor is the print before.
     super::send_off(app, true);
@@ -354,6 +360,21 @@ pub fn closed(app: &mut App, layer: &LayerSurface) {
     if let Some(m) = app.shot.iter().flat_map(|s| &s.screens).find(|s| s.face.as_ref().is_some_and(|f| &f.layer == layer)).map(|s| s.monitor.clone()) {
         uncover(app, &m);
     }
+}
+
+/// The frozen screens have been let go of, and each goes when it has drawn
+/// its last. One that is switched off draws no more: it goes all the same.
+pub fn lets_go(app: &mut App) {
+    if !app.st.contact.sel.as_mut().is_some_and(|s| s.over && !std::mem::replace(&mut s.goes, true)) {
+        return;
+    }
+    let Some(id) = app.shot.as_ref().map(|s| s.id) else { return };
+    let _ = app.lp.insert_source(Timer::from_duration(Duration::from_millis(1500)), move |_, _, app: &mut App| {
+        while let Some(m) = app.shot.as_ref().filter(|s| s.id == id).and_then(|s| Some(s.screens.first()?.monitor.clone())) {
+            uncover(app, &m);
+        }
+        TimeoutAction::Drop
+    });
 }
 
 /// This screen is live again; with the last one the shot is over.

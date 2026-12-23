@@ -245,6 +245,11 @@ impl Print {
         self.film.as_ref().is_some_and(|f| f.works.is_none() && f.cut.as_ref().is_some_and(|c| c.due))
     }
 
+    /// Something was done to it that is in no file, nor on the clipboard.
+    pub fn holds(&self) -> bool {
+        !self.steps.made().is_empty() || self.works() || self.owes() || self.film.as_ref().is_some_and(|f| f.stays)
+    }
+
     /// It is made, or could not be.
     pub fn worked(&mut self, made: bool) {
         let Some(f) = self.film.as_mut() else { return };

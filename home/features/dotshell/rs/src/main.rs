@@ -394,89 +394,7 @@ fn main() {
         .unwrap();
     }
 
-    // Hyprland's event stream: anything about workspaces or monitors means re-read.
-    if let Some(dir) = sources::hypr_dir() {
-        if let Ok(stream) = std::os::unix::net::UnixStream::connect(dir.join(".socket2.sock")) {
-            stream.set_nonblocking(true).ok();
-            let mut pending = String::new();
-            h.insert_source(Generic::new(stream, Interest::READ, Mode::Level), move |_, s, app: &mut App| {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match (&**s).read(&mut buf) {
-                        Ok(0) => return Ok(PostAction::Remove),
-                        Ok(n) => pending.push_str(&String::from_utf8_lossy(&buf[..n])),
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(_) => return Ok(PostAction::Remove),
-                    }
-                }
-                let (mut changed, mut moved, mut stirred, mut filled, mut looks) = (false, false, false, false, false);
-                while let Some(i) = pending.find('\n') {
-                    let line: String = pending.drain(..=i).collect();
-                    let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
-                    stirred |= keybed::stirs(ev);
-                    looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow" | "moveworkspacev2");
-                    if matches!(ev, "workspacev2" | "activespecialv2") {
-                        bench::back(app);
-                    }
-                    match ev {
-                        "custom" => {
-                            keybed::event(app, ev, arg);
-                            clip::event(app, arg);
-                            cut::event(app, arg);
-                        }
-                        "urgent" => {
-                            if let Some(id) = sources::window_space(arg) {
-                                if !app.st.bar.urgent.contains(&id) {
-                                    app.st.bar.urgent.push(id);
-                                }
-                                changed = true;
-                            }
-                        }
-                        "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" => {
-                            changed = true;
-                            moved = true;
-                        }
-                        // gaps_out may have changed: the bar follows it.
-                        "configreloaded" => {
-                            app.st.gaps_out = sources::gaps_out().unwrap_or(app.st.gaps_out);
-                            changed = true;
-                            // (It knows of no key held any more.)
-                            clip::leave(app);
-                            cut::leave(app);
-                        }
-                        // A dropdown would stay over it, and the bar does not.
-                        "fullscreen" => filled |= arg == "1",
-                        "activewindowv2" | "movewindowv2" | "closewindow" => pilot::event(app, ev, arg),
-                        e if e.starts_with("createworkspace") || e.starts_with("destroyworkspace") || e.starts_with("moveworkspace")
-                            || e.starts_with("renameworkspace") || e.starts_with("monitoradded") || e.starts_with("monitorremoved") => changed = true,
-                        _ => {}
-                    }
-                }
-                if changed {
-                    hypr_spaces(app);
-                    pilot::refresh(app);
-                    app.dirty_all();
-                }
-                if changed || stirred {
-                    keybed::refresh(app);
-                }
-                if looks {
-                    contact::look(app);
-                    take::look(app);
-                }
-                // Leaving the workspace closes the dropdown and rolls the blind up.
-                if moved || filled {
-                    app.close_kind(app::Kind::Panel);
-                }
-                if moved {
-                    clip::leave(app);
-                    app.roll_up();
-                }
-                Ok(PostAction::Continue)
-            })
-            .unwrap();
-        }
-    }
+    hypr_events(&mut app);
 
     // Kernel uevents: the backlight announces every change, keys included.
     if let Some(fd) = sources::uevents() {
@@ -624,6 +542,117 @@ fn main() {
         }
         app.render();
     }
+}
+
+/// Hyprland's event stream: anything about workspaces or monitors means
+/// re-read.
+fn hypr_events(app: &mut App) -> bool {
+    let Some(dir) = sources::hypr_dir() else { return false };
+    let Ok(stream) = std::os::unix::net::UnixStream::connect(dir.join(".socket2.sock")) else { return false };
+    stream.set_nonblocking(true).ok();
+    let mut pending = String::new();
+    app.lp.clone().insert_source(Generic::new(stream, Interest::READ, Mode::Level), move |_, s, app: &mut App| {
+        let mut buf = [0u8; 8192];
+        loop {
+            match (&**s).read(&mut buf) {
+                Ok(0) => {
+                    hypr_back(app, Duration::from_millis(200));
+                    return Ok(PostAction::Remove);
+                }
+                Ok(n) => pending.push_str(&String::from_utf8_lossy(&buf[..n])),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    hypr_back(app, Duration::from_millis(200));
+                    return Ok(PostAction::Remove);
+                }
+            }
+        }
+        let (mut changed, mut moved, mut stirred, mut filled, mut looks) = (false, false, false, false, false);
+        while let Some(i) = pending.find('\n') {
+            let line: String = pending.drain(..=i).collect();
+            let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
+            stirred |= keybed::stirs(ev);
+            looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow" | "moveworkspacev2");
+            if matches!(ev, "workspacev2" | "activespecialv2") {
+                bench::back(app);
+            }
+            match ev {
+                "custom" => {
+                    keybed::event(app, ev, arg);
+                    clip::event(app, arg);
+                    cut::event(app, arg);
+                }
+                "urgent" => {
+                    if let Some(id) = sources::window_space(arg) {
+                        if !app.st.bar.urgent.contains(&id) {
+                            app.st.bar.urgent.push(id);
+                        }
+                        changed = true;
+                    }
+                }
+                "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" => {
+                    changed = true;
+                    moved = true;
+                }
+                // gaps_out may have changed: the bar follows it.
+                "configreloaded" => {
+                    app.st.gaps_out = sources::gaps_out().unwrap_or(app.st.gaps_out);
+                    changed = true;
+                    // (It knows of no key held any more.)
+                    clip::leave(app);
+                    cut::leave(app);
+                }
+                // A dropdown would stay over it, and the bar does not.
+                "fullscreen" => filled |= arg == "1",
+                "activewindowv2" | "movewindowv2" | "closewindow" => pilot::event(app, ev, arg),
+                e if e.starts_with("createworkspace") || e.starts_with("destroyworkspace") || e.starts_with("moveworkspace")
+                    || e.starts_with("renameworkspace") || e.starts_with("monitoradded") || e.starts_with("monitorremoved") => changed = true,
+                _ => {}
+            }
+        }
+        if changed {
+            hypr_spaces(app);
+            pilot::refresh(app);
+            app.dirty_all();
+        }
+        if changed || stirred {
+            keybed::refresh(app);
+        }
+        if looks {
+            contact::look(app);
+            take::look(app);
+        }
+        // Leaving the workspace closes the dropdown and rolls the blind up.
+        if moved || filled {
+            app.close_kind(app::Kind::Panel);
+        }
+        if moved {
+            clip::leave(app);
+            app.roll_up();
+        }
+        Ok(PostAction::Continue)
+    })
+    .unwrap();
+    true
+}
+
+/// It has ended: Hyprland lets go of whoever is slow to read when much
+/// happens at once. Listens again, and looks at what was missed. (If
+/// Hyprland itself is gone, so is this program.)
+fn hypr_back(app: &mut App, wait: Duration) {
+    let _ = app.lp.insert_source(Timer::from_duration(wait), move |_, _, app: &mut App| {
+        if !hypr_events(app) {
+            return TimeoutAction::ToDuration(Duration::from_secs(2));
+        }
+        // (No key held any more that it knows of: that may have been said.)
+        keybed::leave(app);
+        clip::leave(app);
+        cut::leave(app);
+        hypr_spaces(app);
+        pilot::refresh(app);
+        app.dirty_all();
+        TimeoutAction::Drop
+    });
 }
 
 /// Our own backlight change is still settling.

@@ -420,6 +420,17 @@ pub fn late(app: &mut App) {
     if app.asked.is_some() || app.shot.is_some() || app.st.take.reel.is_some() || app.lift.is_some() {
         return;
     }
+    // (What is being done on a table is not swept off it.)
+    if app.st.bench.as_ref().is_some_and(|t| t.open) {
+        return;
+    }
+    if let Some(p) = app.st.contact.print.as_ref().filter(|p| p.holds() && !p.leaving()) {
+        // (One with a cut that is not made stays until something is done.)
+        if p.film.as_ref().is_some_and(|f| f.stays) || p.owes() {
+            forgo(app);
+        }
+        return;
+    }
     if let Some(p) = &app.st.contact.print {
         if !p.leaving() {
             contact::send_off(app, true);

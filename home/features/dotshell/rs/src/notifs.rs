@@ -19,6 +19,9 @@ pub const DIALOG: u32 = 0x8000_0000;
 /// Ids from here on are take/'s own (the server counts from 1).
 pub const TAKE: u32 = 0x4000_0000;
 
+/// So many stay in the panel; then the oldest goes for a new one.
+const KEPT: usize = 200;
+
 /// One arrival today, for the day ring.
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -231,6 +234,12 @@ impl Notifs {
         self.show(id, at, now);
         if let Some(o) = old {
             self.close(o, EXPIRED);
+        }
+        // (Nobody reads back this far; and they would be laid out each time.)
+        let kept = |n: &&Notif| !n.transient && !n.critical && n.id < TAKE && !self.toasts.contains(&n.id);
+        if self.tracked.iter().filter(kept).count() > KEPT {
+            let oldest = self.tracked.iter().filter(kept).map(|n| self.when(n.id)).min();
+            oldest.into_iter().for_each(|o| self.close(o.1, EXPIRED));
         }
     }
 
@@ -504,6 +513,22 @@ mod tests {
         assert_eq!(nf.toasts, [2]);
         nf.reap(t + ms(11_501));
         assert!(nf.toasts.is_empty());
+    }
+
+    #[test]
+    fn the_oldest_goes_when_there_are_too_many() {
+        let (mut nf, mut t) = (Notifs::default(), Instant::now());
+        nf.incoming(Notif { critical: true, ..one(1, "Mail", 1000) }, t);
+        for id in 2..KEPT as u32 + 12 {
+            nf.incoming(one(id, "Mail", 1), t);
+            t += ms(20);
+            nf.reap(t);
+        }
+        // (The last was a toast still when it came, and the critical one is
+        // not counted.)
+        assert_eq!(nf.list().len(), KEPT + 2);
+        assert!(nf.get(1).is_some() && nf.get(2).is_none() && nf.get(KEPT as u32 + 11).is_some());
+        assert!(nf.outbox.iter().any(|a| matches!(a, Ask::Closed(2, _))));
     }
 
     #[test]

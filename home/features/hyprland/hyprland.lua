@@ -224,7 +224,7 @@ hl.on("hyprland.start", function()
   table.insert(commands, "awww-daemon")
   -- Bar, dropdowns, notifications and launcher (home/features/dotshell).
   -- The launcher draws app icons; it needs to know the icon theme.
-  table.insert(commands, "sleep 1; QS_ICON_THEME=candy-icons dotshell")
+  table.insert(commands, "sleep 1; QS_ICON_THEME=candy-icons dotshell-keep")
 
   if profile.power_aware_wallpaper then
     table.insert(commands, "sleep 1; systemctl --user restart thinkpad-power-monitor.service")

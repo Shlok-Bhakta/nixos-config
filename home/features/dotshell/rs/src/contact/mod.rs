@@ -297,6 +297,7 @@ pub fn end(app: &mut App) {
 pub fn sweep(app: &mut App) {
     let gone: Vec<String> = app.wins.iter().filter(|w| w.kind == Kind::Select && w.view.done()).map(|w| w.monitor.clone()).collect();
     gone.iter().for_each(|m| capture::uncover(app, m));
+    capture::lets_go(app);
     crate::take::sweep(app);
     let now = Instant::now();
     if app.st.contact.print.as_ref().is_some_and(|p| p.over(now) && !p.lifted) {

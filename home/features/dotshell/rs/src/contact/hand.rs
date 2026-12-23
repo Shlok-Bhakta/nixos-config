@@ -347,9 +347,9 @@ impl App {
 /// The program that pastes, or that it is dropped on, reads.
 pub fn send(app: &mut App, source: &WlDataSource, mime: String, mut fd: WritePipe) {
     match &app.copied {
-        // Small text; a blocking write to the reader's pipe is fine.
-        Some((s, Copied::Text(t))) if s.inner() == source && t.len() > 32 * 1024 => {
-            // (A whole screen's words are not.)
+        // Small text goes into an empty pipe at once, whoever reads it; more
+        // would wait for that here.
+        Some((s, Copied::Text(t))) if s.inner() == source && t.len() > 4096 => {
             let t = t.clone();
             let _ = std::thread::Builder::new().name("give".into()).spawn(move || pour(fd.into(), t.as_bytes()));
         }

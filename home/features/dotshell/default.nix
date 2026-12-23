@@ -1,6 +1,6 @@
 # dotshell: dot-matrix bar, dropdowns, notifications, launcher and the lock
 # screen, as one native Rust program (./rs). Takes the place of waybar,
-# swaync, rofi and hyprlock's looks. Hyprland starts `dotshell`; keybinds talk
+# swaync, rofi and hyprlock's looks. Hyprland starts `dotshell-keep`; keybinds talk
 # to it with `dotshell msg ...`; `dotshell-lock` runs `dotshell lock`.
 { pkgs, ... }:
 let
@@ -21,12 +21,24 @@ let
     ];
     text = builtins.readFile ./dotshell-lock.sh;
   };
+
+  # What Hyprland starts: a crash is not the end of the bar, the launcher and
+  # the notifications until the next login.
+  keep = pkgs.writeShellApplication {
+    name = "dotshell-keep";
+    runtimeInputs = [
+      dotshell
+      pkgs.coreutils
+    ];
+    text = builtins.readFile ./dotshell-keep.sh;
+  };
 in
 {
   home.packages = with pkgs; [
     dotshell
     dotmirror
     lock
+    keep
     wtype # launcher emoji: types the chosen one into the window
     wl-clipboard # launcher: copies results, emoji and clips
     wl-screenrec # films the screen, on the GPU's encoder (src/take)

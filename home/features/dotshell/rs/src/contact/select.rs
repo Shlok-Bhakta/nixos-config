@@ -181,6 +181,8 @@ pub struct Sel {
     drag: Option<Drag>,
     /// Let go of, or called off: nothing more to choose.
     pub over: bool,
+    /// It is seen to that they all go.
+    pub goes: bool,
     /// What was taken where no print can say so.
     took: Option<(String, [u32; 4])>,
 }
