@@ -436,13 +436,22 @@ impl Film {
         Some((s.thumbs[j].as_ref()?, *came))
     }
 
-    fn wide(&self, of: usize) -> f32 {
+    pub fn wide(&self, of: usize) -> f32 {
         let (w, h) = self.reels[of].size;
         (PICS * w as f32 / h as f32).round().clamp(4.0, 400.0)
     }
 
-    /// The pictures of a piece, one for every `step` of its film.
+    /// The step of another film, when the first one's is that: its pictures
+    /// may be narrower, and are never further apart than one is wide either.
+    /// Always the same share of it, so that all change at once.
+    pub fn steps(&self, of: usize, step: u32) -> u32 {
+        let k = (self.wide(of) / self.wide(0)).log2().floor() as i32;
+        if k < 0 { (step >> -k).max(1) } else { step << k.min(6) }
+    }
+
+    /// The pictures of a piece, one for every step of its film.
     fn pics(&mut self, cv: &mut Canvas, q: &Piece, s: Spot, y: f32, step: u32, a: f32, now: Instant) {
+        let step = self.steps(q.of, step);
         let scale = (s.r - s.l) / q.long() as f32;
         let zero = s.l - q.a as f32 * scale;
         let (l, r) = (s.l.round() as i32, s.r.round() as i32);
@@ -551,10 +560,10 @@ impl Film {
             let g = self.strip.lit.entry(p.id).or_insert(Glide::still(if first { to } else { 0.0 }));
             g.toward(to, now, LIGHT);
         }
-        // So much of the film to a picture that they are never further apart
-        // than one is wide.
+        // So much of the first film to a picture that they are never further
+        // apart than one is wide. (The others: `steps`.)
         let scale = self.strip.fits(&self.now).0;
-        let wide = self.wide(self.now[meant].of);
+        let wide = self.wide(0);
         let step = 1u32 << (wide / scale).max(1.0).log2().floor().min(24.0) as u32;
         if !self.held() {
             self.strip.level = match self.strip.level {

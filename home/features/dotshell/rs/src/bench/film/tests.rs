@@ -915,6 +915,27 @@ fn other(name: &str, sound: bool) -> Arc<Reel> {
     Arc::new(r)
 }
 
+#[test]
+fn every_film_has_its_pictures_side_by_side() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    let shaped = |name: &str, size| {
+        let mut r = (*other(name, false)).clone();
+        r.size = size;
+        Arc::new(r)
+    };
+    f.takes(Seen::Others { before: None, reels: vec![shaped("up.mp4", (360, 640)), shaped("long.mp4", (2560, 720)), shaped("old.mp4", (640, 480))], not: None }, now);
+    // One picture's room is never more than it is wide, nor so little that
+    // nothing is to be seen of it; whichever piece is chosen.
+    for scale in [0.02f32, 0.3, 1.1, 2.7] {
+        let first = 1u32 << (f.wide(0) / scale).log2().floor() as u32;
+        for of in 0..4 {
+            let room = f.steps(of, first) as f32 * scale / f.wide(of);
+            assert!(room <= 1.0 && room > 0.25, "{of} at {scale}: {room}");
+        }
+        assert_eq!(f.steps(0, first), first);
+    }
+}
+
 /// Others take their place where they are wanted, each time as one step that
 /// can be undone; not while the pointer has hold of something, nor if they
 /// come when nobody waits any more.
