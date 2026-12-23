@@ -12,6 +12,7 @@
 // all the same, so a screenshot is as sharp as it was.
 use super::on::{self, On};
 use super::signs;
+use crate::hints::{self, Sheet, Tip};
 use crate::contact::{lattice, Ask, Rect};
 use crate::gfx::Canvas;
 use crate::osd::paint::Masks;
@@ -30,7 +31,7 @@ use tiny_skia::{FilterQuality, PixmapPaint, Transform};
 /// bar's height and a little), and under it for the signs.
 const SIDE: f32 = 32.0;
 const OVER: f32 = 48.0;
-const UNDER: f32 = 76.0;
+const UNDER: f32 = 90.0;
 /// One that is smaller than this once enlarged is enlarged, in whole steps
 /// and three times at most.
 const SMALL: (f32, f32) = (760.0, 480.0);
@@ -54,6 +55,8 @@ pub enum Sign {
     On(on::Sign),
     Undo,
     Redo,
+    /// All of the keys.
+    Keys,
     Away,
     Done,
 }
@@ -64,6 +67,7 @@ impl Sign {
             Sign::On(s) => on.rows(s),
             Sign::Undo => signs::UNDO,
             Sign::Redo => signs::REDO,
+            Sign::Keys => signs::KEYS,
             Sign::Away => signs::AWAY,
             Sign::Done => signs::DONE,
         }
@@ -80,6 +84,23 @@ impl Sign {
         match self {
             Sign::On(s) => s.begins(),
             s => matches!(s, Sign::Undo | Sign::Away),
+        }
+    }
+
+    /// What it says when the pointer rests there, and the key for it.
+    fn says(self, on: &On) -> (&'static str, &'static str) {
+        let film = on.marks().is_none();
+        match self {
+            Sign::On(s) => on.says(s),
+            Sign::Undo => ("Undo", "Ctrl+Z"),
+            Sign::Redo => ("Redo", "Ctrl+Y"),
+            Sign::Keys => ("All keys", "?"),
+            // (With nothing done there is nothing to lose.)
+            Sign::Away if on.marked() => ("Back, as it was", "Esc"),
+            Sign::Away => ("Back", "Esc"),
+            Sign::Done if !on.marked() => ("Done", "Enter"),
+            Sign::Done if film => ("Save as a new film", "Enter"),
+            Sign::Done => ("Copy it", "Enter"),
         }
     }
 
@@ -121,6 +142,9 @@ pub struct Table {
     rolls: bool,
     over: Option<Sign>,
     down: Option<Sign>,
+    /// What the sign says that the pointer is at; and all of the keys.
+    tip: Tip<Sign>,
+    pub sheet: Option<Sheet>,
     /// The pointer is over what lies there.
     within: bool,
     /// When the pointer moved that the next frame shows (DOTSHELL_TRACE).
@@ -173,6 +197,8 @@ impl Table {
             rolls: false,
             over: None,
             down: None,
+            tip: Tip::default(),
+            sheet: None,
             within: false,
             moved: None,
         }
@@ -254,6 +280,28 @@ impl Table {
             g.toward(0.0, now, VEIL);
         }
         (self.over, self.down, self.within) = (None, None, false);
+        self.leaf(false, now);
+    }
+
+    /// Its keys are there, or are put away. False: they were not there.
+    fn leaf(&mut self, on: bool, now: Instant) -> bool {
+        let was = self.sheet.as_ref().is_some_and(|s| s.open());
+        if on && !was {
+            let new = || match &self.on {
+                On::Marks(_) => Sheet::new("DRAWING", hints::marks(), now),
+                On::Film(f) => Sheet::new("CUTTING", hints::film(f.loud), now),
+            };
+            self.sheet = Some(new());
+        } else if !on {
+            self.sheet.iter_mut().for_each(|s| s.turn(false, now));
+        }
+        was
+    }
+
+    /// `?`, or the sign.
+    pub fn keys(&mut self, now: Instant) {
+        let open = self.sheet.as_ref().is_some_and(|s| s.open());
+        self.leaf(!open, now);
     }
 
     /// The place on what lies there, in the screen's pixels from its corner;
@@ -266,7 +314,7 @@ impl Table {
 
     /// The row of signs: its plate, and each one's place.
     fn row(&self, screen: (f32, f32)) -> (Rect, Vec<(Sign, Rect)>) {
-        let all_of: Vec<Sign> = self.on.signs().into_iter().map(Sign::On).chain([Sign::Undo, Sign::Redo, Sign::Away, Sign::Done]).collect();
+        let all_of: Vec<Sign> = self.on.signs().into_iter().map(Sign::On).chain([Sign::Undo, Sign::Redo, Sign::Keys, Sign::Away, Sign::Done]).collect();
         let all: f32 = all_of.iter().map(|s| s.wide(&self.on) + if s.begins() { SPACE } else { 0.0 }).sum::<f32>() + 8.0;
         let at = self.place();
         let x0 = ((at[0] + at[2] - all) / 2.0).clamp(4.0, (screen.0 - all - 4.0).max(4.0)).floor();
@@ -293,6 +341,7 @@ impl Table {
             Sign::Undo if self.on.laid() => self.on.undo(now),
             Sign::Redo if self.on.laid() => self.on.redo(now),
             Sign::Undo | Sign::Redo => {}
+            Sign::Keys => self.keys(now),
             // (First what is on its way, then all of it.)
             Sign::Away if self.on.calls_off() => {}
             Sign::Away => return Some(Ask::Back),
@@ -303,7 +352,7 @@ impl Table {
     }
 
     fn busy(&self, now: Instant) -> bool {
-        self.veil.busy(now) || self.dots.busy(now) || self.rest.busy(now) || self.from.as_ref().is_some_and(|f| f.1.busy(now)) || self.on.busy(now)
+        self.veil.busy(now) || self.dots.busy(now) || self.rest.busy(now) || self.from.as_ref().is_some_and(|f| f.1.busy(now)) || self.on.busy(now) || self.tip.busy(now) || self.sheet.as_ref().is_some_and(|s| s.busy(now))
     }
 }
 
@@ -405,6 +454,17 @@ impl TableView {
             self.hits.push(crate::ui::Hit { x, y, w, h, id: s.name() });
         }
         t.on.draw_foot(cv, &self.mask, now, area, (row, ROW), v);
+        // What the one says that the pointer is at, under it. (Not while the
+        // button is down, nor over the sheet that says it all.)
+        let at = t.over.filter(|_| t.open && t.down.is_none() && !t.sheet.as_ref().is_some_and(|s| s.open()));
+        if let Some(ms) = t.tip.over(at, now) {
+            cx.out.push(Out::Wake(ms));
+        }
+        if let Some((s, a)) = t.tip.shows(now) {
+            if let Some(h) = self.hits.iter().find(|h| h.id == s.name()) {
+                hints::note(cv, cx.text, s.says(&t.on), (h.x + h.w / 2.0, b + 4.0), (4.0, w as f32 - 4.0), 13.0, a * v);
+            }
+        }
     }
 
     /// What lies there, in the screen's pixels.
@@ -464,6 +524,13 @@ impl View for TableView {
             cv.draw_canvas(0, 0, &c, &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, t);
         }
         self.thing(cx, cv);
+        // All of the keys, over all of it.
+        if let Some(mut s) = cx.st.bench.as_mut().and_then(|t| t.sheet.take()) {
+            s.draw(cx, cv, self.k);
+            if let Some(t) = cx.st.bench.as_mut().filter(|_| s.open() || s.busy(now)) {
+                t.sheet = Some(s);
+            }
+        }
         cx.st.bench.iter_mut().for_each(|t| t.drawn |= t.seen);
         let busy = cx.st.bench.as_ref().is_some_and(|t| t.busy(now)) || cx.st.contact.print.as_ref().is_some_and(|p| p.busy(now));
         // (While a line grows it is drawn once for every frame of the
@@ -501,6 +568,11 @@ impl View for TableView {
         let ready = cx.st.contact.print.as_ref().is_some_and(|p| p.t(cx.now) <= 0.0);
         let Some(t) = cx.st.bench.as_mut().filter(|t| t.open) else { return };
         let ready = ready && t.on.laid() && t.from.is_none();
+        // A click anywhere puts the keys away, and does nothing else. (On
+        // their sign it would have them back.)
+        if matches!(ev, Pointer::Press { .. }) && t.leaf(false, cx.now) {
+            return;
+        }
         match *ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 let (at, far) = t.at(x, y);
@@ -558,6 +630,13 @@ impl View for TableView {
         const C: u32 = 46;
         const Y: u32 = 21;
         const Z: u32 = 44;
+        if hints::asks(k) {
+            return t.keys(cx.now);
+        }
+        // (Escape puts them away; any other key does what it does.)
+        if t.leaf(false, cx.now) && k.code == keys::ESC {
+            return;
+        }
         if !k.alt && !k.logo && t.on.first(k, cx.now) {
             return cx.out.extend(t.on.asks().map(Out::Contact));
         }

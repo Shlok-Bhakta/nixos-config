@@ -29,6 +29,9 @@ text tool (T) the words the pointer is pulled over are copied (src/words). A
 recording (src/take) has scissors there instead: cutting, fades, how loud
 each piece is, and other films beside it (src/bench/film). On the frozen
 screen E goes there at once, and S has a recording hear what is played.
+`?` has the keys of the page one is on; a sign says what it is once the
+pointer rests on it, and so does the frozen screen once nothing has been done
+for a moment (src/hints.rs).
 
 Layer surfaces are drawn only when what they show changes, by one of two
 renderers: on the GPU (Vulkan, the default) or with tiny-skia into

@@ -27,6 +27,7 @@ use crate::bench::{marks::ink::Mark, signs, steps::Steps};
 use crate::gfx::{Canvas, Pic};
 use crate::osd::paint::Masks;
 use crate::theme::*;
+use crate::hints;
 use crate::ui::draw::Rgba;
 use crate::ui::flow::{Curve, Glide};
 use crate::ui::{rrect, rrect_border};
@@ -51,10 +52,11 @@ const LAMP_STEP: f32 = 8.0;
 
 /// What a print has at its edge for the pointer: the dots, their colour, and
 /// what a click there asks for. A screenshot can be marked.
-type Sign = (&'static [&'static str], Rgba, Ask);
-const PICTURE: &[Sign] = &[(signs::PENCIL, RED, Ask::Mark)];
+/// (and what it is called.)
+type Sign = (&'static [&'static str], Rgba, Ask, &'static str);
+const PICTURE: &[Sign] = &[(signs::PENCIL, RED, Ask::Mark, "Draw, or copy text")];
 /// A film can be cut.
-const FILM: &[Sign] = &[(SCISSORS, LAVENDER, Ask::Mark)];
+const FILM: &[Sign] = &[(SCISSORS, LAVENDER, Ask::Mark, "Cut it")];
 
 /// It has landed, and it is a photo.
 pub const LAND: f32 = 260.0;
@@ -571,6 +573,22 @@ impl Print {
         self.tabs().iter().position(|t| x >= t.0 && x < t.0 + TAB.0 && y >= t.1 - 1.0 && y < t.1 + TAB.1 + 1.0)
     }
 
+    /// What can be done with it, or with the sign the pointer is at.
+    fn says(&self) -> Option<&'static str> {
+        if !self.hover || self.ended || self.lifted || self.pressed.is_some() || self.works() {
+            return None;
+        }
+        if let Some(s) = self.sign.and_then(|i| self.signs().get(i)) {
+            return Some(s.3);
+        }
+        match (self.saved, &self.film) {
+            (Saved::Yes(_), _) => None,
+            (Saved::Failed, _) => Some("Click to try again"),
+            (Saved::No, None) => Some("Drag it out, click to save"),
+            (Saved::No, Some(_)) => Some("Drag it out, hold to delete"),
+        }
+    }
+
     pub fn busy(&self, now: Instant) -> bool {
         self.peek.busy(now)
             || self.away() && self.t(now) > 0.0
@@ -622,7 +640,7 @@ impl Print {
         let (x, y, w, h) = (x - dx, y - dy, r - x, b - y);
         let peek = self.peek.get(now);
         if plate > 0.0 && peek > 0.0 {
-            for (i, ((tx, ty), (rows, c, _))) in self.tabs().into_iter().zip(self.signs()).enumerate() {
+            for (i, ((tx, ty), (rows, c, ..))) in self.tabs().into_iter().zip(self.signs()).enumerate() {
                 // (Out from under the card, and as wide as there is of it.)
                 let (tx, ty) = (x + tx + ((1.0 - peek) * TAB.0).round(), y + ty);
                 let lit = self.sign == Some(i);
@@ -840,11 +858,12 @@ pub struct PrintView {
     woken: Option<Instant>,
     /// The button went down on this sign.
     tapped: Option<usize>,
+    tip: hints::Tip<&'static str>,
 }
 
 impl PrintView {
     pub fn new(p: &Print) -> PrintView {
-        PrintView { mask: Masks::new(6), size: (p.card[2] - p.card[0], p.card[3] - p.card[1]), above: p.above, tabs: vec![], away: p.away(), busy: true, woken: None, tapped: None }
+        PrintView { mask: Masks::new(6), size: (p.card[2] - p.card[0], p.card[3] - p.card[1]), above: p.above, tabs: vec![], away: p.away(), busy: true, woken: None, tapped: None, tip: hints::Tip::default() }
     }
 
     fn on(&self, x: f32, y: f32) -> bool {
@@ -885,7 +904,15 @@ impl View for PrintView {
         p.draw(cv, &self.mask, now, (p.card[0] - AIR, p.card[1] - AIR));
         let tabs = if p.peek.end() > 0.0 { p.tabs() } else { vec![] };
         self.tabs = tabs.into_iter().map(|t| ((AIR + t.0) as i32, (AIR + t.1) as i32 - 1, TAB.0 as i32, TAB.1 as i32 + 2)).collect();
-        self.busy = p.busy(now);
+        // What it is good for, over the lower end of its picture.
+        if let Some(ms) = self.tip.over(p.says(), now) {
+            cx.out.push(Out::Wake(ms));
+        }
+        if let Some((what, a)) = self.tip.shows(now) {
+            let (w, h) = self.size;
+            hints::note(cv, cx.text, (what, ""), (AIR + w / 2.0, AIR + h - 17.0 - hints::NOTE), (AIR + 4.0, AIR + w - 4.0), 12.5, a);
+        }
+        self.busy = p.busy(now) || self.tip.busy(now);
         // Still but for the next of its eight dots: one redraw, then.
         // (Asked for before, it comes; unless something is due sooner.)
         self.woken = self.woken.filter(|w| *w > now);
@@ -933,7 +960,7 @@ impl View for PrintView {
             }
             Pointer::Release { button: BTN_LEFT, .. } if self.tapped.is_some() => {
                 let sign = self.tapped.take();
-                if let Some((_, _, ask)) = sign.filter(|_| sign == p.sign && !p.ended).and_then(|i| p.signs().get(i)) {
+                if let Some((_, _, ask, _)) = sign.filter(|_| sign == p.sign && !p.ended).and_then(|i| p.signs().get(i)) {
                     cx.out.push(Out::Contact(ask.clone()));
                 }
             }

@@ -112,6 +112,15 @@ impl On {
         }
     }
 
+    /// What a sign is, and the key that does the same.
+    pub fn says(&self, s: Sign) -> (&'static str, &'static str) {
+        match (self, s) {
+            (_, Sign::Marks(s)) => s.says(),
+            (On::Film(f), Sign::Film(s)) => f.says(s),
+            _ => ("", ""),
+        }
+    }
+
     pub fn chosen(&self, s: Sign) -> bool {
         matches!((self, s), (On::Marks(m), Sign::Marks(s)) if m.chosen(s))
     }

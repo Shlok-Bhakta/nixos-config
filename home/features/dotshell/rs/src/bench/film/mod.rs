@@ -1284,6 +1284,18 @@ impl Film {
         }
     }
 
+    pub fn says(&self, s: Sign) -> (&'static str, &'static str) {
+        match s {
+            Sign::Play if self.plays() => ("Pause", "Space"),
+            Sign::Play => ("Play", "Space"),
+            Sign::Split => ("Split here", "S"),
+            Sign::Cross => ("Crossfade", "X"),
+            Sign::Remove => ("Remove piece", "Del"),
+            Sign::Mute if self.now.get(self.chosen_piece()).is_some_and(|p| p.volume() == 0) => ("Unmute piece", "M"),
+            Sign::Mute => ("Mute piece", "M"),
+        }
+    }
+
     pub fn color(&self, s: Sign, over: bool) -> Rgba {
         let can = match s {
             Sign::Play | Sign::Mute => true,

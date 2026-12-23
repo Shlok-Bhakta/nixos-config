@@ -38,6 +38,7 @@ mod cut;
 mod body;
 mod dbus;
 mod film;
+mod hints;
 mod github;
 mod gfx;
 mod grab;

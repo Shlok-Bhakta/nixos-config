@@ -982,8 +982,20 @@ impl Settings {
                 centred(ui, x + MX, y + LIST_Y + 4., 300., &status, 17., FG, true);
                 // On battery or plugged in, only under "Full": an estimate
                 // ("left", "to full"), "Charging" and "On battery" say it already.
-                if status == "Full" {
-                    centred(ui, x + MX, y + LIST_Y + 29., 300., if b.charging { "Plugged in" } else { "On battery" }, 14., MUT, false);
+                // Over the button: what holding it does, in the same place.
+                let over = b.plugged && ui.hovered(bx, by, 108., kit::PILL);
+                let k = ui.soft("holds", if over { 1. } else { 0. }, 200).clamp(0., 1.);
+                let under = if status != "Full" { "" } else if b.charging { "Plugged in" } else { "On battery" };
+                let holds = if b.lid { "Hold to let it sleep again" } else { "Hold to stay on with the lid shut" };
+                if k <= 0. && !under.is_empty() {
+                    centred(ui, x + MX, y + LIST_Y + 29., 300., under, 14., MUT, false);
+                }
+                for (what, k) in [(under, if k > 0. { 1. - 2. * k } else { 0. }), (holds, 2. * k - 1.)].into_iter().filter(|w| w.1 > 0. && !w.0.is_empty()) {
+                    ui.paint(|pm, text| {
+                        let Some(mut c) = Canvas::new(300, 24) else { return };
+                        text.draw(&mut c, 0., 0., what, crate::ui::text::Style::new(14., MUT).phase(false).center(), Some(300.));
+                        crate::cards::lay(pm, &c, x + MX - 150., y + LIST_Y + 29., k);
+                    });
                 }
                 if b.battery >= 0. && !s.machine.battery_history.is_empty() {
                     graph(ui, x, y + 456., &s.machine.battery_series(60, crate::when::now(s)));

@@ -57,6 +57,17 @@ impl Sign {
         }
     }
 
+    pub fn says(self) -> (&'static str, &'static str) {
+        match self {
+            Sign::Tool(Tool::Pencil) => ("Pencil", "P"),
+            Sign::Tool(Tool::Arrow) => ("Arrow", "A"),
+            Sign::Tool(Tool::Box) => ("Box", "B"),
+            Sign::Tool(Tool::Hide) => ("Hide", "H"),
+            Sign::Text => ("Copy text", "T"),
+            Sign::Ink(_) => ("Color", "C"),
+        }
+    }
+
     /// The first of its kind.
     pub fn begins(self) -> bool {
         self == Sign::Ink(0)

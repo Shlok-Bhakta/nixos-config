@@ -9,6 +9,7 @@
 use super::loupe::{Loupe, LEAVES};
 use super::{put, Ask};
 use crate::bench::signs;
+use crate::hints;
 use crate::take::marks;
 use crate::gfx::Canvas;
 use crate::osd::paint::Masks;
@@ -172,6 +173,8 @@ pub struct Sel {
     pub to: To,
     /// Not a box: the colour of one pixel.
     pub loupe: Option<Loupe>,
+    /// What can be done here, if it takes you a moment.
+    pub line: hints::Line,
     /// Where you were.
     home: String,
     pointer: Option<(String, f32, f32)>,
@@ -237,6 +240,12 @@ impl Sel {
         }
         let (_, x, y) = self.pointer.as_ref().filter(|p| p.0 == monitor)?;
         self.field(monitor)?.aim(*x, *y)
+    }
+
+    /// What can be done is said on this screen: where the pointer is, or you
+    /// were.
+    fn tells(&self, monitor: &str) -> bool {
+        self.pointer.as_ref().map_or(self.keyed(monitor), |p| p.0 == monitor)
     }
 
     /// All of the screen the pointer is on (or where you were), unless a box
@@ -452,29 +461,19 @@ impl SelectView {
     pub fn new(monitor: String) -> SelectView {
         SelectView { monitor, keyed: false, mask: Masks::new(6), marks: vec![], busy: true, gone: false }
     }
-}
 
-impl View for SelectView {
-    fn spec(&self) -> Spec {
-        Spec {
-            layer: Layer::Overlay,
-            anchor: Anchor::all(),
-            exclusive: -1,
-            keyboard: if self.keyed { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None },
-            namespace: "dotshell-shot",
-            margin: (0, 0, 0, 0),
+    /// What can be done here, over all the rest.
+    fn tell(&mut self, cx: &mut Cx, cv: &mut Canvas) {
+        let Some(sel) = cx.st.contact.sel.as_mut().filter(|s| s.tells(&self.monitor)) else { return };
+        let (what, busy) = (sel.what(), sel.over || sel.drag.is_some());
+        let pointer = sel.pointed();
+        if let Some(ms) = sel.line.draw(cv, cx.text, what, busy, pointer, cx.now) {
+            cx.out.push(Out::Wake(ms));
         }
+        self.busy |= sel.line.busy(cx.now);
     }
 
-    fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
-        // (Asked before every frame, and before spec().)
-        if let Some(s) = &cx.st.contact.sel {
-            self.keyed = s.keyed(&self.monitor);
-        }
-        (0, 0)
-    }
-
-    fn draw(&mut self, cx: &mut Cx, cv: &mut Canvas) {
+    fn frozen(&mut self, cx: &mut Cx, cv: &mut Canvas) {
         let now = cx.now;
         let Some(sel) = cx.st.contact.sel.as_mut() else {
             self.gone = true;
@@ -534,6 +533,32 @@ impl View for SelectView {
         self.busy = lattice.is_some_and(|l| l.busy(now)) || self.marks.iter().any(|m| m.1.busy(now));
         self.gone = over && k <= 0.0;
         cx.st.contact.scrims.insert(self.monitor.clone(), scrim);
+    }
+}
+
+impl View for SelectView {
+    fn spec(&self) -> Spec {
+        Spec {
+            layer: Layer::Overlay,
+            anchor: Anchor::all(),
+            exclusive: -1,
+            keyboard: if self.keyed { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None },
+            namespace: "dotshell-shot",
+            margin: (0, 0, 0, 0),
+        }
+    }
+
+    fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
+        // (Asked before every frame, and before spec().)
+        if let Some(s) = &cx.st.contact.sel {
+            self.keyed = s.keyed(&self.monitor);
+        }
+        (0, 0)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, cv: &mut Canvas) {
+        self.frozen(cx, cv);
+        self.tell(cx, cv);
     }
 
     fn animating(&self, _: Instant) -> bool {
@@ -613,6 +638,10 @@ impl View for SelectView {
     fn key(&mut self, cx: &mut Cx, k: &Key) {
         if k.code == keys::ESC {
             cx.out.push(Out::Contact(Ask::Cancel));
+        }
+        if hints::asks(k) {
+            cx.st.contact.sel.iter_mut().for_each(|s| s.line.turn());
+            return;
         }
         // The loupe goes by pixels, ten of them with Shift.
         if cx.st.contact.sel.as_ref().is_some_and(|s| s.loupe.is_some()) {

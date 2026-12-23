@@ -76,7 +76,7 @@ fn legend(key: &str, code: u64) -> String {
         "XF86MonBrightnessUp" => "BRT+",
         "XF86MonBrightnessDown" => "BRT-",
         k if k.starts_with("switch:") => return k.rsplit(':').next().unwrap_or(k).replace(" Switch", "").to_uppercase(),
-        k if k.starts_with("XF86") => return k[4..].chars().take(8).collect::<String>().to_uppercase(),
+        k if k.starts_with("XF86") => return k[4..].chars().take(9).collect::<String>().to_uppercase(),
         k => return k.to_uppercase(),
     };
     named.to_string()
@@ -249,11 +249,30 @@ pub struct CheatsView {
     label_w: f32,
     cols: usize,
     top: f32,
+    /// Another page's than the desktop's (hints.rs): its name.
+    title: Option<&'static str>,
 }
 
 impl CheatsView {
     pub fn new(rows: Vec<Row>) -> CheatsView {
-        CheatsView { rows, filter: String::new(), since: None, card: None, size: (600.0, 300.0), keys_w: 0.0, label_w: 220.0, cols: 1, top: 0.0 }
+        CheatsView { rows, filter: String::new(), since: None, card: None, size: (600.0, 300.0), keys_w: 0.0, label_w: 220.0, cols: 1, top: 0.0, title: None }
+    }
+
+    /// The keys of one page, which draws the sheet itself.
+    pub fn page(title: &'static str, rows: Vec<Row>) -> CheatsView {
+        CheatsView { title: Some(title), ..CheatsView::new(rows) }
+    }
+
+    /// That sheet, and where on the screen its corner goes.
+    pub fn card(&mut self, cx: &mut Cx) -> ((f32, f32), Option<&Canvas>) {
+        if self.card.is_none() {
+            self.layout(cx.screen_w, cx.screen_h);
+            self.card = Canvas::new(self.size.0 as u32, self.size.1 as u32).map(|mut c| {
+                self.draw_card(cx, &mut c);
+                c
+            });
+        }
+        (((cx.screen_w - self.size.0) / 2.0, self.top), self.card.as_ref())
     }
 
     fn groups(&self) -> Vec<String> {
@@ -307,10 +326,12 @@ impl CheatsView {
 
     fn layout(&mut self, screen_w: f32, screen_h: f32) {
         let room = (screen_h - 2.0 * 48.0 - HEAD_H - 2.0 * PAD).max(200.0);
+        // (A page has few: they lie side by side.)
+        let room = if self.title.is_some() { room.min(9.0 * ROW_H + 3.0 * GROUP_H) } else { room };
         let all: Vec<usize> = (0..self.rows.len()).collect();
         let cols = self.flow(&all, room);
         self.cols = cols.len().max(1);
-        self.keys_w = self.rows.iter().map(|r| pieces_w(&pieces(r))).fold(120.0, f32::max).min(300.0);
+        self.keys_w = self.rows.iter().map(|r| pieces_w(&pieces(r))).fold(120.0, f32::max).min(if screen_w >= 1800.0 { 350.0 } else { 300.0 });
         let n = self.cols as f32;
         // Labels take what the screen leaves, within reason.
         let fit = (screen_w - 48.0 - 2.0 * PAD - (n - 1.0) * COL_GAP) / n - self.keys_w - 16.0;
@@ -328,8 +349,8 @@ impl CheatsView {
         rrect_border(pm, 0.0, 0.0, w, h, 16.0, TEXT.a(0.1));
         // Title, and the filter (or how to use it) on the right.
         let ty = PAD;
-        dots::text(pm, PAD, ty, "KEYBINDS", MAUVE, GLOW, 1);
-        let (hint, c) = if self.filter.is_empty() { ("type to filter".to_string(), OVERLAY0) } else { (format!("{}▏", self.filter), TEXT) };
+        dots::text(pm, PAD, ty, self.title.unwrap_or("KEYBINDS"), MAUVE, GLOW, 1);
+        let (hint, c) = if self.title.is_some() { ("? closes".to_string(), OVERLAY0) } else if self.filter.is_empty() { ("type to filter".to_string(), OVERLAY0) } else { (format!("{}▏", self.filter), TEXT) };
         let st = Style::new(14.0, c);
         let (hw, hh) = cx.text.measure(&hint, st, None);
         cx.text.draw(pm, w - PAD - hw, ty + (dots::TEXT_H - hh) / 2.0, &hint, st, None);
@@ -376,7 +397,7 @@ impl CheatsView {
                             }
                             if cap {
                                 // Modifiers dimmer than the key that does it.
-                                let modkey = MODS.iter().any(|m| m.1 == s);
+                                let modkey = MODS.iter().any(|m| m.1 == s) || self.title.is_some() && matches!(s.as_str(), "DRAG" | "CLICK");
                                 kx += keycap(pm, kx, ky, &s, if modkey { SUBTEXT0 } else { group_color(g) }) + SEP;
                             } else {
                                 mini(pm, kx, ky + 3.0, &s, 2.0, 1.0, OVERLAY0, 0.0);

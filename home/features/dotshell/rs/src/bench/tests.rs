@@ -402,6 +402,32 @@ fn escape_leaves_it_as_it_was_and_the_marks_to_be_had_again() {
     assert_eq!(goes_back(&mut d.st, true, d.now), Some(Made::Bare));
 }
 
+/// The keys lie over the bench: what puts them away does nothing else to
+/// it, but a key that means something means that.
+#[test]
+fn its_keys_can_be_looked_up() {
+    let raw = shot(900, 600);
+    let mut d = Desk::new(&raw, 1.0, (1920.0, 1080.0));
+    let mut v = d.lay(&raw);
+    d.draw(&mut v);
+    let ask = |d: &mut Desk, v: &mut TableView| {
+        let k = Key { code: 53, ch: Some('?'), ctrl: false, shift: true, alt: false, logo: false };
+        d.with(|cx| v.key(cx, &k));
+        d.draw(v);
+    };
+    let there = |d: &Desk| d.table().sheet.as_ref().is_some_and(|s| s.open());
+    ask(&mut d, &mut v);
+    assert!(there(&d));
+    assert!(d.key(&mut v, keys::ESC, false, false).is_empty() && !there(&d));
+    ask(&mut d, &mut v);
+    d.with(|cx| v.pointer(cx, &Pointer::Press { x: 960.0, y: 500.0, button: LEFT }));
+    assert!(!there(&d) && d.table().on.marks().unwrap().steps.made().is_empty());
+    ask(&mut d, &mut v);
+    d.key(&mut v, keys::H, false, false);
+    assert!(!there(&d) && d.table().on.marks().unwrap().tool == Tool::Hide);
+    assert_eq!(d.key(&mut v, keys::ESC, false, false), [Ask::Back]);
+}
+
 /// The mouse alone does: every sign is one that can be clicked.
 #[test]
 fn all_of_it_can_be_done_by_the_mouse() {

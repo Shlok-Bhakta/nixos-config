@@ -1136,6 +1136,15 @@ impl App {
             ["launcher", "toggle"] => self.launcher(None),
             ["launcher", "mode", m] => self.launcher(Some(m)),
             ["launcher", "close"] => self.close_kind(Kind::Launcher),
+            // (On a page with keys of its own: those.)
+            ["cheats", "toggle"] if self.st.contact.sel.as_ref().is_some_and(|s| !s.over) => {
+                self.st.contact.sel.iter_mut().for_each(|s| s.line.turn());
+                self.dirty_kind(Kind::Select);
+            }
+            ["cheats", "toggle"] if self.st.bench.as_ref().is_some_and(|t| t.open) => {
+                self.st.bench.iter_mut().for_each(|t| t.keys(Instant::now()));
+                self.dirty_kind(Kind::Table);
+            }
             ["cheats", "toggle"] => self.cheats(None),
             ["cheats", "open"] => self.cheats(Some(true)),
             ["cheats", "close"] => self.cheats(Some(false)),
@@ -1535,6 +1544,9 @@ impl App {
         // Nor does what is switched on and off by one: on the frozen screens
         // all of them, on a film Space, X, M and A; and one V is one film more.
         let film = self.st.bench.as_mut().is_some_and(|t| t.on.film_mut().is_some());
+        if self.st.bench.is_some() && crate::hints::asks(&k) {
+            return;
+        }
         // (The loupe goes on, pixel by pixel.)
         if self.st.contact.sel.as_ref().is_some_and(|s| s.what() != crate::contact::What::Colour || !matches!(k.code, 103 | 105 | 106 | 108)) || film && matches!(k.code, 57 | 45 | 50 | 30 | 47 | 110) {
             return;
