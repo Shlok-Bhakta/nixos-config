@@ -495,7 +495,10 @@ fn nothing_flashes_as_the_pieces_change() {
         ("undo the removal", |f, t| f.undo(t)),
         ("redo the removal", |f, t| f.redo(t)),
         ("undo it once more", |f, t| f.undo(t)),
-        ("another film", |f, t| assert!(f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", false)], not: None }, t))),
+        ("another film", |f, t| {
+            asks(f, 0, 1);
+            assert!(f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", false)], by: 0, not: None }, t));
+        }),
         ("undo that one", |f, t| f.undo(t)),
         ("redo that one", |f, t| f.redo(t)),
     ];
@@ -923,7 +926,8 @@ fn every_film_has_its_pictures_side_by_side() {
         r.size = size;
         Arc::new(r)
     };
-    f.takes(Seen::Others { before: None, reels: vec![shaped("up.mp4", (360, 640)), shaped("long.mp4", (2560, 720)), shaped("old.mp4", (640, 480))], not: None }, now);
+    asks(&mut f, 0, 3);
+    f.takes(Seen::Others { before: None, reels: vec![shaped("up.mp4", (360, 640)), shaped("long.mp4", (2560, 720)), shaped("old.mp4", (640, 480))], by: 0, not: None }, now);
     // One picture's room is never more than it is wide, nor so little that
     // nothing is to be seen of it; whichever piece is chosen.
     for scale in [0.02f32, 0.3, 1.1, 2.7] {
@@ -936,6 +940,11 @@ fn every_film_has_its_pictures_side_by_side() {
     }
 }
 
+/// As if it had asked for some.
+fn asks(f: &mut Film, by: u32, most: usize) {
+    f.asked_for.push(Asked { id: by, kid: Kid::default(), most, since: std::time::Instant::now(), came: None });
+}
+
 /// Others take their place where they are wanted, each time as one step that
 /// can be undone; not while the pointer has hold of something, nor if they
 /// come when nobody waits any more.
@@ -943,7 +952,10 @@ fn every_film_has_its_pictures_side_by_side() {
 fn others_take_their_place() {
     let (mut f, now) = (five(), std::time::Instant::now());
     f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
-    let come = |f: &mut Film, before, reels: Vec<Arc<Reel>>| assert!(f.takes(Seen::Others { before, reels, not: None }, now));
+    let come = |f: &mut Film, before, reels: Vec<Arc<Reel>>| {
+        asks(f, 0, 1);
+        assert!(f.takes(Seen::Others { before, reels, by: 0, not: None }, now));
+    };
     f.head = 100;
     f.does(Sign::Split, now);
     let second = f.now[1].id;
@@ -975,9 +987,9 @@ fn others_take_their_place() {
     f.release(now);
     assert!(f.now.len() == was.len() + 1 && !f.reads() && f.steps.made().len() == steps + 1);
     // What can't be read changes nothing.
-    f.reading = 1;
+    asks(&mut f, 0, 1);
     let was = f.now.clone();
-    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: nameless(&["a.txt".into()]) }, now) && f.now == was && !f.reads());
+    assert!(f.takes(Seen::Others { before: None, reels: vec![], by: 0, not: nameless(&["a.txt".into()]) }, now) && f.now == was && !f.reads());
     let names = |n: usize| nameless(&(0..n).map(|i| format!("{i}.txt")).collect::<Vec<_>>()).map(|n| n.1);
     assert_eq!([0, 1, 2, 300].map(names), [None, Some("0.txt".into()), Some("0.txt, 1.txt".into()), Some("0.txt, 1.txt and 298 more".into())]);
     // Left and taken up again: as before, with all of them.
@@ -1001,7 +1013,8 @@ fn one_with_sound_brings_the_lane() {
     f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
     f.grows(now);
     assert_eq!((f.tall(), f.room(Sign::Mute)), (strip::foot(false), 0.0));
-    f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", true)], not: None }, now);
+    asks(&mut f, 0, 1);
+    f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", true)], by: 0, not: None }, now);
     f.grows(now);
     assert!(f.loud && f.signs().contains(&Sign::Mute) && f.tall() == strip::foot(false));
     f.sized((600, 340), now);
@@ -1030,6 +1043,9 @@ fn one_with_sound_brings_the_lane() {
     // Without it there is nothing of that, and the first film is as it was.
     f.undo(now);
     assert!(graph::graph(&f.reels, &f.now, 0, None).sound.is_none());
+    assert!(!f.loud && f.signs().contains(&Sign::Mute) && f.busy(now), "it goes as it came");
+    f.grows(now + Duration::from_secs(1));
+    assert!(f.tall() == strip::foot(false) && !f.signs().contains(&Sign::Mute));
     assert!(f.make(now).is_none());
 }
 
@@ -1088,7 +1104,7 @@ fn the_shelf_is_open_until_one_is_taken() {
         assert!(f.shelf_key(&key(k), late));
     }
     assert!(f.head == 0 && f.shelf_key(&key(keys::ENTER), late) && f.reads() && !f.shelf.open);
-    assert!(f.takes(Seen::Others { before: None, reels: vec![], not: None }, late));
+    assert!(f.takes(Seen::Others { before: None, reels: vec![], by: 0, not: None }, late));
     f.key(&key(30), late);
     f.takes(Seen::Shelf(3, vec![]), late);
     for k in [keys::LEFT, keys::RIGHT, keys::HOME, keys::END] {
@@ -1100,4 +1116,82 @@ fn the_shelf_is_open_until_one_is_taken() {
     f.key(&key(keys::END), late);
     f.key(&key(31), late);
     assert!(!f.shelf.open);
+}
+
+/// The pointer's hold may be ended by a key; what waited for that comes then.
+/// What is called off does not come, and no more than so many do.
+#[test]
+fn what_is_on_its_way_comes_or_does_not() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    f.stands([0.0, 0.0, 900.0 + shelf::ROOM, strip::foot(false)]);
+    let come = |f: &mut Film, by, name: &str| assert!(f.takes(Seen::Others { before: None, reels: vec![other(name, false)], by, not: None }, now));
+    assert!(f.press(100.0, 60.0, now) && f.pull(120.0, now));
+    asks(&mut f, 7, 1);
+    come(&mut f, 7, "y.mp4");
+    assert!(f.now.len() == 1 && f.reads());
+    f.settle(now);
+    f.grows(now);
+    assert!(f.now.len() == 2 && !f.reads());
+    // Called off, and it comes all the same.
+    asks(&mut f, 8, 1);
+    assert!(f.calls_off() && !f.calls_off());
+    come(&mut f, 8, "z.mp4");
+    assert!(f.now.len() == 2 && !f.reads());
+    // Those on their way take room; those that were undone do not.
+    assert_eq!(f.room_for(), MANY - 2);
+    asks(&mut f, 9, 5);
+    assert_eq!(f.room_for(), MANY - 7);
+    f.calls_off();
+    f.undo(now);
+    assert_eq!((f.room_for(), f.reels.len()), (MANY - 1, 2));
+    // In the order they were asked for.
+    asks(&mut f, 10, 1);
+    asks(&mut f, 11, 1);
+    come(&mut f, 11, "b.mp4");
+    assert_eq!(f.now.len(), 1);
+    come(&mut f, 10, "a.mp4");
+    let names: Vec<_> = f.now.iter().map(|p| f.reels[p.of].path.clone()).collect();
+    assert_eq!(names[1..], [PathBuf::from("a.mp4"), "b.mp4".into()]);
+    f.undo(now);
+    // After the piece one is in.
+    f.head = 0;
+    assert_eq!(f.after(), Some(f.now[1].id));
+    f.head = pieces::long(&f.now);
+    assert_eq!(f.after(), None);
+    // Nothing on the shelf yet: its keys do nothing.
+    f.shelf.open = true;
+    let key = |code| Key { code, ch: None, shift: false, ctrl: false, alt: false, logo: false };
+    for code in [keys::RIGHT, keys::END, keys::LEFT, keys::HOME] {
+        assert!(f.shelf_key(&key(code), now));
+    }
+}
+
+/// Until there is a picture of the one that came, what was there stands; and
+/// where one comes up over another there is black beside it, not under it.
+#[test]
+fn what_was_there_stands_until_there_is_another() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    let plain = |w, h, c: [u8; 4]| Pic::new(Pixmap::from_vec(c.repeat((w * h) as usize), tiny_skia::IntSize::from_wh(w, h).unwrap()).unwrap());
+    let red = [200, 0, 0, 255];
+    f.shown = (16, 8);
+    f.sharp = vec![((0, f.reels[0].picture(299)), plain(16, 8, red))];
+    f.head = 299;
+    let seen = |f: &mut Film| {
+        let mut cv = Canvas::new(16, 8).unwrap();
+        f.draw(&mut cv, [0.0, 0.0, 16.0, 8.0], 1.0, now);
+        let p = cv.pixmap().unwrap().data().to_vec();
+        [[p[0], p[1], p[2]], [p[32], p[33], p[34]]]
+    };
+    assert_eq!(seen(&mut f), [[200, 0, 0]; 2]);
+    asks(&mut f, 0, 1);
+    f.takes(Seen::Others { before: None, reels: vec![other("y.mp4", false)], by: 0, not: None }, now);
+    assert_eq!((f.head, seen(&mut f)), (300, [[200, 0, 0]; 2]));
+    // One that was played stands as well.
+    f.still = Some((5, plain(16, 8, [0, 90, 0, 255])));
+    f.passes();
+    assert_eq!(seen(&mut f), [[0, 90, 0]; 2]);
+    // It is there: narrow, with black beside it.
+    f.sharp.push(((1, f.reels[1].picture(0)), plain(8, 8, [0, 0, 200, 255])));
+    assert_eq!(seen(&mut f), [[0, 0, 0], [0, 0, 200]]);
+    assert!(f.former.is_none());
 }

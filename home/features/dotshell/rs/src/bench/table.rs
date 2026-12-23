@@ -293,6 +293,8 @@ impl Table {
             Sign::Undo if self.on.laid() => self.on.undo(now),
             Sign::Redo if self.on.laid() => self.on.redo(now),
             Sign::Undo | Sign::Redo => {}
+            // (First what is on its way, then all of it.)
+            Sign::Away if self.on.calls_off() => {}
             Sign::Away => return Some(Ask::Back),
             Sign::Done if self.on.reads() => {}
             Sign::Done => return Some(Ask::Done),

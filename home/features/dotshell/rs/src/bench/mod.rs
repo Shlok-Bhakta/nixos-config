@@ -69,8 +69,8 @@ pub fn mark(app: &mut App) {
 fn cut(app: &mut App, monitor: &str) {
     let had = app.st.contact.print.as_ref().and_then(|p| p.film.as_ref()?.cut.clone());
     // (Or something has come to it that is.)
-    let loud = app.st.contact.print.as_ref().is_some_and(|p| p.film.as_ref().is_some_and(|f| f.sound)) || had.as_ref().is_some_and(|c| c.reels.iter().any(|r| r.sound));
-    let gone = had.as_ref().and_then(|c| c.reels.iter().find(|r| !r.there())).map(|r| film::write::gone(&r.path));
+    let loud = app.st.contact.print.as_ref().is_some_and(|p| p.film.as_ref().is_some_and(|f| f.sound)) || had.as_ref().is_some_and(|c| c.uses().any(|r| r.sound));
+    let gone = had.as_ref().and_then(|c| c.uses().find(|r| !r.there())).map(|r| film::write::gone(&r.path));
     let Some(Goods::File(film)) = app.png.clone() else { return };
     let lie = |shown| On::Film(Box::new(Film::new(film, shown, had, loud)));
     if !open_with(app, monitor, None, film::strip::foot(loud), lie) {
@@ -87,8 +87,8 @@ fn cut(app: &mut App, monitor: &str) {
         // (Another's by now, or one that is on its way out.)
         let Some(t) = app.st.bench.as_mut().filter(|t| t.open) else { return };
         let was = t.on.laid();
-        let not = if let film::eyes::Seen::Others { not, .. } = &seen { not.clone() } else { None };
         let Some(f) = t.on.film_mut().filter(|f| f.id == id) else { return };
+        let not = if let film::eyes::Seen::Others { not, by, .. } = &seen { not.clone().filter(|_| f.waits_for(*by)) } else { None };
         if !f.takes(seen, now) {
             back(app);
             return crate::take::say(app, false, "Not a film", "It can't be cut.");
@@ -108,10 +108,22 @@ pub fn film_there(app: &mut App) -> Option<&mut Film> {
     app.st.bench.as_mut().filter(|t| t.open && t.seen && t.on.laid())?.on.film_mut()
 }
 
+/// Where on the strip.
+pub enum Whither {
+    /// After the piece the playhead is in.
+    Head,
+    /// Before that one, or at the end.
+    Before(Option<u32>),
+}
+
 /// These came by hand, as a list of addresses.
-pub fn bring(app: &mut App, list: &[u8], before: Option<u32>) {
+pub fn bring(app: &mut App, list: &[u8], to: Whither) {
     let (films, not) = crate::contact::hand::paths(&String::from_utf8_lossy(list));
     let Some(f) = film_there(app) else { return };
+    let before = match to {
+        Whither::Head => f.after(),
+        Whither::Before(id) => id,
+    };
     f.bring(films, before);
     app.dirty_kind(Kind::Table);
     if let Some(n) = not {

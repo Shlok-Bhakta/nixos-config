@@ -28,6 +28,9 @@ pub struct Reel {
     pub keys: Vec<u32>,
     /// As ffmpeg names the way its colours are made.
     pub matrix: &'static str,
+    /// Its light goes further than a screen's (a phone's, as a rule): how
+    /// ffmpeg names the way that is said.
+    pub bright: Option<&'static str>,
     pub sound: bool,
     /// Where its file's time begins: ffmpeg counts from there what it is told
     /// to pass over.
@@ -81,7 +84,7 @@ impl Reel {
     fn ask(path: &Path, kid: &Kid) -> Option<Reel> {
         let stamp = Stamp::of(path)?;
         let mut c = child::tool("ffprobe");
-        c.args(["-v", "error", "-show_entries", "stream=index,codec_type,width,height,color_space,color_range,sample_aspect_ratio:stream_side_data=rotation:stream_disposition=attached_pic:packet=stream_index,pts_time,duration_time,flags:format=format_name,start_time,duration", "-of", "compact"]);
+        c.args(["-v", "error", "-show_entries", "stream=index,codec_type,width,height,color_space,color_transfer,color_range,sample_aspect_ratio:stream_side_data=rotation:stream_disposition=attached_pic:packet=stream_index,pts_time,duration_time,flags:format=format_name,start_time,duration", "-of", "compact"]);
         c.arg(path).stderr(std::process::Stdio::null());
         let mut said = vec![];
         kid.start(&mut c)?.read_to_end(&mut said).ok()?;
@@ -115,9 +118,9 @@ impl Reel {
     pub fn others(path: &Path, kid: &Kid) -> Option<Reel> {
         let mut r = Reel::ask(path, kid)?;
         if r.unsaid {
-            r.matrix = guess(r.size);
+            r.matrix = if r.bright.is_some() { "bt2020" } else { guess(r.size) };
         }
-        r.other |= r.unsaid || r.full;
+        r.other |= r.unsaid || r.full || r.bright.is_some();
         // (ffprobe reads what no decoder here may know.)
         let mut c = child::tool("ffmpeg");
         c.args(["-nostdin", "-v", "error", "-i"]).arg(path).args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=16:16", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]).stderr(std::process::Stdio::null());
@@ -185,6 +188,7 @@ impl Reel {
             unsaid: !matches!(get(stream, "color_space").as_deref(), Some("bt709" | "smpte170m" | "bt470bg" | "bt2020nc" | "bt2020c" | "smpte240m" | "fcc")),
             coarse: get(format, "format_name").is_some_and(|f| ["matroska", "flv", "avi", "asf"].iter().any(|n| f.contains(n))),
             stamp: None,
+            bright: ["arib-std-b67", "smpte2084"].into_iter().find(|t| get(stream, "color_transfer").as_deref() == Some(*t)),
             sound: said.lines().any(|l| l.starts_with("stream|") && get(l, "codec_type").as_deref() == Some("audio")),
             matrix: match get(stream, "color_space").as_deref() {
                 Some("smpte170m" | "bt470bg") => "smpte170m",

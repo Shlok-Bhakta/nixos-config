@@ -9,7 +9,8 @@ use crate::contact::Rect;
 use crate::gfx::{Canvas, Pic};
 use crate::take::child;
 use crate::theme::*;
-use crate::ui::dots::{led_text, led_text_w};
+use crate::ui::draw::dots;
+use crate::ui::dots::{led_text, led_text_w, LED_DOT, LED_GAP};
 use crate::ui::flow::Glide;
 use crate::ui::{rrect, rrect_border};
 use crate::view::{keys, Key};
@@ -33,12 +34,14 @@ const PRINT: (u32, u32) = (96, 54);
 const CELL: f32 = 112.0;
 const PAD: f32 = 7.0;
 /// How long it is, under it.
-const TIME: f32 = 28.0;
+const TIME: f32 = 30.0;
 const COMES: u64 = 140;
+/// So many seconds the plus's dots take from one run to the next.
+const RUNS: f32 = 1.1;
 
 struct Print {
     path: PathBuf,
-    /// Its first picture, since when, and how many sixtieths it is long.
+    /// A picture of it, since when, and how many sixtieths it is long.
     px: Option<(Pic, Instant)>,
     long: Option<u32>,
 }
@@ -88,18 +91,20 @@ pub fn last(dir: &Path, but: &Path) -> Vec<PathBuf> {
     v.split_off(v.len().saturating_sub(MOST)).into_iter().map(|f| f.1).collect()
 }
 
-/// Its first picture, and how long it is.
+/// One of its pictures, and how long it is. (Not the first: many begin alike,
+/// or dark.)
 fn glance(film: &Path, kid: &Kid) -> Option<(Pixmap, u32)> {
     let ((w, h), mut said, mut px) = (PRINT, String::new(), vec![]);
     let mut c = child::tool("ffprobe");
     c.args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(film).stderr(Stdio::null());
     kid.start(&mut c)?.read_to_string(&mut said).ok()?;
+    let long = said.trim().parse::<f64>().ok()?;
     let mut c = child::tool("ffmpeg");
-    c.args(["-nostdin", "-v", "error", "-i"]).arg(film);
+    c.args(["-nostdin", "-v", "error", "-ss", &format!("{:.3}", long / 3.0), "-i"]).arg(film);
     c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=area,format=rgba,pad={w}:{h}:-1:-1:black"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]).stderr(Stdio::null());
     kid.start(&mut c)?.read_to_end(&mut px).ok()?;
     kid.stop();
-    let long = (said.trim().parse::<f64>().ok()? * super::RATE as f64).round() as u32;
+    let long = (long * super::RATE as f64).round() as u32;
     Some((Pixmap::from_vec(px, IntSize::from_wh(w, h)?)?, long))
 }
 
@@ -149,6 +154,7 @@ impl Shelf {
 
     /// (The GPU's copies.)
     pub fn clear(&mut self) {
+        self.at = None;
         self.films.drain(..).filter_map(|f| f.px).for_each(|p| p.0.forget());
     }
 
@@ -211,6 +217,8 @@ impl Film {
         self.settle(now);
         self.shelf.id += 1;
         (self.shelf.open, self.shelf.kid) = (true, Kid::default());
+        // (Those that are on their way out are not the ones that are asked for.)
+        self.shelf.at = None;
         self.kids.push(self.shelf.kid.clone());
         look(self.shelf.id, first, self.shelf.kid.clone(), self.tx.clone());
     }
@@ -243,11 +251,12 @@ impl Film {
         let (n, at) = (self.shelf.films.len(), self.shelf.at);
         match k.code {
             keys::ESC | super::A => self.shelf.shut(now),
+            keys::ENTER | keys::KPENTER | keys::SPACE if self.shelf.up.end() == 0.0 => {}
             keys::ENTER | keys::KPENTER | keys::SPACE => self.takes_out(now),
             keys::LEFT => self.shelf.at = at.map(|i| i.saturating_sub(1)),
-            keys::RIGHT => self.shelf.at = at.map(|i| (i + 1).min(n - 1)),
+            keys::RIGHT => self.shelf.at = at.map(|i| (i + 1).min(n.saturating_sub(1))),
             keys::HOME => self.shelf.at = at.map(|_| 0),
-            keys::END => self.shelf.at = at.map(|_| n - 1),
+            keys::END => self.shelf.at = at.map(|_| n.saturating_sub(1)),
             // (Any other is for the strip, which they are in the way of.)
             _ => {
                 self.shelf.shut(now);
@@ -263,7 +272,21 @@ impl Film {
         let on = self.shelf.open || self.reads() || self.grips() == Some(Grip::More);
         rrect(cv, l, t, r - l, b - t, 3.0, CRUST.a(a));
         rrect_border(cv, l, t, r - l, b - t, 3.0, if on { LAVENDER } else { SURFACE2 }.a(a * if on { 1.0 } else { 0.8 }));
-        crate::bench::signs::draw(cv, PLUS, (l, t, r - l, b - t), if self.reads() { LAVENDER } else if on { TEXT } else { OVERLAY1 }.a(a));
+        match self.asked_for.first() {
+            // One is being read: that runs outward, for as long as it does.
+            Some(q) => {
+                let (w, pitch) = (crate::bench::signs::wide(PLUS), LED_DOT + LED_GAP);
+                let (x, y) = (l + ((r - l - w) / 2.0).floor(), t + ((b - t - w) / 2.0).floor());
+                let run = now.saturating_duration_since(q.since).as_secs_f32() / RUNS;
+                for ring in 0..=3 {
+                    let [n, m, f] = [3 - ring, 3 + ring, 3].map(|v| v as f32 * pitch);
+                    let k = 0.5 + 0.5 * ((run - ring as f32 * 0.2) * std::f32::consts::TAU).cos();
+                    let cells = [(x + n, y + f), (x + m, y + f), (x + f, y + n), (x + f, y + m)];
+                    dots(cv, &cells[..if ring == 0 { 1 } else { 4 }], LED_DOT, LAVENDER.a(a * (0.3 + 0.7 * k)), 0.0, 1);
+                }
+            }
+            None => crate::bench::signs::draw(cv, PLUS, (l, t, r - l, b - t), if on { TEXT } else { OVERLAY1 }.a(a)),
+        }
 
         let up = self.shelf.up.get(now);
         if up <= 0.0 {
@@ -298,7 +321,7 @@ impl Film {
             }
             if let Some(n) = f.long {
                 let s = n / super::RATE;
-                middle(cv, &format!("{}:{:02}", s / 60, s % 60), [l, y + h + 4.0, r, 0.0], if meant { TEXT } else { OVERLAY1 }.a(a));
+                middle(cv, &format!("{}:{:02}", s / 60, s % 60), [l, y + h + 6.0, r, 0.0], if meant { TEXT } else { OVERLAY1 }.a(a));
             }
         }
     }

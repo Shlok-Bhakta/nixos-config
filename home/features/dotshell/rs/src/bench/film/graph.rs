@@ -127,6 +127,16 @@ pub fn inside((w, h): (u32, u32), to: (u32, u32)) -> (u32, u32) {
     (even(w, to.0), even(h, to.1))
 }
 
+/// The light of one that has more than a screen shows brought down to that:
+/// white paper a little under white, and what shines above it. As linear light
+/// in a screen's colours.
+pub(super) fn dimmed(r: &Reel) -> String {
+    // (Paper has 203 candela, the brightest that is reckoned with 1000.)
+    let how = r.bright.unwrap_or("bt709");
+    let (matrix, range) = (if r.matrix == "bt2020" { "bt2020nc" } else { r.matrix }, if r.full { "full" } else { "limited" });
+    format!("format=yuv420p10le,zscale=tin={how}:pin=bt2020:min={matrix}:rin={range}:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0:peak=4.93")
+}
+
 /// All of it from `from` on. `fit`: pictures so large, whatever theirs are.
 pub fn graph(reels: &[Arc<Reel>], p: &[Piece], from: u32, fit: Option<(u32, u32)>) -> Graph {
     let begin = begin(p, from);
@@ -158,8 +168,14 @@ pub fn graph(reels: &[Arc<Reel>], p: &[Piece], from: u32, fit: Option<(u32, u32)
         let lead = &reels[0];
         if r.other || r.size != lead.size || r.matrix != lead.matrix {
             let ((w, h), (iw, ih)) = (lead.size, inside(r.size, lead.size));
-            let (from, to) = (if r.full { "pc" } else { "tv" }, lead.matrix);
-            let _ = write!(f, ",scale={iw}:{ih}:in_color_matrix={}:out_color_matrix={to}:in_range={from}:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p,setparams=range=tv:colorspace={to},pad={w}:{h}:{}:{}:black", r.matrix, (w - iw) / 4 * 2, (h - ih) / 4 * 2);
+            let (mut from, to) = (if r.full { "pc" } else { "tv" }, lead.matrix);
+            let mut matrix = r.matrix;
+            if r.bright.is_some() {
+                // (Made small first: that is far less to reckon with.)
+                let _ = write!(f, ",scale={iw}:{ih}:flags=bicubic,{},zscale=t=bt709:p=bt709:m=bt709:r=limited,format=yuv420p", dimmed(r));
+                (from, matrix) = ("tv", "bt709");
+            }
+            let _ = write!(f, ",scale={iw}:{ih}:in_color_matrix={}:out_color_matrix={to}:in_range={from}:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p,setparams=range=tv:colorspace={to},pad={w}:{h}:{}:{}:black", matrix, (w - iw) / 4 * 2, (h - ih) / 4 * 2);
         }
         if q.ins > 0 {
             let _ = write!(f, ",fade=t=in:start_frame=0:nb_frames={}", q.ins);

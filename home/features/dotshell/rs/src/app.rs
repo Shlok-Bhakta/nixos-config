@@ -1544,13 +1544,18 @@ impl App {
         // (Files, for a film on the bench.)
         let films = self.win_of(&to).is_some_and(|i| self.wins[i].kind == Kind::Table) && crate::bench::film_there(self).is_some();
         let want: &[&str] = if films { &[crate::contact::hand::URIS] } else { &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"] };
-        let Some(mime) = offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string())) else { return };
+        let Some(mime) = offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string())) else {
+            if films {
+                crate::take::say(self, false, "No film copied", "Copy one in the file manager.");
+            }
+            return;
+        };
         let Ok(pipe) = offer.receive(mime) else { return };
         self.drain(pipe.into(), move |app, got| {
             // (What is there by now, or has the keyboard, may be another one.)
             let Some(i) = app.win_of(&to) else { return };
             if films {
-                crate::bench::bring(app, &got, None);
+                crate::bench::bring(app, &got, crate::bench::Whither::Head);
             } else if app.key_on.as_ref() == Some(&to) {
                 let text = String::from_utf8_lossy(&got).into_owned();
                 app.to_view(i, |v, cx| v.paste(cx, &text));
@@ -1627,7 +1632,7 @@ impl App {
                 o.destroy();
                 // (Not to another film that is there by now.)
                 if app.win_of(&o.surface).is_some() {
-                    crate::bench::bring(app, &got, before);
+                    crate::bench::bring(app, &got, crate::bench::Whither::Before(before));
                 }
             }),
             Err(_) => o.destroy(),

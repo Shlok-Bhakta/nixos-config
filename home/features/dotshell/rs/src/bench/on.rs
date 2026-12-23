@@ -158,6 +158,11 @@ impl On {
         true
     }
 
+    /// That is called off. False: there is nothing.
+    pub fn calls_off(&mut self) -> bool {
+        self.film_mut().is_some_and(|f| f.calls_off())
+    }
+
     /// It can't be done yet: something is still being read for it.
     pub fn reads(&self) -> bool {
         matches!(self, On::Film(f) if f.reads())

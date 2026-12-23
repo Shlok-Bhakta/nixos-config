@@ -29,8 +29,8 @@ pub enum Seen {
     /// How loud its film is, for every sixtieth.
     Wave { of: usize, peaks: Vec<u8> },
     /// Others that were asked for, and before which piece they are to go;
-    /// and what is to be said of those that do not.
-    Others { before: Option<u32>, reels: Vec<Arc<Reel>>, not: Option<(&'static str, String)> },
+    /// and what is to be said of those that do not. (`by`: which asking.)
+    Others { before: Option<u32>, reels: Vec<Arc<Reel>>, by: u32, not: Option<(&'static str, String)> },
     /// The films on the shelf, the newest last; and one of them.
     Shelf(u32, Vec<std::path::PathBuf>),
     Glance { id: u32, i: usize, px: Pixmap, long: u32 },
@@ -135,6 +135,9 @@ pub fn some(r: &Reel, most: usize) -> (bool, Vec<u32>) {
 /// How they are made as large as that; of one that says nothing of its
 /// colours, as it is taken to be.
 fn scale(r: &Reel, (w, h): (u32, u32)) -> String {
+    if r.bright.is_some() {
+        return format!("scale={w}:{h}:flags=area,{},zscale=t=bt709:p=bt709:m=gbr:r=full,format=gbrp", super::graph::dimmed(r));
+    }
     format!("scale={w}:{h}:flags=area{}", if r.other && r.unsaid { format!(":in_color_matrix={}", r.matrix) } else { String::new() })
 }
 
