@@ -141,8 +141,9 @@ fn ready(app: &mut App, gate: &str, ids: Vec<String>) {
     if crate::idle::locked() {
         return;
     }
-    // A dropdown has the keyboard for itself, and would keep it.
+    // A dropdown has the keyboard for itself, and would keep it; the bench too.
     app.close_kind(Kind::Panel);
+    crate::bench::back(app);
     app.roll_up();
     crate::keybed::leave(app);
     app.cut.on = true;
