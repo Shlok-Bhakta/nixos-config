@@ -108,11 +108,11 @@ pub struct Table {
     pub open: bool,
     /// It has been seen: what it takes over from has gone.
     pub seen: bool,
-    /// It has drawn the print, and has been seen with it: until then the
-    /// print stays in its corner as well. (Its first real frame is a large
-    /// one, and takes the laptop three of the screen's.)
+    /// It has drawn all of it, and has been seen with that: until then the
+    /// print stays in its corner as well, and nothing moves. (Its first real
+    /// frame is a large one, and takes the laptop three of the screen's.)
     drawn: bool,
-    pub has: bool,
+    rolls: bool,
     over: Option<Sign>,
     down: Option<Sign>,
     /// The pointer is over what lies there.
@@ -141,7 +141,6 @@ impl Table {
     pub fn new(screen: (f32, f32), size: (u32, u32), k: f32, above: bool, from: Option<Rect>, on: impl FnOnce((i32, i32)) -> Marks) -> Table {
         let (w, h) = fit(size, screen, k);
         let x = ((screen.0 * k - w as f32) / 2.0).floor() as i32;
-        let has = from.is_some();
         let y = (OVER * k + ((screen.1 - OVER - UNDER) * k - h as f32) / 2.0).floor() as i32;
         Table {
             k,
@@ -156,7 +155,7 @@ impl Table {
             open: true,
             seen: false,
             drawn: false,
-            has,
+            rolls: false,
             over: None,
             down: None,
             within: false,
@@ -185,10 +184,26 @@ impl Table {
         self.from.as_ref().is_some_and(|(a, _)| (a[2] - a[0] - to[2] + to[0]).abs() > 0.01)
     }
 
-    /// Another of its frames has been on screen. True: the first with the
-    /// print in it.
-    pub fn takes(&mut self) -> bool {
-        self.drawn && !std::mem::replace(&mut self.has, true)
+    /// Another of its frames has been on screen. True: the first with all of it
+    /// there. It all begins to move now, not when that was begun: half of it
+    /// would be over.
+    pub fn takes(&mut self, now: Instant) -> bool {
+        if !self.drawn || std::mem::replace(&mut self.rolls, true) {
+            return false;
+        }
+        if self.open {
+            self.veil = Glide::still(0.0);
+            self.dots = Glide::still(if self.hole { 1.0 } else { 0.0 });
+            self.rest = Glide::still(1.0);
+            self.from.iter_mut().for_each(|f| f.1 = Glide::still(0.0));
+            self.comes(now);
+        }
+        true
+    }
+
+    /// The print is in its corner still, whatever is done with it here.
+    pub fn waits(&self) -> bool {
+        self.open && !self.rolls && !self.hole
     }
 
     /// Its first frame has been on screen: it comes up.
@@ -248,8 +263,10 @@ impl Table {
     fn does(&mut self, s: Sign) -> Option<Ask> {
         match s {
             Sign::On(s) => self.on.does(s),
-            Sign::Undo => self.on.undo(),
-            Sign::Redo => self.on.redo(),
+            // (Not before it is there: nobody could see which.)
+            Sign::Undo if self.on.laid() => self.on.undo(),
+            Sign::Redo if self.on.laid() => self.on.redo(),
+            Sign::Undo | Sign::Redo => {}
             Sign::Away => return Some(Ask::Back),
             Sign::Done => return Some(Ask::Done),
         }
@@ -332,7 +349,8 @@ impl TableView {
                 Sign::On(s) => t.on.color(s, over),
                 Sign::Undo if !t.on.undoes().0 => SURFACE2.a(0.6),
                 Sign::Redo if !t.on.undoes().1 => SURFACE2.a(0.6),
-                Sign::Done if over => GREEN,
+                // (Lit once there is something to be had from it.)
+                Sign::Done if over || t.on.marked() => GREEN,
                 _ if over => TEXT,
                 _ => OVERLAY1,
             };
@@ -451,7 +469,13 @@ impl View for TableView {
             Pointer::Press { x, y, button: BTN_LEFT } => {
                 t.down = t.sign_at(screen, x, y);
                 let (at, far) = t.at(x, y);
-                if t.down.is_none() && ready && far <= NEAR {
+                if t.down.is_none() && t.seen && t.on.laid() && far <= NEAR {
+                    if !ready {
+                        // It need not land first: whoever draws has it there.
+                        t.from = None;
+                        t.on.lies();
+                        cx.st.contact.print.iter_mut().for_each(|p| p.be_out(cx.now));
+                    }
                     t.on.press(at);
                 }
             }

@@ -12,7 +12,7 @@ pub mod prep;
 mod tests;
 
 use crate::app::App;
-use crate::bench::marks::ink::{legible, Mark};
+use crate::bench::marks::ink::{legible, struck, Mark};
 use crate::contact::hand::{Goods, Png};
 use crate::contact::put;
 use crate::gfx::Canvas;
@@ -179,7 +179,7 @@ impl Reader {
         let _ = std::thread::Builder::new().name("read".into()).spawn(move || {
             let end = png.get().and_then(|d| crate::contact::hand::decode(&d)).map_or(End::Failed, |(mut px, size)| {
                 legible(&mut px, size, &marks);
-                read(program, &px, size, k, &l)
+                read(program, &px, size, k, &marks, &l)
             });
             if !held(&l).off {
                 done(end);
@@ -200,22 +200,27 @@ const QUICK: Duration = Duration::from_millis(2_800);
 
 /// The picture's words. Blocks. Two windows beside each other are looked at
 /// once more, one after the other: their lines are not each other's.
-fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Leash>) -> End {
+fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, marks: &[Mark], leash: &Mutex<Leash>) -> End {
     let began = Instant::now();
     let mut words = match look(program, rgba, (w, h), k, leash) {
         Ok(words) => words,
         Err(end) => return end,
     };
     if let Some(x) = lay::cut(&words).map(|x| x as u32).filter(|x| *x > 0 && *x < w && began.elapsed() < QUICK) {
-        words.clear();
+        let mut both = vec![];
         for (n, (l, r)) in [(0, x), (x, w)].into_iter().enumerate() {
             let part: Vec<u8> = rgba.chunks_exact(w as usize * 4).flat_map(|row| &row[l as usize * 4..r as usize * 4]).copied().collect();
             match look(program, &part, (r - l, h), k, leash) {
-                Ok(more) => words.extend(more.into_iter().map(|w| w.moved(l as f32, n as u32 * 1000))),
-                Err(end) => return end,
+                Ok(more) => both.push(more.into_iter().map(move |w| w.moved(l as f32, n as u32 * 1000))),
+                // (What the first look found is still something.)
+                Err(_) => break,
             }
         }
+        if both.len() == 2 {
+            words = both.into_iter().flatten().collect();
+        }
     }
+    words.retain(|w| !struck(w.at, marks));
     let (words, text) = lay::lay(words);
     End::Words(words, text)
 }
@@ -277,7 +282,7 @@ pub fn run(path: &str, k: f32) -> i32 {
         eprintln!("dotshell: no picture: {path}");
         return 1;
     };
-    match read(program(), &px, size, k, &Mutex::default()) {
+    match read(program(), &px, size, k, &[], &Mutex::default()) {
         End::Words(_, text) => println!("{text}"),
         End::Missing => return missing(),
         End::Failed => return 1,
@@ -289,7 +294,7 @@ pub fn run(path: &str, k: f32) -> i32 {
 pub fn at_once(px: &[u8], size: (u32, u32), marks: &[Mark], k: f32) -> Vec<lay::Word> {
     let mut px = px.to_vec();
     legible(&mut px, size, marks);
-    match read(program(), &px, size, k, &Mutex::default()) {
+    match read(program(), &px, size, k, marks, &Mutex::default()) {
         End::Words(w, text) => {
             println!("{text}");
             w

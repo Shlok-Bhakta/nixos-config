@@ -334,6 +334,17 @@ impl Print {
         self.out = self.out.map(|_| (now, t));
     }
 
+    /// It sets out now: what was before was the wait for the first frame.
+    pub fn sets_out(&mut self, now: Instant) {
+        self.out = self.out.map(|(_, from)| (now, from));
+    }
+
+    /// It is all the way out, from this moment.
+    pub fn be_out(&mut self, now: Instant) {
+        self.held = false;
+        self.out = Some((now, 0.0));
+    }
+
     /// Back to its corner from `at` (or from where it is, if it was not all
     /// the way out), with another photo if it has changed.
     pub fn come_back(&mut self, at: Rect, photo: Option<Pixmap>, now: Instant) {
@@ -445,9 +456,15 @@ impl Print {
             }
             _ => {}
         }
-        if run && self.spent(now) >= LAMP * LAMPS {
+        if run && self.spent(now) >= self.lamp() * LAMPS {
             self.blow(now, DUST);
         }
+    }
+
+    /// How long each of its eight burns: with marks on it that were given up,
+    /// and can still be had back, much longer.
+    fn lamp(&self) -> Duration {
+        if self.steps.more() { LAMP * 5 } else { LAMP }
     }
 
     fn spent(&self, now: Instant) -> Duration {
@@ -456,7 +473,7 @@ impl Print {
 
     /// How many of the eight are still lit.
     pub fn lit(&self, now: Instant) -> u32 {
-        LAMPS - ((self.spent(now).as_millis() / LAMP.as_millis()) as u32).min(LAMPS)
+        LAMPS - ((self.spent(now).as_millis() / self.lamp().as_millis()) as u32).min(LAMPS)
     }
 
     /// When it looks another way next, if nothing happens.
@@ -472,7 +489,7 @@ impl Print {
         }
         self.since?;
         let spent = self.spent(now);
-        Some(LAMP * (spent.as_millis() / LAMP.as_millis()) as u32 + LAMP - spent)
+        Some(self.lamp() * (spent.as_millis() / self.lamp().as_millis()) as u32 + self.lamp() - spent)
     }
 
     fn enter(&mut self, on: bool, now: Instant) {
@@ -810,7 +827,7 @@ impl View for PrintView {
         self.away = p.away();
         if self.away {
             self.busy = false;
-            if cx.st.bench.as_ref().is_some_and(|t| t.open && !t.has) {
+            if cx.st.bench.as_ref().is_some_and(|t| t.waits()) {
                 // The table is to have it, and has not shown it yet.
                 let out = p.out.take();
                 p.draw(cv, &self.mask, now, (p.card[0] - AIR, p.card[1] - AIR));

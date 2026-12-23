@@ -167,9 +167,16 @@ pub fn changed(was: Option<&Mark>, now: Option<&Mark>, p: &Paper) -> Vec<Part> {
         }
     }
     let (h, k) = (was.and_then(|m| m.hidden(p)), now.and_then(|m| m.hidden(p)));
-    if h != k {
+    match (h, k) {
+        // The dots stay where they are: between its edges and where those were.
+        (Some(a), Some(b)) if a != b && meets(a, b) && ground(p, a) == ground(p, b) => {
+            let (low, high): (Part, Part) = (std::array::from_fn(|i| a[i].min(b[i])), std::array::from_fn(|i| a[i].max(b[i])));
+            let strips = [[low[0], low[1], high[0], high[3]], [low[2], low[1], high[2], high[3]], [low[0], low[1], high[2], high[1]], [low[0], low[3], high[2], high[3]]];
+            out.extend(strips.into_iter().filter(|s| s[0] < s[2] && s[1] < s[3]));
+        }
         // (Its colour is that of all of it.)
-        out.extend(h.into_iter().chain(k));
+        _ if h != k => out.extend(h.into_iter().chain(k)),
+        _ => {}
     }
     out
 }
@@ -214,7 +221,7 @@ pub fn develop(p: &Paper, marks: &[Mark], part: Part) -> Vec<u8> {
     let mut cover: Vec<f32> = vec![];
     for m in marks {
         if m.tool == Tool::Hide {
-            if let Some(hole) = m.hidden(p) {
+            if let Some(hole) = m.hidden(p).filter(|h| meets(*h, part)) {
                 hide(p, hole, part, &mut out);
             }
             continue;
@@ -298,11 +305,14 @@ fn hide(p: &Paper, hole: Part, part: Part, out: &mut [u8]) {
     }
 }
 
-/// The colour there is most of, coarsely.
+/// The colour there is most of, coarsely. (Asked for with every tile drawn: of
+/// a large hole some of the pixels say it too.)
 fn ground(p: &Paper, hole: Part) -> [u8; 3] {
     let mut n = [0u32; 512];
-    for y in hole[1]..hole[3] {
-        for q in p.px[((y * p.w + hole[0]) * 4) as usize..][..((hole[2] - hole[0]) * 4) as usize].chunks_exact(4) {
+    let all = (hole[2] - hole[0]) as usize * (hole[3] - hole[1]) as usize;
+    let some = (1..).step_by(2).find(|s| all / (s * s) <= 1 << 14).unwrap_or(1);
+    for y in (hole[1]..hole[3]).step_by(some) {
+        for q in p.px[((y * p.w + hole[0]) * 4) as usize..][..((hole[2] - hole[0]) * 4) as usize].chunks_exact(4).step_by(some) {
             n[(q[0] as usize >> 5) << 6 | (q[1] as usize >> 5) << 3 | q[2] as usize >> 5] += 1;
         }
     }
@@ -312,6 +322,35 @@ fn ground(p: &Paper, hole: Part) -> [u8; 3] {
     let c = [most >> 6, most >> 3 & 7, most & 7].map(|v| v * 32 + 16);
     let grey = (c[0] + c[1] + c[2]) / 3;
     c.map(|v| ((v * 2 + grey * 3) / 5) as u8)
+}
+
+/// A word there has been scribbled over, or a good part of it: the pencil has
+/// been over a third of a few letters beside each other. (Under it, round it
+/// or across one letter is something else.)
+pub fn struck(at: [f32; 4], marks: &[Mark]) -> bool {
+    const LETTER: usize = 6;
+    let ([l, t, r, b], lines) = (at, marks.iter().filter(|m| m.tool == Tool::Pencil));
+    let near = [l as i32 - 9, t as i32 - 9, r as i32 + 10, b as i32 + 10];
+    let lines: Vec<(Seg, f32)> = lines.flat_map(|m| m.segs().into_iter().map(|s| (s, m.wide / 2.0))).filter(|(s, w)| meets(around(s, *w), near)).collect();
+    if lines.is_empty() || r <= l || b <= t {
+        return false;
+    }
+    let inked = |x: f32, y: f32| lines.iter().any(|(((ax, ay), (bx, by)), w)| {
+        let (dx, dy) = (bx - ax, by - ay);
+        let k = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+        (x - ax - k * dx).hypot(y - ay - k * dy) <= *w
+    });
+    // (A letter is about half as wide as it is high.)
+    let n = ((r - l) / ((b - t) * 0.5)).round().max(1.0) as usize;
+    let mut run = 0;
+    (0..n).any(|i| {
+        let hit = (0..LETTER * LETTER * 2).filter(|j| {
+            let (u, v) = ((j % LETTER) as f32 + 0.5, (j / LETTER) as f32 + 0.5);
+            inked(l + (r - l) * (i as f32 + u / LETTER as f32) / n as f32, t + (b - t) * v / (2 * LETTER) as f32)
+        });
+        run = if hit.count() * 3 >= LETTER * LETTER * 2 { run + 1 } else { 0 };
+        run >= n.min(3)
+    })
 }
 
 /// The picture for a reader: without the lines over its words, and with

@@ -1,4 +1,4 @@
-use super::marks::ink::{changed, develop, legible, width, Mark, Paper, Tool};
+use super::marks::ink::{changed, develop, legible, struck, width, Mark, Paper, Tool};
 use super::steps::Steps;
 use super::*;
 use crate::contact::{shrink, Ask, Print, PrintView, Scrim};
@@ -112,9 +112,11 @@ fn a_part_is_that_part_of_all_of_it() {
 
 #[test]
 fn what_changes_is_where_it_says_it_does() {
-    let raw = shot(240, 160);
-    let p = paper(&raw);
-    for whole in some() {
+    // (On a page of one colour a hiding box keeps its own as it grows, and
+    // only its edges are made again.)
+    let raws = [shot(240, 160), (Arc::new([30, 30, 46, 255].repeat(240 * 160)), (240, 160))];
+    for (raw, whole) in raws.iter().flat_map(|r| some().into_iter().map(move |m| (r, m))) {
+        let p = paper(raw);
         // As it is drawn: point after point.
         let mut m = Mark { at: vec![whole.at[0]], ..whole.clone() };
         let mut was: Option<Mark> = None;
@@ -137,6 +139,28 @@ fn what_changes_is_where_it_says_it_does() {
             let far: i32 = changed(Some(&m), Some(&on), &p).iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
             assert!(far < 240 * 160 / 4, "{far}");
         }
+    }
+}
+
+/// What is scribbled over is not read out; what is underlined, ringed, struck
+/// by an arrow or framed is.
+#[test]
+fn a_word_scribbled_over_is_no_word_for_the_reader() {
+    // "password", 64 by 14.
+    let word = [100.0, 50.0, 164.0, 64.0];
+    let pencil = |at: Vec<(f32, f32)>| Mark { tool: Tool::Pencil, ink: 0, wide: 4.0, at };
+    let zigzag = |from: f32, to: f32| pencil((0..((to - from) / 3.0) as i32).map(|i| (from + i as f32 * 3.0, if i % 2 == 0 { 49.0 } else { 65.0 })).collect());
+    assert!(struck(word, &[zigzag(98.0, 166.0)]));
+    assert!(struck(word, &[zigzag(128.0, 166.0)]), "the end of it");
+    let ring = (0..=40).map(|i| (i as f32 * 0.16).sin_cos()).map(|(s, c)| (132.0 + c * 42.0, 57.0 + s * 13.0)).collect();
+    for (what, m) in [
+        ("under it", pencil(vec![(98.0, 67.0), (166.0, 67.5)])),
+        ("round it", pencil(ring)),
+        ("an arrow", line(Tool::Arrow, 0, &[(200.0, 120.0), (132.0, 57.0)])),
+        ("a box", line(Tool::Box, 0, &[(97.0, 47.0), (167.0, 67.0)])),
+        ("next to it", zigzag(180.0, 260.0)),
+    ] {
+        assert!(!struck(word, &[m]), "{what}");
     }
 }
 
@@ -409,6 +433,45 @@ fn all_of_it_can_be_done_by_the_mouse() {
     assert_eq!(click(&mut d, &mut v, "away"), [Ask::Back]);
 }
 
+/// One who draws before it has landed is not made to do it again; and what
+/// moves begins with the first frame that shows it.
+#[test]
+fn a_line_begun_while_it_flies_is_a_line() {
+    let raw = shot(900, 600);
+    let mut d = Desk::new(&raw, 1.0, (1920.0, 1080.0));
+    let mut v = d.lay(&raw);
+    d.now -= ms(499);
+    d.draw(&mut v);
+    d.now += ms(60);
+    let was = d.print().t(d.now);
+    assert!(takes(&mut d.st, d.now) && !takes(&mut d.st, d.now));
+    assert!(d.print().t(d.now) > was, "the wait does not count");
+    d.now += ms(40);
+    d.draw(&mut v);
+    assert!(d.print().t(d.now) > 0.0, "on its way");
+    d.stroke(&mut v, (700.0, 400.0), (900.0, 500.0));
+    assert_eq!(d.table().on.steps.made().len(), 1);
+    assert!(d.print().t(d.now) <= 0.0 && d.table().on.marked());
+    // A hiding box, drawn on in steps with a frame after each: what is seen
+    // is what all of it, made at once, looks like.
+    d.key(&mut v, keys::H, false, false);
+    d.with(|cx| v.pointer(cx, &Pointer::Press { x: 600.0, y: 350.0, button: LEFT }));
+    for i in 1..8 {
+        d.with(|cx| v.pointer(cx, &Pointer::Motion(600.0 + i as f32 * 60.0, 350.0 + if i < 5 { i as f32 * 60.0 } else { 100.0 })));
+        d.draw(&mut v);
+    }
+    d.with(|cx| v.pointer(cx, &Pointer::Release { x: 1020.0, y: 450.0, button: LEFT }));
+    assert_eq!(d.table().on.steps.made().len(), 2);
+    d.now += ms(1000);
+    let seen = d.draw(&mut v);
+    let ([x, y, r, b], whole) = (d.table().place().map(|v| v as u32), d.table().on.develop().unwrap());
+    for (i, row) in (y..b).enumerate() {
+        let from = (row * seen.width() + x) as usize * 4;
+        let n = (r - x) as usize * 4;
+        assert!(seen.data()[from..from + n] == whole[i * n..(i + 1) * n], "row {i}");
+    }
+}
+
 /// It goes with the print, whatever took that; nothing is drawn on it then,
 /// and it does not have the keyboard.
 #[test]
@@ -453,7 +516,7 @@ fn it_turns_round_wherever_it_is() {
         d.draw(&mut v);
         // (Not before it has been seen there: that is a moment without it.)
         assert!(look(&mut d, &mut pv).data() == home.data(), "still in its corner");
-        assert!(d.st.bench.as_mut().unwrap().takes());
+        assert!(takes(&mut d.st, d.now));
         assert!(look(&mut d, &mut pv).data().iter().all(|b| *b == 0), "the table has it");
         d.now += ms(at);
         let t = d.print().t(d.now);
