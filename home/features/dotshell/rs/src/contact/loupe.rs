@@ -88,7 +88,30 @@ pub fn name(c: Colour) -> Option<&'static str> {
     MOCHA.iter().find(|m| m.1 == v).map(|m| m.0)
 }
 
-fn ink(c: Colour) -> Rgba {
+/// As a style sheet has it: hue, and how much of the colour and of light.
+pub fn hsl(c: Colour) -> (u32, u32, u32) {
+    let [r, g, b] = c.map(|v| v as f32 / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let (light, span) = ((most + least) / 2.0, most - least);
+    if span == 0.0 {
+        return (0, 0, (light * 100.0).round() as u32);
+    }
+    let hue = match most {
+        m if m == r => ((g - b) / span).rem_euclid(6.0),
+        m if m == g => (b - r) / span + 2.0,
+        _ => (r - g) / span + 4.0,
+    };
+    let full = span / (1.0 - (2.0 * light - 1.0).abs());
+    ((hue * 60.0).round() as u32 % 360, (full * 100.0).round() as u32, (light * 100.0).round() as u32)
+}
+
+/// What can be read on it: dark or light.
+pub fn on(c: Colour) -> Rgba {
+    let [r, g, b] = c.map(|v| (v as f32 / 255.0).powf(2.2));
+    if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 { CRUST } else { TEXT }
+}
+
+pub fn ink(c: Colour) -> Rgba {
     Rgba(c[0], c[1], c[2], 1.0)
 }
 

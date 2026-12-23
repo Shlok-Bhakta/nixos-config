@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use crate::gfx::Pic;
 use tiny_skia::Pixmap;
@@ -52,8 +52,8 @@ pub struct Clip {
 pub enum Fact {
     Apps(Vec<Entry>),
     Clips(Vec<Clip>),
-    /// Ids whose picture is complete on disk, and newly decoded row pictures.
-    Thumbs { ready: Vec<String>, new: Vec<(String, Pic)> },
+    /// More row pictures.
+    Thumbs(Vec<(String, Pic)>),
     Peek(String, String),
     Look(String, Pic),
     Windows(Vec<super::Window>),
@@ -107,7 +107,7 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 }
                 Ask::Look(id) => {
                     std::thread::spawn(move || {
-                        if let Some(p) = picture(&thumb_dir().join(format!("{id}.img")), Fit::Within(576.0, 1020.0)) {
+                        if let Some(p) = fetched(&id).and_then(|f| picture(&f, Fit::Within(576.0, 1020.0))) {
                             report(Fact::Look(id, Pic::new(p)));
                         }
                     });
@@ -204,6 +204,9 @@ pub fn list() -> Option<Vec<Clip>> {
     Some(list)
 }
 
+/// Rows with a picture on them, and how many are made at a time.
+pub const PICTURES: usize = 80;
+const FEW: usize = 5;
 /// How far back a picture that was just taken is looked for.
 const RECENT: usize = 6;
 
@@ -229,7 +232,7 @@ pub fn forget(pictures: &[Arc<Vec<u8>>]) {
 
 fn clips(report: &dyn Fn(Fact), held: &[String]) {
     let Some(list) = list() else { return };
-    let ids: Vec<String> = list.iter().filter(|c| c.image.is_some()).take(80).map(|c| c.id.clone()).collect();
+    let ids: Vec<String> = list.iter().filter(|c| c.image.is_some()).take(PICTURES).map(|c| c.id.clone()).collect();
     report(Fact::Clips(list));
 
     // Pictures are decoded once into the runtime directory; files for
@@ -247,24 +250,34 @@ fn clips(report: &dyn Fn(Fact), held: &[String]) {
             }
         }
     }
-    let mut ready = vec![];
-    for id in &ids {
-        let img = dir.join(format!("{id}.img"));
-        let full = |p: &PathBuf| std::fs::metadata(p).map_or(false, |m| m.len() > 0);
-        if !full(&img) {
-            let tmp = dir.join(format!("{id}.tmp"));
-            let ok = std::fs::File::create(&tmp).ok().and_then(|f| Command::new("cliphist").arg("decode").arg(id).stdin(Stdio::null()).stdout(f).stderr(Stdio::null()).status().ok()).map_or(false, |s| s.success());
-            if ok {
-                let _ = std::fs::rename(&tmp, &img);
-            }
-            let _ = std::fs::remove_file(&tmp);
-        }
-        if full(&img) {
-            ready.push(id.clone());
+    // A few at a time, the newest first: the first ones are in sight.
+    for some in ids.chunks(FEW) {
+        let new = some.iter().filter(|id| !held.contains(id)).filter_map(|id| Some((id.clone(), Pic::new(picture(&fetched(id)?, Fit::Height(68.0))?))));
+        let new: Vec<_> = new.collect();
+        if !new.is_empty() {
+            report(Fact::Thumbs(new));
         }
     }
-    let new = ready.iter().filter(|id| !held.contains(id)).filter_map(|id| picture(&dir.join(format!("{id}.img")), Fit::Height(68.0)).map(|p| (id.clone(), Pic::new(p)))).collect();
-    report(Fact::Thumbs { ready, new });
+}
+
+/// A picture clip's file, made if there is none yet.
+fn fetched(id: &str) -> Option<PathBuf> {
+    let dir = thumb_dir();
+    let img = dir.join(format!("{id}.img"));
+    if std::fs::metadata(&img).is_ok_and(|m| m.len() > 0) {
+        return Some(img);
+    }
+    // (Two may want the same one: each has a file of its own until it is whole.)
+    static NTH: AtomicU32 = AtomicU32::new(0);
+    let tmp = dir.join(format!("{id}.{}.tmp", NTH.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::create_dir_all(&dir);
+    let to = std::fs::File::create(&tmp).ok()?;
+    let ok = Command::new("cliphist").arg("decode").arg(id).stdin(Stdio::null()).stdout(to).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = ok && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0) && std::fs::rename(&tmp, &img).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    ok.then_some(img)
 }
 
 pub enum Fit {

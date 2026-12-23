@@ -573,9 +573,6 @@ impl Gone {
 
 #[cfg(test)]
 impl<S: Stock> FilmView<S> {
-    pub fn at(&self, now: Instant) -> f32 {
-        self.pos.get(now)
-    }
     /// Every frame in sight has its picture.
     pub fn whole(&self, reel: &Reel<S::Item, S::Frame>, now: Instant) -> bool {
         let seen = |i: &usize| (1 - S::FW..Self::W).contains(&self.left(*i, now));
@@ -584,10 +581,6 @@ impl<S: Stock> FilmView<S> {
     /// Where a frame is, as long as any of it is in sight.
     pub fn seen_at(&self, reel: &Reel<S::Item, S::Frame>, id: &str, now: Instant) -> Option<i32> {
         reel.clips.iter().position(|c| c.id() == id).map(|i| self.left(i, now)).filter(|x| (1 - S::FW..Self::W).contains(x))
-    }
-    /// Where the grains end up.
-    pub fn ends(&self) -> Vec<(f32, f32)> {
-        self.grains.iter().map(|g| (g.x + g.far.0, g.y + g.far.1)).collect()
     }
 }
 

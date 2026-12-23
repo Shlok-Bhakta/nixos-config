@@ -71,7 +71,7 @@ struct Row {
     app: Option<usize>,
     glyph: &'static str,
     icon: &'static [&'static str],
-    /// A picture clip whose picture is ready.
+    /// A picture clip.
     image: Option<String>,
     /// A clip that is a colour.
     colour: Option<loupe::Colour>,
@@ -389,7 +389,7 @@ impl LauncherView {
                             let note = [i.kind.clone(), dims, i.size.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
                             // What it is, as the row's text (the thumbnail shows it is a picture).
                             let mut r = Row::new(note, String::new(), Act::Clip(c.id.clone()));
-                            r.image = d.ready.contains(&c.id).then(|| c.id.clone());
+                            r.image = Some(c.id.clone());
                             r
                         }
                         None => {
@@ -869,14 +869,16 @@ impl LauncherView {
             pm.draw_image(sx as i32, sy as i32, a, &PixmapPaint::default(), Transform::identity());
         }
         let d = &cx.st.launcher;
-        // The closer look: a copied picture, a clip in full, or the emoji at size.
+        // The closer look: a copied picture or colour, a clip in full, or the
+        // emoji at size.
         let image = hit.and_then(|h| h.image.clone());
         let full = hit
             .filter(|h| !h.clip_id.is_empty() && h.clip_id == d.peek_for && (d.peek_text.chars().count() > 60 || d.peek_text.trim().contains('\n')))
             .map(|_| d.peek_text.clone())
             .unwrap_or_default();
         let glyph = hit.map_or("", |h| h.glyph);
-        let look = image.is_some() || !full.is_empty() || !glyph.is_empty();
+        let colour = hit.and_then(|h| h.colour);
+        let look = image.is_some() || colour.is_some() || !full.is_empty() || !glyph.is_empty();
         if !look {
             let gh = &cx.st.github;
             if gh.known() {
@@ -905,7 +907,10 @@ impl LauncherView {
                 dots::grid(pm, x, y + row_h + 14.0, weeks.len().max(1), &cells, 6.0, 3.0, 2.0, TEXT.a(0.13));
             }
         } else {
-            let bg = MANTLE.a(if glyph.is_empty() { 0.97 } else { 0.82 });
+            let bg = match colour {
+                Some(c) => loupe::ink(c),
+                None => MANTLE.a(if glyph.is_empty() { 0.97 } else { 0.82 }),
+            };
             rrect(pm, sx, sy, sw, sh, RADIUS - 1.0, bg);
             fill(pm, sx + sw - RADIUS, sy, RADIUS, sh, bg);
             if let Some(id) = &image {
@@ -919,6 +924,18 @@ impl LauncherView {
                         let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
                         pm.draw_image(0, 0, p, &pp, t);
                     }
+                }
+            }
+            if let Some(c) = colour {
+                let (h, s, l) = loupe::hsl(c);
+                let on = loupe::on(c);
+                // (Its number is on its row.)
+                let says = [loupe::name(c).unwrap_or_default().to_string(), format!("rgb({}, {}, {})", c[0], c[1], c[2]), format!("hsl({h}, {s}%, {l}%)")];
+                let mut y = sy + sh - 20.0;
+                for (i, s) in says.iter().enumerate().rev().filter(|s| !s.1.is_empty()) {
+                    let style = Style::new(if i == 0 { 20.0 } else { 14.0 }, on);
+                    y -= cx.text.measure(s, style, None).1 + if i == 0 { 8.0 } else { 4.0 };
+                    cx.text.draw(pm, sx + 20.0, y, s, style, None);
                 }
             }
             if !full.is_empty() {

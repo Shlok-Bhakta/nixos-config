@@ -533,3 +533,12 @@ fn a_print_says_what_it_is_good_for() {
         assert!(said.data() != bare.data());
     }
 }
+
+#[test]
+fn a_colour_as_a_style_sheet_has_it() {
+    use super::loupe::{hsl, on};
+    for (c, is) in [([203, 166, 247], (267, 84, 81)), ([255, 0, 0], (0, 100, 50)), ([255, 0, 1], (0, 100, 50)), ([0, 0, 0], (0, 0, 0)), ([255; 3], (0, 0, 100)), ([30, 30, 46], (240, 21, 15)), ([166, 227, 161], (115, 54, 76))] {
+        assert_eq!(hsl(c), is, "{c:?}");
+    }
+    assert_eq!((on([255; 3]), on([0; 3])), (crate::theme::CRUST, crate::theme::TEXT));
+}

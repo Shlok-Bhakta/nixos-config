@@ -97,9 +97,7 @@ pub struct Data {
     pub sums: Vec<calc::Sum>,
     /// Clipboard history, read when the list is shown.
     pub clips: Vec<Clip>,
-    /// Ids whose picture is decoded and complete on disk.
-    pub ready: HashSet<String>,
-    /// Row-sized pictures of the ready ids.
+    /// Row-sized pictures, by id.
     pub thumbs: HashMap<String, Pic>,
     /// The text clip asked for in full, and the last one that came back.
     pub peek_want: String,
@@ -153,15 +151,14 @@ impl Data {
     pub fn apply(&mut self, f: Fact) {
         match f {
             Fact::Apps(list) => self.apps = list,
-            Fact::Clips(list) => self.clips = list,
+            Fact::Clips(list) => {
+                let ids: HashSet<&String> = list.iter().filter(|c| c.image.is_some()).take(service::PICTURES).map(|c| &c.id).collect();
+                self.thumbs.retain(|id, _| ids.contains(id));
+                self.clips = list;
+            }
             Fact::Windows(list) => self.windows = list,
             Fact::Dirs(list) => self.dirs = list,
-            Fact::Thumbs { ready, new } => {
-                self.ready = ready.into_iter().collect();
-                self.thumbs.extend(new);
-                let ready = &self.ready;
-                self.thumbs.retain(|id, _| ready.contains(id));
-            }
+            Fact::Thumbs(new) => self.thumbs.extend(new),
             // A late reply, for an entry no longer chosen, is dropped.
             Fact::Peek(id, text) => {
                 if id == self.peek_want {
@@ -246,7 +243,6 @@ impl Data {
             dirs,
             runs,
             clips,
-            ready: ["170".to_string(), "167".to_string()].into_iter().collect(),
             thumbs,
             look_want: "170".into(),
             look,
