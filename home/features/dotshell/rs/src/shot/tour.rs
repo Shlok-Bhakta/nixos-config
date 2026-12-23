@@ -228,6 +228,12 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                     "Tab" => (keys::TAB, None, "TAB"),
                     "Delete" => (keys::DELETE, None, "DELETE"),
                     "Space" => (57, Some(' '), "SPACE"),
+                    "s" => (31, Some('s'), "S"),
+                    "x" => (45, Some('x'), "X"),
+                    "i" => (23, Some('i'), "I"),
+                    "o" => (24, Some('o'), "O"),
+                    "Home" => (keys::HOME, None, "HOME"),
+                    "End" => (keys::END, None, "END"),
                     _ => return Err(bad()),
                 };
                 v.push((at, Do::Key(k.0, k.1, k.2)));
