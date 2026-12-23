@@ -234,3 +234,52 @@ fn the_strip_lies_where_it_is_taken_hold_of() {
     assert_eq!(s.spots(&was, t + Duration::from_millis(900)), from);
     assert_eq!((clock(0), clock(61), clock(3723)), ("0:00.00".into(), "0:01.01".into(), "1:02.05".into()));
 }
+
+/// By hand: fades at the corners, one piece over the other, and back again;
+/// each is one step, and what could not be written is written the next time.
+#[test]
+fn a_hand_on_the_strip_does_what_it_shows() {
+    let said: String = (0..300).map(|i| format!("packet|stream_index=0|pts_time={:.3}|flags={}\n", i as f64 / 60.0, if i % 60 == 0 { "K__" } else { "___" })).collect();
+    let reel = std::sync::Arc::new(parse(&(said + "stream|index=0|codec_type=video|width=640|height=360\nformat|duration=5.0\n")).unwrap());
+    let mut f = Film::new("x.mp4".into(), (640, 360), Some(Cut { reels: vec![reel], steps: Default::default(), due: false }));
+    let mut now = std::time::Instant::now();
+    f.stands([0.0, 0.0, 900.0, strip::FOOT]);
+    let (corner, middle) = (18.0 + 9.0, 18.0 + 40.0);
+    let mut pull = |f: &mut Film, x: f32, y: f32, by: f32| {
+        now += Duration::from_secs(1);
+        assert!(f.press(x, y, now));
+        (1..=5).for_each(|i| assert!(f.pull(x + by * i as f32 / 5.0, now)));
+        f.settle(now);
+    };
+    // (Three pixels are a sixtieth.)
+    pull(&mut f, 14.0, corner, 60.0);
+    pull(&mut f, 886.0, corner, -90.0);
+    assert_eq!((f.now[0].ins, f.now[0].outs, f.steps.made().len()), (20, 30, 2));
+    pull(&mut f, 60.0, corner, -80.0);
+    assert_eq!((f.now[0].ins, f.marked()), (0, true));
+    let at = std::time::Instant::now();
+    (0..3).for_each(|_| f.undo(at));
+    assert!(!f.marked() && f.make(at).is_none());
+    // Two of them: a little over the other is over it, back again it is not.
+    f.head = 150;
+    f.does(Sign::Split, at);
+    pull(&mut f, 700.0, middle, -60.0);
+    assert_eq!((f.now.len(), f.now[1].over, pieces::long(&f.now)), (2, 20, 280));
+    pull(&mut f, 700.0, middle, 8.0);
+    assert_eq!(f.now[1].over, 20, "not so near that nobody meant it");
+    pull(&mut f, 700.0, middle, 90.0);
+    assert_eq!((f.now[1].over, pieces::long(&f.now)), (0, 300));
+    f.does(Sign::Cross, at);
+    assert_eq!(f.now[1].over, 30);
+    f.does(Sign::Cross, at);
+    assert_eq!((f.now[1].over, f.steps.made().len()), (0, 5));
+    // Further, and it goes to the other's other side.
+    pull(&mut f, 700.0, middle, -600.0);
+    assert_eq!(f.now.iter().map(|p| p.a).collect::<Vec<_>>(), [150, 0]);
+    // Done; it fails; nothing else is changed, and Done is still to do it.
+    assert!(f.make(at).is_some());
+    let mut again = Film::new("x.mp4".into(), (640, 360), Some(Cut { due: true, ..f.cut().unwrap() }));
+    assert!(again.marked() && again.make(at).is_some_and(|o| o.pieces.len() == 2));
+    let mut again = Film::new("x.mp4".into(), (640, 360), f.cut());
+    assert!(!again.marked() && again.make(at).is_none());
+}

@@ -41,15 +41,23 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 pub const SCISSORS: &[&str] = &["#.....#", ".#...#.", "..#.#..", "...#...", "###.###", "#.#.#.#", "###.###"];
 
+/// Two that lie over each other a little.
+const CROSS: &[&str] = &["#####..", "#...#..", "#.#####", "#.#.#.#", "#####.#", "..#...#", "..#####"];
+
 /// Its signs, in the row under it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Sign {
     Play,
     Split,
+    Cross,
     Remove,
 }
 
-pub const SIGNS: [Sign; 3] = [Sign::Play, Sign::Split, Sign::Remove];
+pub const SIGNS: [Sign; 4] = [Sign::Play, Sign::Split, Sign::Cross, Sign::Remove];
+/// One comes up over the other in so many, if nobody says otherwise; and one
+/// must be pulled this far over it to say so.
+const OVER: u32 = RATE / 2;
+const PULLED: f32 = 14.0;
 
 /// What the print keeps of its film being cut: the films, as they are, and
 /// what has been done.
@@ -57,6 +65,8 @@ pub const SIGNS: [Sign; 3] = [Sign::Play, Sign::Split, Sign::Remove];
 pub struct Cut {
     pub reels: Vec<Arc<Reel>>,
     pub steps: Steps<Vec<Piece>>,
+    /// It could not be written: Done is to try again.
+    pub due: bool,
 }
 
 /// A new film that is to be written.
@@ -101,6 +111,9 @@ struct Hold {
     moved: bool,
     /// Where it is now.
     at: f32,
+    /// A piece lies over the one beside it: which comes up over the one
+    /// before, and in how many.
+    over: Vec<(usize, u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,6 +122,8 @@ pub enum Grip {
     Head,
     /// An end of a piece.
     End(usize, bool),
+    /// How long it takes out of black, or into it.
+    Fade(usize, bool),
     /// A piece itself.
     Piece(usize),
 }
@@ -123,6 +138,7 @@ pub struct Film {
     kids: Vec<Kid>,
     pub steps: Steps<Vec<Piece>>,
     before: Steps<Vec<Piece>>,
+    due: bool,
     /// As they are, with what the pointer is doing.
     pub now: Vec<Piece>,
     pub head: u32,
@@ -164,6 +180,7 @@ impl Film {
             kids: vec![],
             steps: Steps::default(),
             before: Steps::default(),
+            due: false,
             now: vec![],
             head: 0,
             back: false,
@@ -187,7 +204,7 @@ impl Film {
         match had {
             Some(c) => {
                 f.ids = c.steps.every().iter().flatten().map(|p| p.id).max().unwrap_or(0) + 1;
-                (f.steps, f.before) = (c.steps.clone(), c.steps);
+                (f.steps, f.before, f.due) = (c.steps.clone(), c.steps, c.due);
                 c.reels.into_iter().for_each(|r| f.add(r));
                 f.settled();
             }
@@ -439,6 +456,15 @@ impl Film {
                 self.ids += 1;
                 self.change(now, |f| pieces::split(&mut f.now, f.head, id));
             }
+            Sign::Cross => self.change(now, |f| {
+                let Some(i) = f.joint() else { return false };
+                let (left, right) = (f.now[i - 1].long(), f.now[i].long());
+                f.now[i].over = if f.now[i].over > 0 { 0 } else { OVER.min(left / 2).min(right / 2) };
+                pieces::tidy(&mut f.now);
+                // (Where it begins: that is what one looks at next.)
+                f.head = pieces::starts(&f.now)[i];
+                true
+            }),
             Sign::Remove => self.change(now, |f| {
                 let i = f.chosen_piece();
                 let at = pieces::starts(&f.now)[i];
@@ -450,10 +476,17 @@ impl Film {
         }
     }
 
-    /// Space; the arrows, a second with Shift; Home and End; S, Delete, I
+    /// Between which two the playhead is nearest: the second one of them.
+    fn joint(&self) -> Option<usize> {
+        let s = pieces::starts(&self.now);
+        (1..self.now.len()).min_by_key(|i| (s[*i] + self.now[*i].over / 2).abs_diff(self.head))
+    }
+
+    /// Space; the arrows, a second with Shift; Home and End; S, X, Delete, I
     /// and O (where those letters are).
     pub fn key(&mut self, k: &Key, now: Instant) {
         const S: u32 = 31;
+        const X: u32 = 45;
         const I: u32 = 23;
         const O: u32 = 24;
         if self.reels.is_empty() {
@@ -467,6 +500,7 @@ impl Film {
             keys::HOME => self.go(0, now),
             keys::END => self.go(pieces::long(&self.now), now),
             S => self.does(Sign::Split, now),
+            X => self.does(Sign::Cross, now),
             keys::DELETE | keys::BACKSPACE => self.does(Sign::Remove, now),
             I | O => self.change(now, |f| {
                 let i = f.chosen_piece();
@@ -488,7 +522,7 @@ impl Film {
 
     /// It is not as it came.
     pub fn marked(&self) -> bool {
-        self.hold.as_ref().is_some_and(|h| h.moved) || self.steps.made() != self.before.made()
+        self.hold.as_ref().is_some_and(|h| h.moved) || self.due || self.steps.made() != self.before.made()
     }
 
     pub fn undoes(&self) -> (bool, bool) {
@@ -525,9 +559,10 @@ impl Film {
     /// film; an empty one, if it is the first film as it was.
     pub fn make(&mut self, now: Instant) -> Option<Order> {
         self.end(now);
-        if self.reels.is_empty() || self.steps.made() == self.before.made() {
+        if self.reels.is_empty() || !self.due && self.steps.made() == self.before.made() {
             return None;
         }
+        self.due = false;
         let whole = pieces::untouched(&self.now, self.reels[0].long);
         Some(Order { reels: self.reels.clone(), pieces: if whole { vec![] } else { self.now.clone() } })
     }
@@ -541,7 +576,7 @@ impl Film {
     }
 
     pub fn cut(&self) -> Option<Cut> {
-        (!self.reels.is_empty()).then(|| Cut { reels: self.reels.clone(), steps: self.steps.clone() })
+        (!self.reels.is_empty()).then(|| Cut { reels: self.reels.clone(), steps: self.steps.clone(), due: self.due })
     }
 
     /// The print's photo of it: its first picture.
@@ -589,9 +624,12 @@ impl Film {
                 let s = pieces::starts(&self.now);
                 self.go(if right { s[i] + self.now[i].long() - 1 } else { s[i] }, now);
             }
+            // (What it is about is to be seen, if it is not.)
+            Grip::Fade(i, _) if i != self.chosen_piece() => self.go(pieces::starts(&self.now)[i] + self.now[i].over, now),
+            Grip::Fade(..) => {}
             Grip::Piece(_) => self.go(self.strip.when(&self.now, &spots, x), now),
         }
-        self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x });
+        self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x, over: vec![] });
         true
     }
 
@@ -623,10 +661,35 @@ impl Film {
                 self.still = None;
                 self.want(now);
             }
+            Grip::Fade(i, right) => {
+                self.now = was;
+                let p = &mut self.now[i];
+                let (all, other) = (p.long().saturating_sub(1), if right { p.ins } else { p.outs });
+                let by = if right { -by } else { by } / scale;
+                let n = |v: u32| (v as f32 + by).round().clamp(0.0, all.saturating_sub(other) as f32) as u32;
+                if right {
+                    p.outs = n(p.outs);
+                } else {
+                    p.ins = n(p.ins);
+                }
+                pieces::tidy(&mut self.now);
+                self.still = None;
+                self.want(now);
+            }
             Grip::Piece(i) => {
                 let id = was[i].id;
                 let from = self.spots(now);
                 let to = self.strip.lifts(&was, i, by);
+                // Not past the other's middle: it lies over that, and one
+                // comes up over the other. (The other way, there is less of
+                // it.)
+                let pulls = |j: usize, by: f32| {
+                    let had = was.get(j).filter(|_| j > 0)?.over;
+                    let n = (had as f32 + by / scale).round().max(0.0) as u32;
+                    (by.abs() >= PULLED && n != had).then_some((j, n))
+                };
+                let over = if to == i { [pulls(i, -by), pulls(i + 1, by)].into_iter().flatten().collect() } else { vec![] };
+                self.hold.iter_mut().for_each(|h| h.over = over.clone());
                 let mut next = was;
                 pieces::shift(&mut next, i, to);
                 if next.iter().map(|p| p.id).ne(self.now.iter().map(|p| p.id)) {
@@ -650,8 +713,15 @@ impl Film {
         }
         let from = self.strip.held(&self.now, &h, now);
         self.strip.lift = None;
-        self.step();
         let was = self.now.clone();
+        for (i, n) in &h.over {
+            self.now[*i].over = *n;
+            pieces::tidy(&mut self.now);
+            self.head = pieces::starts(&self.now)[*i];
+        }
+        self.head = self.head.min(pieces::long(&self.now));
+        self.step();
+        self.want(now);
         self.strip.glide(from, &self.now, &was, now);
     }
 
@@ -729,6 +799,7 @@ impl Film {
             Sign::Play if self.plays() => art::PAUSE,
             Sign::Play => art::PLAY,
             Sign::Split => SCISSORS,
+            Sign::Cross => CROSS,
             Sign::Remove => art::TRASH,
         }
     }
@@ -740,7 +811,7 @@ impl Film {
                 let mut p = self.now.clone();
                 pieces::split(&mut p, self.head, 0)
             }
-            Sign::Remove => self.now.len() > 1,
+            Sign::Cross | Sign::Remove => self.now.len() > 1,
         };
         match s {
             _ if !can => SURFACE2.a(0.6),

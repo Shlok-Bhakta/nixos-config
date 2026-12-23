@@ -28,14 +28,16 @@ pub const FOOT: f32 = RULE + LONG + 14.0;
 /// Between two pieces, and the grip at an end.
 const GAP: f32 = 3.0;
 const GRIP: f32 = 6.0;
-/// An end is had hold of this far outside and inside of it, the playhead
-/// this far to either side.
+/// An end is had hold of this far outside and inside of it.
 const OUTSIDE: f32 = 6.0;
 const INSIDE: f32 = 12.0;
-const BESIDE: f32 = 6.0;
 /// Holes, and the playhead's dots.
 const HOLE: f32 = 8.0;
 const DOT: f32 = 4.0;
+/// A fade is had hold of at the pictures' upper edge: this far inside of the
+/// end if there is none yet, and this far around that.
+const CORNER: f32 = 14.0;
+const AROUND_IT: f32 = 9.0;
 const SETTLE: u64 = 200;
 const AROUND: u64 = 140;
 const LIGHT: u64 = 120;
@@ -112,7 +114,9 @@ impl Strip {
 
     /// While the pointer has hold of something.
     pub(super) fn held(&self, p: &[Piece], h: &Hold, now: Instant) -> Vec<Spot> {
-        let Grip::End(i, right) = h.what else { return self.spots(p, now) };
+        let Grip::End(i, right) = h.what else {
+            return if let Grip::Fade(..) = h.what { laid(p, h.scale, h.origin) } else { self.spots(p, now) };
+        };
         let s = pieces::starts(p);
         let (mut scale, mut origin) = (h.scale, h.origin);
         if right {
@@ -213,12 +217,19 @@ impl Film {
         if self.reels.is_empty() || y < t - 6.0 || y >= top + LONG + 6.0 || x < l - 16.0 || x > r + 16.0 {
             return None;
         }
+        let spots = self.spots(now);
+        let meant = self.chosen_piece();
+        // (Those of the one that is meant; they are seen.)
+        if (top - 1.0..top + HOLES + 9.0).contains(&y) {
+            let near = [false, true].into_iter().filter_map(|right| Some((right, (self.corner(meant, spots[meant], right)? - x).abs())));
+            if let Some((right, _)) = near.filter(|n| n.1 <= AROUND_IT).min_by(|a, b| a.1.total_cmp(&b.1)) {
+                return Some(Grip::Fade(meant, right));
+            }
+        }
         // The seconds and the upper holes are the playhead's.
         if y < top + HOLES {
             return Some(Grip::Head);
         }
-        let spots = self.spots(now);
-        let meant = self.chosen_piece();
         let mut near: Option<(f32, Grip)> = None;
         for (i, s) in spots.iter().enumerate() {
             let inside = INSIDE.min((s.r - s.l) / 3.0);
@@ -233,10 +244,77 @@ impl Film {
         if let Some((_, g)) = near {
             return Some(g);
         }
-        if self.now.len() < 2 || (x - Strip::at(&self.now, &spots, self.head)).abs() <= BESIDE {
+        // (Not the playhead, where there are several: a piece that was clicked
+        // has it under the pointer, and is what one pulls next.)
+        if self.now.len() < 2 {
             return Some(Grip::Head);
         }
         spots.iter().position(|s| x >= s.l && x < s.r).map(Grip::Piece)
+    }
+
+    /// Where a piece's fade ends, or could begin. None: there can be none, as
+    /// another comes up there, or there is no room to say so.
+    fn corner(&self, i: usize, s: Spot, right: bool) -> Option<f32> {
+        let q = self.now.get(i)?;
+        let crossed = if right { self.now.get(i + 1).is_some_and(|n| n.over > 0) } else { q.over > 0 };
+        if crossed || s.r - s.l < 4.0 * CORNER {
+            return None;
+        }
+        let scale = (s.r - s.l) / q.long() as f32;
+        Some(if right { s.r - (q.outs as f32 * scale).max(CORNER) } else { s.l + (q.ins as f32 * scale).max(CORNER) })
+    }
+
+    /// Dots from one place to another.
+    fn dotted(v: &mut Vec<(f32, f32, crate::ui::draw::Rgba)>, a: (f32, f32), b: (f32, f32), c: crate::ui::draw::Rgba) {
+        let n = ((b.0 - a.0).hypot(b.1 - a.1) / DOT).round().max(1.0);
+        v.extend((0..=n as u32).map(|i| i as f32 / n).map(|k| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, c)));
+    }
+
+    /// Out of black and into it: what is dark is dark in the strip, with the
+    /// light's way up over it.
+    fn fades(&self, cv: &mut Canvas, mask: &Masks, i: usize, s: Spot, top: f32, a: f32) {
+        let q = self.now[i];
+        let scale = (s.r - s.l) / q.long() as f32;
+        let (y0, y1) = (top + HOLES, top + HOLES + PICS);
+        let mut dots = vec![];
+        for (right, n) in [(false, q.ins), (true, q.outs)] {
+            let w = n as f32 * scale;
+            if n > 0 && w >= 2.0 {
+                let (x0, x1) = if right { (s.r, s.r - w) } else { (s.l, s.l + w) };
+                let (l, r) = (x0.min(x1).round() as i32, x0.max(x1).round() as i32);
+                for x in (l..r).step_by(2) {
+                    let k = ((x as f32 + 1.0 - x0) / (x1 - x0)).clamp(0.0, 1.0);
+                    fill_rect(cv, x as f32, y0, (r - x).min(2) as f32, PICS, CRUST.a(a * 0.92 * (1.0 - k)));
+                }
+                Self::dotted(&mut dots, (x0 + (x1 - x0).signum() * 3.0, y1 - 2.5), (x1, y0 + 2.5), TEXT.a(a));
+            }
+        }
+        put(cv, mask, &dots);
+    }
+
+    /// What one pulls those by.
+    fn handles(&self, cv: &mut Canvas, mask: &Masks, i: usize, s: Spot, top: f32, a: f32) {
+        for right in [false, true] {
+            let Some(x) = self.corner(i, s, right) else { continue };
+            let held = self.grips() == Some(Grip::Fade(i, right));
+            let (x, y) = (x.round(), top + HOLES);
+            rrect(cv, x - 6.0, y - 6.0, 12.0, 12.0, 6.0, if held { TEXT } else { LAVENDER }.a(a));
+            put(cv, mask, &[(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)].map(|(dx, dy)| (x + dx, y + dy, CRUST.a(a))));
+        }
+    }
+
+    /// One comes up over the other from `l` to `r`.
+    fn crossed(&self, cv: &mut Canvas, mask: &Masks, (l, r): (f32, f32), top: f32, a: f32) {
+        if r - l < 3.0 {
+            return;
+        }
+        let (y0, y1) = (top + HOLES, top + HOLES + PICS);
+        fill_rect(cv, l, y0, r - l, PICS, CRUST.a(0.5 * a));
+        let mut dots = vec![];
+        for (from, to) in [(y1 - 2.5, y0 + 2.5), (y0 + 2.5, y1 - 2.5)] {
+            Self::dotted(&mut dots, (l + 1.5, from), (r - 1.5, to), TEXT.a(a));
+        }
+        put(cv, mask, &dots);
     }
 
     /// A small picture as large as the strip has it.
@@ -310,6 +388,10 @@ impl Film {
                 None => {}
             }
         }
+        let i = self.now.iter().position(|p| p.id == q.id);
+        if let Some(i) = i.filter(|_| r - l > 4.0) {
+            self.fades(cv, mask, i, Spot { l, r, ..s }, top, a * (0.5 + 0.5 * light));
+        }
         // Its holes, which are the film's too.
         let scale = (s.r - s.l) / q.long() as f32;
         let from = (s.l - q.a as f32 * scale).rem_euclid(HOLE);
@@ -333,7 +415,6 @@ impl Film {
         }
         // The grips, of the one that is meant, and of one the pointer is at.
         let held = self.grips();
-        let i = self.now.iter().position(|p| p.id == q.id);
         for right in [false, true] {
             let on = i.is_some_and(|i| held == Some(Grip::End(i, right)));
             let k = if on { 1.0 } else { light };
@@ -344,6 +425,9 @@ impl Film {
             rrect(cv, x, top, GRIP, LONG, 3.0, if on { TEXT } else { LAVENDER }.a(a * k));
             let n: Vec<_> = (-1..=1).map(|j| (x + GRIP / 2.0, top + LONG / 2.0 + j as f32 * 5.0, CRUST.a(a * k))).collect();
             put(cv, mask, &n);
+        }
+        if let Some(i) = i.filter(|_| light > 0.0) {
+            self.handles(cv, mask, i, Spot { l, r, ..s }, top, a * light);
         }
     }
 
@@ -400,6 +484,17 @@ impl Film {
             for (i, s) in spots.iter().enumerate().filter(|(_, s)| (Some(s.id) == up) == last) {
                 let q = self.now[i];
                 self.piece(cv, mask, &q, *s, top, a, now);
+            }
+        }
+        // What comes up over another: as it is, or would be if it is let go of.
+        for (i, n) in self.now.iter().enumerate().filter(|(i, q)| *i > 0 && q.over > 0 && up.is_none_or(|u| u != q.id && u != self.now[i - 1].id)).map(|(i, q)| (i, q.over)).collect::<Vec<_>>() {
+            let s = spots[i];
+            self.crossed(cv, mask, (s.l, s.l + (s.r - s.l) * n as f32 / self.now[i].long() as f32), top, a);
+        }
+        if let Some(h) = self.hold.as_ref().filter(|_| up.is_some()) {
+            for (i, n) in h.over.iter().filter(|o| o.1 > 0) {
+                let _ = n;
+                self.crossed(cv, mask, (spots[*i].l, spots[*i - 1].r), top, a);
             }
         }
         // The playhead: a column of dots, and its head among the seconds.

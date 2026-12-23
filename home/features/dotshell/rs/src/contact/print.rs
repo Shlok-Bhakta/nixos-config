@@ -247,7 +247,10 @@ impl Print {
                 f.plays = f.plays.map(|_| now);
             }
             Some(_) => {}
-            None => self.saved = Saved::Failed,
+            None => {
+                self.saved = Saved::Failed;
+                f.cut.iter_mut().for_each(|c| c.due = true);
+            }
         }
     }
 

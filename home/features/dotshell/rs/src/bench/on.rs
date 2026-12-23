@@ -190,6 +190,8 @@ impl On {
             On::Film(f) => f.grips().map(|g| match g {
                 film::Grip::Head => Shape::ColResize,
                 film::Grip::End(..) => Shape::EwResize,
+                film::Grip::Fade(_, false) => Shape::NeswResize,
+                film::Grip::Fade(_, true) => Shape::NwseResize,
                 film::Grip::Piece(_) if f.held() => Shape::Grabbing,
                 film::Grip::Piece(_) => Shape::Grab,
             }),
