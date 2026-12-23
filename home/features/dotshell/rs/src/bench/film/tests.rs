@@ -379,13 +379,13 @@ fn aloud() -> Film {
 #[test]
 fn a_piece_is_as_loud_as_it_is_pulled() {
     let mut now = std::time::Instant::now();
-    let key = |code| crate::view::Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false };
-    const M: u32 = 50;
+    // (As kbd.rs numbers what is no letter.)
+    let key = |c: char| crate::view::Key { code: if c == 'm' { 50 } else { 0x1_0000 | c as u32 }, ch: Some(c), ctrl: false, shift: false, alt: false, logo: false };
     // Without sound there is nothing of it: no lane, no sign, no key.
     let mut f = five();
     f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
     f.does(Sign::Mute, now);
-    [M, 12, 13].into_iter().for_each(|c| {
+    ['m', '-', '='].into_iter().for_each(|c| {
         f.key(&key(c), now);
     });
     assert!(!f.marked() && !f.signs().contains(&Sign::Mute) && f.now == five().now);
@@ -422,7 +422,7 @@ fn a_piece_is_as_loud_as_it_is_pulled() {
     assert_eq!((f.now[1].volume(), f.sign(Sign::Mute)), (0, MUTED));
     f.does(Sign::Mute, at);
     assert_eq!(f.now[1].volume(), super::LOUD);
-    f.key(&key(12), at);
+    f.key(&key('-'), at);
     assert!(f.now[1].volume() < super::LOUD);
     (0..7).for_each(|_| f.undo(at));
     assert!(!f.marked() && f.now.len() == 1 && f.now[0].volume() == 100);

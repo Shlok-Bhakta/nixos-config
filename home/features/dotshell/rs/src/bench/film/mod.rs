@@ -582,7 +582,13 @@ impl Film {
             return;
         }
         let by = if k.shift { RATE } else { 1 };
-        match k.code {
+        // (Only letters come with a code that is theirs: kbd.rs.)
+        let code = match k.ch {
+            Some('-') => LESS,
+            Some('=' | '+') => MORE,
+            _ => k.code,
+        };
+        match code {
             keys::SPACE => self.does(Sign::Play, now),
             keys::LEFT => self.go(self.head.min(pieces::long(&self.now).max(1) - 1 + u32::from(k.shift)).saturating_sub(by), now),
             keys::RIGHT => self.go((self.head + by).min(pieces::long(&self.now)), now),
@@ -594,7 +600,7 @@ impl Film {
             LESS | MORE if self.loud => self.change(now, |f| {
                 let i = f.chosen_piece();
                 let p = &mut f.now[i];
-                (p.loud, p.mute) = (if k.code == LESS { p.volume().saturating_sub(STEP) } else { (p.volume() + STEP).min(LOUD) }, false);
+                (p.loud, p.mute) = (if code == LESS { p.volume().saturating_sub(STEP) } else { (p.volume() + STEP).min(LOUD) }, false);
                 true
             }),
             keys::DELETE | keys::BACKSPACE => self.does(Sign::Remove, now),
