@@ -17,6 +17,7 @@ use smithay_client_toolkit::{
             LoopHandle, RegistrationToken,
         },
         client::{
+            backend::ObjectId,
             globals::GlobalList,
             protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
             Connection, Dispatch, Proxy, QueueHandle, WEnum,
@@ -56,7 +57,7 @@ pub enum Kind {
     Toasts,
     Launcher,
     Tip,
-    /// The keybind cheatsheet.
+    /// The keybind cheatsheet, or a clip as a code (pocket.rs).
     Sheet,
     /// The volume/brightness pill (osd.rs).
     Osd,
@@ -166,6 +167,8 @@ pub struct App {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     enter_serial: u32,
     hand: Shape,
+    /// There is none to be seen.
+    bare: bool,
     turned: f64,
     pointer_on: Option<wl_surface::WlSurface>,
     key_on: Option<wl_surface::WlSurface>,
@@ -182,7 +185,7 @@ pub struct App {
     /// the one being taken, and how many there were (contact/).
     pub shooter: Option<smithay_client_toolkit::reexports::protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
     pub viewporter: Option<smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter>,
-    pub asked: Option<(Instant, std::os::unix::net::UnixStream, bool)>,
+    pub asked: Option<(Instant, std::os::unix::net::UnixStream, crate::contact::What)>,
     pub shot: Option<crate::contact::capture::Shot>,
     pub shots: u32,
     /// When something was closed last that Hyprland fades out by itself.
@@ -208,6 +211,8 @@ pub struct App {
     /// The focus grab and the surface kind it closes when cleared.
     grab: Option<(grab::Grab, Kind)>,
     pub wins: Vec<Win>,
+    /// Those that were there after the last round of drawing.
+    stood: Vec<ObjectId>,
     /// Questions from `dotshell dialog`, by toast id, waiting for an answer.
     /// (asker, when it times out)
     pub dialogs: std::collections::HashMap<u32, (std::os::unix::net::UnixStream, Instant)>,
@@ -258,6 +263,7 @@ impl App {
             keyboard: None,
             enter_serial: 0,
             hand: Shape::Default,
+            bare: false,
             turned: 0.0,
             pointer_on: None,
             key_on: None,
@@ -287,6 +293,7 @@ impl App {
             cut: Default::default(),
             grab: None,
             wins: vec![],
+            stood: vec![],
             dialogs: Default::default(),
             tip_timer: None,
             trace: None,
@@ -548,10 +555,17 @@ impl App {
         self.flush();
     }
 
-    /// A surface that had the pointer went. Hyprland gives the keyboard to the
-    /// last window then, though the launcher or the key list, which came
-    /// meanwhile, is to have it alone: it has to be asked for again.
-    pub fn listen(&mut self) {
+    /// Whenever a surface of ours goes (a toast, the volume, a print), Hyprland
+    /// gives the keyboard to the window under the pointer, or the last one,
+    /// though the launcher or the key list is there to have it alone: what
+    /// was typed went into that window. It has to be asked for again.
+    fn listen(&mut self) {
+        let now: Vec<_> = self.wins.iter().map(|w| w.layer.wl_surface().id()).collect();
+        let gone = self.stood.iter().any(|s| !now.contains(s));
+        self.stood = now;
+        if !gone {
+            return;
+        }
         let Some(kind) = self.wins.iter().map(|w| w.kind).find(|k| matches!(k, Kind::Launcher | Kind::Sheet)) else { return };
         // (Its grab would take this for a click somewhere else, and close it.)
         if let Some((g, _)) = self.grab.take() {
@@ -591,6 +605,8 @@ impl App {
         let now = Instant::now();
         stats::tick(now);
         let mut outs = vec![];
+        // Whose they are.
+        let (mut whose, mut last) = (vec![], Kind::Bar);
         let mut wakes = vec![];
         let leaving = self.wins.iter().any(|w| w.kind == Kind::Gone);
         for i in 0..self.wins.len() {
@@ -607,6 +623,8 @@ impl App {
             }
             let (st, text) = (&mut self.st, &mut self.text);
             let w = &mut self.wins[i];
+            whose.resize(outs.len(), last);
+            last = w.kind;
             let mut cx = Cx { st, text, out: &mut outs, now, screen_w: w.screen_w, screen_h: w.screen_h };
             // Placement and size first; a change waits for the compositor's configure.
             // Size before spec: sizing is where a view works out its placement.
@@ -783,13 +801,17 @@ impl App {
         crate::clip::sweep(self);
         crate::cut::sweep(self);
         crate::contact::sweep(self);
+        self.listen();
         #[cfg(feature = "gpu")]
         if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
             // A cached drawing named a picture the GPU has let go: draw afresh.
             self.dirty_all();
         }
         wakes.into_iter().for_each(|(kind, ms)| self.wake(kind, ms));
-        self.handle(outs, None);
+        whose.resize(outs.len(), last);
+        for (o, kind) in outs.into_iter().zip(whose) {
+            self.handle(vec![o], Some(kind));
+        }
     }
 
     /// Draws what is of this kind once more, in so many ms.
@@ -943,6 +965,9 @@ impl App {
         let x = if x >= 0.0 { x } else { crate::bar::icon_x(&self.wins, monitor, &name).unwrap_or(-1.0) };
         let fresh = was.as_ref().map_or(true, |o| o.monitor != monitor);
         let Some(output) = self.output_named(monitor) else { return };
+        // (Both have the keyboard to themselves, and a dropdown takes it.)
+        self.close_kind(Kind::Launcher);
+        self.close_kind(Kind::Sheet);
         self.hand_over(Kind::Panel, 10);
         // In the place of toasts it is simply there too, or in that of one
         // closed just now that is still to be seen.
@@ -1096,6 +1121,7 @@ impl App {
             ["cheats", "toggle"] => self.cheats(None),
             ["cheats", "open"] => self.cheats(Some(true)),
             ["cheats", "close"] => self.cheats(Some(false)),
+            ["pocket"] => crate::pocket::toggle(self),
             ["timer", rest @ ..] => {
                 if let Err(e) = crate::timer::command(&mut self.st, rest) {
                     return e;
@@ -1140,7 +1166,7 @@ impl App {
     /// The keybind cheatsheet: open (Some(true)), close, or toggle. The binds
     /// are read from Hyprland now, every time, so they are never stale.
     fn cheats(&mut self, want: Option<bool>) {
-        let open = self.wins.iter().any(|w| w.kind == Kind::Sheet);
+        let open = self.sheet_is("dotshell-cheats");
         if want.unwrap_or(!open) == open {
             return;
         }
@@ -1148,13 +1174,25 @@ impl App {
             self.close_kind(Kind::Sheet);
             return;
         }
+        let rows = crate::cheats::rows(&crate::sources::hypr("j/binds").unwrap_or_default());
+        self.sheet(Box::new(crate::cheats::CheatsView::new(rows)));
+    }
+
+    /// Which of them is there.
+    pub fn sheet_is(&self, name: &str) -> bool {
+        self.wins.iter().any(|w| w.kind == Kind::Sheet && w.spec.namespace == name)
+    }
+
+    /// A card in the middle of the screen that has the keyboard, and nothing
+    /// else is open: the key list, or a clip as a code (pocket.rs).
+    pub fn sheet(&mut self, view: Box<dyn View>) {
         self.close_kind(Kind::Panel);
         self.close_kind(Kind::Launcher);
         self.close_kind(Kind::Blind);
-        let rows = crate::cheats::rows(&crate::sources::hypr("j/binds").unwrap_or_default());
+        self.close_kind(Kind::Sheet);
         let focused = self.st.bar.focused.clone();
         let Some(output) = self.output_named(&focused).or_else(|| self.outputs.outputs().next()) else { return };
-        self.open(Kind::Sheet, output, Box::new(crate::cheats::CheatsView::new(rows)));
+        self.open(Kind::Sheet, output, view);
         self.grab_for(Kind::Sheet);
     }
 
@@ -1334,9 +1372,8 @@ impl PointerHandler for App {
                     self.enter_serial = serial;
                     self.pointer_on = Some(ev.surface.clone());
                     self.hand = self.wins[i].view.points().unwrap_or(if self.wins[i].view.cross() { Shape::Crosshair } else { Shape::Default });
-                    if let Some(s) = &self.shape {
-                        s.set_shape(serial, self.hand);
-                    }
+                    self.bare = self.wins[i].view.bare(&self.st);
+                    self.point();
                     Pointer::Enter(x, y)
                 }
                 PointerEventKind::Leave { .. } => {
@@ -1395,11 +1432,10 @@ impl PointerHandler for App {
                 } else {
                     Shape::Default
                 };
-                if hand != self.hand {
-                    self.hand = hand;
-                    if let Some(s) = &self.shape {
-                        s.set_shape(self.enter_serial, hand);
-                    }
+                let bare = v.bare(&self.st);
+                if hand != self.hand || bare != self.bare {
+                    (self.hand, self.bare) = (hand, bare);
+                    self.point();
                 }
             }
             self.to_view(i, |v, cx| v.pointer(cx, &p));
@@ -1485,7 +1521,8 @@ impl App {
         // Nor does what is switched on and off by one: on the frozen screens
         // all of them, on a film Space, X, M and A; and one V is one film more.
         let film = self.st.bench.as_mut().is_some_and(|t| t.on.film_mut().is_some());
-        if self.st.contact.sel.is_some() || film && matches!(k.code, 57 | 45 | 50 | 30 | 47) {
+        // (The loupe goes on, pixel by pixel.)
+        if self.st.contact.sel.as_ref().is_some_and(|s| s.what() != crate::contact::What::Colour || !matches!(k.code, 103 | 105 | 106 | 108)) || film && matches!(k.code, 57 | 45 | 50 | 30 | 47) {
             return;
         }
         let every = Duration::from_millis((1000 / self.kbd.rate.max(1)) as u64);
@@ -1502,18 +1539,20 @@ impl App {
     /// Reads the clipboard's text through a pipe the compositor hands to its
     /// owner, and gives it to the focused surface when the pipe closes.
     fn paste(&mut self) {
+        let Some(to) = self.key_on.clone() else { return };
         let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
         // (Files, for a film on the bench.)
-        let films = self.key_on.clone().and_then(|s| self.win_of(&s)).is_some_and(|i| self.wins[i].kind == Kind::Table) && crate::bench::film_there(self).is_some();
+        let films = self.win_of(&to).is_some_and(|i| self.wins[i].kind == Kind::Table) && crate::bench::film_there(self).is_some();
         let want: &[&str] = if films { &[crate::contact::hand::URIS] } else { &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"] };
         let Some(mime) = offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string())) else { return };
         let Ok(pipe) = offer.receive(mime) else { return };
         self.drain(pipe.into(), move |app, got| {
+            // (What is there by now, or has the keyboard, may be another one.)
+            let Some(i) = app.win_of(&to) else { return };
             if films {
-                return crate::bench::bring(app, &got, None);
-            }
-            let text = String::from_utf8_lossy(&got).into_owned();
-            if let Some(i) = app.key_on.clone().and_then(|s| app.win_of(&s)) {
+                crate::bench::bring(app, &got, None);
+            } else if app.key_on.as_ref() == Some(&to) {
+                let text = String::from_utf8_lossy(&got).into_owned();
                 app.to_view(i, |v, cx| v.paste(cx, &text));
                 app.render();
             }
@@ -1586,7 +1625,10 @@ impl App {
                     o.finish();
                 }
                 o.destroy();
-                crate::bench::bring(app, &got, before);
+                // (Not to another film that is there by now.)
+                if app.win_of(&o.surface).is_some() {
+                    crate::bench::bring(app, &got, before);
+                }
             }),
             Err(_) => o.destroy(),
         }
@@ -1596,6 +1638,24 @@ impl App {
 use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
 
 impl App {
+    /// What is under the pointer is there for something else now.
+    pub fn aim(&mut self) {
+        let Some(i) = self.pointer_on.as_ref().and_then(|s| self.win_of(s)) else { return };
+        let v = &self.wins[i].view;
+        self.hand = v.points().unwrap_or(if v.cross() { Shape::Crosshair } else { Shape::Default });
+        self.bare = v.bare(&self.st);
+        self.point();
+    }
+
+    /// The pointer looks as it is to.
+    fn point(&self) {
+        match (&self.shape, &self.pointer) {
+            (_, Some(p)) if self.bare => p.set_cursor(self.enter_serial, None, 0, 0),
+            (Some(s), _) => s.set_shape(self.enter_serial, self.hand),
+            _ => {}
+        }
+    }
+
     /// Offers `text` as the clipboard, from this process (no wl-copy).
     pub fn copy(&mut self, text: String) {
         let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
@@ -1648,9 +1708,9 @@ impl Dispatch<grab::Manager, ()> for App {
 }
 
 impl Dispatch<grab::Grab, ()> for App {
-    fn event(app: &mut Self, _: &grab::Grab, event: grab::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(app: &mut Self, grab: &grab::Grab, event: grab::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let grab::Event::Cleared = event;
-        if let Some((_, kind)) = app.grab.as_ref().map(|g| (0, g.1)) {
+        if let Some(kind) = app.grab.as_ref().filter(|g| &g.0 == grab).map(|g| g.1) {
             if kind == Kind::Blind {
                 // A click elsewhere rolls the blind up rather than snatching it away.
                 if let Some((g, _)) = app.grab.take() {

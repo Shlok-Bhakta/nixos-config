@@ -6,6 +6,8 @@
 //
 //   prep.rs  the picture as the reader likes it
 //   lay.rs   the words as lines and columns
+//   code.rs  or a QR code, and what that says
+pub mod code;
 pub mod lay;
 pub mod prep;
 #[cfg(test)]
@@ -45,11 +47,13 @@ pub struct Reading {
     since: Instant,
     /// When they came, and where they stand (in parts of the picture).
     got: Option<(Instant, Vec<[f32; 4]>, usize)>,
+    /// It was a code, not words: what is said of it.
+    pub code: Option<String>,
 }
 
 impl Reading {
     pub fn new(now: Instant) -> Reading {
-        Reading { since: now, got: None }
+        Reading { since: now, got: None, code: None }
     }
 
     /// They are there; seen from `at` on.
@@ -117,11 +121,17 @@ impl Reading {
         if over > 0.0 {
             let (x, y, w, _) = card;
             let long = match n {
+                _ if self.code.is_some() => self.code.clone().unwrap_or_default(),
                 0 => "NO WORDS".to_string(),
                 1 => "1 WORD".to_string(),
                 n => format!("{n} WORDS"),
             };
-            let text = if led_text_w(&long) + 24.0 <= w { long } else { n.to_string() };
+            let fits = |s: &str| led_text_w(s) + 24.0 <= w;
+            let text = match &self.code {
+                _ if fits(&long) => long,
+                Some(_) => "QR".into(),
+                None => n.to_string(),
+            };
             let (tw, th) = (led_text_w(&text), LED_H);
             let mid = p[1] + p[3] / 2.0;
             let (bw, bh) = (tw + 16.0, th + 12.0);
@@ -135,6 +145,8 @@ impl Reading {
 /// How a reading ended.
 pub enum End {
     Words(Vec<lay::Word>, String),
+    /// A code, and what it says.
+    Code(Vec<lay::Word>, String),
     /// There is no such program.
     Missing,
     Failed,
@@ -201,6 +213,14 @@ const QUICK: Duration = Duration::from_millis(2_800);
 /// The picture's words. Blocks. Two windows beside each other are looked at
 /// once more, one after the other: their lines are not each other's.
 fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, marks: &[Mark], leash: &Mutex<Leash>) -> End {
+    let mut codes = code::codes(&me(), rgba, (w, h), leash);
+    codes.retain(|c| !struck(c.at, marks));
+    let mut said: Vec<&str> = codes.iter().map(|c| c.text.as_str()).collect();
+    said.dedup();
+    let said = said.join("\n");
+    if code::all(&codes, (w, h)) {
+        return End::Code(codes, said);
+    }
     let began = Instant::now();
     let mut words = match look(program, rgba, (w, h), k, leash) {
         Ok(words) => words,
@@ -221,7 +241,13 @@ fn read(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, marks: &[Mark], 
         }
     }
     words.retain(|w| !struck(w.at, marks));
-    let (words, text) = lay::lay(words);
+    // (It takes a code's squares for letters.)
+    words.retain(|w| !codes.iter().any(|c| w.within(c.at)));
+    let (mut words, mut text) = lay::lay(words);
+    if !codes.is_empty() {
+        text = if text.is_empty() { said } else { format!("{}\n\n{said}", text.trim_end()) };
+        words.extend(codes);
+    }
     End::Words(words, text)
 }
 
@@ -235,6 +261,13 @@ fn look(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Le
     // (Straight quotes, backticks and zeros it takes for these.)
     c.args(["-c", "tessedit_char_blacklist=\u{201c}\u{201d}\u{2018}\u{2019}\u{ab}\u{bb}\u{ae}\u{2122}", "tsv"]);
     c.env("OMP_THREAD_LIMIT", std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2).min(4)).to_string());
+    let head = format!("P5\n{} {}\n255\n", page.w, page.h);
+    let out = talk(c, &[head.as_bytes(), &page.px], leash)?;
+    Ok(lay::words(&String::from_utf8_lossy(&out), page.times as f32, prep::RIM as f32, h as f32))
+}
+
+/// Gives a program all of that, and has what it says; on the leash.
+fn talk(mut c: Command, tell: &[&[u8]], leash: &Mutex<Leash>) -> Result<Vec<u8>, End> {
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir("/");
     let me = std::process::id() as i32;
     unsafe {
@@ -263,7 +296,7 @@ fn look(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Le
     };
     // It reads all of it before it says anything.
     if let Some(mut to) = to {
-        let _ = to.write_all(format!("P5\n{} {}\n255\n", page.w, page.h).as_bytes()).and_then(|_| to.write_all(&page.px));
+        let _ = tell.iter().try_for_each(|t| to.write_all(t));
     }
     let mut out = vec![];
     if let Some(mut from) = from {
@@ -273,7 +306,7 @@ fn look(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Le
     if !child.and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success()) {
         return Err(End::Failed);
     }
-    Ok(lay::words(&String::from_utf8_lossy(&out), page.times as f32, prep::RIM as f32, h as f32))
+    Ok(out)
 }
 
 /// `dotshell --read <png> [pixels to one of the shell's]`: prints them.
@@ -283,7 +316,7 @@ pub fn run(path: &str, k: f32) -> i32 {
         return 1;
     };
     match read(program(), &px, size, k, &[], &Mutex::default()) {
-        End::Words(_, text) => println!("{text}"),
+        End::Words(_, text) | End::Code(_, text) => println!("{text}"),
         End::Missing => return missing(),
         End::Failed => return 1,
     }
@@ -306,6 +339,11 @@ pub fn at_once(px: &[u8], size: (u32, u32), marks: &[Mark], k: f32) -> Vec<lay::
 fn missing() -> i32 {
     eprintln!("dotshell: there is no tesseract");
     1
+}
+
+/// This program. (DOTSHELL_ME: where another one runs it.)
+fn me() -> std::ffi::OsString {
+    std::env::var_os("DOTSHELL_ME").or_else(|| Some(std::env::current_exe().ok()?.into())).unwrap_or_else(|| "dotshell".into())
 }
 
 fn program() -> &'static str {
@@ -366,12 +404,17 @@ fn came(app: &mut App, id: u32, end: End) {
     }
     let now = Instant::now();
     let Some(p) = app.st.contact.print.as_mut().filter(|p| !p.leaving()) else { return };
+    let code = match &end {
+        End::Code(_, text) => Some(crate::pocket::host(text).unwrap_or_else(|| "QR".into())),
+        _ => None,
+    };
     match end {
-        End::Words(words, text) => {
+        End::Words(words, text) | End::Code(words, text) => {
             let at = now.max(p.sharp(now));
             let size = p.px;
             if let Some(r) = p.read.as_mut() {
                 r.found(&words, size, at);
+                r.code = code;
             }
             if !text.is_empty() {
                 app.copy(text);

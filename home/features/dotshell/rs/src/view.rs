@@ -161,6 +161,10 @@ pub trait View {
     fn points(&self) -> Option<Shape> {
         None
     }
+    /// There is no pointer to be seen: what is drawn stands for it.
+    fn bare(&self, _: &crate::state::State) -> bool {
+        false
+    }
     /// The pointer aims here: a crosshair.
     fn cross(&self) -> bool {
         false

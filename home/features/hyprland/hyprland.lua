@@ -728,7 +728,10 @@ bind("Print", hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 -- The same, with SHIFT, and it films (src/take); while it does, the keys end it.
 bind("SHIFT + Print", hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
 bind(mod("CTRL + SHIFT + S"), hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
-bind(mod("CTRL + C"), hl.dsp.exec_cmd("dotshell msg keybed off >/dev/null; hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
+-- One pixel of the frozen screen, and its colour (src/contact/loupe.rs).
+bind(mod("CTRL + C"), hl.dsp.exec_cmd("dotshell msg pick || hyprpicker 2>/dev/null | wl-copy"), "Shell: Color picker")
+-- What you copied, as a QR code for the phone (src/pocket.rs).
+bind(mod("CTRL + V"), hl.dsp.exec_cmd("dotshell msg pocket"), "Shell: Clipboard to phone")
 bind(mod("CTRL + W"), hl.dsp.window.close(), "Windows: Close")
 bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")
 bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }), "Windows: Float")
@@ -806,11 +809,11 @@ hl.layer_rule({
   no_anim = true,
 })
 
--- The launcher and the cheatsheet are only their sheets; Hyprland dims the
+-- The launcher, the cheatsheet and a code are only their sheets; Hyprland dims the
 -- rest of the screen.
 hl.layer_rule({
   name = "dotshell-launcher-dim",
-  match = { namespace = "^dotshell-(launcher|cheats)$" },
+  match = { namespace = "^dotshell-(launcher|cheats|pocket)$" },
   dim_around = true,
 })
 

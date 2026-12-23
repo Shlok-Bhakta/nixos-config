@@ -8,7 +8,7 @@
 // A frame of every screen costs as much memory as the screens have pixels.
 // They go when the lattices do: after the cut, one frame later.
 use super::select::{windows as parse, Field, SelectView};
-use super::Sel;
+use super::{Sel, What};
 use crate::app::{App, Kind};
 use crate::ui::flow::Glide;
 use smithay_client_toolkit::{
@@ -96,10 +96,10 @@ fn stacks_down() -> bool {
     std::env::var("DOTSHELL_STACK").is_ok_and(|v| v == "down")
 }
 
-/// `dotshell msg shot`, or `take` for a `film` (take/). Answers "ok" once the
+/// `dotshell msg shot`, `take` for a film (take/), or `pick`. Answers "ok" once the
 /// screens are frozen (or there is nothing to do); anything else, or nothing,
 /// and the screenshot's bind runs hyprshot.
-pub fn ask(app: &mut App, asker: UnixStream, film: bool) {
+pub fn ask(app: &mut App, asker: UnixStream, what: What) {
     let since = Instant::now();
     // Given up on us already (and taken the other tool).
     let mut b = [0u8; 1];
@@ -119,12 +119,14 @@ pub fn ask(app: &mut App, asker: UnixStream, film: bool) {
     if app.shot.as_ref().is_some_and(|s| s.shown) {
         match app.st.contact.sel.as_mut().filter(|s| !s.over) {
             // The other's key: what is chosen is for that, now.
-            Some(s) if s.film != film => {
-                s.film = film;
-                s.to = Default::default();
+            Some(s) if s.what() != what => {
+                s.turn(what);
                 app.close_kind(Kind::Flight);
+                super::peek(app, None);
+                app.aim();
                 app.dirty_kind(Kind::Select);
             }
+            Some(_) if what == What::Colour => super::handle(app, super::Ask::Pick),
             // Its own once more: all of this screen.
             Some(s) => {
                 if let Some((m, cut)) = s.whole() {
@@ -144,7 +146,7 @@ pub fn ask(app: &mut App, asker: UnixStream, film: bool) {
     if app.shooter.is_none() || app.viewporter.is_none() || !app.can_copy() {
         return crate::ipc::reply(&asker, "cannot take a picture here");
     }
-    app.asked = Some((since, asker, film));
+    app.asked = Some((since, asker, what));
     // Nor is the print before.
     super::send_off(app, true);
     go(app);
@@ -188,7 +190,7 @@ pub fn go(app: &mut App) {
     // (Once more: a tip may have been closed since.)
     crate::keybed::off(app);
     app.unfade();
-    let Some((since, asker, film)) = app.asked.take() else { return };
+    let Some((since, asker, what)) = app.asked.take() else { return };
     let Some(shooter) = app.shooter.clone() else { return };
     app.shots = app.shots.wrapping_add(1);
     let id = app.shots;
@@ -219,7 +221,7 @@ pub fn go(app: &mut App) {
         .collect();
     let names: Vec<_> = fields.iter().map(|f| f.monitor.clone()).collect();
     let mut sel = Sel::new(fields, focused);
-    sel.film = film;
+    sel.turn(what);
     app.st.contact.sel = Some(sel);
     app.st.contact.scrims.clear();
     let lattices = |app: &mut App| {
@@ -319,6 +321,7 @@ fn show(app: &mut App) {
     }
     app.flush();
     app.dirty_kind(Kind::Select);
+    super::peek(app, None);
 }
 
 fn trace() -> bool {

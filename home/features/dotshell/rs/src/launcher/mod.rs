@@ -212,6 +212,7 @@ impl Data {
         let mut clips = vec![
             Clip { id: "170".into(), text: "[[ binary data 412 KiB png 1920x1080 ]]".into(), image: pic("412 KiB", 1920, 1080) },
             Clip { id: "169".into(), text: "git push origin dotshell".into(), image: None },
+            Clip { id: "1685".into(), text: "#cba6f7".into(), image: None },
             Clip { id: "168".into(), text: "function peek(id) { if (id === peekWant) return; peekWant = id; peeker.exec([\"sh\", \"-c\", 'printf \"%s\\\\n\" \"$1\"; exec cliphist decode \"$1\"', \"sh\", id]); }".into(), image: None },
             Clip { id: "167".into(), text: "[[ binary data 96 KiB png 1220x640 ]]".into(), image: pic("96 KiB", 1220, 640) },
         ];

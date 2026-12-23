@@ -44,6 +44,8 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 rustls-graviola = "0.4"
 # Calendar times: IANA zones from the system's zoneinfo (no bundled database).
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+qrcodegen = "1.8.0"
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "qrcode", "multi_barcode_readers", "encoding_rs"] }
 
 # For iterating: optimised, but quick to link.
 [profile.fast]

@@ -8,6 +8,7 @@
 //   capture.rs  the screens' pictures (wlr-screencopy) and the surfaces that
 //               show them, frozen; from the message to the pictures' end
 //   select.rs   the lattice, the box, the windows
+//   loupe.rs    or one pixel of it, and its colour (`dotshell msg pick`)
 //   print.rs    the flight and the print
 //   hand.rs     what is given away: the clipboard, a drag, a file
 //
@@ -15,6 +16,7 @@
 // paste when you are back.
 pub mod capture;
 pub mod hand;
+pub mod loupe;
 pub mod print;
 pub mod select;
 #[cfg(test)]
@@ -28,7 +30,7 @@ use crate::ui::draw::Rgba;
 use crate::words;
 pub use print::{shrink, FlightView, Print, PrintView, Saved};
 #[allow(unused_imports)] // (the tour's)
-pub use select::{lattice, Field, Rect, Scrim, Sel, SelectView, To};
+pub use select::{lattice, Field, Rect, Scrim, Sel, SelectView, To, What};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -47,6 +49,11 @@ pub enum Ask {
     /// The button is down on this screen: a print may come soon.
     Ready(String),
     Cancel,
+    /// The loupe: the pointer has moved; so many pixels to the right and
+    /// down; it is this one.
+    Look,
+    Step(i32, i32),
+    Pick,
     /// These pixels of this screen (x, y, width, height).
     Take { monitor: String, cut: [u32; 4] },
     /// The pointer pulls the print, from here on its card.
@@ -113,6 +120,9 @@ pub fn handle(app: &mut App, ask: Ask) {
             }
         }
         Ask::Cancel => cancel(app),
+        Ask::Look => peek(app, None),
+        Ask::Step(x, y) => peek(app, Some((x, y))),
+        Ask::Pick => pick(app),
         Ask::Take { monitor, cut } => take(app, &monitor, cut),
         Ask::Drag(x, y) => hand::lift(app, (x, y)),
         Ask::Save => hand::save(app),
@@ -124,6 +134,39 @@ pub fn handle(app: &mut App, ask: Ask) {
             bench::back(app);
             app.st.contact.print.iter_mut().filter_map(|p| p.film.as_mut()).for_each(|f| f.stays = false);
         }
+    }
+}
+
+/// The loupe is where the pointer is, or so many pixels from where it was.
+pub fn peek(app: &mut App, by: Option<(i32, i32)>) {
+    let Some(s) = app.st.contact.sel.as_mut().filter(|s| !s.over) else { return };
+    let under = s.under();
+    let pointer = s.pointed();
+    let Some((was, l)) = s.loupe.as_mut().map(|l| (l.at.clone(), l)) else { return };
+    l.stepped = if by.is_some() { l.stepped.or(pointer) } else { None };
+    let Some((m, mut at)) = (if by.is_some() { was.or(under) } else { under }) else { return };
+    let Some(px) = s.fields.iter().find(|f| f.monitor == m).map(|f| f.px) else { return };
+    if let Some((x, y)) = by {
+        let go = |v: u32, by: i32, n: u32| (v as i32 + by).clamp(0, n as i32 - 1) as u32;
+        at = (go(at.0, x, px.0), go(at.1, y, px.1));
+    }
+    let patch = loupe::Loupe::patch(at, px);
+    // (The picture is not there yet: it is looked at once it is.)
+    let Some(rgba) = app.shot.as_mut().filter(|s| s.shown).and_then(|s| s.cut(&m, patch)) else { return };
+    l.sees(at, patch, &rgba, Instant::now());
+    l.at = Some((m, at));
+    app.dirty_kind(Kind::Select);
+}
+
+/// The colour in the middle of the loupe is on the clipboard.
+fn pick(app: &mut App) {
+    if crate::idle::locked() {
+        return purge(app);
+    }
+    if let Some(c) = app.st.contact.sel.as_mut().and_then(|s| s.picked(Instant::now())) {
+        app.copy(loupe::hex(c));
+        app.flush();
+        app.dirty_kind(Kind::Select);
     }
 }
 

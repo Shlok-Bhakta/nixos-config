@@ -6,6 +6,7 @@
 // Nothing here darkens or blurs what is under it: the lattice's dots are
 // half dark and half light, so they show on any picture, and between them
 // the screen is what it was.
+use super::loupe::{Loupe, LEAVES};
 use super::{put, Ask};
 use crate::bench::signs;
 use crate::take::marks;
@@ -25,6 +26,7 @@ use tiny_skia::{PixmapPaint, Transform};
 /// From one of the lattice's dots to the next.
 const PITCH: i32 = 8;
 const IN: u64 = 100;
+const OPENS: u64 = 150;
 /// Escape, or a screen the box was not on.
 pub const OUT: u64 = 80;
 const MARK: u64 = 90;
@@ -152,6 +154,15 @@ impl To {
     }
 }
 
+/// What the screens were frozen for.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum What {
+    #[default]
+    Picture,
+    Film,
+    Colour,
+}
+
 /// What is being chosen, over all screens.
 #[derive(Default)]
 pub struct Sel {
@@ -162,6 +173,8 @@ pub struct Sel {
     /// only this once.
     pub sound: bool,
     pub to: To,
+    /// Not a box: the colour of one pixel.
+    pub loupe: Option<Loupe>,
     /// Where you were.
     home: String,
     pointer: Option<(String, f32, f32)>,
@@ -175,6 +188,30 @@ pub struct Sel {
 impl Sel {
     pub fn new(fields: Vec<Field>, home: String) -> Sel {
         Sel { fields, home, ..Default::default() }
+    }
+
+    pub fn what(&self) -> What {
+        if self.loupe.is_some() { What::Colour } else if self.film { What::Film } else { What::Picture }
+    }
+
+    /// It is for that, from now on.
+    pub fn turn(&mut self, what: What) {
+        self.film = what == What::Film;
+        self.loupe = (what == What::Colour).then(Loupe::default);
+        self.to = To::Print;
+        self.drag = None;
+    }
+
+    /// Where the pointer is on its screen.
+    pub fn pointed(&self) -> Option<(f32, f32)> {
+        self.pointer.as_ref().map(|p| (p.1, p.2))
+    }
+
+    /// The pixel under the pointer, and its screen.
+    pub fn under(&self) -> Option<(String, (u32, u32))> {
+        let (m, x, y) = self.pointer.as_ref()?;
+        let c = self.field(m)?.cut((*x, *y), (*x, *y));
+        Some((m.clone(), (c[0], c[1])))
     }
 
     /// The one screen that has the keyboard, for Escape: where you were, or
@@ -220,6 +257,18 @@ impl Sel {
         for f in self.fields.iter_mut().filter(|f| f.monitor == monitor) {
             f.lattice.go(0.0, now, HELD, OUT, Curve::Out);
         }
+    }
+
+    /// It is that colour, on this screen: it runs out there, and goes.
+    pub fn picked(&mut self, now: Instant) -> Option<super::loupe::Colour> {
+        let l = self.loupe.as_mut().filter(|l| !self.over && l.taken.is_none())?;
+        let (c, m) = (l.colour()?, l.at.as_ref()?.0.clone());
+        l.taken = Some((c, now));
+        self.leave(Some(&m), now);
+        for f in self.fields.iter_mut().filter(|f| f.monitor == m) {
+            f.lattice.go(0.0, now, LEAVES.0, LEAVES.1, Curve::Out);
+        }
+        Some(c)
     }
 
     /// The lattices go, all or all but one screen's (the print leaves from
@@ -433,6 +482,24 @@ impl View for SelectView {
             self.busy = false;
             return;
         };
+        if sel.loupe.is_some() {
+            let (over, l) = (sel.over, sel.loupe.as_ref());
+            self.marks.clear();
+            let Some(f) = sel.fields.iter_mut().find(|f| f.monitor == self.monitor) else { return };
+            // (It opens where the pointer is; there may be none yet.)
+            if let Some(l) = l.filter(|l| l.at.as_ref().is_some_and(|a| a.0 == self.monitor)) {
+                if !over {
+                    f.lattice.toward(1.0, now, OPENS);
+                }
+                l.draw(cv, &self.mask, f.size, f.scale(), f.lattice.get(now), now);
+                self.busy = f.lattice.busy(now) || l.busy(now);
+            } else {
+                f.lattice = Glide::still(0.0);
+                self.busy = false;
+            }
+            self.gone = over && f.lattice.get(now) <= 0.0;
+            return;
+        }
         let aimed = sel.aimed(&self.monitor);
         let hole = sel.boxed(&self.monitor);
         let over = sel.over;
@@ -482,11 +549,30 @@ impl View for SelectView {
         true
     }
 
+    fn bare(&self, st: &crate::state::State) -> bool {
+        st.contact.sel.as_ref().is_some_and(|s| s.loupe.is_some())
+    }
+
     fn pointer(&mut self, cx: &mut Cx, ev: &Pointer) {
         let Some(sel) = cx.st.contact.sel.as_mut().filter(|s| !s.over) else { return };
         let Some(size) = sel.field(&self.monitor).map(|f| f.size) else { return };
         // A drag goes on past the screen's edge: the box ends there.
         let at = |x: f32, y: f32| (x.clamp(0.0, size.0 - 0.01), y.clamp(0.0, size.1 - 0.01));
+        if sel.loupe.is_some() {
+            let (x, y) = match ev {
+                Pointer::Enter(x, y) | Pointer::Motion(x, y) | Pointer::Press { x, y, .. } => at(*x, *y),
+                _ => return,
+            };
+            let was = sel.pointer.replace((self.monitor.clone(), x, y));
+            let still = sel.loupe.as_ref().and_then(|l| l.stepped).is_some_and(|p| (p.0 - x).hypot(p.1 - y) < SLACK);
+            let moved = !still && was != sel.pointer;
+            return cx.out.extend(match ev {
+                Pointer::Press { button: BTN_LEFT, .. } => vec![Ask::Pick],
+                Pointer::Press { .. } => vec![Ask::Cancel],
+                _ if moved => vec![Ask::Look],
+                _ => vec![],
+            }.into_iter().map(Out::Contact));
+        }
         match ev {
             Pointer::Enter(x, y) | Pointer::Motion(x, y) => {
                 let p = at(*x, *y);
@@ -528,6 +614,19 @@ impl View for SelectView {
     fn key(&mut self, cx: &mut Cx, k: &Key) {
         if k.code == keys::ESC {
             cx.out.push(Out::Contact(Ask::Cancel));
+        }
+        // The loupe goes by pixels, ten of them with Shift.
+        if cx.st.contact.sel.as_ref().is_some_and(|s| s.loupe.is_some()) {
+            let n = if k.shift { 10 } else { 1 };
+            let ask = match k.code {
+                keys::LEFT => Ask::Step(-n, 0),
+                keys::RIGHT => Ask::Step(n, 0),
+                keys::UP => Ask::Step(0, -n),
+                keys::DOWN => Ask::Step(0, n),
+                keys::ENTER | keys::KPENTER | keys::SPACE => Ask::Pick,
+                _ => return,
+            };
+            return cx.out.push(Out::Contact(ask));
         }
         // E and T, before the box or while it is drawn; once more, and it is
         // a plain one again.

@@ -219,6 +219,7 @@ pub fn run(what: &str, out: &str) -> i32 {
     let mut typed = None;
     let mut turn_to: Option<String> = None;
     let mut view: Box<dyn View> = match what.split_once(':') {
+        Some(("pocket", s)) => Box::new(crate::pocket::PocketView::new(s)),
         None if what == "cheats" => Box::new(crate::cheats::CheatsView::new(crate::cheats::demo())),
         None if what == "bar" => {
             // Some unread notifications, so the bell's beads show.

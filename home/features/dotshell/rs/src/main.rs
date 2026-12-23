@@ -60,6 +60,7 @@ mod messages;
 mod panels;
 mod phone;
 mod pilot;
+mod pocket;
 mod privacy;
 mod pw;
 mod shot;
@@ -143,6 +144,7 @@ fn main() {
         Some("--bench") => return bar::bench(),
         Some("--capture") => return privacy::watch(),
         Some("--shot") if args.len() == 4 => std::process::exit(shot::run(&args[2], &args[3])),
+        Some("--codes") => std::process::exit(words::code::run()),
         Some("--read") if args.len() > 2 => std::process::exit(words::run(&args[2], args.get(3).and_then(|k| k.parse().ok()).unwrap_or(1.0))),
         #[cfg(feature = "gpu")]
         Some("--gpu-probe") => std::process::exit(gfx::probe::run()),
@@ -361,7 +363,13 @@ fn main() {
                     if line == "shot" {
                         clip::off(app);
                         cut::off(app);
-                        contact::capture::ask(app, stream, false);
+                        contact::capture::ask(app, stream, contact::What::Picture);
+                        continue;
+                    }
+                    if line == "pick" {
+                        clip::off(app);
+                        cut::off(app);
+                        contact::capture::ask(app, stream, contact::What::Colour);
                         continue;
                     }
                     // The same to film; and what is being filmed ends.
@@ -372,7 +380,7 @@ fn main() {
                             ipc::reply(&stream, "ok");
                         } else {
                             take::hush(app);
-                            contact::capture::ask(app, stream, true);
+                            contact::capture::ask(app, stream, contact::What::Film);
                         }
                         continue;
                     }
@@ -516,6 +524,9 @@ fn main() {
         // A lock nobody told us of (no lock-notify): no print outlives it.
         if (contact::hand::any(app) || app.shot.is_some()) && idle::locked() {
             contact::purge(app);
+        }
+        if app.wins.iter().any(|w| w.kind == app::Kind::Sheet) && idle::locked() {
+            pocket::off(app);
         }
         if clip::any(app) && idle::locked() {
             clip::off(app);

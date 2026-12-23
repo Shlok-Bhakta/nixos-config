@@ -1,12 +1,14 @@
 // What is on the Clip Strip's frames: a clip as text, or as a picture. The film
 // they are on is film.rs.
 use super::{Frame, Reel};
+use crate::contact::loupe;
 use crate::film::{blank, done, Look, Stock, DIM};
 use crate::gfx::{Canvas, Pic};
 use crate::launcher::service::Clip;
 use crate::state::State;
 use crate::theme::*;
-use crate::ui::draw::Rgba;
+use crate::ui::dots::{led_text, led_text_w, LED_H};
+use crate::ui::draw::{fill_rect, Rgba};
 use crate::ui::text::{Style, Text};
 use tiny_skia::{PixmapPaint, Transform};
 
@@ -145,6 +147,15 @@ fn cel(text: &mut Text, preview: &str, f: &Frame) -> Option<Pic> {
         (Some(p), _) => {
             let (x, y) = ((FW - p.width() as i32) / 2, (FH - p.height() as i32) / 2);
             pm.draw_image_clipped(p.as_ref(), &PixmapPaint::default(), Transform::from_translate(x as f32, y as f32), (0.0, 0.0, FW as f32, FH as f32, 5.0));
+        }
+        // A colour is seen as one.
+        (None, Ok(s)) if loupe::parse(s).is_some() => {
+            let c = loupe::parse(s)?;
+            loupe::field(&mut pm, [8.0, 8.0, FW as f32 - 8.0, FH as f32 - 8.0], 9.0, c);
+            let says = s.trim().to_uppercase();
+            // (In the place of four whole rows of them.)
+            fill_rect(&mut pm, 0.0, 44.0, FW as f32, 44.0, BASE);
+            led_text(&mut pm, ((FW as f32 - led_text_w(&says)) / 2.0).round(), ((FH as f32 - LED_H) / 2.0).round(), &says, TEXT, 0.0, 0);
         }
         (None, Ok(s)) => write(text, &mut pm, &tidy(s), TEXT),
         // Neither a picture nor text: what cliphist has to say of it.

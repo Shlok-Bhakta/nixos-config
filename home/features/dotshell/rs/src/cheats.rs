@@ -526,6 +526,7 @@ pub fn demo() -> Vec<Row> {
         (1, "Print", "Shell: Record"),
         (69, "S", "Shell: Record"),
         (68, "C", "Shell: Color picker"),
+        (68, "V", "Shell: Clipboard to phone"),
         (68, "Q", "Shell: Lock"),
         (68, "N", "Shell: Notifications"),
         (64, "slash", "Shell: Keybinds"),

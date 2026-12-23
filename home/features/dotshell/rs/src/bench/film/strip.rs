@@ -379,7 +379,13 @@ impl Film {
             // (Muted, it is there still, and dark.)
             let k = if q.mute { q.loud } else { q.volume() } as f32 / 100.0 * up(q.ins, j0) * up(q.outs, q.long() - j1);
             // (By the ear, that is, not by the number: quiet music is no line.)
-            let n = ((top * k).min(1.0).cbrt() * (ROWS as f32 + 0.5)) as i32;
+            let high = (top * k).min(1.0).cbrt() * (ROWS as f32 + 0.5);
+            let n = high as i32;
+            // (The next one is as bright as it is near.)
+            if n > 0 && n < ROWS {
+                let c = c.a(c.3 * high.fract());
+                dots.extend([-n - 1, n + 1].map(|i| (x.round() + 0.5, mid + i as f32 * DOT, c)));
+            }
             for i in -n..=n {
                 // (More than there can be is cut off, and is heard to be.)
                 let c = if n > 0 && i.abs() == n && top * k > 1.0 { RED.a(c.3) } else { c };

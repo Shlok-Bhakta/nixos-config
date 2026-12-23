@@ -13,6 +13,17 @@ pub struct Word {
 }
 
 impl Word {
+    /// Whether its middle is in there.
+    pub fn within(&self, r: [f32; 4]) -> bool {
+        let (x, y) = ((self.at[0] + self.at[2]) / 2.0, (self.at[1] + self.at[3]) / 2.0);
+        x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]
+    }
+
+    /// One that is a line of its own.
+    pub fn alone(at: [f32; 4], text: String, n: u32) -> Word {
+        Word { at, text, line: [n, 0, 0] }
+    }
+
     /// So far to the right in a larger picture, in the block of that number
     /// and on.
     pub fn moved(mut self, x: f32, blocks: u32) -> Word {
