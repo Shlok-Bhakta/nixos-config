@@ -418,6 +418,10 @@ impl Film {
         if self.reels.is_empty() || films.is_empty() {
             return;
         }
+        // (The shelf would lie over what comes.)
+        if self.shelf.open {
+            self.shelf.shut(Instant::now());
+        }
         let by = self.ids;
         self.ids += 1;
         let (kid, tx) = (Kid::default(), self.tx.clone());

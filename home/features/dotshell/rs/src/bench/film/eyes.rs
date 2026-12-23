@@ -141,8 +141,38 @@ fn scale(r: &Reel, (w, h): (u32, u32)) -> String {
     format!("scale={w}:{h}:flags=area{}", if r.other && r.unsaid { format!(":in_color_matrix={}", r.matrix) } else { String::new() })
 }
 
+/// Whole films are read by so many at a time: with many of them on the strip
+/// the rest wait here.
+struct Turn;
+
+static TURNS: (Mutex<usize>, Condvar) = (Mutex::new(3), Condvar::new());
+
+impl Turn {
+    /// None: it is not wanted any more.
+    fn mine(kid: &Kid) -> Option<Turn> {
+        let mut free = TURNS.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *free == 0 {
+            // (Whoever calls it off does not tell; it looks now and then.)
+            free = TURNS.1.wait_timeout(free, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+            if kid.is_over() {
+                return None;
+            }
+        }
+        *free -= 1;
+        Some(Turn)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TURNS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        TURNS.1.notify_one();
+    }
+}
+
 pub fn small(r: Arc<Reel>, of: usize, most: usize, size: (u32, u32), kid: Kid, tx: Sender<Seen>) {
     let _ = std::thread::Builder::new().name("small".into()).spawn(move || {
+        let Some(_turn) = Turn::mine(&kid) else { return };
         let (keys, which) = some(&r, most);
         let every = if keys { r.keys.len() } else { r.count() as usize }.div_ceil(which.len()).max(1);
         let every = if which.len() < 2 { 1 } else { every.max(1) };
@@ -170,6 +200,7 @@ pub fn wave(r: Arc<Reel>, of: usize, kid: Kid, tx: Sender<Seen>) {
     // (24000 a second: up to 12 kHz is heard here, that is all that is loud.)
     const EACH: usize = 400;
     let _ = std::thread::Builder::new().name("wave".into()).spawn(move || {
+        let Some(_turn) = Turn::mine(&kid) else { return };
         let mut c = child::tool("ffmpeg");
         c.args(["-nostdin", "-v", "error", "-vn", "-copyts", "-i"]).arg(&r.path);
         let how = format!("asetpts=PTS-{:.6}/TB,aresample={}:async=1:first_pts=0", r.first(), EACH as u32 * RATE);
