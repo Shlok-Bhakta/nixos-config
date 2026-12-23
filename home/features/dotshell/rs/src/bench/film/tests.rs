@@ -65,6 +65,54 @@ fn whatever_is_done_the_pieces_are_whole() {
     }
 }
 
+/// Wherever it is split, in a fade, where two are over each other: not one
+/// moment looks any different, and there are as many.
+#[test]
+fn a_split_is_not_to_be_seen() {
+    let (mut done, mut not) = (0, 0);
+    for seed in 0..150 {
+        let mut d = Dice(seed * 17 + 9);
+        let mut p = vec![Piece::whole(0, 0, 90)];
+        for id in 1..14 {
+            does(&mut p, &mut d, 90, id);
+            let all: Vec<_> = (0..long(&p)).map(|n| look(&p, n)).collect();
+            for n in 0..long(&p) {
+                let mut q = p.clone();
+                if !split(&mut q, n, 99) {
+                    assert!(q == p);
+                    not += 1;
+                    continue;
+                }
+                done += 1;
+                assert_eq!((0..long(&q)).map(|n| look(&q, n)).collect::<Vec<_>>(), all, "at {n} of {p:?}: {q:?}");
+            }
+        }
+    }
+    assert!(done > 10_000 && not > 1000, "{done} {not}");
+}
+
+/// Played from anywhere, it is what is there from then on: as dark within a
+/// fade, as far over the other, and to its end.
+#[test]
+fn from_anywhere_on_it_is_the_same() {
+    for seed in 0..150 {
+        let mut d = Dice(seed * 31 + 3);
+        let mut p = vec![Piece::whole(0, 0, 90)];
+        for id in 1..14 {
+            does(&mut p, &mut d, 90, id);
+            for n in 0..long(&p) {
+                let from = graph::begin(&p, n);
+                let r = graph::rest(&p, from);
+                assert!(from <= n && from + long(&r) == long(&p) && r[0].over == 0, "from {n} of {p:?}");
+                assert!(r.iter().all(|q| q.ins <= q.long() && (q.outs == 0 || q.ins + q.outs < q.long())), "from {n} of {p:?}: {r:?}");
+                for k in n..long(&p).min(n + 60) {
+                    assert_eq!(look(&r, k - from), look(&p, k), "{k}, from {n} of {p:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_cut_takes_nothing_away_and_a_removal_only_what_it_says() {
     let mut p = vec![Piece::whole(0, 0, 100)];
@@ -403,6 +451,10 @@ fn nothing_comes_back_that_was_cut_off() {
         f.does(Sign::Split, now);
         assert_eq!(long(&f.now), all, "at {n}");
         assert_eq!(f.now == was, n - s <= 30, "at {n}");
+        // (Its sign says so.)
+        let lit = |c: crate::ui::draw::Rgba| (c.0, c.1, c.2, c.3);
+        let (dim, sign) = (SURFACE2.a(0.6), if f.now == was { f.color(Sign::Split, false) } else { OVERLAY1 });
+        assert_eq!(lit(sign) == lit(dim), n - s <= 30, "at {n}");
         if f.now != was {
             f.undo(now);
         }

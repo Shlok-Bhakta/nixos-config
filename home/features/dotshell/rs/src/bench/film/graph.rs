@@ -19,7 +19,7 @@ pub struct Graph {
 /// From where on the pieces have to be made so that `n` comes out right: a
 /// fade, into black as well, and what comes up over something are made from
 /// their start.
-fn begin(p: &[Piece], mut n: u32) -> u32 {
+pub(super) fn begin(p: &[Piece], mut n: u32) -> u32 {
     let s = pieces::starts(p);
     loop {
         let i = pieces::at(p, n);
@@ -44,7 +44,7 @@ fn begin(p: &[Piece], mut n: u32) -> u32 {
 }
 
 /// What is left of the pieces from `n` on.
-fn rest(p: &[Piece], n: u32) -> Vec<Piece> {
+pub(super) fn rest(p: &[Piece], n: u32) -> Vec<Piece> {
     let s = pieces::starts(p);
     let mut v = vec![];
     for (i, q) in p.iter().enumerate().filter(|(i, q)| s[*i] + q.long() > n) {

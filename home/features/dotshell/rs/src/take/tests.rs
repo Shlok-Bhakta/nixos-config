@@ -482,8 +482,51 @@ fn a_print_whose_film_could_not_be_made_owes_it() {
     let mut p = print(&mut d);
     assert!(!p.owes());
     p.film.as_mut().unwrap().cut = Some(crate::bench::film::Cut { reels: vec![], steps: Default::default(), due: false });
+    let works = || Some(crate::contact::print::Works { id: 1, far: 0.5, kid: Default::default() });
+    p.film.as_mut().unwrap().works = works();
+    assert!(p.works() && !p.owes());
     p.worked(false);
+    assert!(!p.works(), "it is not at work for ever");
     assert!(p.owes() && p.saved == crate::contact::Saved::Failed);
+    p.film.as_mut().unwrap().works = works();
     p.worked(true);
-    assert!(!p.owes() && p.saved == crate::contact::Saved::No);
+    assert!(!p.works() && !p.owes() && p.saved == crate::contact::Saved::No);
+}
+
+/// One that was cut and begins in black: at rest it shows what the bench gave
+/// it, before its film is there and after. Under the pointer it plays.
+#[test]
+fn a_film_that_begins_in_black_has_no_black_print() {
+    let mut d = Desk::new(1);
+    let now = d.now;
+    let p = d.st.contact.print.as_mut().unwrap();
+    let (w, h) = p.photo_size();
+    let plain = |n: u8| {
+        let mut p = Pixmap::new(w, h).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(n, n, n, 255));
+        p
+    };
+    p.film.as_mut().unwrap().cut = Some(crate::bench::film::Cut { reels: vec![], steps: Default::default(), due: false });
+    p.come_back([300.0, 200.0, 940.0, 620.0], Some(plain(180)), now);
+    p.born = Some(now - ms(2000));
+    assert_eq!(d.look(0).0, 180);
+    d.st.contact.print.as_mut().unwrap().plays((0..8).map(|i| plain(i * 20)).collect(), d.now);
+    assert_eq!((d.look(130).0, d.look(130).0), (180, 180));
+    d.does(Pointer::Enter(60.0, 70.0));
+    let seen: Vec<u8> = (0..4).map(|_| d.look(125).0).collect();
+    assert!(seen.iter().all(|s| *s < 100) && seen.windows(2).all(|w| w[1] > w[0]), "{seen:?}");
+}
+
+/// With cuts on it that nobody has finished it waits, however long; and once
+/// somebody has been back to it, it goes as any other.
+#[test]
+fn a_print_with_cuts_nobody_finished_waits() {
+    for stays in [false, true] {
+        let mut d = Desk::new(1);
+        d.st.contact.print.as_mut().unwrap().film.as_mut().unwrap().stays = stays;
+        for _ in 0..600 {
+            d.look(100);
+        }
+        assert_eq!(d.st.contact.print.as_ref().unwrap().leaving(), !stays);
+    }
 }

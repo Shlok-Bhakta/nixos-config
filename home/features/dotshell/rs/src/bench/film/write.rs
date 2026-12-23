@@ -16,7 +16,7 @@ use super::pieces::{Piece, RATE};
 use super::reel::Reel;
 use super::Order;
 use crate::app::{App, Kind};
-use crate::contact::hand::Goods;
+use crate::contact::hand::{Copied, Goods};
 use crate::contact::print::Works;
 use crate::contact::Saved;
 use crate::take::{self, child};
@@ -28,6 +28,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;
 use tiny_skia::Pixmap;
@@ -57,7 +58,8 @@ impl File {
         if let Ok(fd) = open(std::fs::OpenOptions::new().custom_flags(libc::O_TMPFILE), dir) {
             return Ok(File { fd, named: None });
         }
-        let p = dir.join(format!(".dotshell-{}-{}.part", std::process::id(), Instant::now().elapsed().as_nanos()));
+        static HAD: AtomicU32 = AtomicU32::new(0);
+        let p = dir.join(format!(".dotshell-{}-{}.part", std::process::id(), HAD.fetch_add(1, Relaxed)));
         let fd = open(std::fs::OpenOptions::new().create_new(true), &p)?;
         Ok(File { fd, named: Some(p) })
     }
@@ -196,13 +198,19 @@ pub fn give(app: &mut App, order: Option<Order>) {
         Some(o) => o,
     };
     let kid = Kid::default();
-    static IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-    let id = IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    static IDS: AtomicU32 = AtomicU32::new(1);
+    let id = IDS.fetch_add(1, Relaxed);
     let Some(p) = app.st.contact.print.as_mut() else { return };
     let small = p.photo_size();
     p.saved = Saved::No;
     let Some(f) = p.film.as_mut() else { return };
     f.works = Some(Works { id, far: 0.0, kid: kid.clone() });
+    // (What one pasted until now is not what the print shows: better nothing,
+    // until there is a file of that. What others copied is theirs.)
+    if matches!((&app.copied, &app.png), (Some((_, Copied::Goods(Goods::File(a)))), Some(Goods::File(b))) if a == b) {
+        app.copied = None;
+        app.flush();
+    }
     let (tx, rx) = channel::channel();
     let _ = std::thread::Builder::new().name("write".into()).spawn(move || {
         let film = write(&order.reels, &order.pieces, &kid, |k| drop(tx.send(Said::So(k))));
