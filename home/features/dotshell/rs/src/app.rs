@@ -885,6 +885,7 @@ impl App {
                 Out::Take => {
                     crate::take::end(self);
                 }
+                Out::Unwrite => crate::bench::film::write::off(self),
                 Out::Changed => self.dirty_all(),
                 Out::Copy(text) => self.copy(text),
                 Out::Tip(what) => self.tip(what),

@@ -426,28 +426,45 @@ fn a_film_says_what_it_takes_to_play_it() {
 /// click there ends it. Of others' looking it cannot.
 #[test]
 fn a_click_on_the_bars_sign_ends_it() {
-    let clicks = |film: Option<(String, bool)>| {
+    let clicks = |film: Option<(String, bool)>, cuts: Option<u32>| {
         let mut st = State::demo();
-        st.bar.privacy = [false, false, true];
-        st.bar.film = film;
+        st.bar.privacy = [false, false, film.is_some()];
+        (st.bar.film, st.bar.cuts) = (film, cuts);
         let (mut text, mut bar, now) = (Text::default(), crate::bar::BarView::new("DEMO".into()), Instant::now());
         let mut out = vec![];
         let mut cv = Canvas::Cpu(Pixmap::new(1920, crate::bar::HEIGHT).unwrap());
         let mut cx = Cx { st: &mut st, text: &mut text, out: &mut out, now, screen_w: 1920.0, screen_h: 1080.0 };
         bar.draw(&mut cx, &mut cv);
-        let ends: Vec<i32> = (1000..1920)
-            .filter(|x| {
-                cx.out.clear();
-                bar.pointer(&mut cx, &Pointer::Press { x: *x as f32, y: 16.0, button: BTN_LEFT });
-                bar.pointer(&mut cx, &Pointer::Release { x: *x as f32, y: 16.0, button: BTN_LEFT });
-                cx.out.iter().any(|o| matches!(o, Out::Take))
-            })
-            .collect();
-        ends.len()
+        let mut all = [(0, 0); 3];
+        for x in 1000..1920 {
+            cx.out.clear();
+            bar.pointer(&mut cx, &Pointer::Press { x: x as f32, y: 16.0, button: BTN_LEFT });
+            bar.pointer(&mut cx, &Pointer::Release { x: x as f32, y: 16.0, button: BTN_LEFT });
+            let k = cx.out.iter().find_map(|o| match o {
+                Out::Take => Some(0),
+                Out::Unwrite => Some(1),
+                Out::Panel(p, _) if p == "Settings" => Some(2),
+                _ => None,
+            });
+            if let Some(k) = k {
+                all[k] = (if all[k].1 == 0 { x } else { all[k].0 }, x);
+            }
+        }
+        all
     };
-    assert_eq!(clicks(None), 0);
-    let wide = clicks(Some(("0:07".into(), false)));
-    assert!((50..200).contains(&wide), "{wide}");
+    let wide = |(a, b): (i32, i32)| b - a;
+    let film = || Some(("0:07".to_string(), false));
+    let none = clicks(None, None);
+    assert_eq!((none[0], none[1]), ((0, 0), (0, 0)));
+    let filmed = clicks(film(), None);
+    assert!((50..200).contains(&wide(filmed[0])) && filmed[1] == (0, 0), "{filmed:?}");
+    // A film that is written has its own place and click, always the same;
+    // nothing else moves for it. While one is filmed only that is said.
+    let cut = clicks(None, Some(0));
+    assert!((50..200).contains(&wide(cut[1])) && cut[0] == (0, 0), "{cut:?}");
+    assert!([7, 11, 48, 99, 100].iter().all(|n| clicks(None, Some(*n)) == cut));
+    assert!(cut[2] == none[2] && none[2].1 > 0, "{cut:?} {none:?}");
+    assert_eq!(clicks(film(), Some(48)), filmed);
 }
 
 /// A GPU's encoder may write pictures out of their order. Every one keeps

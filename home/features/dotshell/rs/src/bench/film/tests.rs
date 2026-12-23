@@ -278,7 +278,7 @@ fn a_child_that_is_over_is_dead_and_has_no_other() {
     let t = Instant::now();
     assert!(kid.start(Command::new("sleep").arg("30")).is_some());
     kid.over();
-    assert!(t.elapsed() < Duration::from_secs(2) && kid.is_over() && !kid.wait());
+    assert!(t.elapsed() < Duration::from_secs(2) && kid.is_over() && kid.wait().is_none());
     assert!(kid.start(Command::new("sleep").arg("30")).is_none());
 }
 
@@ -527,4 +527,54 @@ fn the_large_picture_scrubs() {
     f.press_picture(400.0, now);
     f.release(now);
     assert!(!f.plays());
+}
+
+/// A film that is being written is said in the bar once its print is gone,
+/// if that is worth it; the first of them, until it ends.
+#[test]
+fn the_bar_says_what_is_written_when_no_print_does() {
+    use super::write::{sign, Write};
+    use crate::contact::print::Works;
+    let mut st = crate::state::State::default();
+    let t = std::time::Instant::now();
+    let at = |ms: u64| t + Duration::from_millis(ms);
+    let write = |id, far| Write { id, kid: Default::default(), began: t, far, said: false };
+    let frames = vec![Pixmap::new(240, 135).unwrap()];
+    let mut p = crate::contact::Print::film("A", (1920.0, 1080.0), [0.0, 0.0, 640.0, 360.0], frames).unwrap();
+    p.film.as_mut().unwrap().works = Some(Works { id: 1, far: 0.0, kid: Default::default() });
+    st.contact.print = Some(p);
+    st.writes.push(write(1, 0.1));
+    // Its print is there and says it.
+    assert!(!sign(&mut st, at(2000)) && st.bar.cuts.is_none());
+    // The print leaves.
+    st.contact.print.as_mut().unwrap().leave(at(2000), false);
+    assert!(sign(&mut st, at(2000)) && st.bar.cuts == Some(10));
+    assert!(!sign(&mut st, at(2100)));
+    st.contact.print = None;
+    st.writes[0].far = 0.995;
+    assert!(sign(&mut st, at(9000)) && st.bar.cuts == Some(99), "said to its end");
+    // Another one, begun later, waits for its turn.
+    st.writes.push(write(2, 0.2));
+    sign(&mut st, at(9000));
+    assert_eq!(st.bar.cuts, Some(99));
+    st.writes.remove(0);
+    assert!(sign(&mut st, at(9000)) && st.bar.cuts == Some(20));
+    st.writes.clear();
+    assert!(sign(&mut st, at(9000)) && st.bar.cuts.is_none());
+    // One that is as good as done is not said at all.
+    st.writes.push(write(3, 0.6));
+    assert!(!sign(&mut st, at(1000)) && st.bar.cuts.is_none());
+    st.writes[0].far = 0.0;
+    assert!(!sign(&mut st, at(1000)));
+}
+
+/// Ended by somebody's hand, there is no other try; a driver that falls over
+/// has one.
+#[test]
+fn one_that_is_killed_is_not_begun_again() {
+    use std::os::unix::process::ExitStatusExt;
+    let s = std::process::ExitStatus::from_raw;
+    let by = write::by_hand;
+    assert!(by(s(libc::SIGTERM), 0) && by(s(libc::SIGKILL), 9) && by(s(255 << 8), 9));
+    assert!(!by(s(255 << 8), 0) && !by(s(1 << 8), 9) && !by(s(libc::SIGSEGV), 9) && !by(s(0), 9));
 }

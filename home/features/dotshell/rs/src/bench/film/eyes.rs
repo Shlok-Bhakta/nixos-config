@@ -15,7 +15,7 @@ use super::reel::Reel;
 use crate::take::child;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use tiny_skia::{IntSize, Pixmap};
 
@@ -55,18 +55,18 @@ impl Kid {
         out
     }
 
-    /// Waits for it. Whether it did what it was to.
-    pub fn wait(&self) -> bool {
+    /// Waits for it. None: somebody ended it.
+    pub fn wait(&self) -> Option<ExitStatus> {
         // (Not with the lock held: whoever wants it to end needs that.)
         loop {
             {
                 let mut h = self.0.lock().unwrap_or_else(|e| e.into_inner());
                 match h.child.as_mut().map(|c| c.try_wait()) {
-                    None => return false,
+                    None => return None,
                     Some(Ok(None)) => {}
                     Some(done) => {
                         h.child = None;
-                        return !h.over && done.is_ok_and(|s| s.is_some_and(|s| s.success()));
+                        return done.ok().flatten().filter(|_| !h.over);
                     }
                 }
             }

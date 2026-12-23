@@ -168,6 +168,9 @@ pub struct Data {
     /// The shell films the screen (take/): how long already, and whether it
     /// is about to end.
     pub film: Option<(String, bool)>,
+    /// A film is being written whose print is gone: how much of it there is,
+    /// in hundredths (bench/film/write.rs).
+    pub cuts: Option<u32>,
     /// An event starts within 15 minutes: its calendar's colour (calendar.rs).
     pub soon: Option<Rgba>,
     /// The neon breath (0-1) while on AC; None on battery (still).
@@ -214,6 +217,7 @@ impl Default for Data {
             timer: None,
             privacy: [false; 3],
             film: None,
+            cuts: None,
             soon: None,
             breath: None,
             lamps: vec![],
@@ -227,6 +231,7 @@ pub enum Act {
     Panel(&'static str),
     Cup,
     Privacy,
+    Cuts,
     /// Today's hours, while the clock's blind is down: drag to pull it,
     /// click to roll it up.
     Ruler,
@@ -253,6 +258,7 @@ enum Item {
     Bell(Option<Rgba>, bool),
     /// (How bright, in tenths.)
     Privacy([bool; 3], Option<(String, u8)>),
+    Cuts(u32),
 }
 
 /// A dotted cell with a live charge level. The terminal lights when charging.
@@ -279,6 +285,7 @@ impl Item {
             Item::Battery(..) => (30.,21.),
             Item::Bell(..) => icon_size(art::bar::BELL),
             Item::Privacy(on, film) => crate::privacy::size(*on, film.as_ref().map(|f| f.0.as_str())),
+            Item::Cuts(n) => crate::privacy::cuts_size(*n),
         }
     }
     fn draw(&self, pm: &mut Canvas, x: f32, y: f32) {
@@ -293,6 +300,7 @@ impl Item {
                 icon(pm, x, y, &rows, c, if *quiet { 0.0 } else { 3.6 }, &[('b', badge.unwrap_or(c), 6.0)]);
             }
             Item::Privacy(on, film) => crate::privacy::draw(pm, x, y, *on, film.as_ref().map(|f| (f.0.as_str(), f.1))),
+            Item::Cuts(n) => crate::privacy::cuts(pm, x, y, *n),
         }
     }
 }
@@ -528,6 +536,11 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     // Status, in reading order. Everything else (network, Bluetooth, sound,
     // brightness, processor, phone, body, music) is in the settings dropdown.
     let mut items: Vec<(Item, Act)> = vec![];
+    // (The first of them: nothing else moves as it comes and goes. While the
+    // shell films, that is what the bar has to say.)
+    if let Some(n) = d.cuts.filter(|_| d.film.is_none()) {
+        items.push((Item::Cuts(n), Act::Cuts));
+    }
     if d.privacy.iter().any(|on| *on) {
         items.push((Item::Privacy(d.privacy, d.film.as_ref().map(|f| (f.0.clone(), (d.lit * 10.0).round() as u8))), Act::Privacy));
     }
@@ -990,6 +1003,7 @@ impl View for BarView {
                     // A click on empty bar closes whatever is open.
                     // What the shell films itself ends there.
                     Act::Privacy if cx.st.bar.film.is_some() => cx.out.push(Out::Take),
+                    Act::Cuts => cx.out.push(Out::Unwrite),
                     Act::Empty | Act::Privacy => cx.out.push(Out::ClosePanel),
                 }
             }

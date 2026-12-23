@@ -9,7 +9,8 @@
 // is. When there is a file that is what one pastes, if the print is still
 // there; if it is not, a line says where the film is. Thrown away while it
 // is being written, the print takes only the writing with it: the film that
-// was cut stays.
+// was cut stays. Put away meanwhile, the bar says how far it is, and a
+// click there ends it.
 use super::eyes::Kid;
 use super::graph;
 use super::pieces::{Piece, RATE};
@@ -19,13 +20,14 @@ use crate::app::{App, Kind};
 use crate::contact::hand::{Copied, Goods};
 use crate::contact::print::Works;
 use crate::contact::Saved;
+use crate::state::State;
 use crate::take::{self, child};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -157,11 +159,11 @@ pub fn write(reels: &[Arc<Reel>], pieces: &[Piece], kid: &Kid, tell: impl Fn(f32
             }
         }
         let done = kid.wait();
-        if kid.is_over() {
+        if kid.is_over() || done.is_some_and(|s| by_hand(s, n)) {
             return Err(Fails::Off);
         }
         // (All of it, or it is not that film.)
-        if done && n == g.long {
+        if done.is_some_and(|s| s.success()) && n == g.long {
             return file.name(names(first)).map_err(|_| Fails::Not);
         }
         if full() {
@@ -170,6 +172,54 @@ pub fn write(reels: &[Arc<Reel>], pieces: &[Piece], kid: &Kid, tell: impl Fn(f32
         eprintln!("dotshell: the film was not written ({}, {n} of {} pictures)", if gpu { "GPU" } else { "CPU" }, g.long);
     }
     Err(Fails::Not)
+}
+
+/// Somebody else ended it (`pkill ffmpeg`): then there is no other try. A
+/// driver that falls over is something else. ffmpeg answers a signal with
+/// 255; one that never made a picture may have had another reason for that.
+pub(super) fn by_hand(s: std::process::ExitStatus, pictures: u32) -> bool {
+    matches!(s.signal(), Some(libc::SIGTERM | libc::SIGINT | libc::SIGHUP | libc::SIGKILL)) || s.code() == Some(255) && pictures > 0
+}
+
+/// One that is being written, for as long as it is.
+pub struct Write {
+    pub id: u32,
+    pub kid: Kid,
+    pub began: Instant,
+    pub far: f32,
+    /// The bar says so, from when it did.
+    pub said: bool,
+}
+
+/// It has to have this long to go to be said in the bar: a sign that is gone
+/// as it comes says nothing.
+const WORTH: f32 = 1.0;
+
+/// What the bar says: how far one is whose print does not say it, the first
+/// of them. True: that is something else now.
+pub fn sign(st: &mut State, now: Instant) -> bool {
+    let print = st.contact.print.as_ref().filter(|p| !p.leaving()).and_then(|p| Some(p.film.as_ref()?.works.as_ref()?.id));
+    for w in st.writes.iter_mut().filter(|w| Some(w.id) != print) {
+        let took = now.saturating_duration_since(w.began).as_secs_f32();
+        w.said |= w.far > 0.0 && took * (1.0 - w.far) / w.far > WORTH;
+    }
+    let says = st.writes.iter().find(|w| w.said).map(|w| (w.far * 100.0) as u32);
+    std::mem::replace(&mut st.bar.cuts, says) != says
+}
+
+fn signs(app: &mut App) {
+    if sign(&mut app.st, Instant::now()) {
+        app.dirty_kind(Kind::Bar);
+    }
+}
+
+/// The bar's sign is clicked: that one ends, and the film it was cut from is
+/// as it was.
+pub fn off(app: &mut App) {
+    if let Some(i) = app.st.writes.iter().position(|w| w.said) {
+        app.st.writes.remove(i).kid.over();
+        signs(app);
+    }
 }
 
 enum Said {
@@ -211,6 +261,7 @@ pub fn give(app: &mut App, order: Option<Order>) {
         app.copied = None;
         app.flush();
     }
+    app.st.writes.push(Write { id, kid: kid.clone(), began: Instant::now(), far: 0.0, said: false });
     let (tx, rx) = channel::channel();
     let _ = std::thread::Builder::new().name("write".into()).spawn(move || {
         let film = write(&order.reels, &order.pieces, &kid, |k| drop(tx.send(Said::So(k))));
@@ -228,8 +279,14 @@ pub fn give(app: &mut App, order: Option<Order>) {
                     w.far = w.far.max(k);
                     app.dirty_kind(Kind::Print);
                 }
+                if let Some(w) = app.st.writes.iter_mut().find(|w| w.id == id) {
+                    w.far = w.far.max(k);
+                }
+                signs(app);
             }
             Said::There(film) => {
+                app.st.writes.retain(|w| w.id != id);
+                signs(app);
                 there(app, id, film.clone());
                 made = film.ok();
             }

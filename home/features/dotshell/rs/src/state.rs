@@ -62,6 +62,8 @@ pub struct State {
     pub take: crate::take::Take,
     /// The print that is being marked (bench/).
     pub bench: Option<crate::bench::table::Table>,
+    /// The films that are being written.
+    pub writes: Vec<crate::bench::film::write::Write>,
     /// The pre-lock countdown while it runs.
     pub idle: crate::idle::Idle,
 }

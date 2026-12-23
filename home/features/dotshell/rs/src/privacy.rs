@@ -374,6 +374,24 @@ pub fn draw(pm: &mut crate::gfx::Canvas, x: f32, y: f32, on: [bool; 3], film: Op
     }
 }
 
+/// "07%": as wide from its first to its last.
+fn hundredths(n: u32) -> String {
+    format!("{:02}%", n.min(99))
+}
+
+pub fn cuts_size(n: u32) -> (f32, f32) {
+    use crate::ui::dots::{icon_sized_size, led_text_w, LED_DOT, LED_GAP, LED_H};
+    (icon_sized_size(crate::bench::film::SCISSORS, LED_DOT, LED_GAP).0 + APART + led_text_w(&hundredths(n)), LED_H)
+}
+
+/// A film is being written, so much of it: as its print's holes said it.
+pub fn cuts(pm: &mut crate::gfx::Canvas, x: f32, y: f32, n: u32) {
+    use crate::ui::dots::{icon_sized, icon_sized_size, led_text, LED_DOT, LED_GAP};
+    let (rows, c) = (crate::bench::film::SCISSORS, crate::theme::LAVENDER);
+    icon_sized(pm, x, y, rows, LED_DOT, LED_GAP, c, 5.0);
+    led_text(pm, x + icon_sized_size(rows, LED_DOT, LED_GAP).0 + APART, y, &hundredths(n), c, 5.0, 1);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

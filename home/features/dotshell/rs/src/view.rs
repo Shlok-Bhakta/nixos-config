@@ -102,6 +102,9 @@ pub enum Out {
     Contact(crate::contact::Ask),
     /// What is being filmed ends here (take/).
     Take,
+    /// The film that is being written, and has no print that says so, is not
+    /// wanted (bench/film/write.rs).
+    Unwrite,
     /// Put this text on the clipboard (the App owns the selection).
     Copy(String),
     /// A little note under the bar at x: shown while asked (None hides),

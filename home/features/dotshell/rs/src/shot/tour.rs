@@ -1695,6 +1695,7 @@ fn news(st: &mut State, what: &str, n: f32, now: Instant) {
     use crate::machine::Profile;
     let k = n as usize;
     match what {
+        "writing" => st.bar.cuts = (n >= 0.0).then_some(k as u32),
         "networks" => {
             let more = ["harbour-cafe", "Lanternhouse IoT", "print-5F2A", "bluebird", "Studio 4", "tidepool", "attic", "greenhouse"];
             for (i, name) in more.iter().enumerate() {
