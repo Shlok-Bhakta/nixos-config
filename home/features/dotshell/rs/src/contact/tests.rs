@@ -479,3 +479,55 @@ fn a_fullscreen_window_gets_no_print() {
     d.st.contact.take("A", [0, 0, 400, 300], now, |_, _| unreachable!());
     assert!(d.st.contact.print.is_none() && d.st.contact.sel.as_ref().unwrap().over);
 }
+
+/// A picture is thrown away as a film is: held down, and not by a click.
+#[test]
+fn a_picture_is_held_down_to_throw_it_away() {
+    let red = |p: &tiny_skia::Pixmap| p.data().chunks_exact(4).filter(|c| c[0] > 180 && c[1] < 160 && c[2] < 180 && c[3] > 200 && c[0] as i32 - c[1] as i32 > 80).count();
+    let press = Pointer::Press { x: 100.0, y: 60.0, button: LEFT };
+    let up = Pointer::Release { x: 100.0, y: 60.0, button: LEFT };
+    let (mut d, mut v) = landed(640, 420);
+    frame(&mut d, &mut v);
+    d.with(|cx| v.pointer(cx, &Pointer::Enter(100.0, 60.0)));
+    // A click saves it.
+    d.with(|cx| v.pointer(cx, &press));
+    d.now += ms(200);
+    assert_eq!(d.with(|cx| v.pointer(cx, &up)), [Ask::Save]);
+    // Let go of on the way there, nothing happens to it.
+    d.with(|cx| v.pointer(cx, &press));
+    let before = red(&frame(&mut d, &mut v));
+    d.now += ms(600);
+    assert!(red(&frame(&mut d, &mut v)) > before, "its dots turn red");
+    assert_eq!(d.with(|cx| v.pointer(cx, &up)), []);
+    d.now += ms(200);
+    assert_eq!(red(&frame(&mut d, &mut v)), before);
+    // To the end: once, and it is not saved as well.
+    d.with(|cx| v.pointer(cx, &press));
+    d.now += ms(801);
+    assert_eq!(d.with(|cx| v.pointer(cx, &up)), [Ask::Toss]);
+    // Pulled off it, it is a drag, and none of this.
+    let (mut d, mut v) = landed(640, 420);
+    frame(&mut d, &mut v);
+    d.with(|cx| v.pointer(cx, &press));
+    assert!(matches!(d.with(|cx| v.pointer(cx, &Pointer::Motion(130.0, 60.0)))[..], [Ask::Drag(..)]));
+    d.now += ms(900);
+    assert_eq!(d.with(|cx| v.pointer(cx, &up)), []);
+}
+
+/// What can be done with it is said in full if there is room, and that it can
+/// be thrown away on small ones.
+#[test]
+fn the_words_on_a_print_fit() {
+    for (w, h) in [(640, 420), (1900, 1000), (200, 160)] {
+        let (mut d, mut v) = landed(w, h);
+        frame(&mut d, &mut v);
+        let bare = frame(&mut d, &mut v);
+        d.with(|cx| v.pointer(cx, &Pointer::Enter(60.0, 60.0)));
+        d.now += ms(900);
+        frame(&mut d, &mut v);
+        d.now += ms(400);
+        let said = frame(&mut d, &mut v);
+        let _ = std::env::var("DOTSHELL_SHOTS").map(|to| said.save_png(format!("{to}/print-{w}.png")));
+        assert!(said.data() != bare.data());
+    }
+}

@@ -3,7 +3,8 @@
 // where the picture was cut out and drawing together into the print (260
 // ms); then the photo comes up over them until no gap is left (180 ms). It
 // waits with eight dots under it, one going out every 750 ms, and leaves as
-// dust.
+// dust. Clicked, it is a file; held down, the dots turn red one after the
+// other, and with the last it is dust, and nowhere to be pasted from either.
 //
 // How it looks is a function of the time and of a few glides, and two
 // surfaces draw it: one as large as the screen while it flies, and a small
@@ -13,8 +14,7 @@
 // The print of a film (take/) is a piece of film: rows of holes over and
 // under the picture, of which the eight count down. Under the pointer it
 // plays. It has its file already: clicked, that is on the clipboard; held
-// down, the holes turn red one after the other, and with the last it is dust
-// and its file in the trash.
+// down, its holes turn red as the dots do, and its file goes to the trash.
 //
 // With the pointer on it, it has a sign at its left edge. A screenshot's is a
 // pencil, and it flies back out to be marked and read (bench/). A film's is
@@ -91,6 +91,11 @@ pub const TAKES: f32 = 100.0;
 const CLICK: u64 = 350;
 const TOSS: u64 = 450;
 
+/// What can be done with a picture's, and as much of it as a small one has
+/// room for.
+const ALL: &str = "Drag, click to save, hold to delete";
+const SHORT: &str = "Hold to delete";
+
 /// What makes a print one of a film.
 pub struct Film {
     /// Its start, `take::RATE` a second.
@@ -98,9 +103,6 @@ pub struct Film {
     /// Plays since then, and how far it was.
     plays: Option<Instant>,
     played: Duration,
-    /// How far it is to being thrown away.
-    toss: Glide,
-    tossed: bool,
     /// Its pieces, if it has been cut; and the new film in the making.
     pub cut: Option<Cut>,
     /// It has sound.
@@ -179,6 +181,9 @@ pub struct Print {
     since: Option<Instant>,
     pub saved: Saved,
     pressed: Option<(f32, f32)>,
+    /// How far it is to being thrown away.
+    toss: Glide,
+    tossed: bool,
     pub film: Option<Film>,
     /// The screenshot's own pixels: how many, and how many to one of the
     /// shell's.
@@ -218,7 +223,7 @@ impl Print {
     pub fn film(monitor: &str, screen: (f32, f32), from: Rect, frames: Vec<Pixmap>) -> Option<Print> {
         let first = frames.first()?.clone();
         let mut p = Print::make(monitor, screen, from, Scrim::default(), true, |_, _| first);
-        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false, cut: None, works: None, stays: false, sound: false });
+        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, cut: None, works: None, stays: false, sound: false });
         Some(p)
     }
 
@@ -261,10 +266,8 @@ impl Print {
     /// It could not be thrown away: it is as it was, and says so.
     pub fn kept(&mut self, now: Instant) {
         self.saved = Saved::Failed;
-        if let Some(f) = self.film.as_mut() {
-            f.tossed = false;
-            f.toss.go(0.0, now, 0, 120, Curve::Out);
-        }
+        self.tossed = false;
+        self.toss.go(0.0, now, 0, 120, Curve::Out);
         self.pressed = None;
     }
 
@@ -323,6 +326,8 @@ impl Print {
             since: None,
             saved: Saved::No,
             pressed: None,
+            toss: Glide::still(0.0),
+            tossed: false,
             film: None,
             px: (w as u32, h as u32),
             k: 1.0,
@@ -584,7 +589,7 @@ impl Print {
         match (self.saved, &self.film) {
             (Saved::Yes(_), _) => None,
             (Saved::Failed, _) => Some("Click to try again"),
-            (Saved::No, None) => Some("Drag it out, click to save"),
+            (Saved::No, None) => Some(ALL),
             (Saved::No, Some(_)) => Some("Drag it out, hold to delete"),
         }
     }
@@ -592,29 +597,31 @@ impl Print {
     pub fn busy(&self, now: Instant) -> bool {
         self.peek.busy(now)
             || self.away() && self.t(now) > 0.0
-            || self.born.is_some() && !self.away() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now) || self.film.as_ref().is_some_and(|f| f.toss.busy(now))
+            || self.born.is_some() && !self.away() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now) || self.toss.busy(now)
     }
 
     /// The button is down on it, or no longer. True: that was a click.
     fn hold(&mut self, down: bool, now: Instant) -> bool {
-        let Some(f) = self.film.as_mut() else { return !down };
-        if f.tossed {
+        if self.tossed {
             return false;
         }
         if down {
-            f.toss.go(1.0, now, CLICK, TOSS, Curve::Even);
+            // (A picture that is a file by now is on its way out as it is.)
+            if self.film.is_some() || !matches!(self.saved, Saved::Yes(_)) {
+                self.toss.go(1.0, now, CLICK, TOSS, Curve::Even);
+            }
             return false;
         }
-        let click = f.toss.get(now) <= 0.0;
-        f.toss.go(0.0, now, 0, 120, Curve::Out);
+        let click = self.toss.get(now) <= 0.0;
+        self.toss.go(0.0, now, 0, 120, Curve::Out);
         click
     }
 
     /// It has been held down to the end: once.
     fn tossed(&mut self, now: Instant) -> bool {
-        let held = self.pressed.is_some();
-        let done = self.film.as_mut().filter(|f| held && !f.tossed && f.toss.end() == 1.0 && f.toss.get(now) >= 1.0);
-        done.map(|f| f.tossed = true).is_some()
+        let done = self.pressed.is_some() && !self.tossed && self.toss.end() == 1.0 && self.toss.get(now) >= 1.0;
+        self.tossed |= done;
+        done
     }
 
     /// What it shows now.
@@ -722,12 +729,9 @@ impl Print {
         dots
     }
 
-    /// Held down, from the left on the holes are red.
+    /// Held down, from the left on the dots and holes are red.
     fn reddened(&self, c: Rgba, at: f32, now: Instant) -> Rgba {
-        match &self.film {
-            Some(f) if f.tossed || f.toss.get(now) > at.clamp(0.01, 0.99) => RED,
-            _ => c,
-        }
+        if self.tossed || self.toss.get(now) > at.clamp(0.01, 0.99) { RED } else { c }
     }
 
     /// The card alone, as the pointer carries it, and where the pointer
@@ -737,13 +741,13 @@ impl Print {
         let mut cv = Canvas::Cpu(Pixmap::new(w, h)?);
         rrect(&mut cv, 0.0, 0.0, w as f32, h as f32, self.round(), CRUST);
         rrect_border(&mut cv, 0.0, 0.0, w as f32, h as f32, self.round(), SURFACE0);
-        if let Some(f) = &self.film {
+        if self.film.is_some() {
             // (The eight are holes as the others, for once.)
             let (w, h) = (w as f32, h as f32);
             let mut dots = self.holes(Instant::now(), (0.0, 0.0, w, h), 1.0);
             let x0 = ((w - (LAMPS as f32 - 1.0) * LAMP_STEP - 3.0) / 2.0).floor();
             dots.extend((0..LAMPS).map(|i| (x0 + i as f32 * LAMP_STEP + 1.5, h - HEM - 1.5, TEXT.a(0.32))));
-            dots.iter_mut().for_each(|d| d.2 = if f.tossed { RED } else { TEXT.a(0.32) });
+            dots.iter_mut().for_each(|d| d.2 = if self.tossed { RED } else { TEXT.a(0.32) });
             put(&mut cv, &Masks::new(6), &dots);
         }
         let at = ((self.photo_at.0 - self.card[0]) as i32, (self.photo_at.1 - self.card[1]) as i32);
@@ -910,7 +914,10 @@ impl View for PrintView {
         }
         if let Some((what, a)) = self.tip.shows(now) {
             let (w, h) = self.size;
-            hints::note(cv, cx.text, (what, ""), (AIR + w / 2.0, AIR + h - 17.0 - hints::NOTE), (AIR + 4.0, AIR + w - 4.0), 12.5, a);
+            let mut say = |what| hints::note(cv, cx.text, (what, ""), (AIR + w / 2.0, AIR + h - 17.0 - hints::NOTE), (AIR + 4.0, AIR + w - 4.0), 12.5, a);
+            if !say(what) && what == ALL {
+                say(SHORT);
+            }
         }
         self.busy = p.busy(now) || self.tip.busy(now);
         // Still but for the next of its eight dots: one redraw, then.

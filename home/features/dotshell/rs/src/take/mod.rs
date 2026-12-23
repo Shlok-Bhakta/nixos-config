@@ -461,7 +461,7 @@ pub fn late(app: &mut App) {
     app.dirty_all();
 }
 
-/// Its print was held down: the film goes to the trash.
+/// A print was held down: the film goes to the trash. (A picture has no file.)
 pub fn toss(app: &mut App) {
     // (Being cut: only that ends. The film it is cut from is another.)
     if let Some(w) = app.st.contact.print.as_ref().and_then(|p| p.film.as_ref()?.works.as_ref()) {
@@ -474,7 +474,11 @@ pub fn toss(app: &mut App) {
         app.st.contact.print.iter_mut().for_each(|p| p.leave(Instant::now(), false));
         return app.dirty_kind(Kind::Print);
     }
-    let Some(hand::Goods::File(film)) = app.png.clone() else { return };
+    let film = match app.png.clone() {
+        Some(hand::Goods::File(film)) => film,
+        Some(hand::Goods::Picture(_)) => return hand::toss(app),
+        None => return,
+    };
     let data = std::env::var("XDG_DATA_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")));
     let t = crate::when::local(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
     let when = format!("{:04}-{:02}-{:02}T{:02}:{:02}:00", t.year, t.month + 1, t.day, t.hour, t.min);

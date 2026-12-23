@@ -526,6 +526,29 @@ pub fn save(app: &mut App) {
     });
 }
 
+/// Held down: the picture is thrown away. It has no file; what there is of it
+/// is on the clipboard, if nothing was copied since, and in its history.
+pub fn toss(app: &mut App) {
+    let mut of: Vec<Arc<Png>> = app.negative.take().into_iter().collect();
+    if let Some(Goods::Picture(p)) = app.png.take() {
+        of.push(p);
+    }
+    if matches!(&app.copied, Some((_, Copied::Goods(Goods::Picture(p)))) if of.iter().any(|o| Arc::ptr_eq(o, p))) {
+        app.copied = None;
+    }
+    if let Some(p) = app.st.contact.print.as_mut() {
+        p.leave(Instant::now(), false);
+    }
+    app.dirty_kind(crate::app::Kind::Print);
+    let _ = std::thread::Builder::new().name("forget".into()).spawn(move || {
+        let of: Vec<_> = of.iter().filter_map(|p| p.get()).collect();
+        crate::launcher::service::forget(&of);
+        // (The history may have been reading it just now.)
+        std::thread::sleep(Duration::from_millis(700));
+        crate::launcher::service::forget(&of);
+    });
+}
+
 /// Whether there is still a print to be had, or a file of one.
 pub fn any(app: &App) -> bool {
     app.png.is_some() || app.lift.is_some() || !app.given.is_empty() || MADE.load(SeqCst)

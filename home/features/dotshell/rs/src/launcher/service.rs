@@ -5,7 +5,7 @@
 // spoken to over D-Bus. Plain text is copied by the App itself.
 use super::apps::{self, Cells, Entry};
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -202,6 +202,29 @@ pub fn list() -> Option<Vec<Clip>> {
         })
         .collect();
     Some(list)
+}
+
+/// How far back a picture that was just taken is looked for.
+const RECENT: usize = 6;
+
+/// Takes these pictures out of the history. Only what is the same to the last
+/// byte goes, and only if it is among the newest.
+pub fn forget(pictures: &[Arc<Vec<u8>>]) {
+    let Ok(o) = Command::new("cliphist").arg("list").stdin(Stdio::null()).stderr(Stdio::null()).output() else { return };
+    for line in o.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()).take(RECENT) {
+        let text = String::from_utf8_lossy(line);
+        let Some((id, _)) = text.split_once('\t').filter(|(_, body)| binary(body).is_some()) else { continue };
+        let Ok(is) = Command::new("cliphist").args(["decode", id]).stdin(Stdio::null()).stderr(Stdio::null()).output() else { continue };
+        if !pictures.iter().any(|p| ***p == *is.stdout) {
+            continue;
+        }
+        let Ok(mut c) = Command::new("cliphist").arg("delete").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+        if let Some(mut to) = c.stdin.take() {
+            let _ = to.write_all(line).and_then(|_| to.write_all(b"\n"));
+        }
+        let _ = c.wait();
+        let _ = std::fs::remove_file(thumb_dir().join(format!("{id}.img")));
+    }
 }
 
 fn clips(report: &dyn Fn(Fact), held: &[String]) {

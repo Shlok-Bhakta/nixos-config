@@ -59,7 +59,8 @@ pub enum Ask {
     /// The pointer pulls the print, from here on its card.
     Drag(f32, f32),
     Save,
-    /// Film (take/): the file goes to the trash.
+    /// It is thrown away: a film's file (take/) goes to the trash, a picture
+    /// off the clipboard.
     Toss,
     /// The pencil (bench/); and from the table, done or as before.
     Mark,
