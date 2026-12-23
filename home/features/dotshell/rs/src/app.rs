@@ -461,7 +461,7 @@ impl App {
             self.st.blind.reset();
             self.dirty_all();
         }
-        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Table | Kind::Strip | Kind::Cut) {
+        if had && matches!(kind, Kind::Panel | Kind::Launcher | Kind::Sheet | Kind::Blind | Kind::Flight | Kind::Print | Kind::Table | Kind::Strip | Kind::Cut) {
             self.shrink();
         }
     }
