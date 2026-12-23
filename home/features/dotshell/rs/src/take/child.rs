@@ -312,6 +312,11 @@ fn head(raw: &Path) -> std::io::Result<Vec<u8>> {
     Ok(b)
 }
 
+/// Is there sound in it, or was it only asked for?
+pub fn aloud(raw: &Path) -> bool {
+    head(raw).is_ok_and(|b| b.windows(5).any(|w| w == b"A_AAC"))
+}
+
 /// Is there a picture in a recorder's file? What comes before the first
 /// (a "cluster" of them) is some hundreds of bytes.
 pub fn begun(raw: &Path) -> bool {

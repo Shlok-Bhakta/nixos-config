@@ -303,8 +303,13 @@ impl Scrim {
         }
         let ink = if self.took { GREEN } else { to.map_or(TEXT, |t| t.1) };
         // If what plays is recorded too, a speaker; dark if nothing can be.
-        let speaker = self.sound.filter(|_| self.film).map(|there| if there { (crate::art::bar::SPEAKER, YELLOW) } else { (crate::bench::film::MUTED, OVERLAY1) });
-        if let (Some((rows, c)), Some((x, y)), true) = (to.or(speaker), self.sign, self.label.is_empty()) {
+        // (Unlit until it is asked for: there is one to be had.)
+        let speaker = self.film.then_some(match self.sound {
+            Some(true) => (crate::art::bar::SPEAKER, YELLOW),
+            Some(false) => (crate::bench::film::MUTED, OVERLAY1),
+            None => (crate::art::bar::SPEAKER, SURFACE2),
+        });
+        if let (Some((rows, c)), Some((x, y)), true) = (to.or(speaker.filter(|_| self.sound.is_some())), self.sign, self.label.is_empty()) {
             // Under the pointer's hand, or over it where the screen ends.
             let (sw, sh) = (signs::wide(rows) + 16.0, LED_H + 12.0);
             let x = if x + 16.0 + sw > w as f32 { x - 16.0 - sw } else { x + 16.0 };

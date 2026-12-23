@@ -49,7 +49,7 @@ fn sound(reels: &[Arc<Reel>], p: &[Piece], skip: u32, n: u32) -> Option<String> 
             let _ = write!(f, ",volume={:.2}", q.volume() as f32 / 100.0);
         }
         // (Two that go on where the other ends are one sound.)
-        let goes_on = |a: &Piece, b: &Piece| (a.of, a.b, a.volume(), b.over) == (b.of, b.a, b.volume(), 0);
+        let goes_on = |a: &Piece, b: &Piece| (a.of, a.b, a.volume(), b.over) == (b.of, b.a, b.volume(), 0) && a.outs == 0 && b.ins == 0;
         let whole = |i: usize, j: usize| p.get(i).zip(p.get(j)).is_some_and(|(a, b)| goes_on(a, b));
         let ins = if q.ins > 0 { q.ins * EACH } else if q.over > 0 || (i > 0 && whole(i - 1, i)) || (i == 0 && q.a == 0) { 0 } else { SOFT };
         let crossed = p.get(i + 1).is_some_and(|n| n.over > 0);

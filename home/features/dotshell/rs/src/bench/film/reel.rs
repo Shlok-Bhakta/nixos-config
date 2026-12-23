@@ -27,7 +27,7 @@ pub struct Reel {
 impl Reel {
     pub fn read(path: &Path) -> Option<Reel> {
         let out = child::tool("ffprobe")
-            .args(["-v", "error", "-show_entries", "stream=index,codec_type,width,height,color_space:packet=stream_index,pts_time,flags:format=duration", "-of", "compact"])
+            .args(["-v", "error", "-show_entries", "stream=index,codec_type,width,height,color_space:packet=stream_index,pts_time,flags:format=start_time,duration", "-of", "compact"])
             .arg(path)
             .stderr(std::process::Stdio::null())
             .output()
@@ -49,7 +49,9 @@ impl Reel {
         let first = all.first()?.0;
         let slot = |t: f64| ((t - first) * RATE as f64).round() as u32;
         let slots: Vec<u32> = all.iter().map(|p| slot(p.0)).collect();
-        let whole: f64 = said.lines().find(|l| l.starts_with("format|")).and_then(|l| get(l, "duration")?.parse().ok()).unwrap_or(0.0);
+        // (It lasts from the first of anything on, which may be its sound.)
+        let film = |k: &str| said.lines().find(|l| l.starts_with("format|")).and_then(|l| get(l, k)?.parse::<f64>().ok());
+        let ends = film("start_time").unwrap_or(first) + film("duration").unwrap_or(0.0);
         let mut keys: Vec<u32> = (0..all.len() as u32).filter(|i| all[*i as usize].1).collect();
         if keys.first() != Some(&0) {
             keys.insert(0, 0);
@@ -57,7 +59,7 @@ impl Reel {
         Some(Reel {
             path: path.into(),
             size,
-            long: slot(first + whole).max(slots[slots.len() - 1] + 1),
+            long: slot(ends).max(slots[slots.len() - 1] + 1),
             times: all.iter().map(|p| p.0).collect(),
             slots,
             keys,

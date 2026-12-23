@@ -84,11 +84,13 @@ pub struct Strip {
     /// The piece whose loudness was changed, and when: its number stays a
     /// moment.
     pub said: Option<(u32, Instant)>,
+    /// The last step was that, by a key: another goes on with it.
+    pub more: bool,
 }
 
 impl Strip {
     pub fn new(loud: bool) -> Strip {
-        Strip { tall: tall(loud), area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None, said: None }
+        Strip { tall: tall(loud), area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None, said: None, more: false }
     }
 }
 
@@ -353,6 +355,8 @@ impl Film {
             // (By the ear, that is, not by the number: quiet music is no line.)
             let n = ((top * k).min(1.0).cbrt() * (ROWS as f32 + 0.5)) as i32;
             for i in -n..=n {
+                // (More than there can be is cut off, and is heard to be.)
+                let c = if n > 0 && i.abs() == n && top * k > 1.0 { RED.a(c.3) } else { c };
                 dots.push((x.round() + 0.5, mid + i as f32 * DOT, if n == 0 { c.a(c.3 * 0.45) } else { c }));
             }
             x += DOT;
@@ -364,7 +368,13 @@ impl Film {
         if a > 0.0 {
             let text = q.volume().to_string();
             let w = crate::ui::dots::led_text_w(&text);
-            let x = ((s.l + s.r - w) / 2.0).round();
+            let mut x = ((s.l + s.r - w) / 2.0).round();
+            // (Beside the playhead, not under it.)
+            let i = self.now.iter().position(|p| p.id == q.id).map_or(0, |i| pieces::starts(&self.now)[i]);
+            let head = s.l + (self.head as f32 - i as f32) * scale;
+            if head > x - 13.0 && head < x + w + 13.0 {
+                x = (head + if head + w + 28.0 < s.r { 14.0 } else { -14.0 - w }).round();
+            }
             rrect(cv, x - 8.0, y, w + 16.0, LANE - 3.0, 6.0, CRUST.a(0.94 * a));
             led_text(cv, x, y + 2.0, &text, TEXT.a(a), 0.0, 1);
         }

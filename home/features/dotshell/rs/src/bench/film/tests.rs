@@ -139,6 +139,9 @@ fn a_film_that_stood_still_has_a_picture_at_every_moment() {
     assert_eq!((r.size, r.long, r.count(), r.keys.clone(), r.matrix), ((640, 360), 360, 4, vec![0, 3], "smpte170m"));
     assert_eq!([0, 1, 2, 3, 4, 299, 300, 359, 9999].map(|n| r.picture(n)), [0, 1, 1, 2, 2, 2, 3, 3, 3]);
     assert!(r.before(3) < 5.021 && r.before(3) > 0.071 && r.before(1) > 0.021 && r.before(0) < 0.021 + 1e-9);
+    // It lasts as long as it does from whatever is first in it: its sound.
+    let early = said.replace("format|", "format|start_time=-0.300000|");
+    assert_eq!(parse(&early).unwrap().long, 341);
     assert!(parse("").is_none() && parse("stream|index=0|codec_type=video|width=640|height=360\nformat|duration=1\n").is_none());
 }
 
@@ -434,9 +437,23 @@ fn a_piece_is_as_loud_as_it_is_pulled() {
     assert!(!f.strip.busy(at));
     f.key(&key('-'), at);
     assert!(f.now[1].volume() < super::LOUD);
+    // Again at once, it is one step; later, another. Muted, it goes on from
+    // where it was.
+    let n = f.steps.made().len();
+    (1..5).for_each(|i| f.key(&key('-'), at + Duration::from_millis(100 * i)));
+    assert_eq!((f.steps.made().len(), f.now[1].volume()), (n, super::LOUD - 5 * super::STEP));
+    f.key(&key('='), at + Duration::from_secs(3));
+    f.does(Sign::Mute, at + Duration::from_secs(3));
+    f.key(&key('='), at + Duration::from_secs(3));
+    assert_eq!((f.steps.made().len(), f.now[1].volume()), (n + 3, super::LOUD - 3 * super::STEP));
+    (0..3).for_each(|_| f.undo(at + Duration::from_secs(3)));
+    let at = at + Duration::from_secs(9);
+    f.key(&key('-'), at);
+    f.undo(at);
+    f.key(&key('-'), at);
     // (Its number is there for a moment.)
     assert!(f.strip.busy(at + Duration::from_millis(900)) && !f.strip.busy(at + Duration::from_millis(1000)));
-    (0..7).for_each(|_| f.undo(at));
+    (0..8).for_each(|_| f.undo(at));
     assert!(!f.marked() && f.now.len() == 1 && f.now[0].volume() == 100);
 }
 
@@ -751,6 +768,12 @@ fn no_cut_clicks() {
     for from in 57..64 {
         let cut = heard(&[part(0, 0, 50), part(1, from, 120)]);
         assert!(cut.0 < 0.02, "{from}: a leap of {}", cut.0);
+        // Where one side goes black at a split, the other has no edge.
+        let (l, r) = (part(0, 0, from), part(1, from, 120));
+        for (l, r) in [(Piece { outs: 20, ..l }, r), (l, Piece { ins: 20, ..r })] {
+            let cut = heard(&[l, r]);
+            assert!(cut.0 < 0.02, "{from}, beside a fade: a leap of {}", cut.0);
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

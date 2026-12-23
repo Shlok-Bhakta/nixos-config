@@ -257,7 +257,7 @@ fn the_box_shows_what_will_be_filmed() {
 /// even if this shell was gone before it was one.
 #[test]
 fn what_a_microphone_heard_is_in_no_film() {
-    use super::child::{discard, finish, hush, recover};
+    use super::child::{aloud, discard, finish, hush, recover};
     use std::process::{Command, Stdio};
     let run = |c: &mut Command| c.stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
     if run(Command::new("ffmpeg").arg("-version")).is_none() {
@@ -279,9 +279,13 @@ fn what_a_microphone_heard_is_in_no_film() {
     };
     let left = || std::fs::read_dir(&d).unwrap().count();
     make();
+    assert!(aloud(&raw));
     recover(&raw);
     assert!(sounds(&film) && left() == 1);
     std::fs::remove_file(&film).unwrap();
+    // (One without any says so.)
+    run(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=64x64:r=10:d=0.5", "-c:v", "libx264", "-f", "matroska"]).arg(&raw)).unwrap();
+    assert!(!aloud(&raw));
     make();
     hush(&raw);
     recover(&raw);

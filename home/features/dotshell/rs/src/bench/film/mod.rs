@@ -63,6 +63,8 @@ pub const MUTED: &[&str] = &["..#....", ".##.#.#", "###..#.", ".##.#.#", "..#...
 /// As loud as it can be made, and what one step is.
 const LOUD: u32 = 200;
 const STEP: u32 = 10;
+/// Steps no further apart than this are one.
+const ONCE: Duration = Duration::from_secs(1);
 
 const SIGNS: [Sign; 4] = [Sign::Play, Sign::Split, Sign::Cross, Sign::Remove];
 /// One comes up over the other in so many, if nobody says otherwise; and one
@@ -405,6 +407,7 @@ impl Film {
             self.steps.add(self.now.clone());
         }
         self.still = None;
+        self.strip.more = false;
     }
 
     /// The piece that is meant: the one the playhead is in.
@@ -601,13 +604,21 @@ impl Film {
             S => self.does(Sign::Split, now),
             X => self.does(Sign::Cross, now),
             M => self.does(Sign::Mute, now),
-            LESS | MORE if self.loud => self.change(now, |f| {
-                let i = f.chosen_piece();
-                let p = &mut f.now[i];
-                (p.loud, p.mute) = (if code == LESS { p.volume().saturating_sub(STEP) } else { (p.volume() + STEP).min(LOUD) }, false);
-                f.strip.said = Some((p.id, now));
-                true
-            }),
+            LESS | MORE if self.loud => {
+                // (Held down or pressed again at once, it is one step.)
+                let id = self.now[self.chosen_piece()].id;
+                if self.strip.more && self.strip.said.is_some_and(|s| s.0 == id && now.saturating_duration_since(s.1) < ONCE) {
+                    self.steps.undo();
+                }
+                self.change(now, |f| {
+                    let i = f.chosen_piece();
+                    let p = &mut f.now[i];
+                    // (Muted, from where it was.)
+                    (p.loud, p.mute) = (if code == LESS { p.loud.saturating_sub(STEP) } else { (p.loud + STEP).min(LOUD) }, false);
+                    true
+                });
+                (self.strip.said, self.strip.more) = (Some((id, now)), true);
+            }
             keys::DELETE | keys::BACKSPACE => self.does(Sign::Remove, now),
             I | O => self.change(now, |f| {
                 let i = f.chosen_piece();
@@ -657,6 +668,7 @@ impl Film {
         self.stop(now);
         self.settle(now);
         let (from, was) = (self.spots(now), self.now.clone());
+        self.strip.more = false;
         if f(&mut self.steps) {
             self.settled();
             self.strip.glide(from, &self.now, &was, now);

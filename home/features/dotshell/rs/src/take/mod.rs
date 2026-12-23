@@ -341,20 +341,27 @@ fn develop(app: &mut App, r: Reel, broke: bool) {
     let (tx, rx) = channel::channel();
     let _ = std::thread::Builder::new().name("film".into()).spawn(move || {
         let small = (small.0 as u32, small.1 as u32);
+        let aloud = sound && child::aloud(&raw);
         let (film, first) = child::develop(&raw, Some(long), how, Some(px), sound, small);
         // (A film is without what it heard; the recorder's own file is not.)
         if mic {
             child::discard(&raw);
         }
-        let _ = tx.send((film.clone(), first));
+        let _ = tx.send((film.clone(), first, aloud));
         // (These take longer; it has its print already.)
-        let _ = tx.send((film.clone(), child::plays(&film, small)));
+        let _ = tx.send((film.clone(), child::plays(&film, small), aloud));
     });
     let mut r = Some(r);
     let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| {
-        let channel::Event::Msg((film, frames)) = ev else { return };
+        let channel::Event::Msg((film, frames, aloud)) = ev else { return };
         match r.take() {
-            Some(r) => developed(app, r, film, frames, broke),
+            Some(mut r) => {
+                // (It was asked for some, and wrote none.)
+                if !aloud && r.sound.take().is_some() {
+                    r.deaf = true;
+                }
+                developed(app, r, film, frames, broke)
+            }
             None => app.st.take.plays = Some((film, frames)),
         }
         thread(app);
