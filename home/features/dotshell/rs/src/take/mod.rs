@@ -92,13 +92,9 @@ pub fn hears(s: &crate::audio::Sound) -> Option<String> {
 pub fn ears(app: &mut App) {
     let Some(pid) = child::pid(app) else { return };
     let hears = app.st.sound.ears.contains(&pid);
-    let Some(r) = app.st.take.reel.as_mut().filter(|r| hears && r.sound.is_some()) else { return };
-    r.deaf = true;
-    // (Before its first picture there is another to begin again, without.)
-    if !matches!(r.phase, Phase::Starting(_)) {
-        (r.sound, r.mic) = (None, true);
-        app.st.take.why = Some("It would have heard a microphone.");
-    }
+    let Some(r) = app.st.take.reel.as_mut().filter(|r| hears && !r.mic) else { return };
+    r.heard();
+    child::hush(&app.st.take.raw);
     child::signal(app, libc::SIGKILL);
     app.dirty_all();
 }
@@ -256,15 +252,18 @@ pub fn happens(app: &mut App, id: u32, ev: Ev) {
         Do::Kill => child::signal(app, libc::SIGKILL),
         Do::Drop => {
             over(app, now);
-            let _ = std::fs::remove_file(&app.st.take.raw);
+            child::discard(&app.st.take.raw);
         }
         Do::Fail => {
             over(app, now);
-            let _ = std::fs::remove_file(&app.st.take.raw);
+            child::discard(&app.st.take.raw);
             say(app, false, "Not recorded", "No recorder would start.");
         }
         Do::Finish { broke } => {
             let Some(r) = over(app, now) else { return };
+            if r.mic {
+                app.st.take.why = Some("It would have heard a microphone.");
+            }
             develop(app, r, broke);
         }
     }
@@ -344,8 +343,8 @@ fn develop(app: &mut App, r: Reel, broke: bool) {
         let small = (small.0 as u32, small.1 as u32);
         let (film, first) = child::develop(&raw, Some(long), how, Some(px), sound, small);
         // (A film is without what it heard; the recorder's own file is not.)
-        if mic && film == raw {
-            let _ = std::fs::remove_file(&raw);
+        if mic {
+            child::discard(&raw);
         }
         let _ = tx.send((film.clone(), first));
         // (These take longer; it has its print already.)

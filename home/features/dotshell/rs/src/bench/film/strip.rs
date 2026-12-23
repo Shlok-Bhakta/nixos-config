@@ -81,11 +81,14 @@ pub struct Strip {
     lit: HashMap<u32, Glide>,
     /// So much of the film to a picture: what it was, what it is.
     level: Option<(u32, u32, Glide)>,
+    /// The piece whose loudness was changed, and when: its number stays a
+    /// moment.
+    pub said: Option<(u32, Instant)>,
 }
 
 impl Strip {
     pub fn new(loud: bool) -> Strip {
-        Strip { tall: tall(loud), area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None }
+        Strip { tall: tall(loud), area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None, said: None }
     }
 }
 
@@ -214,8 +217,13 @@ impl Strip {
     }
 
     pub fn busy(&self, now: Instant) -> bool {
-        self.run.busy(now) || self.goes.busy(now) || self.lit.values().any(|g| g.busy(now)) || self.level.is_some_and(|l| l.2.busy(now))
+        self.run.busy(now) || self.goes.busy(now) || self.lit.values().any(|g| g.busy(now)) || self.level.is_some_and(|l| l.2.busy(now)) || self.said.is_some_and(|s| told(s.1, now) > 0.0)
     }
+}
+
+/// How much of a number is there still that was said `then`.
+fn told(then: Instant, now: Instant) -> f32 {
+    ((0.95 - now.saturating_duration_since(then).as_secs_f32()) / 0.2).clamp(0.0, 1.0)
 }
 
 /// "1:05.40", as its hundredths.
@@ -327,7 +335,7 @@ impl Film {
 
     /// How loud a piece is, all along it, as it will be: its volume and its
     /// fades are in it.
-    fn wave(&self, cv: &mut Canvas, mask: &Masks, q: &Piece, s: Spot, y: f32, a: f32, light: f32) {
+    fn wave(&self, cv: &mut Canvas, mask: &Masks, q: &Piece, s: Spot, y: f32, a: f32, light: f32, now: Instant) {
         const ROWS: i32 = 3;
         let w = &self.waves[q.of];
         let scale = (s.r - s.l) / q.long() as f32;
@@ -342,16 +350,18 @@ impl Film {
             let up = |n: u32, t: u32| if n > 0 { (t as f32 / n as f32).min(1.0) } else { 1.0 };
             // (Muted, it is there still, and dark.)
             let k = if q.mute { q.loud } else { q.volume() } as f32 / 100.0 * up(q.ins, j0) * up(q.outs, q.long() - j1);
-            // (By the ear, that is, not by the number.)
-            let n = ((top * k).min(1.0).sqrt() * (ROWS as f32 + 0.5)) as i32;
+            // (By the ear, that is, not by the number: quiet music is no line.)
+            let n = ((top * k).min(1.0).cbrt() * (ROWS as f32 + 0.5)) as i32;
             for i in -n..=n {
                 dots.push((x.round() + 0.5, mid + i as f32 * DOT, if n == 0 { c.a(c.3 * 0.45) } else { c }));
             }
             x += DOT;
         }
         put(cv, mask, &dots);
-        // How loud, while that is pulled.
-        if self.hold.as_ref().is_some_and(|h| h.moved && matches!(h.what, Grip::Loud(i) if self.now.get(i).is_some_and(|p| p.id == q.id))) {
+        // How loud, while that is pulled and a moment after.
+        let held = self.hold.as_ref().is_some_and(|h| h.moved && matches!(h.what, Grip::Loud(i) if self.now.get(i).is_some_and(|p| p.id == q.id)));
+        let a = a * if held { 1.0 } else { self.strip.said.filter(|s| s.0 == q.id).map_or(0.0, |s| told(s.1, now)) };
+        if a > 0.0 {
             let text = q.volume().to_string();
             let w = crate::ui::dots::led_text_w(&text);
             let x = ((s.l + s.r - w) / 2.0).round();
@@ -451,7 +461,7 @@ impl Film {
             Self::fades(cv, mask, q, Spot { l, r, ..s }, top, a * (0.5 + 0.5 * light));
         }
         if tall > LONG {
-            self.wave(cv, mask, q, Spot { l, r, ..s }, top + LONG, a, light);
+            self.wave(cv, mask, q, Spot { l, r, ..s }, top + LONG, a, light, now);
         }
         // Its holes, which are the film's too.
         let scale = (s.r - s.l) / q.long() as f32;

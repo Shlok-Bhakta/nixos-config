@@ -117,10 +117,14 @@ fn a_film_is_worth_more_than_its_sound() {
         let (mut r, t) = (Reel { sound: Some("a.monitor".into()), ..reel() }, Instant::now());
         let mut did = vec![];
         for (i, e) in evs.iter().enumerate() {
-            r.deaf |= deaf_at == Some(i);
+            if deaf_at == Some(i) {
+                r.heard();
+            }
             did.push(r.step(*e, t));
         }
         did.retain(|d| *d != Do::Nothing);
+        // (Whatever is made a film of now has no microphone in it.)
+        assert!(!r.mic || r.sound.is_none() || r.since.is_none());
         (did, r.sound.is_some(), r.deaf)
     };
     assert_eq!(run(None, &[Clear, Exit, Picture]), (vec![gpu, cpu, Do::Show], true, false));
@@ -128,6 +132,11 @@ fn a_film_is_worth_more_than_its_sound() {
     assert_eq!(run(None, &[Clear, Exit, Exit, Exit, Exit]).0, [gpu, cpu, gpu, cpu, Do::Fail]);
     // It was led to a microphone: no other is tried with sound.
     assert_eq!(run(Some(1), &[Clear, Exit, Picture]), (vec![gpu, gpu, Do::Show], false, true));
+    // Its first picture was on its way already: that film is over, silent.
+    let broke = Do::Finish { broke: true };
+    assert_eq!(run(Some(1), &[Clear, Picture, Exit]), (vec![gpu, Do::Show, broke], false, true));
+    assert_eq!(run(Some(2), &[Clear, Picture, Exit]), (vec![gpu, Do::Show, broke], false, true));
+    assert_eq!(run(Some(3), &[Clear, Picture, End, Exit]), (vec![gpu, Do::Show, Do::Stop, Do::Finish { broke: false }], false, true));
     // Told to end meanwhile, none begins again.
     assert_eq!(run(Some(2), &[Clear, End, Exit]).0, [gpu, Do::Stop, Do::Drop]);
 }
@@ -242,6 +251,54 @@ fn the_box_shows_what_will_be_filmed() {
             assert_eq!(promise(&f, cut, true), ([x as f32, y as f32, (x + w) as f32, (y + h) as f32], px));
         }
     }
+}
+
+/// What was found to have a microphone in it is a film without any sound,
+/// even if this shell was gone before it was one.
+#[test]
+fn what_a_microphone_heard_is_in_no_film() {
+    use super::child::{discard, finish, hush, recover};
+    use std::process::{Command, Stdio};
+    let run = |c: &mut Command| c.stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    if run(Command::new("ffmpeg").arg("-version")).is_none() {
+        return eprintln!("(no ffmpeg here: not tested)");
+    }
+    let d = std::env::temp_dir().join(format!("dotshell-hush-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let raw = d.join("2026-12-22-160512_dotshell.mkv");
+    let film = raw.with_extension("mp4");
+    let make = || {
+        run(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=64x64:r=10:d=0.5", "-f", "lavfi", "-i", "sine=d=0.5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "matroska"]).arg(&raw)).expect("a film");
+    };
+    let sounds = |f: &std::path::Path| {
+        let all = run(Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]).arg(f)).unwrap();
+        let all = String::from_utf8(all).unwrap();
+        assert!(all.contains("video"), "{all}");
+        all.contains("audio")
+    };
+    let left = || std::fs::read_dir(&d).unwrap().count();
+    make();
+    recover(&raw);
+    assert!(sounds(&film) && left() == 1);
+    std::fs::remove_file(&film).unwrap();
+    make();
+    hush(&raw);
+    recover(&raw);
+    assert!(!sounds(&film) && left() == 1);
+    // One that was made already: what the recorder wrote does not stay.
+    make();
+    hush(&raw);
+    assert!(finish(&raw, None, None, None, false).is_none());
+    recover(&raw);
+    assert!(!sounds(&film) && left() == 1);
+    // It can't be said: there is nothing to say it of.
+    make();
+    std::fs::create_dir(raw.with_extension("hush")).unwrap();
+    hush(&raw);
+    assert!(!raw.exists());
+    discard(&raw);
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]

@@ -528,6 +528,10 @@ impl Film {
     // ---- What it is asked to do ----
 
     pub fn does(&mut self, s: Sign, now: Instant) {
+        // (It is still being looked at.)
+        if self.reels.is_empty() {
+            return;
+        }
         match s {
             Sign::Play if self.play.is_some() => self.stop(now),
             Sign::Play => self.start(now),
@@ -601,6 +605,7 @@ impl Film {
                 let i = f.chosen_piece();
                 let p = &mut f.now[i];
                 (p.loud, p.mute) = (if code == LESS { p.volume().saturating_sub(STEP) } else { (p.volume() + STEP).min(LOUD) }, false);
+                f.strip.said = Some((p.id, now));
                 true
             }),
             keys::DELETE | keys::BACKSPACE => self.does(Sign::Remove, now),
@@ -866,6 +871,9 @@ impl Film {
         self.want(now);
         if matches!(h.what, Grip::Head | Grip::Picture) || !h.moved {
             return;
+        }
+        if let Grip::Loud(i) = h.what {
+            self.strip.said = self.now.get(i).map(|p| (p.id, now));
         }
         let from = self.strip.held(&self.now, &h, now);
         self.strip.lift = None;

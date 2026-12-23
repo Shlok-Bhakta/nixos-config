@@ -99,6 +99,8 @@ pub fn start(app: &mut App, how: How) -> std::io::Result<()> {
     // It has the file as a pipe, which libavformat does not keep back what it
     // has for: a quarter of a megabyte, else, is a minute of a still screen.
     let file = std::fs::File::create(&app.st.take.raw)?;
+    // (Empty now: what one before it heard is gone.)
+    let _ = std::fs::remove_file(hushed(&app.st.take.raw));
     let fd = file.as_raw_fd();
     let mut c = command(how, r, fd);
     unsafe {
@@ -368,6 +370,34 @@ pub fn ours(p: &Path) -> bool {
     day && (b.len() == 17 || b[17] == b'-' && b.len() > 18 && b[18..].iter().all(u8::is_ascii_digit))
 }
 
+/// Stands beside a recorder's file for as long as that has a microphone in
+/// it: whoever finds the two, though this shell is gone, is to know.
+fn hushed(raw: &Path) -> PathBuf {
+    raw.with_extension("hush")
+}
+
+pub fn hush(raw: &Path) {
+    // (If that can't be said, there is no such file.)
+    if std::fs::File::create(hushed(raw)).is_err() {
+        let _ = std::fs::remove_file(raw);
+    }
+}
+
+/// A recorder's file goes, and what was said of it.
+pub fn discard(raw: &Path) {
+    if !matches!(std::fs::remove_file(raw), Err(e) if e.kind() != std::io::ErrorKind::NotFound) {
+        let _ = std::fs::remove_file(hushed(raw));
+    }
+}
+
+/// What a recorder left when its shell died, as a film.
+pub fn recover(raw: &Path) {
+    let hush = hushed(raw).exists();
+    if !begun(raw) || finish(raw, None, None, None, !hush).is_some() || hush {
+        discard(raw);
+    }
+}
+
 /// What recorders left when their shell died, as films.
 pub fn leftovers() {
     let Some(dir) = folder() else { return };
@@ -378,15 +408,7 @@ pub fn leftovers() {
     let _ = std::thread::Builder::new().name("films".into()).spawn(move || {
         // (One may be at its last pictures still.)
         std::thread::sleep(Duration::from_secs(3));
-        left.iter().for_each(|p| {
-            if !begun(p) {
-                let _ = std::fs::remove_file(p);
-                return;
-            }
-            if finish(p, None, None, None, true).is_some() {
-                let _ = std::fs::remove_file(p);
-            }
-        });
+        left.iter().for_each(|p| recover(p));
     });
 }
 

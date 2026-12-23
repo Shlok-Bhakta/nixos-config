@@ -66,7 +66,8 @@ pub struct Reel {
     pub sound: Option<String>,
     /// It was to have sound, and has none.
     pub deaf: bool,
-    /// And heard a microphone before it was ended: what it wrote is nobody's.
+    /// The recorder there is now listens to a microphone, and is being ended:
+    /// no film has what it heard.
     pub mic: bool,
     /// On its screen, and how large that is.
     pub place: Rect,
@@ -87,14 +88,18 @@ impl Reel {
             (Clearing, Ev::Clear) => (Starting(How::Gpu), Do::Start(How::Gpu)),
             (Clearing, Ev::End) => (Ending, Do::Drop),
             (Starting(h), Ev::Picture) => {
+                // (Said before it was ended, and read after.)
+                if self.mic {
+                    self.sound = None;
+                }
                 self.how = Some(h);
                 self.since = Some(now);
                 (Filming, Do::Show)
             }
             // Before it filmed anything. Perhaps for its sound: then it is
             // one without.
-            (Starting(h), Ev::Exit) if self.sound.is_some() && (self.deaf || h == How::Cpu) => {
-                (self.sound, self.deaf) = (None, true);
+            (Starting(h), Ev::Exit) if self.sound.is_some() && (self.mic || h == How::Cpu) => {
+                (self.sound, self.deaf, self.mic) = (None, true, false);
                 (Starting(How::Gpu), Do::Start(How::Gpu))
             }
             (Starting(How::Gpu), Ev::Exit) => (Starting(How::Cpu), Do::Start(How::Cpu)),
@@ -115,6 +120,15 @@ impl Reel {
         };
         self.phase = to;
         what
+    }
+
+    /// What the recorder writes has a microphone in it. (Before its first
+    /// picture there may be another to begin again, without sound.)
+    pub fn heard(&mut self) {
+        (self.deaf, self.mic) = (true, true);
+        if !matches!(self.phase, Phase::Starting(_)) {
+            self.sound = None;
+        }
     }
 
     /// Something is being filmed, as far as anyone can tell.

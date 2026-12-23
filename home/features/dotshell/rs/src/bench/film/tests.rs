@@ -393,6 +393,14 @@ fn a_piece_is_as_loud_as_it_is_pulled() {
     let g = graph::graph(&f.reels, &f.now, 0, None);
     assert!(g.sound.is_none() && !g.filter.contains(":a") && !g.filter.contains("[a]"));
 
+    // Nor is there anything to do before it is there, whatever one clicks.
+    let mut f = Film::new("nowhere.mp4".into(), (640, 360), None, true);
+    f.stands([0.0, 0.0, 900.0, strip::foot(true)]);
+    for s in [Sign::Play, Sign::Split, Sign::Cross, Sign::Mute, Sign::Remove] {
+        f.does(s, now);
+    }
+    assert!(!f.press(450.0, 99.0, now) && !f.marked() && !f.plays());
+
     let mut f = aloud();
     f.stands([0.0, 0.0, 900.0, strip::foot(true)]);
     let lane = 18.0 + 64.0 + 17.0;
@@ -422,8 +430,12 @@ fn a_piece_is_as_loud_as_it_is_pulled() {
     assert_eq!((f.now[1].volume(), f.sign(Sign::Mute)), (0, MUTED));
     f.does(Sign::Mute, at);
     assert_eq!(f.now[1].volume(), super::LOUD);
+    let at = at + Duration::from_secs(9);
+    assert!(!f.strip.busy(at));
     f.key(&key('-'), at);
     assert!(f.now[1].volume() < super::LOUD);
+    // (Its number is there for a moment.)
+    assert!(f.strip.busy(at + Duration::from_millis(900)) && !f.strip.busy(at + Duration::from_millis(1000)));
     (0..7).for_each(|_| f.undo(at));
     assert!(!f.marked() && f.now.len() == 1 && f.now[0].volume() == 100);
 }
