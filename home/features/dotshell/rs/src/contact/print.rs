@@ -856,8 +856,13 @@ impl View for PrintView {
         let Some(p) = cx.st.contact.print.as_mut() else { return };
         self.away = p.away();
         if self.away {
-            // The table has it.
             self.busy = false;
+            if cx.st.bench.as_ref().is_some_and(|t| t.open && !t.has) {
+                // The table is to have it, and has not shown it yet.
+                let out = p.out.take();
+                p.draw(cv, &self.mask, now, (p.card[0] - AIR, p.card[1] - AIR));
+                p.out = out;
+            }
             return;
         }
         p.settled = true;

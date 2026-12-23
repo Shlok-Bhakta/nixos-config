@@ -543,10 +543,11 @@ local function lastUsed()
 end
 
 -- Something has the keyboard to itself (the launcher, a prompt): no window
--- would get it.
+-- would get it. (Not the bench a screenshot is marked on: that is put away as
+-- soon as `ready` is heard, long before ALT is up.)
 local function keyboardTaken()
   for _, l in ipairs(hl.get_layers()) do
-    if l.mapped and l.keyboard_interactivity == 1 and l.layer >= 2 then
+    if l.mapped and l.namespace ~= "dotshell-bench" and l.keyboard_interactivity == 1 and l.layer >= 2 then
       return true
     end
   end

@@ -110,6 +110,11 @@ pub struct Table {
     pub open: bool,
     /// It has been seen: what it takes over from has gone.
     pub seen: bool,
+    /// It has drawn the print, and has been seen with it: until then the
+    /// print stays in its corner as well. (Its first real frame is a large
+    /// one, and takes the laptop three of the screen's.)
+    drawn: bool,
+    pub has: bool,
     over: Option<Sign>,
     down: Option<Sign>,
     /// The pointer is over what lies there.
@@ -139,6 +144,7 @@ impl Table {
     pub fn new(screen: (f32, f32), size: (u32, u32), k: f32, above: bool, from: Option<Rect>, foot: f32, on: impl FnOnce((i32, i32)) -> On) -> Table {
         let (w, h) = fit(size, screen, k, foot);
         let x = ((screen.0 * k - w as f32) / 2.0).floor() as i32;
+        let has = from.is_some();
         let y = (OVER * k + ((screen.1 - OVER - UNDER - foot) * k - h as f32) / 2.0).floor() as i32;
         Table {
             k,
@@ -152,6 +158,8 @@ impl Table {
             from: from.map(|r| (r, Glide::still(0.0))),
             open: true,
             seen: false,
+            drawn: false,
+            has,
             over: None,
             down: None,
             within: false,
@@ -178,6 +186,12 @@ impl Table {
     pub fn grows(&self) -> bool {
         let to = self.place();
         self.from.as_ref().is_some_and(|(a, _)| (a[2] - a[0] - to[2] + to[0]).abs() > 0.01)
+    }
+
+    /// Another of its frames has been on screen. True: the first with the
+    /// print in it.
+    pub fn takes(&mut self) -> bool {
+        self.drawn && !std::mem::replace(&mut self.has, true)
     }
 
     /// Its first frame has been on screen: it comes up.
@@ -396,6 +410,7 @@ impl View for TableView {
             cv.draw_canvas(0, 0, &c, &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, t);
         }
         self.thing(cx, cv);
+        cx.st.bench.iter_mut().for_each(|t| t.drawn |= t.seen);
         let busy = cx.st.bench.as_ref().is_some_and(|t| t.busy(now)) || cx.st.contact.print.as_ref().is_some_and(|p| p.busy(now));
         // (While a line grows it is drawn once for every frame of the
         // screen, with the pointer where it is by then.)

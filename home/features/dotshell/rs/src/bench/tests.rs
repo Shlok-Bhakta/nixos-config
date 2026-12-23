@@ -452,6 +452,9 @@ fn it_turns_round_wherever_it_is() {
         let mut v = d.lay(&raw);
         d.now -= ms(500);
         d.draw(&mut v);
+        // (Not before it has been seen there: that is a moment without it.)
+        assert!(look(&mut d, &mut pv).data() == home.data(), "still in its corner");
+        assert!(d.st.bench.as_mut().unwrap().takes());
         assert!(look(&mut d, &mut pv).data().iter().all(|b| *b == 0), "the table has it");
         d.now += ms(at);
         let t = d.print().t(d.now);
@@ -487,7 +490,7 @@ fn the_print_waits_for_the_words_and_shows_them() {
     assert!(look(&mut d).0.data() != home.data());
     d.now += ms(7_500);
     assert!(look(&mut d).1 && d.print().lit(d.now) == 8 && !d.print().leaving());
-    let words = lay::words("5\t1\t1\t1\t1\t1\t64\t42\t64\t42\t90\tone\n5\t1\t1\t1\t1\t2\t320\t210\t64\t42\t90\ttwo\n", 1.0, 0.0);
+    let words = lay::words("5\t1\t1\t1\t1\t1\t64\t42\t64\t42\t90\tone\n5\t1\t1\t1\t1\t2\t320\t210\t64\t42\t90\ttwo\n", 1.0, 0.0, 999.0);
     let now = d.now;
     d.st.contact.print.as_mut().unwrap().read.as_mut().unwrap().found(&words, (640, 420), now);
     assert_eq!(d.print().read.as_ref().unwrap().count(), Some(2));

@@ -30,9 +30,12 @@ const SURE: f32 = 30.0;
 const ANY: f32 = 60.0;
 
 /// Tesseract's table, one word a row. The page was `times` as large as the
-/// picture and had `rim` round it.
-pub fn words(tsv: &str, times: f32, rim: f32) -> Vec<Word> {
+/// picture, which is `high`, and had `rim` round it.
+pub fn words(tsv: &str, times: f32, rim: f32, high: f32) -> Vec<Word> {
     let (mut sure_of, mut a_word) = (0, false);
+    // Each line: how many letters, how sure of them, and whether it is at the
+    // upper or lower edge.
+    let mut lines: Vec<([u32; 3], f32, f32, bool)> = vec![];
     let word = |l: &str| {
         let f: Vec<&str> = l.splitn(12, '\t').collect();
         if f.len() < 12 || f[0] != "5" || f[11].trim().is_empty() {
@@ -48,9 +51,18 @@ pub fn words(tsv: &str, times: f32, rim: f32) -> Vec<Word> {
         let (x, y) = ((n(6)? - rim) / times, (n(7)? - rim) / times);
         let at = [x, y, x + n(8)? / times, y + n(9)? / times];
         let text = f[11].trim().replace(['\u{201c}', '\u{201d}'], "\"").replace(['\u{2018}', '\u{2019}'], "'");
-        Some(Word { at, text, line: [f[2].parse().ok()?, f[3].parse().ok()?, f[4].parse().ok()?] })
+        let line = [f[2].parse().ok()?, f[3].parse().ok()?, f[4].parse().ok()?];
+        let long = text.chars().count() as f32;
+        if lines.last().is_none_or(|l| l.0 != line) {
+            lines.push((line, 0.0, 0.0, false));
+        }
+        let l = lines.last_mut()?;
+        (l.1, l.2, l.3) = (l.1 + long, l.2 + long * sure, l.3 || at[1] < 1.0 || at[3] > high - 1.0);
+        Some(Word { at, text, line })
     };
-    let words: Vec<Word> = tsv.lines().filter_map(word).collect();
+    let mut words: Vec<Word> = tsv.lines().filter_map(word).collect();
+    // One the box went through the middle of is read as something else.
+    words.retain(|w| !lines.iter().any(|l| l.0 == w.line && l.3 && l.2 < ANY * l.1));
     if a_word || sure_of > 0 && sure_of * 2 >= words.len() { words } else { vec![] }
 }
 
@@ -200,21 +212,30 @@ mod tests {
     #[test]
     fn code_keeps_its_indentation_and_a_table_its_columns() {
         let code = ["fn main() {", "    let v = vec![1, 2];", "", "    for x in v {", "        println!(\"{x}\");", "    }", "}"];
-        let (words, text) = lay(words(&table(&code), 3.0, 20.0));
+        let (words, text) = lay(words(&table(&code), 3.0, 20.0, 999.0));
         assert_eq!(text, code.join("\n"));
         assert_eq!(words[0].at, [1.0, 4.0, 15.0, 16.0]);
         assert_eq!(words.len(), 16);
         let ls = ["NAME        SIZE   USED", "disk        931G   62%", "home-old    40G    7%"];
-        assert_eq!(lay(super::words(&table(&ls), 3.0, 20.0)).1, ls.join("\n"));
+        assert_eq!(lay(super::words(&table(&ls), 3.0, 20.0, 999.0)).1, ls.join("\n"));
     }
 
     #[test]
     fn nothing_and_unsure_things_are_no_words() {
-        assert_eq!(lay(words("level\n", 1.0, 0.0)), (vec![], String::new()));
+        assert_eq!(lay(words("level\n", 1.0, 0.0, 999.0)), (vec![], String::new()));
         // (A photo's edges, say.)
-        assert_eq!(words("5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t41.0\tWwW\n5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t90.0\t|\n", 1.0, 0.0), []);
+        assert_eq!(words("5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t41.0\tWwW\n5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t90.0\t|\n", 1.0, 0.0, 999.0), []);
         let t = "5\t1\t1\t1\t1\t1\t5\t5\t9\t9\t12.0\t~\n5\t1\t1\t1\t1\t2\t25\t5\t9\t9\t80.0\t\u{201c}ok\u{2019}\n";
-        assert_eq!(lay(words(t, 1.0, 0.0)).1, "\"ok'");
+        assert_eq!(lay(words(t, 1.0, 0.0, 999.0)).1, "\"ok'");
+    }
+
+    #[test]
+    fn a_line_the_box_went_through_is_left_out_if_it_makes_no_sense() {
+        let t = |sure: u32, y: u32| format!("5\t1\t1\t1\t1\t1\t5\t5\t40\t9\t90\twhole\n5\t1\t1\t1\t2\t1\t5\t{}\t9\t6\t{sure}\tTTR\n5\t1\t1\t1\t2\t2\t25\t{y}\t30\t9\t{sure}\tmdvales\n", y + 3);
+        let read = |sure, y| lay(words(&t(sure, y), 1.0, 0.0, 50.0)).1.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(read(45, 41), "whole");
+        assert_eq!(read(88, 41), "whole TTR mdvales");
+        assert_eq!(read(45, 30), "whole TTR mdvales");
     }
 
     #[test]
@@ -235,7 +256,7 @@ mod tests {
     #[test]
     fn blocks_side_by_side_are_one_line() {
         let t = "5\t1\t1\t1\t1\t1\t0\t100\t70\t12\t90\tone\n5\t1\t1\t1\t2\t1\t0\t120\t70\t12\t90\ttwo\n5\t1\t2\t1\t1\t1\t300\t102\t70\t12\t90\tthree\n5\t1\t2\t1\t2\t1\t300\t121\t70\t12\t90\tfour\n";
-        let text = lay(words(t, 1.0, 0.0)).1;
+        let text = lay(words(t, 1.0, 0.0, 999.0)).1;
         assert_eq!(text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(), ["one three", "two four"]);
     }
 }

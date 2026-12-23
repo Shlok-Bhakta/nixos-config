@@ -153,6 +153,9 @@ impl Shoot {
     }
 
     fn sets_off(&mut self, st: &mut State, now: Instant) {
+        if st.bench.as_mut().is_some_and(|t| t.takes()) {
+            self.print.iter_mut().for_each(|h| h.dirty = true);
+        }
         if bench::sets_off(st, now) {
             self.uncover(st);
             self.table.iter_mut().chain(&mut self.print).for_each(|h| h.dirty = true);
@@ -169,7 +172,7 @@ impl Shoot {
         } else {
             // (Lines of words where there may be none.)
             let (w, h) = (size.0 as f32, size.1 as f32);
-            (lay::words(&(0..30).map(|i| format!("5\t1\t1\t1\t{}\t1\t{}\t{}\t{}\t{}\t90\tx\n", i / 6, w * (0.06 + 0.15 * (i % 6) as f32), h * (0.1 + 0.17 * (i / 6) as f32), w * 0.11, h * 0.06)).collect::<String>(), 1.0, 0.0), self.reads)
+            (lay::words(&(0..30).map(|i| format!("5\t1\t1\t1\t{}\t1\t{}\t{}\t{}\t{}\t90\tx\n", i / 6, w * (0.06 + 0.15 * (i % 6) as f32), h * (0.1 + 0.17 * (i / 6) as f32), w * 0.11, h * 0.06)).collect::<String>(), 1.0, 0.0, h), self.reads)
         };
         self.reading = Some((now + Duration::from_millis(ms), words));
     }
