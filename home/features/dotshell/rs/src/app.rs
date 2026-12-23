@@ -548,6 +548,25 @@ impl App {
         self.flush();
     }
 
+    /// A surface that had the pointer went. Hyprland gives the keyboard to the
+    /// last window then, though the launcher or the key list, which came
+    /// meanwhile, is to have it alone: it has to be asked for again.
+    pub fn listen(&mut self) {
+        let Some(kind) = self.wins.iter().map(|w| w.kind).find(|k| matches!(k, Kind::Launcher | Kind::Sheet)) else { return };
+        // (Its grab would take this for a click somewhere else, and close it.)
+        if let Some((g, _)) = self.grab.take() {
+            g.destroy();
+        }
+        for w in self.wins.iter().filter(|w| w.kind == kind) {
+            for k in [KeyboardInteractivity::None, KeyboardInteractivity::Exclusive] {
+                w.layer.set_keyboard_interactivity(k);
+                w.layer.commit();
+            }
+        }
+        self.grab_for(kind);
+        self.flush();
+    }
+
     /// The next frame of these counts as their first.
     pub fn renew(&mut self, kind: Kind) {
         for w in self.wins.iter_mut().filter(|w| w.kind == kind) {
