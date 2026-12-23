@@ -45,6 +45,7 @@ impl Filmer {
     #[allow(clippy::too_many_arguments)]
     pub fn begin(&mut self, st: &mut State, text: &mut Text, now: Instant, f: u64, with: With, cut: [u32; 4], screen: &Canvas) {
         let size = (screen.width() as f32, screen.height() as f32);
+        let sound = crate::take::hears(&st.sound).filter(|_| st.contact.sel.as_ref().is_some_and(|s| s.sound));
         if let Some(s) = st.contact.sel.as_mut() {
             s.leave(None, now);
         }
@@ -52,7 +53,7 @@ impl Filmer {
         let place = [a[0] as f32, a[1] as f32, (a[0] + a[2]) as f32, (a[1] + a[3]) as f32];
         self.cut = [a[0] as u32, a[1] as u32, px.0, px.1];
         self.frames = photo(self.cut, screen).into_iter().collect();
-        st.take.reel = Some(Reel { id: 1, monitor: "DEMO".into(), area: a, px, k: 1.0, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
+        st.take.reel = Some(Reel { id: 1, monitor: "DEMO".into(), area: a, px, k: 1.0, sound, deaf: false, mic: false, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
         st.take.marks = Some(Marks::new(place, now));
         self.sides = sides(place, size).into_iter().map(|s| Hung::open(Box::new(MarksView::new(s)), &mut cx(st, text, &mut vec![], now), f, with)).collect();
     }
@@ -103,13 +104,15 @@ impl Filmer {
             (format!("{}:{:02}", s / 60, s % 60), r.phase != Phase::Filming)
         });
         st.bar.privacy[2] = st.bar.film.is_some();
+        st.bar.hears = st.bar.film.is_some() && st.take.reel.as_ref().is_some_and(|r| r.sound.is_some());
         if st.take.marks.as_ref().is_some_and(|m| m.gone(now)) {
             st.take.marks = None;
             self.sides.clear();
         }
         self.made.take_if(|t| *t <= ms)?;
         let r = st.take.reel.take()?;
-        let p = Print::film("DEMO", r.size, r.place, std::mem::take(&mut self.frames))?;
+        let mut p = Print::film("DEMO", r.size, r.place, std::mem::take(&mut self.frames))?;
+        p.film.iter_mut().for_each(|f| f.sound = r.sound.is_some());
         let v = PrintView::new(&p);
         Some((p, v))
     }
@@ -124,7 +127,7 @@ impl Filmer {
 
     pub fn purge(&mut self, st: &mut State) {
         st.take = Default::default();
-        (st.bar.film, st.bar.privacy[2]) = (None, false);
+        (st.bar.film, st.bar.hears, st.bar.privacy[2]) = (None, false, false);
         *self = Filmer::default();
     }
 

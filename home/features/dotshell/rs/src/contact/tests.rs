@@ -125,6 +125,27 @@ impl Desk {
 
 const LEFT: u32 = BTN_LEFT;
 
+/// S is for a film, once more it is off again, and the next has none.
+#[test]
+fn sound_is_asked_for_each_time() {
+    let key = |code| Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false };
+    let (mut d, mut v) = Desk::new(vec![]);
+    let mut says = |d: &mut Desk, code| {
+        d.with(|cx| v.key(cx, &key(code)));
+        let s = d.st.contact.sel.as_ref().unwrap();
+        (s.sound, s.to)
+    };
+    assert_eq!(says(&mut d, 31), (false, To::Print), "a photograph has none");
+    d.st.contact.sel.as_mut().unwrap().film = true;
+    assert!(!d.st.contact.sel.as_ref().unwrap().sound, "never by itself");
+    assert_eq!(says(&mut d, 31), (true, To::Print));
+    assert_eq!(says(&mut d, 18), (true, To::Print));
+    assert_eq!(says(&mut d, 31), (false, To::Print));
+    assert_eq!(says(&mut d, 31), (true, To::Print));
+    d.st.contact.sel = Some(Sel::new(vec![], "A".into()));
+    assert!(!d.st.contact.sel.as_ref().unwrap().sound);
+}
+
 #[test]
 fn a_drag_takes_a_box_and_a_click_a_window() {
     let take = |cut| Ask::Take { monitor: "A".into(), cut };

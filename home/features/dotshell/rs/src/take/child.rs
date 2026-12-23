@@ -4,7 +4,9 @@
 // that does not work, wf-recorder encodes on the processor. Either writes
 // Matroska, which holds up to its last second whatever becomes of the
 // recorder; afterwards ffmpeg puts that into an mp4 as it is, the index
-// first, and only then does the first file go. Nothing records sound.
+// first, and only then does the first file go. Either records what plays only
+// if that was asked for, from the monitor of the output it plays on; a
+// microphone is never named.
 //
 // The recorder cannot outlive the shell: the kernel ends it as Ctrl+C would
 // (PR_SET_PDEATHSIG). What it leaves is made an mp4 by the next shell.
@@ -40,7 +42,7 @@ fn rate((w, h): (u32, u32)) -> u64 {
     (w as u64 * h as u64 * 5).clamp(3_000_000, 24_000_000)
 }
 
-fn command(how: How, r: &Reel, to: i32) -> Command {
+pub(super) fn command(how: How, r: &Reel, to: i32) -> Command {
     let to = format!("pipe:{to}");
     let [x, y, w, h] = r.area;
     let geometry = format!("{x},{y} {w}x{h}");
@@ -53,12 +55,19 @@ fn command(how: How, r: &Reel, to: i32) -> Command {
             // (Its -v is what makes it say that it has begun, and its -b is
             // in bytes.)
             c.args(["-v", "--codec", "avc", "--ffmpeg-muxer", "matroska", "--max-fps", "60", "--gop-size", "60"]);
+            if let Some(from) = &r.sound {
+                // (Its -b and this one are in bytes.)
+                c.args(["--audio", "--audio-device", from, "--audio-codec", "aac", "--audio-bitrate", "20 kB"]);
+            }
             c.args(["-b", &format!("{} B", rate(r.px) / 8), "-g", &geometry, "-f", &to]);
         }
         How::Cpu => {
             // (60 a second at most; of those that are like the one before
             // only every sixth. Without any, a still screen's film would be
             // in the coder's and the file's buffers, and gone if it is killed.)
+            if let Some(from) = &r.sound {
+                c.args([&format!("--audio={from}"), "-C", "aac"]);
+            }
             c.args(["-o", &r.monitor, "-g", &geometry, "-m", "matroska", "-c", "libx264", "-x", "yuv420p"]);
             c.args(["-F", "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,fps=60,mpdecimate=max=5:hi=0:lo=0:frac=0"]);
             c.args(["-p", "preset=veryfast", "-p", "tune=zerolatency", "-p", "crf=20", "-p", "g=60", "-f", &to]);
@@ -173,6 +182,10 @@ fn hear(app: &mut App, id: u32, pid: u32) -> bool {
     more
 }
 
+pub fn pid(app: &App) -> Option<u32> {
+    app.child.as_ref().map(|c| c.proc.id())
+}
+
 pub fn signal(app: &App, s: i32) {
     if let Some(c) = &app.child {
         unsafe { libc::kill(c.proc.id() as i32, s) };
@@ -249,8 +262,8 @@ pub fn level((w, h): (u32, u32)) -> &'static str {
 /// at least: nothing is encoded, but the last picture stays for as long as it
 /// was on the screen (a recorder writes one when something changes).
 /// `how` it was made: neither recorder says what its colours are, or it says
-/// something else.
-pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(u32, u32)>) -> Option<PathBuf> {
+/// something else. `sound`: with that, if it has any.
+pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(u32, u32)>, sound: bool) -> Option<PathBuf> {
     let (part, film) = (raw.with_extension("mp4.part"), raw.with_extension("mp4"));
     let size = std::fs::metadata(raw).map_or(0, |m| m.len());
     if raw.parent().and_then(room).is_some_and(|r| r < size + (64 << 20)) {
@@ -270,7 +283,12 @@ pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(
     let colours = format!(":colour_primaries=1:transfer_characteristics=1:matrix_coefficients={matrix}");
     let level = px.map_or(String::new(), |p| format!(":level={}", level(p)));
     let filter = format!("setts=pts=PTS:dts=DTS:duration='if(eq(NEXT_PTS,NOPTS),max(DURATION,{last}-if(eq(DTS,NOPTS),PTS,DTS)),NEXT_PTS-PTS)',h264_metadata=video_full_range_flag=0{colours}{level}");
-    let done = ffmpeg().arg("-i").arg(raw).args(["-map", "0:v:0", "-c", "copy", "-bsf:v", &filter, "-movflags", "+faststart", "-video_track_timescale", "60000", "-f", "mp4"]).arg(&part).status();
+    let mut c = ffmpeg();
+    c.arg("-i").arg(raw).args(["-map", "0:v:0"]);
+    if sound {
+        c.args(["-map", "0:a:0?"]);
+    }
+    let done = c.args(["-c", "copy", "-bsf:v", &filter, "-movflags", "+faststart", "-video_track_timescale", "60000", "-f", "mp4"]).arg(&part).status();
     if done.is_ok_and(|s| s.success()) && !film.exists() && std::fs::rename(&part, &film).is_ok() {
         return Some(film);
     }
@@ -305,10 +323,10 @@ pub fn begun(raw: &Path) -> bool {
 /// All that is to be done to a recorder's file: the film, and its first
 /// picture.
 /// If it can't be made an mp4, the file it was is the film.
-pub fn develop(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(u32, u32)>, small: (u32, u32)) -> (PathBuf, Vec<Pixmap>) {
+pub fn develop(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(u32, u32)>, sound: bool, small: (u32, u32)) -> (PathBuf, Vec<Pixmap>) {
     std::thread::scope(|s| {
         let pictures = s.spawn(|| frames(raw, small, "scale", 1));
-        let film = finish(raw, long, how, px);
+        let film = finish(raw, long, how, px, sound);
         let pictures = pictures.join().unwrap_or_default();
         if film.is_some() {
             let _ = std::fs::remove_file(raw);
@@ -365,7 +383,7 @@ pub fn leftovers() {
                 let _ = std::fs::remove_file(p);
                 return;
             }
-            if finish(p, None, None, None).is_some() {
+            if finish(p, None, None, None, true).is_some() {
                 let _ = std::fs::remove_file(p);
             }
         });

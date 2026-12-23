@@ -168,6 +168,8 @@ pub struct Data {
     /// The shell films the screen (take/): how long already, and whether it
     /// is about to end.
     pub film: Option<(String, bool)>,
+    /// With what plays.
+    pub hears: bool,
     /// A film is being written whose print is gone: how much of it there is,
     /// in hundredths (bench/film/write.rs).
     pub cuts: Option<u32>,
@@ -217,6 +219,7 @@ impl Default for Data {
             timer: None,
             privacy: [false; 3],
             film: None,
+            hears: false,
             cuts: None,
             soon: None,
             breath: None,
@@ -543,6 +546,9 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     }
     if d.privacy.iter().any(|on| *on) {
         items.push((Item::Privacy(d.privacy, d.film.as_ref().map(|f| (f.0.clone(), (d.lit * 10.0).round() as u8))), Act::Privacy));
+    }
+    if d.hears && d.film.is_some() {
+        items.push((Item::Icon(art::bar::SPEAKER, RED, GLOW, vec![]), Act::Privacy));
     }
     // Keep-awake only while it's on: the one setting easy to forget.
     if d.awake {

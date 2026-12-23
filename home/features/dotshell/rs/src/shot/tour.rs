@@ -220,6 +220,7 @@ fn parse(script: &str) -> Result<Vec<(u64, Do)>, String> {
                     "a" => (30, Some('a'), "A"),
                     "b" => (48, Some('b'), "B"),
                     "h" => (35, Some('h'), "H"),
+                    "m" => (50, Some('m'), "M"),
                     "c" => (46, Some('c'), "C"),
                     "ctrl+c" => (46, Some('c'), "CTRL C"),
                     "ctrl+z" => (44, Some('z'), "CTRL Z"),
@@ -1709,7 +1710,7 @@ fn news(st: &mut State, what: &str, n: f32, now: Instant) {
             let more = ["USB dock", "Living room", "Virtual sink"];
             for name in more {
                 if st.sound.sinks.len() < k {
-                    st.sound.sinks.push(crate::audio::Device { name: name.into(), label: name.into(), active: false });
+                    st.sound.sinks.push(crate::audio::Device { name: name.into(), label: name.into(), active: false, monitor: None });
                 }
             }
             st.sound.sinks.truncate(k);

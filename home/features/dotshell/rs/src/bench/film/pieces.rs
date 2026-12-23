@@ -19,6 +19,9 @@ pub struct Piece {
     pub outs: u32,
     /// It comes up over the last so many of the one before.
     pub over: u32,
+    /// How loud it is, in hundredths of what it was; and if at all.
+    pub loud: u32,
+    pub mute: bool,
 }
 
 /// One picture of a film: which, and when in it.
@@ -35,11 +38,16 @@ pub struct Look {
 
 impl Piece {
     pub fn whole(id: u32, of: usize, long: u32) -> Piece {
-        Piece { id, of, a: 0, b: long, ins: 0, outs: 0, over: 0 }
+        Piece { id, of, a: 0, b: long, ins: 0, outs: 0, over: 0, loud: 100, mute: false }
     }
 
     pub fn long(&self) -> u32 {
         self.b - self.a
+    }
+
+    /// In hundredths, as it is heard.
+    pub fn volume(&self) -> u32 {
+        if self.mute { 0 } else { self.loud }
     }
 
     /// How much of its own light it has at its jth.
@@ -176,5 +184,5 @@ pub fn trim(p: &mut [Piece], i: usize, right: bool, to: i64, most: u32) {
 
 /// One film as it was, from its first to its last?
 pub fn untouched(p: &[Piece], long: u32) -> bool {
-    matches!(p, [q] if q.of == 0 && (q.a, q.b, q.ins, q.outs) == (0, long, 0, 0))
+    matches!(p, [q] if q.of == 0 && (q.a, q.b, q.ins, q.outs, q.volume()) == (0, long, 0, 0, 100))
 }

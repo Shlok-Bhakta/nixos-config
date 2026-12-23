@@ -108,15 +108,16 @@ impl State {
             mic_volume: 0.78,
             mic_muted: false,
             sinks: vec![
-                Device { name: "a".into(), label: "Headphones".into(), active: true },
-                Device { name: "b".into(), label: "Speakers".into(), active: false },
-                Device { name: "c".into(), label: "HDMI".into(), active: false },
+                Device { name: "a".into(), label: "Headphones".into(), active: true, monitor: Some("a.monitor".into()) },
+                Device { name: "b".into(), label: "Speakers".into(), active: false, monitor: None },
+                Device { name: "c".into(), label: "HDMI".into(), active: false, monitor: None },
             ],
             sources: vec![
-                Device { name: "d".into(), label: "Built-in mic".into(), active: true },
-                Device { name: "e".into(), label: "USB mic".into(), active: false },
+                Device { name: "d".into(), label: "Built-in mic".into(), active: true, monitor: None },
+                Device { name: "e".into(), label: "USB mic".into(), active: false, monitor: None },
             ],
             listeners: vec!["Firefox".into()],
+            ears: vec![],
         };
         st.net = demo_net();
         st.bt = demo_bt();

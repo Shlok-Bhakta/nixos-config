@@ -23,8 +23,18 @@ const RULE: f32 = 18.0;
 const HOLES: f32 = 9.0;
 const PICS: f32 = 46.0;
 const LONG: f32 = HOLES + PICS + HOLES;
+/// And under them, where there is something to be heard, how loud it is.
+const LANE: f32 = 34.0;
+
 /// All of it, with the air under it.
-pub const FOOT: f32 = RULE + LONG + 14.0;
+pub fn foot(loud: bool) -> f32 {
+    RULE + tall(loud) + 14.0
+}
+
+fn tall(loud: bool) -> f32 {
+    if loud { LONG + LANE } else { LONG }
+}
+
 /// Between two pieces, and the grip at an end.
 const GAP: f32 = 3.0;
 const GRIP: f32 = 6.0;
@@ -55,6 +65,8 @@ pub struct Spot {
 }
 
 pub struct Strip {
+    /// How high a piece is.
+    tall: f32,
     /// The strip and the seconds over it.
     pub area: Rect,
     was: Vec<Spot>,
@@ -71,9 +83,9 @@ pub struct Strip {
     level: Option<(u32, u32, Glide)>,
 }
 
-impl Default for Strip {
-    fn default() -> Strip {
-        Strip { area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None }
+impl Strip {
+    pub fn new(loud: bool) -> Strip {
+        Strip { tall: tall(loud), area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None }
     }
 }
 
@@ -221,7 +233,7 @@ impl Film {
     pub fn grip(&self, x: f32, y: f32, now: Instant) -> Option<Grip> {
         let [l, t, r, _] = self.strip.area;
         let top = t + RULE;
-        if self.reels.is_empty() || y < t - 6.0 || y >= top + LONG + 6.0 || x < l - 16.0 || x > r + 16.0 {
+        if self.reels.is_empty() || y < t - 6.0 || y >= top + self.strip.tall + 6.0 || x < l - 16.0 || x > r + 16.0 {
             return None;
         }
         let spots = self.spots(now);
@@ -253,10 +265,14 @@ impl Film {
         }
         // (Not the playhead, where there are several: a piece that was clicked
         // has it under the pointer, and is what one pulls next.)
+        let i = spots.iter().rposition(|s| x >= s.l && x < s.r);
+        if self.loud && y >= top + LONG {
+            return i.map(Grip::Loud);
+        }
         if self.now.len() < 2 {
             return Some(Grip::Head);
         }
-        spots.iter().position(|s| x >= s.l && x < s.r).map(Grip::Piece)
+        i.map(Grip::Piece)
     }
 
     /// Where a piece's fade ends, or could begin. None: there can be none, as
@@ -306,6 +322,41 @@ impl Film {
             let (x, y) = (x.round(), top + HOLES);
             rrect(cv, x - 6.0, y - 6.0, 12.0, 12.0, 6.0, if held { TEXT } else { LAVENDER }.a(a));
             put(cv, mask, &[(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)].map(|(dx, dy)| (x + dx, y + dy, CRUST.a(a))));
+        }
+    }
+
+    /// How loud a piece is, all along it, as it will be: its volume and its
+    /// fades are in it.
+    fn wave(&self, cv: &mut Canvas, mask: &Masks, q: &Piece, s: Spot, y: f32, a: f32, light: f32) {
+        const ROWS: i32 = 3;
+        let w = &self.waves[q.of];
+        let scale = (s.r - s.l) / q.long() as f32;
+        let mid = y + (LANE - 4.0) / 2.0;
+        let c = if q.volume() == 0 { SURFACE2 } else { TEAL }.a(a * (0.45 + 0.55 * light));
+        let mut dots = vec![];
+        let mut x = s.l + GRIP + 4.0;
+        while x < s.r - GRIP - 2.0 {
+            let (j0, j1) = (((x - s.l) / scale) as u32, ((x + DOT - s.l) / scale) as u32);
+            let (j0, j1) = (j0.min(q.long() - 1), j1.clamp(j0 + 1, q.long()));
+            let top = (q.a + j0..q.a + j1).map(|n| w.get(n as usize).copied().unwrap_or(0)).max().unwrap_or(0) as f32 / 255.0;
+            let up = |n: u32, t: u32| if n > 0 { (t as f32 / n as f32).min(1.0) } else { 1.0 };
+            // (Muted, it is there still, and dark.)
+            let k = if q.mute { q.loud } else { q.volume() } as f32 / 100.0 * up(q.ins, j0) * up(q.outs, q.long() - j1);
+            // (By the ear, that is, not by the number.)
+            let n = ((top * k).min(1.0).sqrt() * (ROWS as f32 + 0.5)) as i32;
+            for i in -n..=n {
+                dots.push((x.round() + 0.5, mid + i as f32 * DOT, if n == 0 { c.a(c.3 * 0.45) } else { c }));
+            }
+            x += DOT;
+        }
+        put(cv, mask, &dots);
+        // How loud, while that is pulled.
+        if self.hold.as_ref().is_some_and(|h| h.moved && matches!(h.what, Grip::Loud(i) if self.now.get(i).is_some_and(|p| p.id == q.id))) {
+            let text = q.volume().to_string();
+            let w = crate::ui::dots::led_text_w(&text);
+            let x = ((s.l + s.r - w) / 2.0).round();
+            rrect(cv, x - 8.0, y, w + 16.0, LANE - 3.0, 6.0, CRUST.a(0.94 * a));
+            led_text(cv, x, y + 2.0, &text, TEXT.a(a), 0.0, 1);
         }
     }
 
@@ -376,11 +427,12 @@ impl Film {
         let light = self.strip.lit.get(&q.id).map_or(0.0, |g| g.get(now));
         let up = self.strip.lift.is_some_and(|l| l.id == q.id);
         let top = if up { top - 5.0 } else { top };
+        let tall = self.strip.tall;
         let (l, r) = ((s.l + GAP / 2.0).round(), (s.r - GAP / 2.0).round().max((s.l + GAP / 2.0).round() + 2.0));
         if up {
-            rrect(cv, l - 3.0, top - 1.0, r - l + 6.0, LONG + 8.0, 6.0, CRUST.a(0.6 * a));
+            rrect(cv, l - 3.0, top - 1.0, r - l + 6.0, tall + 8.0, 6.0, CRUST.a(0.6 * a));
         }
-        rrect(cv, l, top, r - l, LONG, 3.0, CRUST.a(a));
+        rrect(cv, l, top, r - l, tall, 3.0, CRUST.a(a));
         let inner = Spot { l: s.l.max(l + 1.0), r: s.r.min(r - 1.0), ..s };
         if inner.r > inner.l {
             let shade = a * (DARK + (1.0 - DARK) * light);
@@ -398,6 +450,9 @@ impl Film {
         if r - l > 4.0 {
             Self::fades(cv, mask, q, Spot { l, r, ..s }, top, a * (0.5 + 0.5 * light));
         }
+        if tall > LONG {
+            self.wave(cv, mask, q, Spot { l, r, ..s }, top + LONG, a, light);
+        }
         // Its holes, which are the film's too.
         let scale = (s.r - s.l) / q.long() as f32;
         let from = (s.l - q.a as f32 * scale).rem_euclid(HOLE);
@@ -412,11 +467,11 @@ impl Film {
             x += HOLE;
         }
         put(cv, mask, &dots);
-        rrect_border(cv, l, top, r - l, LONG, 3.0, SURFACE2.a(a * (1.0 - light) * 0.8));
+        rrect_border(cv, l, top, r - l, tall, 3.0, SURFACE2.a(a * (1.0 - light) * 0.8));
         if light > 0.0 {
             for d in 0..2 {
                 let d = d as f32;
-                rrect_border(cv, l - d, top - d, r - l + 2.0 * d, LONG + 2.0 * d, 3.0 + d, LAVENDER.a(a * light));
+                rrect_border(cv, l - d, top - d, r - l + 2.0 * d, tall + 2.0 * d, 3.0 + d, LAVENDER.a(a * light));
             }
         }
         // The grips, of the one that is meant, and of one the pointer is at.
@@ -428,8 +483,8 @@ impl Film {
                 continue;
             }
             let x = if right { r - GRIP } else { l };
-            rrect(cv, x, top, GRIP, LONG, 3.0, if on { TEXT } else { LAVENDER }.a(a * k));
-            let n: Vec<_> = (-1..=1).map(|j| (x + GRIP / 2.0, top + LONG / 2.0 + j as f32 * 5.0, CRUST.a(a * k))).collect();
+            rrect(cv, x, top, GRIP, tall, 3.0, if on { TEXT } else { LAVENDER }.a(a * k));
+            let n: Vec<_> = (-1..=1).map(|j| (x + GRIP / 2.0, top + tall / 2.0 + j as f32 * 5.0, CRUST.a(a * k))).collect();
             put(cv, mask, &n);
         }
         if let Some(i) = i.filter(|_| light > 0.0) {
@@ -519,11 +574,11 @@ impl Film {
         // The playhead: a column of dots, and its head among the seconds.
         if up.is_none() {
             let x = Strip::at(&self.now, &spots, self.head).round() + 0.5;
-            fill_rect(cv, x - 2.5, t + RULE - 1.0, 5.0, LONG + 6.0, CRUST.a(0.55 * a));
+            fill_rect(cv, x - 2.5, t + RULE - 1.0, 5.0, self.strip.tall + 6.0, CRUST.a(0.55 * a));
             let c = TEXT.a(a);
             let mut dots = vec![(x, t + 5.5, c), (x - DOT, t + 5.5, c), (x + DOT, t + 5.5, c), (x - DOT, t + 9.5, c), (x + DOT, t + 9.5, c), (x, t + 9.5, c)];
             let mut y = t + 13.5;
-            while y < top + LONG + 4.0 {
+            while y < top + self.strip.tall + 4.0 {
                 dots.push((x, y, c));
                 y += DOT;
             }

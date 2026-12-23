@@ -124,8 +124,12 @@ pub fn write(reels: &[Arc<Reel>], pieces: &[Piece], kid: &Kid, tell: impl Fn(f32
             c.args(["-vaapi_device", GPU]);
         }
         c.arg("-copyts").args(&g.reads);
-        c.arg("-filter_complex").arg(format!("{};[v]{}[out]", g.filter, if gpu { "format=nv12,hwupload" } else { "null" }));
+        let sound = g.sound.as_ref().map_or(String::new(), |s| format!(";{s}"));
+        c.arg("-filter_complex").arg(format!("{};[v]{}[out]{sound}", g.filter, if gpu { "format=nv12,hwupload" } else { "null" }));
         c.args(["-map", "[out]", "-fps_mode", "passthrough"]);
+        if g.sound.is_some() {
+            c.args(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]);
+        }
         match gpu {
             true => c.args(["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", "20", "-bf", "0", "-profile:v", "high"]),
             false => c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high"]),

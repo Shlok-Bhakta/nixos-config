@@ -2013,7 +2013,7 @@ mod tests {
         ] {
             let mut d = Desk::new(page);
             for name in ["Dock", "Television"] {
-                d.st.sound.sinks.push(crate::audio::Device { name: name.into(), label: name.into(), active: false });
+                d.st.sound.sinks.push(crate::audio::Device { name: name.into(), label: name.into(), active: false, monitor: None });
             }
             d.cx(|v, _| v.invalidate());
             d.frame();

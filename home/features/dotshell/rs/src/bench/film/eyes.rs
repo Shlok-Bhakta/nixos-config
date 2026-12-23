@@ -10,6 +10,7 @@
 // Each has one child at a time. A child ends as soon as nobody wants what it
 // does, and none outlives the bench: dropping an Eye ends its own at once.
 use super::graph;
+use super::heard::Heard;
 use super::pieces::{At, Piece, RATE};
 use super::reel::Reel;
 use crate::take::child;
@@ -25,6 +26,8 @@ pub enum Seen {
     Film(Option<Arc<Reel>>),
     Small { of: usize, i: usize, px: Pixmap },
     Sharp { of: usize, k: u32, px: Pixmap },
+    /// How loud its film is, for every sixtieth.
+    Wave { of: usize, peaks: Vec<u8> },
     /// The child that was asked for this picture has come to its end; true:
     /// by itself, so it never will show it.
     Rests(usize, u32, bool),
@@ -147,6 +150,28 @@ pub fn small(r: Arc<Reel>, of: usize, size: (u32, u32), kid: Kid, tx: Sender<See
     });
 }
 
+/// How loud a film is, all along it.
+pub fn wave(r: Arc<Reel>, of: usize, kid: Kid, tx: Sender<Seen>) {
+    // (24000 a second: up to 12 kHz is heard here, that is all that is loud.)
+    const EACH: usize = 400;
+    let _ = std::thread::Builder::new().name("wave".into()).spawn(move || {
+        let mut c = child::tool("ffmpeg");
+        c.args(["-nostdin", "-v", "error", "-vn", "-copyts", "-i"]).arg(&r.path);
+        let how = format!("asetpts=PTS-{:.6}/TB,aresample={}:async=1:first_pts=0", r.first(), EACH as u32 * RATE);
+        c.args(["-map", "0:a:0", "-af", &how, "-ac", "1", "-f", "s16le", "-"]).stderr(Stdio::null());
+        let Some(mut out) = kid.start(&mut c) else { return };
+        let mut peaks = Vec::with_capacity(r.long as usize);
+        let mut buf = [0u8; EACH * 2];
+        while peaks.len() < r.long as usize && out.read_exact(&mut buf).is_ok() {
+            let top = buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
+            peaks.push((top >> 7).min(255) as u8);
+        }
+        drop(out);
+        kid.stop();
+        let _ = tx.send(Seen::Wave { of, peaks });
+    });
+}
+
 /// The one at the playhead: asks are not queued, the last one counts.
 pub struct Sharp {
     wish: Arc<(Mutex<Wish>, Condvar)>,
@@ -245,15 +270,19 @@ const AHEAD: usize = 6;
 
 pub struct Play {
     pub pics: mpsc::Receiver<Pixmap>,
+    /// What it goes by, if there is something to be heard.
+    pub heard: Option<Heard>,
     kid: Kid,
 }
 
 impl Play {
-    pub fn new(reels: &[Arc<Reel>], p: &[Piece], from: u32, size: (u32, u32)) -> Play {
+    /// `aloud`: with its sound.
+    pub fn new(reels: &[Arc<Reel>], p: &[Piece], from: u32, size: (u32, u32), aloud: bool) -> Play {
         let (tx, pics) = mpsc::sync_channel(AHEAD);
         let kid = Kid::default();
         let g = graph::graph(reels, p, from, Some(size));
         let k = kid.clone();
+        let heard = Some(&g).filter(|_| aloud).and_then(Heard::new);
         let _ = std::thread::Builder::new().name("play".into()).spawn(move || {
             let mut c = child::tool("ffmpeg");
             c.args(["-nostdin", "-v", "error", "-copyts"]).args(&g.reads).args(["-filter_complex", &g.filter, "-map", "[v]", "-fps_mode", "passthrough"]).args(RAW).stderr(Stdio::null());
@@ -266,7 +295,7 @@ impl Play {
             drop(out);
             k.stop();
         });
-        Play { pics, kid }
+        Play { pics, heard, kid }
     }
 }
 

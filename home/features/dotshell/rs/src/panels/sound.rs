@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn the_output_in_use_is_always_on_the_main_page() {
-        let list = |n: usize, on: usize| (0..n).map(|i| Device { name: i.to_string(), label: i.to_string(), active: i == on }).collect::<Vec<_>>();
+        let list = |n: usize, on: usize| (0..n).map(|i| Device { name: i.to_string(), label: i.to_string(), active: i == on, monitor: None }).collect::<Vec<_>>();
         assert_eq!(outputs(&[]), [0usize; 0]);
         assert_eq!(outputs(&list(2, 1)), [0, 1]);
         assert_eq!(outputs(&list(5, 1)), [0, 1, 2]);

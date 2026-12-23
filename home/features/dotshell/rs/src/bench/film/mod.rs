@@ -12,9 +12,11 @@
 //   eyes.rs    ffmpeg, looking into it
 //   graph.rs   the pieces as ffmpeg is told them
 //   strip.rs   how the strip is drawn, and what is where on it
+//   heard.rs   its sound, while it plays
 //   write.rs   done: the new film
 pub mod eyes;
 pub mod graph;
+pub mod heard;
 pub mod pieces;
 pub mod reel;
 pub mod strip;
@@ -29,13 +31,14 @@ use crate::gfx::{Canvas, Pic};
 use crate::theme::*;
 use crate::ui::draw::{fill_rect, Rgba};
 use crate::view::{keys, Key};
+use heard::Clock;
 use eyes::{Kid, Play, Seen, Sharp};
 use pieces::{At, Look, Piece, RATE};
 use reel::Reel;
 use smithay_client_toolkit::reexports::calloop::channel::{self, Channel, Sender};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use strip::{Spot, Strip};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
@@ -51,9 +54,17 @@ pub enum Sign {
     Split,
     Cross,
     Remove,
+    /// Only where there is something to be heard.
+    Mute,
 }
 
-pub const SIGNS: [Sign; 4] = [Sign::Play, Sign::Split, Sign::Cross, Sign::Remove];
+const SPEAKER: &[&str] = &["..#....", ".##.#..", "###..#.", ".##.#..", "..#...."];
+pub const MUTED: &[&str] = &["..#....", ".##.#.#", "###..#.", ".##.#.#", "..#...."];
+/// As loud as it can be made, and what one step is.
+const LOUD: u32 = 200;
+const STEP: u32 = 10;
+
+const SIGNS: [Sign; 4] = [Sign::Play, Sign::Split, Sign::Cross, Sign::Remove];
 /// One comes up over the other in so many, if nobody says otherwise; and one
 /// must be pulled this far over it to say so.
 const OVER: u32 = RATE / 2;
@@ -98,7 +109,24 @@ struct Playing {
     /// So many have come, and since when they are shown.
     n: u32,
     since: Option<Instant>,
+    /// When one was last asked for, and how far apart that is (seconds):
+    /// what is drawn now is seen about when the next one is asked for, and
+    /// until the one after that. The sound should fall in the middle of it.
+    asked: Option<Instant>,
+    apart: f64,
 }
+
+impl Playing {
+    fn paced(&mut self, now: Instant) {
+        if let Some(t) = self.asked.replace(now) {
+            let d = now.saturating_duration_since(t).as_secs_f64().min(APART);
+            self.apart += (d - self.apart) / 8.0;
+        }
+    }
+}
+
+/// They are taken to be no further apart than this.
+const APART: f64 = 0.06;
 
 /// What the pointer has hold of, and how all was when it took it.
 struct Hold {
@@ -116,6 +144,8 @@ struct Hold {
     over: Vec<(usize, u32)>,
     /// The playhead was there.
     from: u32,
+    /// Up and down: where it was taken, and is.
+    y: (f32, f32),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -126,6 +156,8 @@ pub enum Grip {
     End(usize, bool),
     /// How long it takes out of black, or into it.
     Fade(usize, bool),
+    /// How loud a piece is.
+    Loud(usize),
     /// A piece itself.
     Piece(usize),
     /// The large picture: pulled, it goes to and fro as the playhead does.
@@ -139,6 +171,10 @@ pub struct Film {
     shown: (u32, u32),
     pub reels: Vec<Arc<Reel>>,
     small: Vec<Small>,
+    /// How loud each film is, once that is known.
+    waves: Vec<Vec<u8>>,
+    /// There is something to be heard, and room for it to be seen.
+    pub loud: bool,
     kids: Vec<Kid>,
     pub steps: Steps<Vec<Piece>>,
     before: Steps<Vec<Piece>>,
@@ -172,7 +208,7 @@ pub struct Film {
 
 impl Film {
     /// `shown` large in the screen's pixels. `had`: it was here before.
-    pub fn new(first: PathBuf, shown: (i32, i32), had: Option<Cut>) -> Film {
+    pub fn new(first: PathBuf, shown: (i32, i32), had: Option<Cut>, loud: bool) -> Film {
         static IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let (tx, rx) = channel::channel();
         let mut f = Film {
@@ -181,6 +217,8 @@ impl Film {
             shown: (shown.0 as u32, shown.1 as u32),
             reels: vec![],
             small: vec![],
+            waves: vec![],
+            loud,
             kids: vec![],
             steps: Steps::default(),
             before: Steps::default(),
@@ -200,7 +238,7 @@ impl Film {
             still: None,
             hold: None,
             over: None,
-            strip: Strip::default(),
+            strip: Strip::new(loud),
             patient: false,
             trace: std::env::var_os("DOTSHELL_TRACE").is_some(),
             asked_at: Instant::now(),
@@ -234,6 +272,12 @@ impl Film {
         let kid = Kid::default();
         eyes::small(r.clone(), of, eyes::within(r.size, SMALL), kid.clone(), self.tx.clone());
         self.kids.push(kid);
+        self.waves.push(vec![]);
+        if self.loud && r.sound {
+            let kid = Kid::default();
+            eyes::wave(r.clone(), of, kid.clone(), self.tx.clone());
+            self.kids.push(kid);
+        }
         self.small.push(Small { px: vec![None; which.len()], thumbs: vec![None; which.len()], which });
         self.reels.push(r);
     }
@@ -256,6 +300,11 @@ impl Film {
                     eprintln!("bench: picture {k} there {:.1} ms after it was asked for", self.asked_at.elapsed().as_secs_f64() * 1000.0);
                 }
                 self.keep((of, k), px);
+            }
+            Seen::Wave { of, peaks } => {
+                if let Some(w) = self.waves.get_mut(of) {
+                    *w = peaks;
+                }
             }
             Seen::Rests(of, k, by_itself) => {
                 if by_itself && self.sharp.iter().all(|s| s.0 != (of, k)) {
@@ -406,7 +455,7 @@ impl Film {
         self.eye.rest();
         self.asked = None;
         self.back = false;
-        self.play = Some(Playing { by: Play::new(&self.reels, &self.now, self.head, self.shown), from: self.head, n: 0, since: None });
+        self.play = Some(Playing { by: Play::new(&self.reels, &self.now, self.head, self.shown, self.loud && !self.patient), from: self.head, n: 0, since: None, asked: None, apart: 1.0 / RATE as f64 });
     }
 
     fn stop(&mut self, now: Instant) {
@@ -418,10 +467,25 @@ impl Film {
     /// The picture that is due.
     fn turn(&mut self, now: Instant) {
         let Some(p) = self.play.as_mut() else { return };
+        p.paced(now);
         let mut came = None;
         let mut over = false;
         loop {
-            let due = p.since.map_or(0, |t| (now.saturating_duration_since(t).as_secs_f64() * RATE as f64 + 0.01) as u32);
+            // (By what is heard, if something is: the first picture stands
+            // until that begins. If it can't, or ends early, by the clock.)
+            let own = p.since.map_or(0, |t| (now.saturating_duration_since(t).as_secs_f64() * RATE as f64 + 0.01) as u32);
+            let due = match p.by.heard.as_ref().map(|h| h.at(now)) {
+                Some(Clock::Waits) => {
+                    p.since = p.since.map(|_| now);
+                    0
+                }
+                Some(Clock::At(t, s)) => {
+                    let s = s + now.saturating_duration_since(t).as_secs_f64();
+                    p.since = p.since.and_then(|_| now.checked_sub(Duration::from_secs_f64(s)));
+                    ((s + p.apart * 1.5) * RATE as f64) as u32
+                }
+                _ => own,
+            };
             if p.n > due {
                 break;
             }
@@ -434,7 +498,7 @@ impl Film {
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     // It is late: the clock waits for it.
-                    if p.since.is_some() {
+                    if p.since.is_some() && !matches!(p.by.heard.as_ref().map(|h| h.at(now)), Some(Clock::At(..))) {
                         p.since = now.checked_sub(eyes::time(p.n));
                     }
                     break;
@@ -481,6 +545,12 @@ impl Film {
                 f.head = pieces::starts(&f.now)[i];
                 true
             }),
+            Sign::Mute if !self.loud => {}
+            Sign::Mute => self.change(now, |f| {
+                let i = f.chosen_piece();
+                f.now[i].mute = !f.now[i].mute;
+                true
+            }),
             Sign::Remove => self.change(now, |f| {
                 let i = f.chosen_piece();
                 let at = pieces::starts(&f.now)[i];
@@ -503,6 +573,9 @@ impl Film {
     pub fn key(&mut self, k: &Key, now: Instant) {
         const S: u32 = 31;
         const X: u32 = 45;
+        const M: u32 = 50;
+        const LESS: u32 = 12;
+        const MORE: u32 = 13;
         const I: u32 = 23;
         const O: u32 = 24;
         if self.reels.is_empty() {
@@ -517,6 +590,13 @@ impl Film {
             keys::END => self.go(pieces::long(&self.now), now),
             S => self.does(Sign::Split, now),
             X => self.does(Sign::Cross, now),
+            M => self.does(Sign::Mute, now),
+            LESS | MORE if self.loud => self.change(now, |f| {
+                let i = f.chosen_piece();
+                let p = &mut f.now[i];
+                (p.loud, p.mute) = (if k.code == LESS { p.volume().saturating_sub(STEP) } else { (p.volume() + STEP).min(LOUD) }, false);
+                true
+            }),
             keys::DELETE | keys::BACKSPACE => self.does(Sign::Remove, now),
             I | O => self.change(now, |f| {
                 let i = f.chosen_piece();
@@ -639,7 +719,10 @@ impl Film {
     }
 
     pub fn press(&mut self, x: f32, y: f32, now: Instant) -> bool {
-        self.grip(x, y, now).map(|g| self.take(g, x, now)).is_some()
+        let Some(g) = self.grip(x, y, now) else { return false };
+        self.take(g, x, now);
+        self.hold.iter_mut().for_each(|h| h.y = (y, y));
+        true
     }
 
     /// The large picture is pressed.
@@ -675,18 +758,25 @@ impl Film {
             // (What it is about is to be seen, if it is not.)
             Grip::Fade(i, _) if i != self.chosen_piece() => self.go(pieces::starts(&self.now)[i] + self.now[i].over, now),
             Grip::Fade(..) => {}
-            Grip::Piece(_) => self.go(self.strip.when(&self.now, &spots, x), now),
+            Grip::Loud(_) | Grip::Piece(_) => self.go(self.strip.when(&self.now, &spots, x), now),
         }
-        self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x, over: vec![], from: self.head });
+        self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x, over: vec![], from: self.head, y: (0.0, 0.0) });
         self.want(now);
     }
 
     /// The pointer pulls it there. False: it has hold of nothing.
+    pub fn pull_to(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        self.hold.iter_mut().for_each(|h| h.y.1 = y);
+        self.pull(x, now)
+    }
+
     pub fn pull(&mut self, x: f32, now: Instant) -> bool {
         let Some(h) = self.hold.as_mut() else { return false };
         let by = x - h.x;
         // (A click is not a pull.)
-        if !h.moved && h.what != Grip::Head && by.abs() < 4.0 {
+        let up = h.y.0 - h.y.1;
+        let far = if matches!(h.what, Grip::Loud(_)) { up } else { by };
+        if !h.moved && h.what != Grip::Head && far.abs() < 4.0 {
             return true;
         }
         (h.moved, h.at) = (true, x);
@@ -728,6 +818,12 @@ impl Film {
                 pieces::tidy(&mut self.now);
                 self.still = None;
                 self.want(now);
+            }
+            Grip::Loud(i) => {
+                // (Two to a pixel, and in fives.)
+                self.now = was;
+                let n = ((self.now[i].volume() as f32 + up * 2.0) / 5.0).round().clamp(0.0, LOUD as f32 / 5.0) as u32 * 5;
+                (self.now[i].loud, self.now[i].mute) = (n, false);
             }
             Grip::Piece(i) => {
                 let id = was[i].id;
@@ -848,6 +944,10 @@ impl Film {
         self.play.is_some() || self.strip.busy(now) || self.small.iter().any(|s| s.px.iter().flatten().any(|p| now.saturating_duration_since(p.1).as_millis() < strip::COMES as u128))
     }
 
+    pub fn signs(&self) -> Vec<Sign> {
+        SIGNS.into_iter().chain(self.loud.then_some(Sign::Mute)).collect()
+    }
+
     pub fn sign(&self, s: Sign) -> &'static [&'static str] {
         match s {
             Sign::Play if self.plays() => art::PAUSE,
@@ -855,12 +955,14 @@ impl Film {
             Sign::Split => SCISSORS,
             Sign::Cross => CROSS,
             Sign::Remove => art::TRASH,
+            Sign::Mute if self.now.get(self.chosen_piece()).is_some_and(|p| p.volume() == 0) => MUTED,
+            Sign::Mute => SPEAKER,
         }
     }
 
     pub fn color(&self, s: Sign, over: bool) -> Rgba {
         let can = match s {
-            Sign::Play => true,
+            Sign::Play | Sign::Mute => true,
             Sign::Split => {
                 let mut p = self.now.clone();
                 pieces::split(&mut p, self.head, 0)

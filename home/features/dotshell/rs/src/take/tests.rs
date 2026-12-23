@@ -15,7 +15,7 @@ fn ms(n: u64) -> Duration {
 }
 
 fn reel() -> Reel {
-    Reel { id: 1, monitor: "A".into(), area: [0, 0, 64, 64], px: (64, 64), k: 1.0, place: [0.0, 0.0, 64.0, 64.0], size: (1920.0, 1080.0), phase: Phase::Clearing, how: None, since: None, until: None }
+    Reel { id: 1, monitor: "A".into(), area: [0, 0, 64, 64], px: (64, 64), k: 1.0, sound: None, deaf: false, mic: false, place: [0.0, 0.0, 64.0, 64.0], size: (1920.0, 1080.0), phase: Phase::Clearing, how: None, since: None, until: None }
 }
 
 /// All that comes of these, one after the other.
@@ -105,6 +105,50 @@ fn it_always_ends_once() {
         };
         assert!(!child, "no recorder is left");
         assert_eq!(matches!(end, Do::Finish { .. }), r.runs());
+    }
+}
+
+/// What cannot film with sound films without, once, on either recorder.
+#[test]
+fn a_film_is_worth_more_than_its_sound() {
+    use Ev::*;
+    let (gpu, cpu) = (Do::Start(How::Gpu), Do::Start(How::Cpu));
+    let run = |deaf_at: Option<usize>, evs: &[Ev]| {
+        let (mut r, t) = (Reel { sound: Some("a.monitor".into()), ..reel() }, Instant::now());
+        let mut did = vec![];
+        for (i, e) in evs.iter().enumerate() {
+            r.deaf |= deaf_at == Some(i);
+            did.push(r.step(*e, t));
+        }
+        did.retain(|d| *d != Do::Nothing);
+        (did, r.sound.is_some(), r.deaf)
+    };
+    assert_eq!(run(None, &[Clear, Exit, Picture]), (vec![gpu, cpu, Do::Show], true, false));
+    assert_eq!(run(None, &[Clear, Exit, Exit, Picture]), (vec![gpu, cpu, gpu, Do::Show], false, true));
+    assert_eq!(run(None, &[Clear, Exit, Exit, Exit, Exit]).0, [gpu, cpu, gpu, cpu, Do::Fail]);
+    // It was led to a microphone: no other is tried with sound.
+    assert_eq!(run(Some(1), &[Clear, Exit, Picture]), (vec![gpu, gpu, Do::Show], false, true));
+    // Told to end meanwhile, none begins again.
+    assert_eq!(run(Some(2), &[Clear, End, Exit]).0, [gpu, Do::Stop, Do::Drop]);
+}
+
+/// A recorder hears only what it is told by name, an output's monitor; and
+/// without sound it is asked as it always was, to the letter.
+#[test]
+fn a_recorder_is_asked_for_sound_only_by_name() {
+    let said = |how, sound: Option<&str>| {
+        let r = Reel { sound: sound.map(Into::into), area: [10, 20, 640, 360], px: (640, 360), ..reel() };
+        let c = super::child::command(how, &r, 9);
+        c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+    };
+    let (gpu, cpu) = (said(How::Gpu, None), said(How::Cpu, None));
+    assert_eq!(gpu, ["-v", "--codec", "avc", "--ffmpeg-muxer", "matroska", "--max-fps", "60", "--gop-size", "60", "-b", "375000 B", "-g", "10,20 640x360", "-f", "pipe:9"]);
+    let filter = "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,fps=60,mpdecimate=max=5:hi=0:lo=0:frac=0";
+    assert_eq!(cpu, ["-o", "A", "-g", "10,20 640x360", "-m", "matroska", "-c", "libx264", "-x", "yuv420p", "-F", filter, "-p", "preset=veryfast", "-p", "tune=zerolatency", "-p", "crf=20", "-p", "g=60", "-f", "pipe:9"]);
+    for (how, plain) in [(How::Gpu, gpu), (How::Cpu, cpu)] {
+        let aloud = said(how, Some("out.monitor"));
+        let more: Vec<_> = aloud.iter().filter(|a| !plain.contains(a)).collect();
+        assert!(plain.iter().all(|a| aloud.contains(a)) && aloud.iter().any(|a| a.ends_with("out.monitor")), "{more:?}");
     }
 }
 
@@ -483,7 +527,7 @@ fn pictures_out_of_order_keep_their_time() {
         .arg(&raw)
         .status();
     assert!(made.unwrap().success());
-    let film = super::child::finish(&raw, Some(ms(500)), None, Some((64, 64)));
+    let film = super::child::finish(&raw, Some(ms(500)), None, Some((64, 64)), false);
     let out = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time", "-of", "csv=p=0"]).arg(film.as_ref().unwrap()).output().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let at: Vec<i32> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim_matches(',').parse::<f32>().ok()).map(|t| (t * 60.0).round() as i32).collect();

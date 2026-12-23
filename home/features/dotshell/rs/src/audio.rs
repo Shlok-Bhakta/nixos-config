@@ -12,6 +12,10 @@ pub struct Device {
     pub name: String,
     pub label: String,
     pub active: bool,
+    /// Of an output: the source that has what it plays, as the server itself
+    /// says. (Any other name leads a recorder to the default source, and that
+    /// is a microphone.)
+    pub monitor: Option<String>,
 }
 
 /// Everything the bar and the Sound dropdown show.
@@ -25,6 +29,8 @@ pub struct Sound {
     pub sources: Vec<Device>,
     /// Apps recording from a microphone right now.
     pub listeners: Vec<String>,
+    /// The processes that record from what is no output's monitor.
+    pub ears: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -104,7 +110,7 @@ impl Conn {
                 snd.volume = level(&k.cvolume);
                 snd.muted = k.muted;
             }
-            snd.sinks.push(Device { label: k.description.as_ref().map(s).unwrap_or_else(|| name.clone()), active: name == def_sink, name });
+            snd.sinks.push(Device { label: k.description.as_ref().map(s).unwrap_or_else(|| name.clone()), active: name == def_sink, monitor: monitor(k, &sources), name });
         }
         // Monitors of outputs are not microphones.
         let mics: Vec<_> = sources.iter().filter(|k| k.monitor_of_sink_index.is_none()).collect();
@@ -114,7 +120,7 @@ impl Conn {
                 snd.mic_volume = level(&k.cvolume);
                 snd.mic_muted = k.muted;
             }
-            snd.sources.push(Device { label: k.description.as_ref().map(s).unwrap_or_else(|| name.clone()), active: name == def_source, name });
+            snd.sources.push(Device { label: k.description.as_ref().map(s).unwrap_or_else(|| name.clone()), active: name == def_source, monitor: None, name });
         }
         for o in &outputs {
             if mics.iter().any(|m| m.index == o.source_index) && !o.corked {
@@ -122,6 +128,7 @@ impl Conn {
                 snd.listeners.push(app);
             }
         }
+        snd.ears = ears(&sources, &outputs);
         Some(snd)
     }
 
@@ -170,6 +177,33 @@ impl Conn {
         let vol = volume_like(&k.cvolume, to);
         self.act(Command::SetSinkVolume(pa::SetDeviceVolumeParams { device_index: Some(k.index), device_name: None, volume: vol }))
     }
+}
+
+/// The name of an output's monitor: only if there is that source, it is this
+/// output's, and it is called as PipeWire knows one (it takes a stream's
+/// source for an output by this ending, and never links it to an input then,
+/// whatever becomes of that output).
+fn monitor(k: &pa::SinkInfo, sources: &[pa::SourceInfo]) -> Option<String> {
+    let name = s(k.monitor_source_name.as_ref()?);
+    // (What the server puts up when there is no output.)
+    if s(&k.name) == "auto_null" {
+        return None;
+    }
+    let its = sources.iter().any(|o| s(&o.name) == name && o.monitor_of_sink_index == Some(k.index));
+    (its && name.len() > ".monitor".len() && name.ends_with(".monitor")).then_some(name)
+}
+
+/// Who records from something that is no monitor. (One that is linked to
+/// nothing hears nothing.)
+fn ears(sources: &[pa::SourceInfo], outputs: &[pa::SourceOutputInfo]) -> Vec<u32> {
+    let mut v: Vec<u32> = outputs
+        .iter()
+        .filter(|o| sources.iter().any(|k| k.index == o.source_index && k.monitor_of_sink_index.is_none()))
+        .filter_map(|o| String::from_utf8_lossy(o.props.get(pa::Prop::ApplicationProcessId)?).trim_end_matches('\0').parse().ok())
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// Starts the audio threads. `send` gets the whole picture whenever it changes.
@@ -224,4 +258,52 @@ pub fn start(send: impl Fn(Sound) + Send + Clone + 'static) -> mpsc::Sender<Ask>
         std::thread::sleep(std::time::Duration::from_secs(5));
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(index: u32, name: &str, of: Option<u32>) -> pa::SourceInfo {
+        pa::SourceInfo { index, name: CString::new(name).unwrap(), monitor_of_sink_index: of, ..Default::default() }
+    }
+
+    fn sink(index: u32, name: &str, monitor: Option<&str>) -> pa::SinkInfo {
+        pa::SinkInfo { index, name: CString::new(name).unwrap(), monitor_source_name: monitor.map(|m| CString::new(m).unwrap()), ..Default::default() }
+    }
+
+    /// Only a source that is there, is that output's, and is called so that no
+    /// server takes it for an input.
+    #[test]
+    fn an_output_is_listened_to_by_a_name_that_is_its_own() {
+        let all = [source(1, "a_mic", None), source(2, "out.monitor", Some(7)), source(3, "odd", Some(8)), source(4, "auto_null.monitor", Some(9)), source(5, ".monitor", Some(10))];
+        assert_eq!(monitor(&sink(7, "out", Some("out.monitor")), &all).as_deref(), Some("out.monitor"));
+        assert_eq!(monitor(&sink(7, "out", None), &all), None);
+        assert_eq!(monitor(&sink(7, "out", Some("gone.monitor")), &all), None, "not there");
+        assert_eq!(monitor(&sink(6, "other", Some("out.monitor")), &all), None, "another's");
+        assert_eq!(monitor(&sink(7, "out", Some("a_mic")), &all), None, "a microphone");
+        assert_eq!(monitor(&sink(8, "o", Some("odd")), &all), None, "no name for it");
+        assert_eq!(monitor(&sink(10, "", Some(".monitor")), &all), None);
+        assert_eq!(monitor(&sink(9, "auto_null", Some("auto_null.monitor")), &all), None, "no output at all");
+        // And of the outputs the one that is the default.
+        let of = |active, monitor: Option<&str>| Device { active, monitor: monitor.map(Into::into), ..Default::default() };
+        let hears = |sinks| crate::take::hears(&Sound { sinks, ..Default::default() });
+        assert_eq!(hears(vec![of(false, Some("a.monitor")), of(true, Some("b.monitor"))]).as_deref(), Some("b.monitor"));
+        assert_eq!(hears(vec![of(false, Some("a.monitor")), of(true, None)]), None);
+        assert_eq!(hears(vec![of(false, Some("a.monitor"))]), None);
+        assert_eq!(hears(vec![]), None);
+    }
+
+    #[test]
+    fn who_hears_a_microphone_is_known() {
+        let all = [source(1, "a_mic", None), source(2, "out.monitor", Some(7))];
+        let rec = |on: u32, pid: Option<&str>| {
+            let mut o = pa::SourceOutputInfo { source_index: on, ..Default::default() };
+            if let Some(p) = pid {
+                o.props.set(pa::Prop::ApplicationProcessId, CString::new(p).unwrap());
+            }
+            o
+        };
+        assert_eq!(ears(&all, &[rec(1, Some("42")), rec(2, Some("43")), rec(1, None), rec(9, Some("44")), rec(1, Some("42"))]), [42]);
+    }
 }

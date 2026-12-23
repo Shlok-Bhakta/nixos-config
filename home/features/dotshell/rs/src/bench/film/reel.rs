@@ -21,6 +21,7 @@ pub struct Reel {
     pub keys: Vec<u32>,
     /// As ffmpeg names the way its colours are made.
     pub matrix: &'static str,
+    pub sound: bool,
 }
 
 impl Reel {
@@ -60,6 +61,7 @@ impl Reel {
             times: all.iter().map(|p| p.0).collect(),
             slots,
             keys,
+            sound: said.lines().any(|l| l.starts_with("stream|") && get(l, "codec_type").as_deref() == Some("audio")),
             matrix: match get(stream, "color_space").as_deref() {
                 Some("smpte170m" | "bt470bg") => "smpte170m",
                 _ => "bt709",

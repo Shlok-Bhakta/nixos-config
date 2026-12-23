@@ -1482,6 +1482,12 @@ impl App {
         if self.kbd.rate <= 0 || matches!(k.code, 1 | 28 | 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
             return;
         }
+        // Nor does what is switched on and off by one: on the frozen screens
+        // all of them, on a film Space, X and M.
+        let film = self.st.bench.as_mut().is_some_and(|t| t.on.film_mut().is_some());
+        if self.st.contact.sel.is_some() || film && matches!(k.code, 57 | 45 | 50) {
+            return;
+        }
         let every = Duration::from_millis((1000 / self.kbd.rate.max(1)) as u64);
         let t = self.lp.insert_source(Timer::from_duration(Duration::from_millis(self.kbd.delay.max(1) as u64)), move |_, _, app: &mut App| {
             app.key_pressed(k.clone());

@@ -114,10 +114,11 @@ impl Shoot {
         if p.film.is_some() && film.is_none() {
             return;
         }
-        let foot = if film.is_some() { bench::film::strip::FOOT } else { 0.0 };
+        let loud = p.film.as_ref().is_some_and(|f| f.sound);
+        let foot = if film.is_some() { bench::film::strip::foot(loud) } else { 0.0 };
         let mut t = Table::new((1920.0, 1080.0), p.px, p.k, false, from, foot, |shown| match film {
             Some((path, had)) => {
-                let mut f = Film::new(path, shown, had);
+                let mut f = Film::new(path, shown, had, loud);
                 f.patient = true;
                 (self.sees, self.waits) = (f.listen(), true);
                 On::Film(Box::new(f))

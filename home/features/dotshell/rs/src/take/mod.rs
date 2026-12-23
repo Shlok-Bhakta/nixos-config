@@ -79,10 +79,37 @@ pub struct Take {
     ids: u32,
 }
 
+/// What the default output plays, by the name that can be listened to. None:
+/// nothing can be, and then the recorder is asked for no sound at all: it
+/// would have the default source's, a microphone.
+pub fn hears(s: &crate::audio::Sound) -> Option<String> {
+    s.sinks.iter().find(|k| k.active)?.monitor.clone()
+}
+
+/// Who listens to what has changed. The recorder can only have been led to
+/// an output's monitor; should anything have put it elsewhere, it ends there
+/// and then, and nothing it heard is in the film.
+pub fn ears(app: &mut App) {
+    let Some(pid) = child::pid(app) else { return };
+    let hears = app.st.sound.ears.contains(&pid);
+    let Some(r) = app.st.take.reel.as_mut().filter(|r| hears && r.sound.is_some()) else { return };
+    r.deaf = true;
+    // (Before its first picture there is another to begin again, without.)
+    if !matches!(r.phase, Phase::Starting(_)) {
+        (r.sound, r.mic) = (None, true);
+        app.st.take.why = Some("It would have heard a microphone.");
+    }
+    child::signal(app, libc::SIGKILL);
+    app.dirty_all();
+}
+
 /// A box was let go of, or a window clicked: these pixels of this screen.
 pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
     let now = Instant::now();
     let found = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| (f.px, f.size));
+    let asked = app.st.contact.sel.as_ref().is_some_and(|s| s.sound);
+    let sound = hears(&app.st.sound).filter(|_| asked);
+    let deaf = asked && sound.is_none();
     let at = app.output_named(monitor).and_then(|o| app.outputs.info(&o)?.logical_position);
     // The screens are live again, all of them, whatever comes of it.
     if let Some(s) = app.st.contact.sel.as_mut() {
@@ -104,7 +131,7 @@ pub fn begin(app: &mut App, monitor: &str, cut: [u32; 4]) {
     t.why = None;
     t.raw = child::fresh(&dir);
     let area = [area[0] + at.0, area[1] + at.1, area[2], area[3]];
-    t.reel = Some(Reel { id: t.ids, monitor: monitor.into(), area, px: even, k: px.0 as f32 / size.0.max(1.0), place, size, phase: Phase::Clearing, how: None, since: None, until: None });
+    t.reel = Some(Reel { id: t.ids, monitor: monitor.into(), area, px: even, k: px.0 as f32 / size.0.max(1.0), sound, deaf, mic: false, place, size, phase: Phase::Clearing, how: None, since: None, until: None });
     app.close_kind(Kind::Marks);
     app.st.take.marks = Some(Marks::new(place, now));
     if let Some(out) = app.output_named(monitor) {
@@ -274,6 +301,7 @@ fn tick(app: &mut App, id: u32) {
 /// faint while that has no picture yet, and while it ends.
 fn sign(app: &mut App) {
     let now = Instant::now();
+    app.st.bar.hears = app.st.take.reel.as_ref().is_some_and(|r| r.sound.is_some() && r.phase != Phase::Clearing);
     app.st.bar.film = app.st.take.reel.as_ref().filter(|r| r.phase != Phase::Clearing).map(|r| {
         let s = r.long(now).as_secs();
         (format!("{}:{:02}", s / 60, s % 60), r.phase != Phase::Filming)
@@ -309,12 +337,16 @@ fn develop(app: &mut App, r: Reel, broke: bool) {
     // One from before that still waits for its own will not have it.
     forgo(app);
     let raw = app.st.take.raw.clone();
-    let (long, how, px) = (r.long(Instant::now()), r.how, r.px);
+    let (long, how, px, sound, mic) = (r.long(Instant::now()), r.how, r.px, r.sound.is_some(), r.mic);
     let small = Print::photo((r.place[2] - r.place[0], r.place[3] - r.place[1]));
     let (tx, rx) = channel::channel();
     let _ = std::thread::Builder::new().name("film".into()).spawn(move || {
         let small = (small.0 as u32, small.1 as u32);
-        let (film, first) = child::develop(&raw, Some(long), how, Some(px), small);
+        let (film, first) = child::develop(&raw, Some(long), how, Some(px), sound, small);
+        // (A film is without what it heard; the recorder's own file is not.)
+        if mic && film == raw {
+            let _ = std::fs::remove_file(&raw);
+        }
         let _ = tx.send((film.clone(), first));
         // (These take longer; it has its print already.)
         let _ = tx.send((film.clone(), child::plays(&film, small)));
@@ -354,11 +386,13 @@ fn developed(app: &mut App, r: Reel, film: PathBuf, frames: Vec<tiny_skia::Pixma
         return;
     }
     if none {
-        return say(app, false, "Not recorded", "It ended before its first picture was saved.");
+        let why = app.st.take.why.take().unwrap_or("It ended before its first picture was saved.");
+        return say(app, false, "Not recorded", why);
     }
     match app.st.take.why.take() {
-        _ if broke => say(app, false, "Recording broke off", "What there is of it is in the videos folder."),
         Some(why) => say(app, false, "Recording ended", why),
+        _ if broke => say(app, false, "Recording broke off", "What there is of it is in the videos folder."),
+        None if r.deaf => say(app, false, "Recorded without sound", "The output could not be listened to."),
         None => {}
     }
     forgo(app);
@@ -402,6 +436,7 @@ pub fn late(app: &mut App) {
         print.saved = contact::Saved::Failed;
     }
     (print.px, print.k) = (r.px, r.k);
+    print.film.iter_mut().for_each(|f| f.sound = r.sound.is_some());
     contact::end(app);
     app.st.contact.print = Some(print);
     contact::send(app, hand::Goods::File(film), &r.monitor);

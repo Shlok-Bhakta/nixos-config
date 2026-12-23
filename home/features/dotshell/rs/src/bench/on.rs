@@ -94,14 +94,14 @@ impl On {
     pub fn foot(&self) -> f32 {
         match self {
             On::Marks(_) => 0.0,
-            On::Film(_) => film::strip::FOOT,
+            On::Film(f) => film::strip::foot(f.loud),
         }
     }
 
     pub fn signs(&self) -> Vec<Sign> {
         match self {
             On::Marks(_) => marks::SIGNS.map(Sign::Marks).to_vec(),
-            On::Film(_) => film::SIGNS.map(Sign::Film).to_vec(),
+            On::Film(f) => f.signs().into_iter().map(Sign::Film).collect(),
         }
     }
 
@@ -169,10 +169,10 @@ impl On {
 
     /// The pointer pulls: there on the picture, in the screen's pixels, and
     /// there on the screen. False: it has hold of nothing.
-    pub fn pull(&mut self, at: (f32, f32), (x, _): (f32, f32), now: Instant) -> bool {
+    pub fn pull(&mut self, at: (f32, f32), (x, y): (f32, f32), now: Instant) -> bool {
         match self {
             On::Marks(m) => m.pull(at),
-            On::Film(f) => f.pull(x, now),
+            On::Film(f) => f.pull_to(x, y, now),
         }
     }
 
@@ -189,6 +189,7 @@ impl On {
             On::Marks(m) => (m.held() || within).then_some(Shape::Crosshair),
             On::Film(f) => f.grips().map(|g| match g {
                 film::Grip::Head | film::Grip::Picture => Shape::ColResize,
+                film::Grip::Loud(_) => Shape::NsResize,
                 film::Grip::End(..) => Shape::EwResize,
                 film::Grip::Fade(_, false) => Shape::NeswResize,
                 film::Grip::Fade(_, true) => Shape::NwseResize,

@@ -158,6 +158,9 @@ pub struct Sel {
     pub fields: Vec<Field>,
     /// It will be filmed (take/), not photographed.
     pub film: bool,
+    /// With what the screen's owner hears: only when it is asked for, and
+    /// only this once.
+    pub sound: bool,
     pub to: To,
     /// Where you were.
     home: String,
@@ -238,6 +241,8 @@ pub struct Scrim {
     pub label: String,
     /// What is taken is filmed: the box is a piece of film, and red.
     pub film: bool,
+    /// It is to have sound; false: and there is none to be had.
+    pub sound: Option<bool>,
     /// It is to be marked, or read; and until there is a box the sign that
     /// says so goes with the pointer.
     pub to: To,
@@ -297,7 +302,9 @@ impl Scrim {
             corners(cv, mask, *r, if self.took { GREEN } else if self.film { RED } else { to.map_or(MAUVE, |t| t.1) }, on * k);
         }
         let ink = if self.took { GREEN } else { to.map_or(TEXT, |t| t.1) };
-        if let (Some((rows, c)), Some((x, y)), true) = (to, self.sign, self.label.is_empty()) {
+        // If what plays is recorded too, a speaker; dark if nothing can be.
+        let speaker = self.sound.filter(|_| self.film).map(|there| if there { (crate::art::bar::SPEAKER, YELLOW) } else { (crate::bench::film::MUTED, OVERLAY1) });
+        if let (Some((rows, c)), Some((x, y)), true) = (to.or(speaker), self.sign, self.label.is_empty()) {
             // Under the pointer's hand, or over it where the screen ends.
             let (sw, sh) = (signs::wide(rows) + 16.0, LED_H + 12.0);
             let x = if x + 16.0 + sw > w as f32 { x - 16.0 - sw } else { x + 16.0 };
@@ -328,12 +335,18 @@ impl Scrim {
             // Before it, or alone, the red light of a camera.
             let light = if self.film { icon_sized_size(LIGHT, LED_DOT, LED_GAP).0 + if lw > 0.0 { 10.0 } else { 0.0 } } else { 0.0 };
             let light = to.map_or(light, |t| signs::wide(t.0) + 10.0);
+            // And after that the speaker.
+            let speaks = speaker.map_or(0.0, |s| signs::wide(s.0) + 10.0);
+            let (spot, light) = (light + if lw > 0.0 || speaks == 0.0 { 0.0 } else { 10.0 }, light + speaks);
             let (pw, ph) = (light + lw + 20.0, LED_H + 16.0);
             let x = (r as f32 - pw).max(8.0).min(w as f32 - pw - 8.0);
             let y = (b as f32 + 10.0).min(h as f32 - ph - 8.0).max(8.0);
             rrect(cv, x, y, pw, ph, 8.0, CRUST.a(0.94 * k));
             if self.film {
                 icon_sized(cv, x + 10.0, y + 8.0, LIGHT, LED_DOT, LED_GAP, RED.a(k), 0.0);
+            }
+            if let Some((rows, c)) = speaker {
+                signs::draw(cv, rows, (x + 10.0 + spot, y + 8.0, signs::wide(rows), LED_H), c.a(k));
             }
             if let Some((rows, c)) = to {
                 signs::draw(cv, rows, (x + 10.0, y + 8.0, signs::wide(rows), LED_H), c.a(k));
@@ -442,8 +455,9 @@ impl View for SelectView {
         let took = sel.and_then(|s| s.took.as_ref()).filter(|t| t.0 == self.monitor).map(|t| t.1);
         let label = hole.or(took).and_then(shown).map_or(String::new(), |(_, (w, h))| format!("{w}X{h}"));
         let to = sel.map_or(To::Print, |s| s.to);
-        let sign = sel.and_then(|s| s.pointer.as_ref()).filter(|p| p.0 == self.monitor && to != To::Print).map(|p| (p.1, p.2));
-        let scrim = Scrim { dots, hole: place, label, film, to, sign, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
+        let sound = sel.filter(|s| s.sound).map(|_| crate::take::hears(&cx.st.sound).is_some());
+        let sign = sel.and_then(|s| s.pointer.as_ref()).filter(|p| p.0 == self.monitor && (to != To::Print || sound.is_some())).map(|p| (p.1, p.2));
+        let scrim = Scrim { dots, hole: place, label, film, sound, to, sign, took: took.is_some(), marks: self.marks.iter().map(|m| (m.0, m.1.get(now))).collect() };
         scrim.draw(cv, &self.mask, k);
         let lattice = sel.and_then(|s| s.field(&self.monitor)).map(|f| f.lattice);
         self.busy = lattice.is_some_and(|l| l.busy(now)) || self.marks.iter().any(|m| m.1.busy(now));
@@ -514,6 +528,12 @@ impl View for SelectView {
         // a plain one again.
         const E: u32 = 18;
         const T: u32 = 20;
+        // A film has S, for its sound.
+        const S: u32 = 31;
+        if let (S, Some(s)) = (k.code, cx.st.contact.sel.as_mut().filter(|s| !s.over && s.film)) {
+            s.sound = !s.sound;
+            return;
+        }
         let to = match k.code {
             E => To::Mark,
             T => To::Words,

@@ -104,6 +104,8 @@ pub struct Film {
     tossed: bool,
     /// Its pieces, if it has been cut; and the new film in the making.
     pub cut: Option<Cut>,
+    /// It has sound.
+    pub sound: bool,
     pub works: Option<Works>,
     /// The bench was put away by something else, with cuts on it: it stays
     /// until somebody comes back to it.
@@ -218,7 +220,7 @@ impl Print {
     pub fn film(monitor: &str, screen: (f32, f32), from: Rect, frames: Vec<Pixmap>) -> Option<Print> {
         let first = frames.first()?.clone();
         let mut p = Print::make(monitor, screen, from, Scrim::default(), true, |_, _| first);
-        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false, cut: None, works: None, stays: false });
+        p.film = Some(Film { frames: frames.into_iter().map(Pic::new).collect(), plays: None, played: Duration::ZERO, toss: Glide::still(0.0), tossed: false, cut: None, works: None, stays: false, sound: false });
         Some(p)
     }
 

@@ -158,7 +158,7 @@ fn film(dir: &std::path::Path, name: &str, long: u32, keep: &str) -> PathBuf {
     let pic = "geq=lum='16+219*gt(bitand(N,pow(2,floor(X/8)+8*floor(Y/32))),0)':cb=100:cr=160";
     let ok = |c: &mut Command| assert!(c.stdin(Stdio::null()).status().unwrap().success());
     ok(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=s=64x64:r=60:d={},format=yuv420p,{pic},select='{keep}'", long as f64 / 60.0)]).args(["-fps_mode", "passthrough", "-c:v", "libx264", "-crf", "4", "-g", "60", "-bf", "2", "-pix_fmt", "yuv420p", "-f", "matroska"]).arg(&raw));
-    let f = child::finish(&raw, Some(Duration::from_secs_f64(long as f64 / 60.0)), Some(crate::take::reel::How::Gpu), Some((64, 64))).unwrap();
+    let f = child::finish(&raw, Some(Duration::from_secs_f64(long as f64 / 60.0)), Some(crate::take::reel::How::Gpu), Some((64, 64)), false).unwrap();
     std::fs::rename(f, &to).unwrap();
     to
 }
@@ -214,7 +214,7 @@ fn what_is_written_is_what_the_pieces_say() {
         assert_eq!((r.size, r.long, r.matrix), ((64, 64), long(&p), p.first().map(|q| reels[q.of].matrix).unwrap()));
         // And from anywhere on, what is played is the same.
         let from = d.roll(long(&p));
-        let play = eyes::Play::new(&reels, &p, from, (64, 64));
+        let play = eyes::Play::new(&reels, &p, from, (64, 64), false);
         let mut n = from;
         while let Ok(px) = play.pics.recv() {
             let g = px.data()[(12 * 64 + 3) * 4 + 1] as f32;
@@ -263,7 +263,7 @@ fn what_is_written_is_what_the_pieces_say() {
     (p[0].a, p[0].b, p[0].outs) = (100, 200, 60);
     // (Its second field is white in both of these.)
     for from in [30, 41, 60, 98, 99, 100, 115] {
-        let px = eyes::Play::new(&reels, &p, from, (64, 64)).pics.recv().unwrap();
+        let px = eyes::Play::new(&reels, &p, from, (64, 64), false).pics.recv().unwrap();
         let l = look(&p, from).unwrap();
         let i = (0..8).find(|i| l.at.1 >> i & 1 == 1).unwrap();
         let g = px.data()[(12 * 64 + i * 8 + 3) * 4 + 1] as f32;
@@ -285,7 +285,7 @@ fn a_child_that_is_over_is_dead_and_has_no_other() {
 #[test]
 #[allow(clippy::field_reassign_with_default)]
 fn the_strip_lies_where_it_is_taken_hold_of() {
-    let mut s = Strip::default();
+    let mut s = Strip::new(false);
     s.area = [64.0, 700.0, 1064.0, 800.0];
     let mut p = vec![Piece::whole(0, 0, 1000)];
     split(&mut p, 300, 1);
@@ -321,7 +321,7 @@ fn the_strip_lies_where_it_is_taken_hold_of() {
 fn a_hand_on_the_strip_does_what_it_shows() {
     let mut f = five();
     let mut now = std::time::Instant::now();
-    f.stands([0.0, 0.0, 900.0, strip::FOOT]);
+    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
     let (corner, middle) = (18.0 + 9.0, 18.0 + 40.0);
     let mut pull = |f: &mut Film, x: f32, y: f32, by: f32| {
         now += Duration::from_secs(1);
@@ -356,9 +356,9 @@ fn a_hand_on_the_strip_does_what_it_shows() {
     assert_eq!(f.now.iter().map(|p| p.a).collect::<Vec<_>>(), [150, 0]);
     // Done; it fails; nothing else is changed, and Done is still to do it.
     assert!(f.make(at).is_some());
-    let mut again = Film::new("x.mp4".into(), (640, 360), Some(Cut { due: true, ..f.cut().unwrap() }));
+    let mut again = Film::new("x.mp4".into(), (640, 360), Some(Cut { due: true, ..f.cut().unwrap() }), false);
     assert!(again.marked() && again.make(at).is_some_and(|o| o.pieces.len() == 2));
-    let mut again = Film::new("x.mp4".into(), (640, 360), f.cut());
+    let mut again = Film::new("x.mp4".into(), (640, 360), f.cut(), false);
     assert!(!again.marked() && again.make(at).is_none());
 }
 
@@ -366,7 +366,66 @@ fn a_hand_on_the_strip_does_what_it_shows() {
 fn five() -> Film {
     let said: String = (0..300).map(|i| format!("packet|stream_index=0|pts_time={:.3}|flags={}\n", i as f64 / 60.0, if i % 60 == 0 { "K__" } else { "___" })).collect();
     let reel = std::sync::Arc::new(parse(&(said + "stream|index=0|codec_type=video|width=640|height=360\nformat|duration=5.0\n")).unwrap());
-    Film::new("x.mp4".into(), (640, 360), Some(Cut { reels: vec![reel], steps: Default::default(), due: false }))
+    Film::new("x.mp4".into(), (640, 360), Some(Cut { reels: vec![reel], steps: Default::default(), due: false }), false)
+}
+
+/// Five seconds with sound: the same, and a lane under it.
+fn aloud() -> Film {
+    let mut reel = (*five().reels[0]).clone();
+    reel.sound = true;
+    Film::new("x.mp4".into(), (640, 360), Some(Cut { reels: vec![std::sync::Arc::new(reel)], steps: Default::default(), due: false }), true)
+}
+
+#[test]
+fn a_piece_is_as_loud_as_it_is_pulled() {
+    let mut now = std::time::Instant::now();
+    let key = |code| crate::view::Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false };
+    const M: u32 = 50;
+    // Without sound there is nothing of it: no lane, no sign, no key.
+    let mut f = five();
+    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
+    f.does(Sign::Mute, now);
+    [M, 12, 13].into_iter().for_each(|c| {
+        f.key(&key(c), now);
+    });
+    assert!(!f.marked() && !f.signs().contains(&Sign::Mute) && f.now == five().now);
+    assert!((0..200).all(|y| !matches!(f.grip(450.0, y as f32, now), Some(Grip::Loud(_)))));
+    let g = graph::graph(&f.reels, &f.now, 0, None);
+    assert!(g.sound.is_none() && !g.filter.contains(":a") && !g.filter.contains("[a]"));
+
+    let mut f = aloud();
+    f.stands([0.0, 0.0, 900.0, strip::foot(true)]);
+    let lane = 18.0 + 64.0 + 17.0;
+    assert_eq!((strip::foot(true) - strip::foot(false), f.grip(450.0, lane, now)), (34.0, Some(Grip::Loud(0))));
+    f.head = 150;
+    f.does(Sign::Split, now);
+    let mut pull = |f: &mut Film, x: f32, by: f32| {
+        now += Duration::from_secs(1);
+        assert!(f.press(x, lane, now));
+        (1..=5).for_each(|i| assert!(f.pull_to(x, lane + by * i as f32 / 5.0, now)));
+        f.settle(now);
+        now
+    };
+    // Down is less; of that piece alone; never more than double, nor less than none.
+    pull(&mut f, 700.0, 25.0);
+    assert_eq!((f.now[0].volume(), f.now[1].volume(), f.steps.made().len()), (100, 50, 2));
+    pull(&mut f, 700.0, 400.0);
+    assert_eq!(f.now[1].volume(), 0);
+    let at = pull(&mut f, 700.0, -400.0);
+    assert_eq!((f.now[1].volume(), f.now[1].long()), (super::LOUD, 150));
+    // A click there is no pull.
+    assert!(f.press(700.0, lane, at) && f.pull_to(702.0, lane + 2.0, at));
+    f.release(at);
+    assert_eq!((f.now[1].volume(), f.steps.made().len()), (super::LOUD, 4));
+    // Mute is mute, and back it is as loud as it was; so with Undo.
+    f.does(Sign::Mute, at);
+    assert_eq!((f.now[1].volume(), f.sign(Sign::Mute)), (0, MUTED));
+    f.does(Sign::Mute, at);
+    assert_eq!(f.now[1].volume(), super::LOUD);
+    f.key(&key(12), at);
+    assert!(f.now[1].volume() < super::LOUD);
+    (0..7).for_each(|_| f.undo(at));
+    assert!(!f.marked() && f.now.len() == 1 && f.now[0].volume() == 100);
 }
 
 /// Whatever is done to the pieces: the first frame after it is as bright
@@ -383,8 +442,8 @@ fn nothing_flashes_as_the_pieces_change() {
     // The pictures' part of the strip, and where something else is.
     let look = |f: &mut Film, now| {
         let mut cv = Canvas::Cpu(Pixmap::new(1000, 160).unwrap());
-        f.stands([50.0, 0.0, 950.0, strip::FOOT]);
-        f.foot(&mut cv, &mask, now, (strip::FOOT, 43.0), 1.0);
+        f.stands([50.0, 0.0, 950.0, strip::foot(false)]);
+        f.foot(&mut cv, &mask, now, (strip::foot(false), 43.0), 1.0);
         let px = cv.pixmap().unwrap();
         let light = |x: u32| (40..70).map(|y| px.pixel(x, y).unwrap().green() as f32).sum::<f32>() / 30.0;
         let mut not: Vec<f32> = f.spots(now).iter().flat_map(|s| [s.l, s.r]).collect();
@@ -468,7 +527,7 @@ fn a_fade_is_pulled_by_what_it_ends_with() {
         px.fill(tiny_skia::Color::from_rgba8(f.small[0].which[i].min(250) as u8, 0, 0, 255));
         f.takes(Seen::Small { of: 0, i, px }, now);
     }
-    f.stands([0.0, 0.0, 900.0, strip::FOOT]);
+    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
     let red = |f: &Film| f.photo((160, 90)).unwrap().pixel(80, 45).unwrap().red();
     assert!(red(&f) < 8);
     assert!(f.press(14.0, 27.0, now) && f.pull(194.0, now));
@@ -511,7 +570,7 @@ fn what_is_looked_at_stays() {
 #[test]
 fn the_large_picture_scrubs() {
     let (mut f, now) = (five(), std::time::Instant::now());
-    f.stands([0.0, 0.0, 900.0, strip::FOOT]);
+    f.stands([0.0, 0.0, 900.0, strip::foot(false)]);
     f.head = 150;
     f.does(Sign::Split, now);
     let was = f.now.clone();
@@ -577,4 +636,109 @@ fn one_that_is_killed_is_not_begun_again() {
     let by = write::by_hand;
     assert!(by(s(libc::SIGTERM), 0) && by(s(libc::SIGKILL), 9) && by(s(255 << 8), 9));
     assert!(!by(s(255 << 8), 0) && !by(s(1 << 8), 9) && !by(s(libc::SIGSEGV), 9) && !by(s(0), 9));
+}
+
+/// Every moment of a film's sound is another one: a tone that rises. So what
+/// is written says where each of it is from, and when it is heard.
+fn tone(t: f64) -> f64 {
+    0.5 * (std::f64::consts::TAU * (300.0 * t + 150.0 * t * t)).sin()
+}
+
+#[test]
+fn what_is_heard_is_in_step_with_what_is_seen() {
+    if !ready() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("dotshell-heard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mute = film(&dir, "m_dotshell.mp4", 200, "1");
+    let loud = dir.join("s_dotshell.mp4");
+    let ok = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-y", "-i"]).arg(&mute).args(["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*(300*t+150*t*t)):s=44100:d=3.34", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]).arg(&loud).status();
+    assert!(ok.unwrap().success());
+    let reels: Vec<Arc<Reel>> = [&loud, &mute].map(|f| Arc::new(Reel::read(f).unwrap())).to_vec();
+    assert_eq!((reels[0].sound, reels[1].sound), (true, false));
+    for seed in 0..8u32 {
+        let mut d = Dice(seed * 91 + 3);
+        let mut p = vec![Piece::whole(0, 0, 200), Piece::whole(1, 0, 200)];
+        if seed > 3 {
+            p.push(Piece::whole(20, 1, 200));
+        }
+        (2..3 + seed * 2).for_each(|id| does(&mut p, &mut d, 200, id));
+        p[0].loud = 50 + 25 * d.roll(4);
+        let last = p.len() - 1;
+        p[last].mute = seed == 5;
+        if !p.iter().any(|q| q.of == 0) {
+            continue;
+        }
+        let to = write::write(&reels, &p, &Kid::default(), |_| ()).unwrap_or_else(|e| panic!("{e:?}: {p:?}\n{:?}", graph::graph(&reels, &p, 0, None).sound));
+        assert!(Reel::read(&to).unwrap().sound);
+        let out = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(&to).args(["-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap().stdout;
+        let got: Vec<f64> = out.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect();
+        let all = long(&p) as usize * 800;
+        assert!(got.len().abs_diff(all) < 1100, "{} samples, not {all}", got.len());
+        // What should be heard, by what is seen there.
+        let s = starts(&p);
+        let mut want = vec![0.0; all];
+        for (i, q) in p.iter().enumerate() {
+            for j in 0..q.long() as usize * 800 {
+                let (t, left) = (j as f64 / 800.0, q.long() as f64 - j as f64 / 800.0);
+                let up = |n: u32, t: f64| if n > 0 { (t / n as f64).min(1.0) } else { 1.0 };
+                let next = p.get(i + 1).map_or(0, |n| n.over);
+                let k = up(q.ins, t) * up(q.outs, left) * up(q.over, t) * up(next, left);
+                let of = if reels[q.of].sound { tone((q.a as f64 + t) / 60.0) } else { 0.0 };
+                want[s[i] as usize * 800 + j] += of * k * q.volume() as f64 / 100.0;
+            }
+        }
+        // In parts of a fifth of a second: as loud, and at the same time.
+        for at in (2400..all.saturating_sub(12_000)).step_by(4_800) {
+            let power = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
+            let w = &want[at..at + 9_600];
+            let like = |lag: i64| w.iter().zip(&got[(at as i64 + lag) as usize..]).map(|(a, b)| a * b).sum::<f64>();
+            let best = (-2_400..=2_400i64).step_by(6).max_by(|a, b| like(*a).total_cmp(&like(*b))).unwrap();
+            let (a, b) = (power(w), power(&got[at..at + 9_600]));
+            assert!((a - b).abs() < 0.04, "{at}: {b} loud, not {a}, of {p:?}");
+            // (Where a part of it is silent, or two are heard, that says little.)
+            let thirds = w.chunks(1_600).map(power).fold(f64::MAX, f64::min);
+            let cross = p.iter().enumerate().any(|(i, q)| q.over > 0 && (s[i] as usize * 800) < at + 9_600 && (s[i] + q.over) as usize * 800 > at);
+            assert!(thirds < 0.1 || cross || best.abs() <= 96, "{at}: {} ms off, of {p:?}", best as f64 / 48.0);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Where a deep tone is cut from its middle to its other side it goes and
+/// comes; where it was only split nothing is to be heard of that.
+#[test]
+fn no_cut_clicks() {
+    if !ready() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("dotshell-clicks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mute = film(&dir, "m_dotshell.mp4", 120, "1");
+    let deep = dir.join("s_dotshell.mp4");
+    let ok = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-y", "-i"]).arg(&mute).args(["-f", "lavfi", "-i", "aevalsrc=0.6*cos(2*PI*51*t):s=48000:d=2", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]).arg(&deep).status();
+    assert!(ok.unwrap().success());
+    let reels = vec![Arc::new(Reel::read(&deep).unwrap())];
+    // How far it leaps from one sample to the next, and how quiet it gets.
+    let heard = |p: &[Piece]| {
+        let to = write::write(&reels, p, &Kid::default(), |_| ()).unwrap();
+        let out = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(&to).args(["-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap().stdout;
+        let v: Vec<f32> = out.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let v = &v[4_800..v.len() - 4_800];
+        // (A whole wave is 941 samples.)
+        let quiet = v.windows(941).step_by(97).map(|w| w.iter().fold(0f32, |a, b| a.max(b.abs()))).fold(1f32, f32::min);
+        (v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max), quiet)
+    };
+    let part = |id, a, b| Piece { a, b, ..Piece::whole(id, 0, 120) };
+    let (whole, split) = (heard(&[part(0, 0, 120)]), heard(&[part(0, 0, 50), part(1, 50, 120)]));
+    assert!(whole.0 < 0.006 && split.0 < 0.006 && whole.1 > 0.55 && split.1 > 0.55, "{whole:?} {split:?}");
+    // (Wherever in its wave that is.)
+    for from in 57..64 {
+        let cut = heard(&[part(0, 0, 50), part(1, from, 120)]);
+        assert!(cut.0 < 0.02, "{from}: a leap of {}", cut.0);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

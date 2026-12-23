@@ -311,6 +311,7 @@ fn main() {
                 d.volume = snd.volume;
                 d.muted = snd.muted;
                 app.st.sound = snd;
+                crate::take::ears(app);
             }
             Msg::Net(n) => {
                 d.wifi = n.signal;

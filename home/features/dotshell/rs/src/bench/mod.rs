@@ -68,9 +68,10 @@ pub fn mark(app: &mut App) {
 
 fn cut(app: &mut App, monitor: &str) {
     let had = app.st.contact.print.as_ref().and_then(|p| p.film.as_ref()?.cut.clone());
+    let loud = app.st.contact.print.as_ref().is_some_and(|p| p.film.as_ref().is_some_and(|f| f.sound));
     let Some(Goods::File(film)) = app.png.clone() else { return };
-    let lie = |shown| On::Film(Box::new(Film::new(film, shown, had)));
-    if !open_with(app, monitor, None, film::strip::FOOT, lie) {
+    let lie = |shown| On::Film(Box::new(Film::new(film, shown, had, loud)));
+    if !open_with(app, monitor, None, film::strip::foot(loud), lie) {
         return;
     }
     let Some(f) = app.st.bench.as_mut().and_then(|t| t.on.film_mut()) else { return };

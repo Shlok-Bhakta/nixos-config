@@ -62,6 +62,12 @@ pub struct Reel {
     /// of the shell's.
     pub px: (u32, u32),
     pub k: f32,
+    /// Where it hears what plays, if it does: an output's monitor.
+    pub sound: Option<String>,
+    /// It was to have sound, and has none.
+    pub deaf: bool,
+    /// And heard a microphone before it was ended: what it wrote is nobody's.
+    pub mic: bool,
     /// On its screen, and how large that is.
     pub place: Rect,
     pub size: (f32, f32),
@@ -85,7 +91,12 @@ impl Reel {
                 self.since = Some(now);
                 (Filming, Do::Show)
             }
-            // Before it filmed anything.
+            // Before it filmed anything. Perhaps for its sound: then it is
+            // one without.
+            (Starting(h), Ev::Exit) if self.sound.is_some() && (self.deaf || h == How::Cpu) => {
+                (self.sound, self.deaf) = (None, true);
+                (Starting(How::Gpu), Do::Start(How::Gpu))
+            }
             (Starting(How::Gpu), Ev::Exit) => (Starting(How::Cpu), Do::Start(How::Cpu)),
             (Starting(How::Cpu), Ev::Exit) => (Ending, Do::Fail),
             (Starting(h), Ev::Slow) => (Starting(h), Do::Kill),

@@ -12,8 +12,67 @@ pub struct Graph {
     pub reads: Vec<OsString>,
     /// Its picture ends as [v].
     pub filter: String,
+    /// Its sound, as [a], if there is any. (Of the same `reads`.)
+    pub sound: Option<String>,
     /// So many pictures.
     pub long: u32,
+}
+
+/// So many samples a second, and to one of the pictures.
+pub const HERTZ: u32 = 48_000;
+pub const EACH: u32 = HERTZ / RATE;
+/// Where the sound is cut it goes and comes in this many of them, 5 ms: less
+/// clicks, more is heard.
+const SOFT: u32 = 240;
+
+/// The sound of the pieces, from `skip` pictures on up to `n`. Each is as
+/// long as its pictures to the sample, whatever its film has there, so none
+/// is ever out of step with them.
+fn sound(reels: &[Arc<Reel>], p: &[Piece], skip: u32, n: u32) -> Option<String> {
+    if !p.iter().any(|q| reels[q.of].sound) {
+        return None;
+    }
+    let mut f = String::new();
+    for (i, q) in p.iter().enumerate() {
+        let r = &reels[q.of];
+        let all = q.long() * EACH;
+        let _ = if r.sound {
+            // (What is before it is cut off by its time, what is missing is
+            // silence.)
+            let from = r.first() + q.a as f64 / RATE as f64;
+            write!(f, "[{i}:a:0]atrim=start={from:.6},asetpts=PTS-{from:.6}/TB,aresample={HERTZ}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={all},atrim=end_sample={all}")
+        } else {
+            write!(f, "anullsrc=r={HERTZ}:cl=stereo,atrim=end_sample={all},aformat=sample_fmts=fltp:channel_layouts=stereo")
+        };
+        let _ = write!(f, ",asetpts=N/SR/TB");
+        if q.volume() != 100 {
+            let _ = write!(f, ",volume={:.2}", q.volume() as f32 / 100.0);
+        }
+        // (Two that go on where the other ends are one sound.)
+        let goes_on = |a: &Piece, b: &Piece| (a.of, a.b, a.volume(), b.over) == (b.of, b.a, b.volume(), 0);
+        let whole = |i: usize, j: usize| p.get(i).zip(p.get(j)).is_some_and(|(a, b)| goes_on(a, b));
+        let ins = if q.ins > 0 { q.ins * EACH } else if q.over > 0 || (i > 0 && whole(i - 1, i)) || (i == 0 && q.a == 0) { 0 } else { SOFT };
+        let crossed = p.get(i + 1).is_some_and(|n| n.over > 0);
+        let outs = if q.outs > 0 { q.outs * EACH } else if crossed || whole(i, i + 1) || (i + 1 == p.len() && q.b >= r.long) { 0 } else { SOFT };
+        if ins > 0 {
+            let _ = write!(f, ",afade=t=in:ss=0:ns={ins}");
+        }
+        if outs > 0 {
+            let _ = write!(f, ",afade=t=out:ss={}:ns={outs}", all - outs.min(all));
+        }
+        let _ = write!(f, "[s{i}];");
+    }
+    let mut had = "s0".to_string();
+    for (i, q) in p.iter().enumerate().skip(1) {
+        let next = format!("t{i}");
+        let _ = match q.over {
+            0 => write!(f, "[{had}][s{i}]concat=n=2:v=0:a=1[{next}];"),
+            n => write!(f, "[{had}][s{i}]acrossfade=ns={}:c1=tri:c2=tri[{next}];", n * EACH),
+        };
+        had = next;
+    }
+    let _ = write!(f, "[{had}]atrim=start_sample={}:end_sample={},asetpts=N/SR/TB[a]", skip * EACH, n * EACH);
+    Some(f)
 }
 
 /// From where on the pieces have to be made so that `n` comes out right: a
@@ -122,5 +181,5 @@ pub fn graph(reels: &[Arc<Reel>], p: &[Piece], from: u32, fit: Option<(u32, u32)
         let _ = write!(f, ",scale={w}:{h}:flags=area");
     }
     f += "[v]";
-    Graph { reads, filter: f, long: n - skip }
+    Graph { reads, sound: sound(reels, &p, skip, n), filter: f, long: n - skip }
 }
