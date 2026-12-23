@@ -158,6 +158,12 @@ fn main() {
         eprintln!("dotshell is already running");
         std::process::exit(0);
     }
+    // One heap for all threads: only of that one is the top given back
+    // (App::shrink, words/), and a thread's own would keep 15 MB of a reading.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
 
     let conn = Connection::connect_to_env().expect("no Wayland display");
     let (globals, queue) = registry_queue_init::<App>(&conn).expect("registry");

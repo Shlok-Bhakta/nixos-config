@@ -184,6 +184,12 @@ impl Reader {
             if !held(&l).off {
                 done(end);
             }
+            drop(png);
+            // (The page took many times the picture's room.)
+            #[cfg(target_env = "gnu")]
+            unsafe {
+                libc::malloc_trim(0);
+            }
         });
         Reader { id, leash }
     }
