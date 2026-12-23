@@ -385,10 +385,7 @@ fn nothing_flashes_as_the_pieces_change() {
         let mut cv = Canvas::Cpu(Pixmap::new(1000, 160).unwrap());
         f.stands([50.0, 0.0, 950.0, strip::FOOT]);
         f.foot(&mut cv, &mask, now, (strip::FOOT, 43.0), 1.0);
-        let px = match cv {
-            Canvas::Cpu(p) => p,
-            _ => unreachable!(),
-        };
+        let px = cv.pixmap().unwrap();
         let light = |x: u32| (40..70).map(|y| px.pixel(x, y).unwrap().green() as f32).sum::<f32>() / 30.0;
         let mut not: Vec<f32> = f.spots(now).iter().flat_map(|s| [s.l, s.r]).collect();
         not.push(strip::Strip::at(&f.now, &f.spots(now), f.head));
