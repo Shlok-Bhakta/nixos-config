@@ -2,6 +2,7 @@ use super::pieces::*;
 use super::reel::{parse, Reel};
 use super::strip::{clock, Spot, Strip};
 use super::*;
+use crate::osd::paint::Masks;
 use crate::take::child;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -239,9 +240,7 @@ fn the_strip_lies_where_it_is_taken_hold_of() {
 /// each is one step, and what could not be written is written the next time.
 #[test]
 fn a_hand_on_the_strip_does_what_it_shows() {
-    let said: String = (0..300).map(|i| format!("packet|stream_index=0|pts_time={:.3}|flags={}\n", i as f64 / 60.0, if i % 60 == 0 { "K__" } else { "___" })).collect();
-    let reel = std::sync::Arc::new(parse(&(said + "stream|index=0|codec_type=video|width=640|height=360\nformat|duration=5.0\n")).unwrap());
-    let mut f = Film::new("x.mp4".into(), (640, 360), Some(Cut { reels: vec![reel], steps: Default::default(), due: false }));
+    let mut f = five();
     let mut now = std::time::Instant::now();
     f.stands([0.0, 0.0, 900.0, strip::FOOT]);
     let (corner, middle) = (18.0 + 9.0, 18.0 + 40.0);
@@ -282,4 +281,68 @@ fn a_hand_on_the_strip_does_what_it_shows() {
     assert!(again.marked() && again.make(at).is_some_and(|o| o.pieces.len() == 2));
     let mut again = Film::new("x.mp4".into(), (640, 360), f.cut());
     assert!(!again.marked() && again.make(at).is_none());
+}
+
+/// Five seconds that nobody has.
+fn five() -> Film {
+    let said: String = (0..300).map(|i| format!("packet|stream_index=0|pts_time={:.3}|flags={}\n", i as f64 / 60.0, if i % 60 == 0 { "K__" } else { "___" })).collect();
+    let reel = std::sync::Arc::new(parse(&(said + "stream|index=0|codec_type=video|width=640|height=360\nformat|duration=5.0\n")).unwrap());
+    Film::new("x.mp4".into(), (640, 360), Some(Cut { reels: vec![reel], steps: Default::default(), due: false }))
+}
+
+/// Whatever is done to the pieces: the first frame after it is as bright
+/// everywhere as the one before it, but for the seams and the playhead.
+#[test]
+fn nothing_flashes_as_the_pieces_change() {
+    let (mut f, mut now) = (five(), std::time::Instant::now());
+    for (i, k) in f.small[0].which.clone().into_iter().enumerate() {
+        let mut px = Pixmap::new(320, 180).unwrap();
+        px.fill(tiny_skia::Color::from_rgba8(150 + (k / 3) as u8, 200, 190, 255));
+        f.takes(Seen::Small { of: 0, i, px }, now);
+    }
+    let mask = Masks::new(6);
+    // The pictures' part of the strip, and where something else is.
+    let look = |f: &mut Film, now| {
+        let mut cv = Canvas::Cpu(Pixmap::new(1000, 160).unwrap());
+        f.stands([50.0, 0.0, 950.0, strip::FOOT]);
+        f.foot(&mut cv, &mask, now, (strip::FOOT, 43.0), 1.0);
+        let px = match cv {
+            Canvas::Cpu(p) => p,
+            _ => unreachable!(),
+        };
+        let light = |x: u32| (40..70).map(|y| px.pixel(x, y).unwrap().green() as f32).sum::<f32>() / 30.0;
+        let mut not: Vec<f32> = f.spots(now).iter().flat_map(|s| [s.l, s.r]).collect();
+        not.push(strip::Strip::at(&f.now, &f.spots(now), f.head));
+        ((40..960).map(light).collect::<Vec<_>>(), not)
+    };
+    f.head = 120;
+    type Act = fn(&mut Film, std::time::Instant);
+    let acts: [(&str, Act); 13] = [
+        ("split", |f, t| f.does(Sign::Split, t)),
+        ("undo it", |f, t| f.undo(t)),
+        ("redo it", |f, t| f.redo(t)),
+        ("cross", |f, t| f.does(Sign::Cross, t)),
+        ("undo that", |f, t| f.undo(t)),
+        ("redo that", |f, t| f.redo(t)),
+        ("no cross", |f, t| f.does(Sign::Cross, t)),
+        ("elsewhere", |f, t| f.go(200, t)),
+        ("split again", |f, t| f.does(Sign::Split, t)),
+        ("remove", |f, t| f.does(Sign::Remove, t)),
+        ("undo the removal", |f, t| f.undo(t)),
+        ("redo the removal", |f, t| f.redo(t)),
+        ("undo it once more", |f, t| f.undo(t)),
+    ];
+    for (what, act) in acts {
+        for i in 0..40 {
+            now += Duration::from_millis(50);
+            look(&mut f, now + Duration::from_millis(i));
+        }
+        now += Duration::from_millis(500);
+        let (was, not) = look(&mut f, now);
+        act(&mut f, now);
+        let (is, not2) = look(&mut f, now);
+        let near = |x: usize| not.iter().chain(&not2).any(|n| (n - (x as f32 + 40.0)).abs() < 23.0);
+        let far = (0..was.len()).filter(|x| !near(*x)).map(|x| ((was[x] - is[x]).abs(), x)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        assert!(was.iter().sum::<f32>() > 30_000.0 && far.0 < 3.0, "{what}: {far:?} {} {}", was[far.1], is[far.1]);
+    }
 }

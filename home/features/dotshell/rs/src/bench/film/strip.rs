@@ -59,8 +59,10 @@ pub struct Strip {
     pub area: Rect,
     was: Vec<Spot>,
     run: Glide,
-    /// Pieces that went, on their way out.
-    gone: Vec<(Piece, Spot)>,
+    /// Pieces that went, on their way out; true: into one that is there.
+    gone: Vec<(Piece, Spot, bool)>,
+    /// Those of which one came up over the other, before that.
+    crossed: Vec<(u32, u32)>,
     goes: Glide,
     /// The piece in the pointer's hand.
     pub lift: Option<Spot>,
@@ -71,7 +73,7 @@ pub struct Strip {
 
 impl Default for Strip {
     fn default() -> Strip {
-        Strip { area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None }
+        Strip { area: [0.0; 4], was: vec![], run: Glide::still(1.0), gone: vec![], crossed: vec![], goes: Glide::still(1.0), lift: None, lit: HashMap::new(), level: None }
     }
 }
 
@@ -161,18 +163,23 @@ impl Strip {
         let ends = |v: &[Spot]| v.first().zip(v.last()).map(|(a, b)| (a.l.round(), b.r.round()));
         let to = self.fitted(p);
         let cut = to.len() != from.len() && ends(&from) == ends(&to) && pieces::long(p) == pieces::long(was) && self.lift.is_none();
-        self.gone.clear();
+        // It all begins as bright as it was: what is new is as what it is of,
+        // and what went into another lies on that until it has gone.
+        let of = |a: &Piece, b: &Piece| a.of == b.of && a.a < b.b && b.a < a.b;
+        for q in p.iter().filter(|q| !was.iter().any(|w| w.id == q.id)) {
+            if let Some(g) = was.iter().find(|w| of(q, w)).and_then(|w| self.lit.get(&w.id)) {
+                let k = g.get(now);
+                self.lit.insert(q.id, Glide::still(k));
+            }
+        }
+        self.gone = was.iter().zip(&from).filter(|(q, _)| !p.iter().any(|r| r.id == q.id)).map(|(q, s)| (*q, *s, cut && p.iter().any(|r| of(q, r)))).collect();
+        self.crossed = was.windows(2).filter(|w| w[1].over > 0).map(|w| (w[0].id, w[1].id)).collect();
+        self.goes = Glide::still(0.0);
+        self.goes.go(1.0, now, 0, LIGHT, Curve::Out);
         if cut {
             self.run = Glide::still(1.0);
             return;
         }
-        for (q, s) in was.iter().zip(&from) {
-            if !p.iter().any(|r| r.id == q.id) {
-                self.gone.push((*q, *s));
-            }
-        }
-        self.goes = Glide::still(0.0);
-        self.goes.go(1.0, now, 0, LIGHT, Curve::Out);
         self.was = from;
         self.run = Glide::still(0.0);
         self.run.go(1.0, now, 0, if self.lift.is_some() { AROUND } else { SETTLE }, Curve::Out);
@@ -188,7 +195,7 @@ impl Strip {
     }
 
     /// Where `n` is.
-    fn at(p: &[Piece], spots: &[Spot], n: u32) -> f32 {
+    pub fn at(p: &[Piece], spots: &[Spot], n: u32) -> f32 {
         let i = pieces::at(p, n);
         let (Some(s), Some(q)) = (spots.get(i), p.get(i)) else { return 0.0 };
         s.l + (s.r - s.l) * ((n - pieces::starts(p)[i]) as f32 / q.long() as f32).min(1.0)
@@ -272,8 +279,7 @@ impl Film {
 
     /// Out of black and into it: what is dark is dark in the strip, with the
     /// light's way up over it.
-    fn fades(&self, cv: &mut Canvas, mask: &Masks, i: usize, s: Spot, top: f32, a: f32) {
-        let q = self.now[i];
+    fn fades(cv: &mut Canvas, mask: &Masks, q: &Piece, s: Spot, top: f32, a: f32) {
         let scale = (s.r - s.l) / q.long() as f32;
         let (y0, y1) = (top + HOLES, top + HOLES + PICS);
         let mut dots = vec![];
@@ -304,7 +310,7 @@ impl Film {
     }
 
     /// One comes up over the other from `l` to `r`.
-    fn crossed(&self, cv: &mut Canvas, mask: &Masks, (l, r): (f32, f32), top: f32, a: f32) {
+    fn crossed(cv: &mut Canvas, mask: &Masks, (l, r): (f32, f32), top: f32, a: f32) {
         if r - l < 3.0 {
             return;
         }
@@ -389,8 +395,8 @@ impl Film {
             }
         }
         let i = self.now.iter().position(|p| p.id == q.id);
-        if let Some(i) = i.filter(|_| r - l > 4.0) {
-            self.fades(cv, mask, i, Spot { l, r, ..s }, top, a * (0.5 + 0.5 * light));
+        if r - l > 4.0 {
+            Self::fades(cv, mask, q, Spot { l, r, ..s }, top, a * (0.5 + 0.5 * light));
         }
         // Its holes, which are the film's too.
         let scale = (s.r - s.l) / q.long() as f32;
@@ -470,31 +476,44 @@ impl Film {
         let all = pieces::long(&self.now);
         let dots: Vec<_> = (0..=all / small).map(|i| i * small).map(|n| (Strip::at(&self.now, &spots, n).round() + 0.5, t + RULE / 2.0 - 0.5, if n % big == 0 { OVERLAY1 } else { SURFACE2 }.a(a))).collect();
         put(cv, mask, &dots);
-        // The pieces: those that go, those that are there, the one in the hand.
+        // The pieces: those that go, those that are there, the one in the hand;
+        // and over them those that go into one of these.
         let going = 1.0 - self.strip.goes.get(now);
-        if going > 0.0 {
-            for (q, s) in self.strip.gone.clone() {
-                self.piece(cv, mask, &q, s, top, a * going, now);
-            }
-        } else {
+        if going <= 0.0 {
             self.strip.gone.clear();
         }
         let up = self.strip.lift.map(|l| l.id);
+        let gone = self.strip.gone.clone();
+        for (q, s, _) in gone.iter().filter(|g| !g.2) {
+            self.piece(cv, mask, q, *s, top, a * going, now);
+        }
         for last in [false, true] {
             for (i, s) in spots.iter().enumerate().filter(|(_, s)| (Some(s.id) == up) == last) {
                 let q = self.now[i];
                 self.piece(cv, mask, &q, *s, top, a, now);
             }
         }
-        // What comes up over another: as it is, or would be if it is let go of.
-        for (i, n) in self.now.iter().enumerate().filter(|(i, q)| *i > 0 && q.over > 0 && up.is_none_or(|u| u != q.id && u != self.now[i - 1].id)).map(|(i, q)| (i, q.over)).collect::<Vec<_>>() {
-            let s = spots[i];
-            self.crossed(cv, mask, (s.l, s.l + (s.r - s.l) * n as f32 / self.now[i].long() as f32), top, a);
+        // (Not before that one has its light.)
+        for (q, s, _) in gone.iter().filter(|g| g.2) {
+            self.piece(cv, mask, q, *s, top, a * (2.0 * going).min(1.0), now);
         }
-        if let Some(h) = self.hold.as_ref().filter(|_| up.is_some()) {
-            for (i, n) in h.over.iter().filter(|o| o.1 > 0) {
-                let _ = n;
-                self.crossed(cv, mask, (spots[*i].l, spots[*i - 1].r), top, a);
+        // What comes up over another: as they lie now, on their way there and
+        // back as well, and as it would be if this were let go of.
+        let would = self.hold.iter().flat_map(|h| &h.over).filter(|o| o.1 > 0).map(|o| o.0);
+        let is = (1..self.now.len()).filter(|i| self.now[*i].over > 0 && up.is_none_or(|u| u != self.now[*i].id && u != self.now[*i - 1].id));
+        let mut pairs: Vec<(u32, u32, f32)> = is.chain(would).map(|i| (self.now[i - 1].id, self.now[i].id, 1.0)).collect();
+        if up.is_none() && (going > 0.0 || self.strip.run.busy(now)) {
+            for (l, r) in &self.strip.crossed {
+                if !pairs.iter().any(|p| (p.0, p.1) == (*l, *r)) {
+                    let k = if gone.iter().any(|g| g.0.id == *l || g.0.id == *r) { going } else { 1.0 };
+                    pairs.push((*l, *r, k));
+                }
+            }
+        }
+        let find = |id: u32| spots.iter().chain(gone.iter().map(|g| &g.1)).find(|s| s.id == id).copied();
+        for (l, r, k) in pairs {
+            if let Some((l, r)) = find(l).zip(find(r)) {
+                Self::crossed(cv, mask, (r.l, l.r), top, a * k);
             }
         }
         // The playhead: a column of dots, and its head among the seconds.
