@@ -286,8 +286,10 @@ pub fn run(path: &str, k: f32) -> i32 {
 }
 
 /// (The tour's.)
-pub fn at_once(px: &[u8], size: (u32, u32), k: f32) -> Vec<lay::Word> {
-    match read(program(), px, size, k, &Mutex::default()) {
+pub fn at_once(px: &[u8], size: (u32, u32), marks: &[Mark], k: f32) -> Vec<lay::Word> {
+    let mut px = px.to_vec();
+    legible(&mut px, size, marks);
+    match read(program(), &px, size, k, &Mutex::default()) {
         End::Words(w, text) => {
             println!("{text}");
             w

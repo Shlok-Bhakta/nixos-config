@@ -154,7 +154,7 @@ impl Marks {
         }
     }
 
-    /// The button is down on it, at this part of its width and height.
+    /// The button is down on it, there.
     pub fn press(&mut self, at: (f32, f32)) {
         let m = Mark { tool: self.tool, ink: self.ink, wide: ink::width(self.size, self.k), at: vec![self.pixel(at)] };
         self.touch(None, Some(&m));
@@ -243,15 +243,20 @@ impl Marks {
 
     // ---- How it is seen ----
 
+    fn zoom(&self) -> (f32, f32) {
+        (self.shown.0 as f32 / self.size.0 as f32, self.shown.1 as f32 / self.size.1 as f32)
+    }
+
     /// The screenshot's pixel there; one on its edge if that is outside.
     fn pixel(&self, (x, y): (f32, f32)) -> (f32, f32) {
-        (x.clamp(0.0, 1.0) * self.size.0 as f32, y.clamp(0.0, 1.0) * self.size.1 as f32)
+        let ((w, h), z) = ((self.size.0 as f32, self.size.1 as f32), self.zoom());
+        ((x / z.0).clamp(0.0, w), (y / z.1).clamp(0.0, h))
     }
 
     /// Of the tiles, which this part of the screenshot is in.
     fn stale(&mut self, p: Part) {
         let (w, h) = self.shown;
-        let z = (w as f32 / self.size.0 as f32, h as f32 / self.size.1 as f32);
+        let z = self.zoom();
         let cols = (w + TILE - 1) / TILE;
         // (One more all round: a fitted picture's pixel is a mean of several.)
         let on = |v: i32, by: i32, z: f32, most: i32| ((((v + by) as f32 * z) as i32 + by).clamp(0, most - 1)) / TILE;

@@ -131,11 +131,11 @@ impl Shoot {
     }
 
     fn read(&mut self, st: &mut State, now: Instant) {
-        let (Some(p), Some((px, size))) = (st.contact.print.as_mut().filter(|p| !p.leaving() && !p.away()), self.marked.clone()) else { return };
+        let (Some(p), Some((px, size))) = (st.contact.print.as_mut().filter(|p| !p.leaving() && !p.away()), self.raw.clone()) else { return };
         p.read = Some(Reading::new(now));
         let began = Instant::now();
         let (words, ms) = if std::env::var_os("DOTSHELL_TOUR_READ").is_some() {
-            let words = words::at_once(&px, size, p.k);
+            let words = words::at_once(&px, size, p.steps.made(), p.k);
             (words, began.elapsed().as_millis() as u64)
         } else {
             // (Lines of words where there may be none.)

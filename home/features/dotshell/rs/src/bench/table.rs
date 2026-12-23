@@ -4,8 +4,8 @@
 //
 // This is the place, whatever lies on it. What does (Marks: a screenshot and
 // what is drawn on it) is asked how large it is; for its signs, what they look
-// like and do, and which keys they have; to take the pointer, in parts of its
-// width and height; to undo and to do again; and to draw itself.
+// like and do, and which keys they have; to take the pointer, in the
+// screen's pixels from its corner; to undo and to do again; and to draw itself.
 //
 // Where the compositor scales the screen the surface has the screen's pixels
 // all the same, so a screenshot is as sharp as it was.
@@ -201,12 +201,12 @@ impl Table {
         (self.over, self.down, self.within) = (None, None, false);
     }
 
-    /// The place on what lies there, in parts of its width and height; and
-    /// how far off it that is, as the shell counts.
+    /// The place on what lies there, in the screen's pixels from its corner;
+    /// and how far off it that is, as the shell counts.
     fn at(&self, x: f32, y: f32) -> ((f32, f32), f32) {
         let [l, t, r, b] = self.place();
         let far = (l - x).max(x - r).max(t - y).max(y - b).max(0.0);
-        (((x - l) / (r - l), (y - t) / (b - t)), far)
+        ((x * self.k - self.lies[0] as f32, y * self.k - self.lies[1] as f32), far)
     }
 
     /// The row of signs: its plate, and each one's place.
