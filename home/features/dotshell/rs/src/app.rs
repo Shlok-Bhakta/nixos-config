@@ -17,6 +17,7 @@ use smithay_client_toolkit::{
             LoopHandle, RegistrationToken,
         },
         client::{
+            backend::ObjectId,
             globals::GlobalList,
             protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
             Connection, Dispatch, Proxy, QueueHandle, WEnum,
@@ -56,7 +57,7 @@ pub enum Kind {
     Toasts,
     Launcher,
     Tip,
-    /// The keybind cheatsheet.
+    /// The keybind cheatsheet, or a clip as a code (pocket.rs).
     Sheet,
     /// The volume/brightness pill (osd.rs).
     Osd,
@@ -210,6 +211,8 @@ pub struct App {
     /// The focus grab and the surface kind it closes when cleared.
     grab: Option<(grab::Grab, Kind)>,
     pub wins: Vec<Win>,
+    /// Those that were there after the last round of drawing.
+    stood: Vec<ObjectId>,
     /// Questions from `dotshell dialog`, by toast id, waiting for an answer.
     /// (asker, when it times out)
     pub dialogs: std::collections::HashMap<u32, (std::os::unix::net::UnixStream, Instant)>,
@@ -290,6 +293,7 @@ impl App {
             cut: Default::default(),
             grab: None,
             wins: vec![],
+            stood: vec![],
             dialogs: Default::default(),
             tip_timer: None,
             trace: None,
@@ -551,10 +555,17 @@ impl App {
         self.flush();
     }
 
-    /// A surface that had the pointer went. Hyprland gives the keyboard to the
-    /// last window then, though the launcher or the key list, which came
-    /// meanwhile, is to have it alone: it has to be asked for again.
-    pub fn listen(&mut self) {
+    /// Whenever a surface of ours goes (a toast, the volume, a print), Hyprland
+    /// gives the keyboard to the window under the pointer, or the last one,
+    /// though the launcher or the key list is there to have it alone: what
+    /// was typed went into that window. It has to be asked for again.
+    fn listen(&mut self) {
+        let now: Vec<_> = self.wins.iter().map(|w| w.layer.wl_surface().id()).collect();
+        let gone = self.stood.iter().any(|s| !now.contains(s));
+        self.stood = now;
+        if !gone {
+            return;
+        }
         let Some(kind) = self.wins.iter().map(|w| w.kind).find(|k| matches!(k, Kind::Launcher | Kind::Sheet)) else { return };
         // (Its grab would take this for a click somewhere else, and close it.)
         if let Some((g, _)) = self.grab.take() {
@@ -786,6 +797,7 @@ impl App {
         crate::clip::sweep(self);
         crate::cut::sweep(self);
         crate::contact::sweep(self);
+        self.listen();
         #[cfg(feature = "gpu")]
         if crate::gfx::gpu::with(|g| std::mem::take(&mut g.missing)) == Some(true) {
             // A cached drawing named a picture the GPU has let go: draw afresh.
@@ -1099,6 +1111,7 @@ impl App {
             ["cheats", "toggle"] => self.cheats(None),
             ["cheats", "open"] => self.cheats(Some(true)),
             ["cheats", "close"] => self.cheats(Some(false)),
+            ["pocket"] => crate::pocket::toggle(self),
             ["timer", rest @ ..] => {
                 if let Err(e) = crate::timer::command(&mut self.st, rest) {
                     return e;
@@ -1151,13 +1164,20 @@ impl App {
             self.close_kind(Kind::Sheet);
             return;
         }
+        let rows = crate::cheats::rows(&crate::sources::hypr("j/binds").unwrap_or_default());
+        self.sheet(Box::new(crate::cheats::CheatsView::new(rows)));
+    }
+
+    /// A card in the middle of the screen that has the keyboard, and nothing
+    /// else is open: the key list, or a clip as a code (pocket.rs).
+    pub fn sheet(&mut self, view: Box<dyn View>) {
         self.close_kind(Kind::Panel);
         self.close_kind(Kind::Launcher);
         self.close_kind(Kind::Blind);
-        let rows = crate::cheats::rows(&crate::sources::hypr("j/binds").unwrap_or_default());
+        self.close_kind(Kind::Sheet);
         let focused = self.st.bar.focused.clone();
         let Some(output) = self.output_named(&focused).or_else(|| self.outputs.outputs().next()) else { return };
-        self.open(Kind::Sheet, output, Box::new(crate::cheats::CheatsView::new(rows)));
+        self.open(Kind::Sheet, output, view);
         self.grab_for(Kind::Sheet);
     }
 

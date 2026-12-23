@@ -282,10 +282,7 @@ pub fn landed(app: &mut App) {
 /// The table is no more.
 pub fn away(app: &mut App) {
     app.st.bench = None;
-    if app.wins.iter().any(|w| w.kind == Kind::Table) {
-        app.close_kind(Kind::Table);
-        app.listen();
-    }
+    app.close_kind(Kind::Table);
 }
 
 /// After every round of drawing: neither outlives the print.

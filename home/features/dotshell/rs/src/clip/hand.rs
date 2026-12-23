@@ -189,6 +189,7 @@ impl Dispatch<crate::lock_notify::Notification, Strip> for App {
     fn event(app: &mut Self, _: &crate::lock_notify::Notification, event: crate::lock_notify::Event, _: &Strip, _: &Connection, _: &QueueHandle<Self>) {
         if matches!(event, crate::lock_notify::Event::Locked) {
             super::off(app);
+            crate::pocket::off(app);
         }
     }
 }

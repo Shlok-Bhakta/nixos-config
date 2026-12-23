@@ -60,6 +60,7 @@ mod messages;
 mod panels;
 mod phone;
 mod pilot;
+mod pocket;
 mod privacy;
 mod pw;
 mod shot;
@@ -523,6 +524,9 @@ fn main() {
         // A lock nobody told us of (no lock-notify): no print outlives it.
         if (contact::hand::any(app) || app.shot.is_some()) && idle::locked() {
             contact::purge(app);
+        }
+        if app.wins.iter().any(|w| w.kind == app::Kind::Sheet) && idle::locked() {
+            pocket::off(app);
         }
         if clip::any(app) && idle::locked() {
             clip::off(app);
