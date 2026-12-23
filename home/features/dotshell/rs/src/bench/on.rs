@@ -3,10 +3,11 @@
 // do; this passes that on to whichever it is.
 use super::film::{self, Film};
 use super::marks::{self, Made, Marks, Raw};
-use crate::contact::Rect;
+use crate::contact::{Ask, Rect};
 use crate::gfx::Canvas;
 use crate::osd::paint::Masks;
 use crate::ui::draw::Rgba;
+use crate::ui::text::Text;
 use crate::view::Key;
 use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 use std::time::Instant;
@@ -48,7 +49,6 @@ impl Sign {
 }
 
 impl On {
-    #[cfg(test)]
     pub fn marks(&self) -> Option<&Marks> {
         match self {
             On::Marks(m) => Some(m),
@@ -56,7 +56,6 @@ impl On {
         }
     }
 
-    #[cfg(test)]
     pub fn marks_mut(&mut self) -> Option<&mut Marks> {
         match self {
             On::Marks(m) => Some(m),
@@ -105,10 +104,10 @@ impl On {
         }
     }
 
-    pub fn rows(&self, s: Sign, chosen: bool) -> &'static [&'static str] {
+    pub fn rows(&self, s: Sign) -> &'static [&'static str] {
         match (self, s) {
             (On::Film(f), Sign::Film(s)) => f.sign(s),
-            (_, Sign::Marks(s)) => s.rows(chosen),
+            (_, Sign::Marks(s)) => s.rows(),
             _ => &[],
         }
     }
@@ -148,7 +147,10 @@ impl On {
 
     /// It has something open of its own, that Escape and Enter are for first.
     pub fn first(&mut self, k: &Key, now: Instant) -> bool {
-        self.film_mut().is_some_and(|f| f.shelf_key(k, now))
+        match self {
+            On::Marks(m) => m.first(k),
+            On::Film(f) => f.shelf_key(k, now),
+        }
     }
 
     /// The same for another button of the pointer.
@@ -202,12 +204,25 @@ impl On {
         self.film_mut().is_some_and(|f| f.press(x, y, now))
     }
 
-    /// The pointer is there and has hold of nothing; None: it is over
-    /// something else.
-    pub fn hover(&mut self, at: Option<(f32, f32)>, now: Instant) {
-        if let On::Film(f) = self {
-            f.hover(at, now);
+    /// The pointer has hold of nothing and is there: on the picture, in the
+    /// screen's pixels, and on the screen. None: it is over something else.
+    pub fn hover(&mut self, at: Option<((f32, f32), (f32, f32))>, now: Instant) {
+        match self {
+            On::Marks(m) => m.hover(at.map(|a| a.0)),
+            On::Film(f) => f.hover(at.map(|a| a.1), now),
         }
+    }
+
+    /// The pointer is at one of its signs.
+    pub fn nears(&mut self, s: Sign) {
+        if let (On::Marks(m), Sign::Marks(s)) = (self, s) {
+            m.nears(s);
+        }
+    }
+
+    /// What it wants done, by now.
+    pub fn asks(&mut self) -> Option<Ask> {
+        self.marks_mut()?.says.ask.take()
     }
 
     /// The pointer pulls: there on the picture, in the screen's pixels, and
@@ -229,7 +244,8 @@ impl On {
     /// What the pointer looks like. `within`: it is over the picture.
     pub fn points(&self, within: bool) -> Option<Shape> {
         match self {
-            On::Marks(m) => (m.held() || within).then_some(Shape::Crosshair),
+            On::Marks(m) if m.says.over() && !m.held() => Some(Shape::Pointer),
+            On::Marks(m) => (m.held() || within).then_some(if m.says.on { Shape::Text } else { Shape::Crosshair }),
             On::Film(f) => f.grips().map(|g| match g {
                 film::Grip::More => Shape::Pointer,
                 film::Grip::Head | film::Grip::Picture => Shape::ColResize,
@@ -293,9 +309,10 @@ impl On {
         }
     }
 
-    pub fn draw(&mut self, cv: &mut Canvas, at: Rect, a: f32, still: bool, now: Instant) {
+    /// `says`: how much is seen of what a picture says.
+    pub fn draw(&mut self, cv: &mut Canvas, at: Rect, a: f32, still: bool, says: Option<(f32, &mut Text)>, now: Instant) {
         match self {
-            On::Marks(m) => m.draw(cv, at, a, still),
+            On::Marks(m) => m.draw(cv, at, a, still, says, now),
             On::Film(f) => f.draw(cv, at, a, now),
         }
     }
@@ -310,6 +327,9 @@ impl On {
     }
 
     pub fn busy(&self, now: Instant) -> bool {
-        matches!(self, On::Film(f) if f.busy(now))
+        match self {
+            On::Marks(m) => m.says.busy(now),
+            On::Film(f) => f.busy(now),
+        }
     }
 }

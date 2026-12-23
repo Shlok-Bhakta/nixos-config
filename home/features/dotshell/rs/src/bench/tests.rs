@@ -1,11 +1,11 @@
-use super::marks::ink::{changed, develop, legible, struck, width, Mark, Paper, Tool};
+use super::marks::ink::{changed, develop, struck, width, Mark, Paper, Tool};
 use super::steps::Steps;
 use super::*;
 use crate::contact::{shrink, Ask, Print, PrintView, Scrim};
 use crate::gfx::Canvas;
 use crate::ui::text::Text;
 use crate::view::{keys, Cx, Key, Out, Pointer, View, BTN_LEFT as LEFT};
-use crate::words::{lay, Reading};
+use crate::words::lay;
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -162,6 +162,10 @@ fn a_word_scribbled_over_is_no_word_for_the_reader() {
     ] {
         assert!(!struck(word, &[m]), "{what}");
     }
+    // Hidden, if only its end; but not by what hides the next line.
+    let hide = |a, b| [line(Tool::Hide, 0, &[a, b])];
+    assert!(struck(word, &hide((90.0, 45.0), (180.0, 70.0))) && struck(word, &hide((200.0, 66.0), (158.0, 48.0))));
+    assert!(!struck(word, &hide((90.0, 63.0), (180.0, 90.0))) && !struck(word, &hide((166.0, 40.0), (180.0, 70.0))));
 }
 
 /// Text on a ground, as a terminal has it, hidden: whatever it says and
@@ -190,13 +194,6 @@ fn nothing_hidden_can_be_guessed_back() {
         // And over it a hidden mark is hidden as well.
         let with = develop(&Paper { px: &px, w: 200, h: 44 }, &[line(Tool::Pencil, 0, &[(20.0, 20.0), (90.0, 25.0), (150.0, 20.0)]), hole.clone()], [0, 0, 200, 44]);
         assert!(with == secret);
-        // Nor does the reader get to see it.
-        let blank = |s: &[u8]| {
-            let mut px = s.to_vec();
-            legible(&mut px, (200, 44), &[line(Tool::Pencil, 0, &[(1.0, 1.0), (190.0, 2.0)]), hole.clone()]);
-            px
-        };
-        assert!(blank(&px) == blank(&of("").0) && blank(&px)[..2000] == px[..2000]);
     }
 }
 
@@ -535,40 +532,57 @@ fn it_turns_round_wherever_it_is() {
 
 // ---- The words -----------------------------------------------------------------
 
+/// The text tool: what the pointer is pulled over is copied, and a code opens
+/// whatever tool it is.
 #[test]
-fn the_print_waits_for_the_words_and_shows_them() {
-    let raw = shot(640, 420);
-    let mut d = Desk::new(&raw, 1.0, (1920.0, 1080.0));
-    let mut v = PrintView::new(d.print());
-    let mut look = |d: &mut Desk| {
-        let mut cv = Canvas::Cpu(tiny_skia::Pixmap::new(400, 300).unwrap());
-        d.with(|cx| v.draw(cx, &mut cv));
-        (cv.pixmap().unwrap().clone(), v.animating(d.now))
-    };
-    let home = look(&mut d).0;
-    let now = d.now;
-    d.st.contact.print.as_mut().unwrap().read = Some(Reading::new(now));
-    // At once something is to be seen, and it stays for as long as it takes.
-    d.now += ms(17);
-    assert!(look(&mut d).0.data() != home.data());
-    d.now += ms(7_500);
-    assert!(look(&mut d).1 && d.print().lit(d.now) == 8 && !d.print().leaving());
-    let words = lay::words("5\t1\t1\t1\t1\t1\t64\t42\t64\t42\t90\tone\n5\t1\t1\t1\t1\t2\t320\t210\t64\t42\t90\ttwo\n", 1.0, 0.0, 999.0);
-    let now = d.now;
-    d.st.contact.print.as_mut().unwrap().read.as_mut().unwrap().found(&words, (640, 420), now);
-    assert_eq!(d.print().read.as_ref().unwrap().count(), Some(2));
-    d.now += ms(400);
-    let (lit, moves) = look(&mut d);
-    assert!(!moves, "it stands");
-    // Where they are, and nowhere else. (The photo is 229 x 150 at 40, 40.)
-    let changed = |x: u32, y: u32| lit.pixel(40 + x, 40 + y) != home.pixel(40 + x, 40 + y);
-    assert!(changed(30, 20) && changed(120, 80) && !changed(80, 20) && !changed(30, 80));
-    d.now += ms(500);
-    assert!(look(&mut d).0.data() != lit.data(), "their number");
-    // Then its eight dots go on, from the first.
-    d.now += ms(1300);
-    let (last, moves) = look(&mut d);
-    assert!(last.data() == home.data() && !moves);
+fn its_words_are_copied_and_its_code_opens() {
+    use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+    let raw = shot(900, 600);
+    for k in [1.0, 1.5] {
+        let mut d = Desk::new(&raw, k, (1920.0, 1080.0));
+        let mut v = d.lay(&raw);
+        let bare = d.draw(&mut v);
+        let says = |d: &mut Desk, what, all| d.st.bench.as_mut().unwrap().on.marks_mut().unwrap().says_are(what, all);
+        let link = "https://example.org/cat";
+        says(&mut d, What::Codes, vec![lay::Word::alone([600.0, 300.0, 760.0, 460.0], link.into(), 0)]);
+        d.draw(&mut v);
+        assert!(v.animating(d.now));
+        d.now += ms(200);
+        assert!(d.draw(&mut v).data() != bare.data() && !v.animating(d.now));
+        // Clicked with the pencil it opens; pulled, that is a line.
+        d.stroke(&mut v, (700.0, 400.0), (701.0, 400.0));
+        assert_eq!((d.asked(), v.points()), (vec![Ask::Follow(link.into())], Some(Shape::Pointer)));
+        assert!(!d.table().on.marked());
+        d.stroke(&mut v, (700.0, 400.0), (500.0, 100.0));
+        assert_eq!((d.asked(), d.table().on.marks().unwrap().steps.made().len()), (vec![], 1));
+        // The words are asked for once, by the key or as the pointer nears.
+        assert_eq!(d.key(&mut v, 20, false, false), [Ask::Words]);
+        let table = lay::words("5\t1\t1\t1\t1\t1\t64\t42\t64\t22\t90\tone\n5\t1\t1\t1\t1\t2\t140\t42\t64\t22\t90\ttwo\n5\t1\t1\t1\t2\t1\t64\t92\t64\t22\t90\tthree\n", 1.0, 0.0, 999.0);
+        says(&mut d, What::Words, table);
+        assert_eq!(d.key(&mut v, 20, false, false), []);
+        d.draw(&mut v);
+        d.now += ms(200);
+        d.draw(&mut v);
+        assert!(!v.animating(d.now));
+        d.stroke(&mut v, (90.0, 50.0), (190.0, 55.0));
+        assert_eq!((d.asked(), v.points()), (vec![Ask::Copy("one two".into())], Some(Shape::Text)));
+        // Ctrl+C is that again, and all of them are to be had with Ctrl+A.
+        assert_eq!(d.key(&mut v, 46, true, false), [Ask::Copy("one two".into())]);
+        assert!(matches!(&d.key(&mut v, 30, true, false)[..], [Ask::Copy(t)] if t.starts_with("one two\n") && t.ends_with("three")));
+        assert!(d.table().on.marks().unwrap().says.took);
+        // What is hidden is not among them; undone, it is there again.
+        d.key(&mut v, 35, false, false);
+        d.stroke(&mut v, (130.0, 30.0), (230.0, 75.0));
+        d.key(&mut v, 20, false, false);
+        d.stroke(&mut v, (70.0, 50.0), (300.0, 55.0));
+        assert_eq!(d.asked(), [Ask::Copy("one".into())]);
+        d.key(&mut v, 44, true, false);
+        d.stroke(&mut v, (70.0, 50.0), (300.0, 55.0));
+        assert_eq!(d.asked(), [Ask::Copy("one two".into())]);
+        // With nothing chosen Ctrl+C is for the picture.
+        d.stroke(&mut v, (400.0, 550.0), (401.0, 550.0));
+        assert_eq!((d.asked(), d.key(&mut v, 46, true, false)), (vec![], vec![Ask::Done]));
+    }
 }
 
 /// The sign that opens it, and what a print without a pointer looks like.
@@ -590,8 +604,8 @@ fn its_signs_are_there_with_the_pointer_and_not_before() {
     d.now += ms(130);
     draw(&mut d, &mut v);
     let r = v.input().unwrap();
-    assert_eq!(r.len(), 3);
-    for (i, want) in [(1, Ask::Mark), (2, Ask::Words)] {
+    assert_eq!(r.len(), 2);
+    for (i, want) in [(1, Ask::Mark)] {
         let (x, y) = ((r[i].0 + r[i].2 / 2) as f32, (r[i].1 + r[i].3 / 2) as f32);
         assert!(x < 32.0 && x > 0.0 && v.clickable(x, y));
         d.with(|cx| v.pointer(cx, &Pointer::Motion(x, y)));

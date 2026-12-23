@@ -1,31 +1,30 @@
 // The Loupe: what a photographer looks at a contact print through.
 // `dotshell msg pick` freezes the screens as a screenshot does, without the
-// lattice; round the pointer the screen's own pixels are dots large enough to
+// lattice; round the pointer the screen's own pixels are large enough to
 // tell apart, and under them is what colour the one in the middle has. A
 // click copies that ("#cba6f7"), and it runs out over all of the others.
 //
 // What is seen comes from the picture the compositor gave (capture.rs), not
 // from what is shown of it: no lattice, scale or blend is in a colour.
-use super::{put, Rect};
-use crate::gfx::Canvas;
-use crate::osd::paint::Masks;
+use super::Rect;
+use crate::gfx::{Canvas, Pic};
 use crate::theme::*;
-use crate::ui::dots::{led_text, led_text_w, LED_H};
 use crate::ui::draw::Rgba;
 use crate::ui::flow::{Curve, Glide};
+use crate::ui::text::{Style, Text};
 use crate::ui::{rrect, rrect_border};
+use crate::view::out_cubic;
 use std::time::Instant;
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 /// So many pixels to each side of the one in the middle.
 pub const FAR: i32 = 6;
 pub const SIDE: i32 = 2 * FAR + 1;
-/// From one of its dots to the next, and how large they are.
-const PITCH: f32 = 11.0;
-const DOT: f32 = 9.0;
-/// The glass, and the light round it.
-const GLASS: f32 = 78.0;
-const LAMP: f32 = 84.0;
-const LIGHTS: u32 = 88;
+/// How large one of them is, and the round glass they are seen in.
+const PIXEL: f32 = 12.0;
+const GLASS: f32 = 74.0;
+/// The ring round it, in the colour.
+const RING: f32 = 7.0;
 /// The colour runs out from the middle, so many ms to a pixel; and all goes.
 const RUNS: f32 = 15.0;
 pub const LEAVES: (u64, u64) = (190, 110);
@@ -33,32 +32,32 @@ pub const LEAVES: (u64, u64) = (190, 110);
 const RESTS: u64 = 110;
 
 const MOCHA: [(&str, u32); 26] = [
-    ("ROSEWATER", 0xf5e0dc),
-    ("FLAMINGO", 0xf2cdcd),
-    ("PINK", 0xf5c2e7),
-    ("MAUVE", 0xcba6f7),
-    ("RED", 0xf38ba8),
-    ("MAROON", 0xeba0ac),
-    ("PEACH", 0xfab387),
-    ("YELLOW", 0xf9e2af),
-    ("GREEN", 0xa6e3a1),
-    ("TEAL", 0x94e2d5),
-    ("SKY", 0x89dceb),
-    ("SAPPHIRE", 0x74c7ec),
-    ("BLUE", 0x89b4fa),
-    ("LAVENDER", 0xb4befe),
-    ("TEXT", 0xcdd6f4),
-    ("SUBTEXT1", 0xbac2de),
-    ("SUBTEXT0", 0xa6adc8),
-    ("OVERLAY2", 0x9399b2),
-    ("OVERLAY1", 0x7f849c),
-    ("OVERLAY0", 0x6c7086),
-    ("SURFACE2", 0x585b70),
-    ("SURFACE1", 0x45475a),
-    ("SURFACE0", 0x313244),
-    ("BASE", 0x1e1e2e),
-    ("MANTLE", 0x181825),
-    ("CRUST", 0x11111b),
+    ("Rosewater", 0xf5e0dc),
+    ("Flamingo", 0xf2cdcd),
+    ("Pink", 0xf5c2e7),
+    ("Mauve", 0xcba6f7),
+    ("Red", 0xf38ba8),
+    ("Maroon", 0xeba0ac),
+    ("Peach", 0xfab387),
+    ("Yellow", 0xf9e2af),
+    ("Green", 0xa6e3a1),
+    ("Teal", 0x94e2d5),
+    ("Sky", 0x89dceb),
+    ("Sapphire", 0x74c7ec),
+    ("Blue", 0x89b4fa),
+    ("Lavender", 0xb4befe),
+    ("Text", 0xcdd6f4),
+    ("Subtext 1", 0xbac2de),
+    ("Subtext 0", 0xa6adc8),
+    ("Overlay 2", 0x9399b2),
+    ("Overlay 1", 0x7f849c),
+    ("Overlay 0", 0x6c7086),
+    ("Surface 2", 0x585b70),
+    ("Surface 1", 0x45475a),
+    ("Surface 0", 0x313244),
+    ("Base", 0x1e1e2e),
+    ("Mantle", 0x181825),
+    ("Crust", 0x11111b),
 ];
 
 pub type Colour = [u8; 3];
@@ -74,21 +73,12 @@ pub fn parse(s: &str) -> Option<Colour> {
     Some([r, g, b])
 }
 
-/// A place full of dots in a colour, as the loupe has them: how the
-/// clipboard's history shows one.
-pub fn field(cv: &mut Canvas, [l, t, r, b]: Rect, dot: f32, c: Colour) {
-    let pitch = dot + 2.0;
-    let of = |from: f32, to: f32| {
-        let n = ((to - from + 2.0) / pitch).floor();
-        (n as i32, from + ((to - from - n * pitch + 2.0) / 2.0).round())
-    };
-    let ((cols, x), (rows, y)) = (of(l, r), of(t, b));
+/// A place in a colour: how the clipboard's history shows one.
+pub fn field(cv: &mut Canvas, [l, t, r, b]: Rect, c: Colour) {
+    rrect(cv, l, t, r - l, b - t, 5.0, ink(c));
     // (A dark one is no hole.)
     if c.iter().all(|v| *v < 0x38) {
-        rrect(cv, l, t, r - l, b - t, 5.0, SURFACE2);
-    }
-    for i in 0..cols * rows {
-        rrect(cv, x + (i % cols) as f32 * pitch, y + (i / cols) as f32 * pitch, dot, dot, dot / 2.0, ink(c));
+        rrect_border(cv, l, t, r - l, b - t, 5.0, SURFACE2);
     }
 }
 
@@ -158,61 +148,60 @@ impl Loupe {
 
     /// Over a screen `size` large with `scale` pixels to one of the shell's,
     /// `k` of it.
-    pub fn draw(&self, cv: &mut Canvas, mask: &Masks, size: (f32, f32), scale: (f32, f32), k: f32, now: Instant) {
+    pub fn draw(&self, cv: &mut Canvas, text: &mut Text, size: (f32, f32), scale: (f32, f32), k: f32, now: Instant) {
         let (Some((_, at)), Some(mid)) = (&self.at, self.colour()) else { return };
         if k <= 0.0 {
             return;
         }
         let (x, y) = (((at.0 as f32 + 0.5) / scale.0).floor() + 0.5, ((at.1 as f32 + 0.5) / scale.1).floor() + 0.5);
         let ran = self.taken.map_or(-1.0, |t| now.saturating_duration_since(t.1).as_secs_f32() * 1000.0 / RUNS);
-        rrect(cv, x - GLASS, y - GLASS, 2.0 * GLASS, 2.0 * GLASS, GLASS, CRUST.a(k));
+        // (It opens from the middle.)
+        let up = out_cubic(k);
+        let round = |cv: &mut Canvas, r: f32, c: Rgba| rrect(cv, x - r, y - r, 2.0 * r, 2.0 * r, r, c.a(k));
+        let glass = GLASS * (0.6 + 0.4 * up);
+        // The ring has the colour, with a dark and a light edge: it is seen
+        // on any ground, whatever colour that is.
+        round(cv, glass + RING + 2.0, CRUST);
+        round(cv, glass + RING + 1.0, SURFACE2);
+        round(cv, glass + RING, ink(mid));
+        round(cv, glass + 1.0, CRUST);
+        let mut px = Vec::with_capacity(self.cells.len() * 4);
         for (i, c) in self.cells.iter().enumerate() {
-            let (u, v) = ((i as i32 % SIDE - FAR) as f32, (i as i32 / SIDE - FAR) as f32);
-            let far = u.hypot(v);
-            let Some(c) = c.filter(|_| far < FAR as f32 + 0.4) else { continue };
-            // (They come from the middle, too.)
-            let r = DOT / 2.0 * (k * 2.0 - far / FAR as f32).clamp(0.0, 1.0);
-            if r < 0.4 {
-                continue;
-            }
+            let far = ((i as i32 % SIDE - FAR) as f32).hypot((i as i32 / SIDE - FAR) as f32);
             let m = (ran - far).clamp(0.0, 1.0);
-            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * m).round() as u8;
-            let c = Rgba(mix(c[0], mid[0]), mix(c[1], mid[1]), mix(c[2], mid[2]), k);
-            rrect(cv, x + u * PITCH - r, y + v * PITCH - r, 2.0 * r, 2.0 * r, r, c);
+            // (Where the screen ends is nothing, and the colour runs over it.)
+            let c = c.unwrap_or([CRUST.0, CRUST.1, CRUST.2]);
+            px.extend((0..3).map(|n| (c[n] as f32 + (mid[n] as f32 - c[n] as f32) * m).round() as u8).chain([255]));
+        }
+        if let Some(p) = tiny_skia::IntSize::from_wh(SIDE as u32, SIDE as u32).and_then(|s| Pixmap::from_vec(px, s)) {
+            let half = SIDE as f32 * PIXEL / 2.0;
+            let pp = PixmapPaint { opacity: k, quality: FilterQuality::Nearest, ..Default::default() };
+            let t = Transform::from_row(PIXEL, 0.0, 0.0, PIXEL, x - half, y - half);
+            cv.draw_image_clipped(&Pic::new(p), &pp, t, (x - glass, y - glass, 2.0 * glass, 2.0 * glass, glass));
         }
         // Which one it is: light in dark, so it shows on any.
         if self.taken.is_none() {
-            let e = PITCH / 2.0 + 1.0;
-            rrect_border(cv, x - e - 1.0, y - e - 1.0, 2.0 * e + 2.0, 2.0 * e + 2.0, 5.0, CRUST.a(k));
-            rrect_border(cv, x - e, y - e, 2.0 * e, 2.0 * e, 4.0, TEXT.a(k));
+            let e = PIXEL / 2.0;
+            for (e, c) in [(e + 2.0, CRUST), (e + 1.0, TEXT)] {
+                rrect_border(cv, x - e, y - e, 2.0 * e, 2.0 * e, 2.0, c.a(k));
+            }
         }
-        // The lamp round it has its colour; a dark one's is seen by its edge.
-        let ground: Vec<_> = (0..LIGHTS)
-            .map(|i| {
-                let a = i as f32 / LIGHTS as f32 * std::f32::consts::TAU;
-                (x + a.sin() * LAMP, y - a.cos() * LAMP, ink(mid).a(k))
-            })
-            .collect();
-        rrect_border(cv, x - LAMP - 3.0, y - LAMP - 3.0, 2.0 * LAMP + 6.0, 2.0 * LAMP + 6.0, LAMP + 3.0, CRUST.a(0.8 * k));
-        rrect_border(cv, x - GLASS - 1.0, y - GLASS - 1.0, 2.0 * GLASS + 2.0, 2.0 * GLASS + 2.0, GLASS + 1.0, SURFACE2.a(k));
-        put(cv, mask, &ground);
         // And what it is: under the glass, or over it where the screen ends.
         let called = self.called.map(|(n, g)| (n, if self.taken.is_some() { g.end() } else { g.get(now) })).filter(|c| c.1 > 0.0);
-        let h = LED_H + 16.0;
-        let place = |w: f32, row: f32| -> Rect {
-            let below = y + LAMP + 12.0 + 2.0 * h + 6.0 <= size.1;
+        let h = 30.0;
+        let mut say = |s: &str, row: f32, wide: f32, c: Rgba, a: f32| {
+            let (tw, th) = text.measure(s, Style::new(15.0, c), None);
+            let w = (tw + 24.0).max(wide);
+            let below = y + GLASS + RING + 12.0 + 2.0 * h + 6.0 <= size.1;
             let l = (x - w / 2.0).round().clamp(8.0, (size.0 - w - 8.0).max(8.0));
-            let t = if below { y + LAMP + 12.0 + row * (h + 6.0) } else { y - LAMP - 12.0 - h - row * (h + 6.0) };
-            [l, t.floor(), w, h]
-        };
-        let mut say = |s: &str, row: f32, c: Rgba, a: f32| {
-            let [l, t, w, h] = place(led_text_w(s) + 20.0, row);
+            let t = if below { y + GLASS + RING + 12.0 + row * (h + 6.0) } else { y - GLASS - RING - 12.0 - h - row * (h + 6.0) }.floor();
             rrect(cv, l, t, w, h, 8.0, CRUST.a(0.94 * a));
-            led_text(cv, l + 10.0, t + 8.0, s, c.a(a), 0.0, 0);
+            text.draw(cv, l + ((w - tw) / 2.0).round(), t + ((h - th) / 2.0).round(), s, Style::new(15.0, c.a(a)), None);
         };
-        say(&hex(mid).to_uppercase(), 0.0, if self.taken.is_some() { GREEN } else { TEXT }, k);
+        // (As it is copied; and one is as wide as the other.)
+        say(&hex(mid), 0.0, 96.0, if self.taken.is_some() { GREEN } else { TEXT }, k);
         if let Some((n, a)) = called {
-            say(n, 1.0, SUBTEXT0, a * k);
+            say(n, 1.0, 0.0, SUBTEXT0, a * k);
         }
     }
 }

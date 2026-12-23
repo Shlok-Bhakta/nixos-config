@@ -23,11 +23,12 @@ A workspace's number turns green when a long command in a terminal there has
 ended, red if it failed (src/pilot.rs).
 
 A screenshot lies in the corner for a while, to be dragged somewhere
-(src/contact); its pencil opens it on a bench where it can be drawn on, and
-its letter copies the words in it, or what a QR code says (src/words). A
+(src/contact); its pencil opens it on a bench where it can be drawn on. A QR
+code in it is framed there, with where it leads: a click opens that. With the
+text tool (T) the words the pointer is pulled over are copied (src/words). A
 recording (src/take) has scissors there instead: cutting, fades, how loud
 each piece is, and other films beside it (src/bench/film). On the frozen
-screen E and T go there at once, and S has a recording hear what is played.
+screen E goes there at once, and S has a recording hear what is played.
 
 Layer surfaces are drawn only when what they show changes, by one of two
 renderers: on the GPU (Vulkan, the default) or with tiny-skia into

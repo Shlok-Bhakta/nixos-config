@@ -133,14 +133,12 @@ pub fn way(from: f32, to: f32, back: bool, first: bool) -> bool {
     to - from < if first { 0.0 } else if back { TURNS } else { -TURNS }
 }
 
-/// Where a screenshot goes first: its corner; to the table to be marked; or
-/// its words are read on the way.
+/// Where a screenshot goes first: its corner, or the table to be marked.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum To {
     #[default]
     Print,
     Mark,
-    Words,
 }
 
 impl To {
@@ -149,7 +147,6 @@ impl To {
         match self {
             To::Print => None,
             To::Mark => Some((signs::PENCIL, RED)),
-            To::Words => Some((signs::LETTER, YELLOW)),
         }
     }
 }
@@ -294,7 +291,7 @@ pub struct Scrim {
     pub film: bool,
     /// It is to have sound; false: and there is none to be had.
     pub sound: Option<bool>,
-    /// It is to be marked, or read; and until there is a box the sign that
+    /// It is to be marked; and until there is a box the sign that
     /// says so goes with the pointer.
     pub to: To,
     pub sign: Option<(f32, f32)>,
@@ -493,7 +490,7 @@ impl View for SelectView {
                 if !over {
                     f.lattice.toward(1.0, now, OPENS);
                 }
-                l.draw(cv, &self.mask, f.size, f.scale(), f.lattice.get(now), now);
+                l.draw(cv, cx.text, f.size, f.scale(), f.lattice.get(now), now);
                 self.busy = f.lattice.busy(now) || l.busy(now);
             } else {
                 f.lattice = Glide::still(0.0);
@@ -633,7 +630,6 @@ impl View for SelectView {
         // E and T, before the box or while it is drawn; once more, and it is
         // a plain one again.
         const E: u32 = 18;
-        const T: u32 = 20;
         // A film has S, for its sound.
         const S: u32 = 31;
         if let (S, Some(s)) = (k.code, cx.st.contact.sel.as_mut().filter(|s| !s.over && s.film)) {
@@ -642,7 +638,6 @@ impl View for SelectView {
         }
         let to = match k.code {
             E => To::Mark,
-            T => To::Words,
             _ => return,
         };
         if let Some(s) = cx.st.contact.sel.as_mut().filter(|s| !s.over && !s.film) {

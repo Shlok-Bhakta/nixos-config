@@ -16,12 +16,10 @@
 // down, the holes turn red one after the other, and with the last it is dust
 // and its file in the trash.
 //
-// With the pointer on it, that of a screenshot has two signs at its left
-// edge: a pencil, and it flies back out to be marked (bench/); a letter, and
-// the words in it are read. A film's has one, scissors: it is cut there, and
-// while the new film is written its eight holes say how far that is.
-// While they are, a row of dots goes over it; then
-// they light up where they are.
+// With the pointer on it, it has a sign at its left edge. A screenshot's is a
+// pencil, and it flies back out to be marked and read (bench/). A film's is
+// scissors: it is cut there, and while the new film is written its eight
+// holes say how far that is.
 use super::select::{Rect, Scrim};
 use super::{put, Ask};
 use crate::bench::film::{eyes::Kid, Cut, SCISSORS};
@@ -33,7 +31,6 @@ use crate::ui::draw::Rgba;
 use crate::ui::flow::{Curve, Glide};
 use crate::ui::{rrect, rrect_border};
 use crate::view::{out_cubic, Cx, Out, Pointer, Spec, View, BTN_LEFT};
-use crate::words::Reading;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use std::time::{Duration, Instant};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
@@ -53,9 +50,9 @@ const LAMPS: u32 = 8;
 const LAMP_STEP: f32 = 8.0;
 
 /// What a print has at its edge for the pointer: the dots, their colour, and
-/// what a click there asks for. A screenshot can be marked and read.
+/// what a click there asks for. A screenshot can be marked.
 type Sign = (&'static [&'static str], Rgba, Ask);
-const PICTURE: &[Sign] = &[(signs::PENCIL, RED, Ask::Mark), (signs::LETTER, YELLOW, Ask::Words)];
+const PICTURE: &[Sign] = &[(signs::PENCIL, RED, Ask::Mark)];
 /// A film can be cut.
 const FILM: &[Sign] = &[(SCISSORS, LAVENDER, Ask::Mark)];
 
@@ -197,7 +194,6 @@ pub struct Print {
     /// 1: its signs are out; and the one under the pointer.
     peek: Glide,
     sign: Option<usize>,
-    pub read: Option<Reading>,
 }
 
 /// A number for a grain, 0-1, the same every time.
@@ -334,18 +330,12 @@ impl Print {
             held: false,
             peek: Glide::still(0.0),
             sign: None,
-            read: None,
         }
     }
 
     /// It goes to the table before it has ever been in its corner.
     pub fn start_out(&mut self, now: Instant) {
         self.out = Some((now, 0.0));
-    }
-
-    /// When all of it is there to be looked at.
-    pub fn sharp(&self, now: Instant) -> Instant {
-        now + Duration::from_secs_f32((SHARP - self.t(now)).max(0.0) / 1000.0)
     }
 
     pub fn photo_size(&self) -> (u32, u32) {
@@ -489,15 +479,14 @@ impl Print {
 
     /// Runs its clock: which dots are lit, and that it goes with the last.
     fn tick(&mut self, now: Instant) {
-        let reads = self.read.as_ref().is_some_and(|r| r.busy(now));
         if let Saved::Yes(at) = self.saved {
-            if !reads && now >= at + SAID && self.dust.end() == 0.0 {
+            if now >= at + SAID && self.dust.end() == 0.0 {
                 self.leave(now, false);
             }
             return;
         }
         let stays = self.film.as_ref().is_some_and(|f| f.stays);
-        let run = !reads && !stays && !self.works() && !self.away() && self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
+        let run = !stays && !self.works() && !self.away() && self.t(now) >= SHARP && !self.hover && !self.lifted && self.pressed.is_none() && self.dust.end() == 0.0;
         match (run, self.since) {
             (true, None) => self.since = Some(now),
             (false, Some(s)) => {
@@ -529,9 +518,6 @@ impl Print {
 
     /// When it looks another way next, if nothing happens.
     fn next(&self, now: Instant) -> Option<Duration> {
-        if let Some(d) = self.read.as_ref().and_then(|r| r.next(now)) {
-            return Some(d);
-        }
         if let Saved::Yes(at) = self.saved {
             return Some((at + SAID).saturating_duration_since(now));
         }
@@ -587,7 +573,6 @@ impl Print {
 
     pub fn busy(&self, now: Instant) -> bool {
         self.peek.busy(now)
-            || self.read.as_ref().is_some_and(|r| r.moves(now))
             || self.away() && self.t(now) > 0.0
             || self.born.is_some() && !self.away() && self.t(now) < SHARP || self.dust.busy(now) || self.there.busy(now) || self.film.as_ref().is_some_and(|f| f.toss.busy(now))
     }
@@ -670,10 +655,6 @@ impl Print {
         }
         if photo > 0.0 {
             cv.draw_image((self.photo_at.0 - dx) as i32, (self.photo_at.1 - dy) as i32, self.picture(now), &PixmapPaint { opacity: photo, ..Default::default() }, Transform::identity());
-        }
-        if let Some(r) = self.read.as_ref().filter(|_| photo > 0.0) {
-            let at = [self.photo_at.0 - dx, self.photo_at.1 - dy, self.photo.width() as f32, self.photo.height() as f32];
-            r.draw(cv, mask, now, at, (x, y, w, h), photo);
         }
         if plate > 0.0 {
             let lit = self.lit(now);

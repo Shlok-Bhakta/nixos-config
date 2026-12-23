@@ -775,7 +775,7 @@ impl LauncherView {
             }
             let thumb = item.image.is_some() || item.colour.is_some();
             if let Some(c) = item.colour {
-                loupe::field(pm, [lx + 88.0, cy - 17.0, lx + 144.0, cy + 17.0], 6.0, c);
+                loupe::field(pm, [lx + 88.0, cy - 17.0, lx + 144.0, cy + 17.0], c);
             }
             if let Some(id) = &item.image {
                 rrect(pm, lx + 88.0, cy - 17.0, 56.0, 34.0, 5.0, SURFACE0);

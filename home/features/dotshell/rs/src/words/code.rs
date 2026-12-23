@@ -1,6 +1,5 @@
-// A QR code in the picture: what it says is taken in place of the words, or
-// as their last line where it is a small part of what was taken. Who
-// looks for one is this program once more, for that and no longer
+// The QR codes in a picture, where they are and what they say. Who looks for
+// them is this program once more, for that and no longer
 // (`dotshell --codes`): a picture is anybody's, and one that is too much for
 // the library is not to be the end of the shell.
 use super::{held, lay::Word, talk, Leash};
@@ -11,14 +10,6 @@ use serde_json::json;
 use std::io::{Read, Write};
 use std::process::Command;
 use std::sync::Mutex;
-
-/// Any smaller part of the picture, and it is the words that are wanted too.
-const PART: f32 = 1.0 / 8.0;
-
-/// Whether they are what the picture was taken for.
-pub fn all(codes: &[Word], (w, h): (u32, u32)) -> bool {
-    codes.iter().any(|c| (c.at[2] - c.at[0]) * (c.at[3] - c.at[1]) >= w as f32 * h as f32 * PART)
-}
 
 /// The codes in a picture, from the top. Blocks.
 pub(super) fn codes(program: &std::ffi::OsStr, rgba: &[u8], (w, h): (u32, u32), leash: &Mutex<Leash>) -> Vec<Word> {

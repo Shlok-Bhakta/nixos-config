@@ -25,6 +25,7 @@ use crate::app::{App, Kind};
 use crate::contact::hand::{Goods, Png};
 use crate::contact::{capture, Rect};
 use crate::state::State;
+use crate::words::What;
 use smithay_client_toolkit::reexports::calloop::channel;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use film::Film;
@@ -48,7 +49,6 @@ pub fn mark(app: &mut App) {
         Some(Goods::Picture(p)) => Some(p.clone()),
         _ => None,
     }) else { return };
-    crate::words::hush(app);
     app.negative = Some(png.clone());
     if !open(app, &monitor, None) {
         return;
@@ -144,6 +144,7 @@ fn laid(app: &mut App, of: &Arc<Png>, raw: Option<Raw>) {
                 p.go_on(Instant::now());
             }
             app.dirty_kind(Kind::Table);
+            crate::words::ask(app, What::Codes);
         }
         None => back(app),
     }
@@ -159,6 +160,7 @@ pub fn begin(app: &mut App, from: Rect, raw: Raw) {
         if let Some(t) = app.st.bench.as_mut() {
             t.on.lay(raw, t.grows());
         }
+        crate::words::ask(app, What::Codes);
     } else {
         // (There is no such screen any more.)
         crate::contact::end(app);
@@ -246,10 +248,26 @@ pub fn done(app: &mut App) {
         match made {
             Made::Film(order) => film::write::give(app, Some(order)),
             Made::Same if app.st.contact.print.as_ref().is_some_and(|p| p.film.is_some()) => film::write::give(app, None),
+            // (The words you have just taken are not put away for a picture
+            // that is as it was.)
+            Made::Same if app.st.bench.as_ref().and_then(|t| t.on.marks()).is_some_and(|m| m.says.took) => {}
             made => marks::give(app, made),
         }
         lands(app);
     }
+}
+
+/// A code on it was clicked: where it leads is opened, by Hyprland (a browser
+/// that starts with it is nobody's child here). The picture goes to its
+/// corner, with what was drawn on it.
+pub fn follow(app: &mut App, link: &str) {
+    // (Nothing but a link gets this far, but it comes from a picture.)
+    if crate::pocket::host(link).is_none() {
+        return;
+    }
+    let marked = app.st.bench.as_ref().is_some_and(|t| t.on.marked());
+    if marked { done(app) } else { back(app) }
+    crate::sources::dispatch(&crate::launcher::apps::exec(&format!("xdg-open {}", crate::launcher::apps::sh_quote(link))));
 }
 
 /// Escape, or something else that wants the screen: as before. The marks made
@@ -324,10 +342,6 @@ pub fn away(app: &mut App) {
 
 /// After every round of drawing: neither outlives the print.
 pub fn sweep(app: &mut App) {
-    let there = app.st.contact.print.as_ref().is_some_and(|p| !p.leaving());
-    if !there && app.reader.is_some() {
-        crate::words::hush(app);
-    }
     let table = app.wins.iter().any(|w| w.kind == Kind::Table);
     if app.st.bench.is_some() && !table {
         // The compositor took it away.
@@ -344,7 +358,6 @@ pub fn sweep(app: &mut App) {
 
 /// The print is no more, or the session locks: at once.
 pub fn end(app: &mut App) {
-    app.reader = None;
     app.negative = None;
     away(app);
 }

@@ -168,7 +168,7 @@ fn the_loupe_shows_the_pixels_there_are() {
     // And back, from the clipboard's history; nothing else is a colour.
     assert_eq!(super::loupe::parse(" #CBA6f7\n"), Some([0xcb, 0xa6, 0xf7]));
     assert!(["cba6f7", "#cba6f", "#cba6f7ff", "#+ba6f7", "#cba6f7 is mauve", "#ééé"].iter().all(|s| super::loupe::parse(s).is_none()));
-    assert_eq!((hex([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf8])), ("#cba6f7".into(), Some("MAUVE"), None));
+    assert_eq!((hex([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf7]), name([0xcb, 0xa6, 0xf8])), ("#cba6f7".into(), Some("Mauve"), None));
 }
 
 /// By hand and by key, and once.
@@ -203,7 +203,7 @@ fn a_click_picks_the_colour_under_it() {
     d.now = t + ms(400);
     let of = |p: &tiny_skia::Pixmap, x, y| p.pixel(x, y).map(|c| [c.red(), c.green(), c.blue()]).unwrap();
     let p = d.draw(&mut v, 400, 300);
-    assert_eq!((of(&p, 100, 90), of(&p, 111, 90), p.pixel(300, 200).unwrap().alpha()), (blue, [200, 30, 30], 0));
+    assert_eq!((of(&p, 100, 90), of(&p, 112, 90), p.pixel(300, 200).unwrap().alpha()), (blue, [200, 30, 30], 0));
     assert!(!v.animating(d.now) && !v.done());
     // It runs out over the others, and all of it goes.
     let now = d.now;
@@ -211,7 +211,7 @@ fn a_click_picks_the_colour_under_it() {
     assert_eq!(d.st.contact.sel.as_mut().unwrap().picked(now), None, "once");
     d.now = now + ms(60);
     let p = d.draw(&mut v, 400, 300);
-    assert_eq!((of(&p, 111, 90), of(&p, 100 + 55, 90)), (blue, [200, 30, 30]));
+    assert_eq!((of(&p, 112, 90), of(&p, 100 + 60, 90)), (blue, [200, 30, 30]));
     d.now = now + ms(180);
     assert_eq!(of(&d.draw(&mut v, 400, 300), 100 + 55, 90), blue);
     d.now = now + ms(310);

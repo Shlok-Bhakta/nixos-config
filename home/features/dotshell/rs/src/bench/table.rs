@@ -59,9 +59,9 @@ pub enum Sign {
 }
 
 impl Sign {
-    fn rows(self, on: &On, chosen: bool) -> &'static [&'static str] {
+    fn rows(self, on: &On) -> &'static [&'static str] {
         match self {
-            Sign::On(s) => on.rows(s, chosen),
+            Sign::On(s) => on.rows(s),
             Sign::Undo => signs::UNDO,
             Sign::Redo => signs::REDO,
             Sign::Away => signs::AWAY,
@@ -69,9 +69,9 @@ impl Sign {
         }
     }
 
-    /// The room it has, whichever way it looks.
+    /// The room it has.
     fn wide(self, on: &On) -> f32 {
-        let all = signs::wide(self.rows(on, true)) + 2.0 * PAD;
+        let all = signs::wide(self.rows(on)) + 2.0 * PAD;
         if let Sign::On(s) = self { all * on.room(s) } else { all }
     }
 
@@ -398,7 +398,10 @@ impl TableView {
                 rrect(cv, x + 2.0, y + 4.0, w - 4.0, h - 8.0, 8.0, SURFACE0.a(v * if chosen { 1.0 } else { 0.6 }));
             }
             let up = if let Sign::On(s) = s { t.on.room(s) } else { 1.0 };
-            signs::draw(cv, s.rows(&t.on, chosen), (x, y, w, h), c.a(c.3 * v * up));
+            match s {
+                Sign::On(on::Sign::Marks(super::marks::Sign::Ink(_))) => signs::ink(cv, (x, y, w, h), c.a(c.3 * v), chosen, over),
+                _ => signs::draw(cv, s.rows(&t.on), (x, y, w, h), c.a(c.3 * v * up)),
+            }
             self.hits.push(crate::ui::Hit { x, y, w, h, id: s.name() });
         }
         t.on.draw_foot(cv, &self.mask, now, area, (row, ROW), v);
@@ -423,7 +426,9 @@ impl TableView {
         for (x, y, w, h) in [(x - e, y - e, r - x + 2.0 * e, e), (x - e, b, r - x + 2.0 * e, e), (x - e, y, e, b - y), (r, y, e, b - y)] {
             fill_rect(cv, x, y, w, h, SURFACE2.a(v));
         }
-        t.on.draw(cv, at, a, !t.seen, now);
+        // (What it says is over it once it lies there.)
+        let says = (t.from.is_none() && p.t(now) <= 0.0 && v > 0.0).then_some((v, &mut *cx.text));
+        t.on.draw(cv, at, a, !t.seen, says, now);
     }
 }
 
@@ -504,7 +509,10 @@ impl View for TableView {
                     t.moved.get_or_insert(cx.now);
                 } else {
                     t.over = t.sign_at(screen, x, y);
-                    t.on.hover(t.over.is_none().then_some((x, y)), cx.now);
+                    t.on.hover(t.over.is_none().then_some((at, (x, y))), cx.now);
+                    if let Some(Sign::On(s)) = t.over {
+                        t.on.nears(s);
+                    }
                 }
             }
             Pointer::Leave => {
@@ -541,6 +549,7 @@ impl View for TableView {
         }
         self.points = t.on.points(t.within && t.over.is_none());
         self.hand = t.over.is_some();
+        cx.out.extend(t.on.asks().map(Out::Contact));
     }
 
     fn key(&mut self, cx: &mut Cx, k: &Key) {
@@ -550,7 +559,7 @@ impl View for TableView {
         const Y: u32 = 21;
         const Z: u32 = 44;
         if !k.alt && !k.logo && t.on.first(k, cx.now) {
-            return;
+            return cx.out.extend(t.on.asks().map(Out::Contact));
         }
         let sign = match (k.ctrl, k.code) {
             _ if k.alt || k.logo => None,
@@ -567,5 +576,6 @@ impl View for TableView {
         if let Some(s) = sign {
             cx.out.extend(t.does(s, cx.now).map(Out::Contact));
         }
+        cx.out.extend(t.on.asks().map(Out::Contact));
     }
 }

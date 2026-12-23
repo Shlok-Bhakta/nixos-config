@@ -324,11 +324,20 @@ fn ground(p: &Paper, hole: Part) -> [u8; 3] {
     c.map(|v| ((v * 2 + grey * 3) / 5) as u8)
 }
 
-/// A word there has been scribbled over, or a good part of it: the pencil has
-/// been over a third of a few letters beside each other. (Under it, round it
-/// or across one letter is something else.)
+/// A word there is hidden, if only a letter of it. Or it has been scribbled
+/// over, or a good part of it: the pencil has been over a third of a few
+/// letters beside each other. (Under it, round it or across one letter is
+/// something else.)
 pub fn struck(at: [f32; 4], marks: &[Mark]) -> bool {
     const LETTER: usize = 6;
+    let under = |m: &Mark| {
+        let Some((p, q)) = m.at.first().zip(m.at.last()).filter(|_| m.tool == Tool::Hide && m.any()) else { return false };
+        let over = |a: f32, b: f32, lo: f32, hi: f32| a.max(b).min(hi) - a.min(b).max(lo);
+        over(p.0, q.0, at[0], at[2]) > 0.0 && over(p.1, q.1, at[1], at[3]) > 0.15 * (at[3] - at[1])
+    };
+    if marks.iter().any(under) {
+        return true;
+    }
     let ([l, t, r, b], lines) = (at, marks.iter().filter(|m| m.tool == Tool::Pencil));
     let near = [l as i32 - 9, t as i32 - 9, r as i32 + 10, b as i32 + 10];
     let lines: Vec<(Seg, f32)> = lines.flat_map(|m| m.segs().into_iter().map(|s| (s, m.wide / 2.0))).filter(|(s, w)| meets(around(s, *w), near)).collect();
@@ -351,20 +360,4 @@ pub fn struck(at: [f32; 4], marks: &[Mark]) -> bool {
         run = if hit.count() * 3 >= LETTER * LETTER * 2 { run + 1 } else { 0 };
         run >= n.min(3)
     })
-}
-
-/// The picture for a reader: without the lines over its words, and with
-/// nothing where something is hidden.
-pub fn legible(px: &mut [u8], (w, h): (u32, u32), marks: &[Mark]) {
-    let (w, h) = (w as i32, h as i32);
-    for m in marks {
-        let p = Paper { px, w, h };
-        let Some(r) = m.hidden(&p) else { continue };
-        let c = ground(&p, r);
-        for y in r[1]..r[3] {
-            for q in px[((y * w + r[0]) * 4) as usize..][..((r[2] - r[0]) * 4) as usize].chunks_exact_mut(4) {
-                q[..3].copy_from_slice(&c);
-            }
-        }
-    }
 }

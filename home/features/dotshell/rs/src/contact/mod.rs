@@ -61,12 +61,15 @@ pub enum Ask {
     Save,
     /// Film (take/): the file goes to the trash.
     Toss,
-    /// The pencil (bench/) and the letter (words/); and from the table, done or as
-    /// before.
+    /// The pencil (bench/); and from the table, done or as before.
     Mark,
-    Words,
     Done,
     Back,
+    /// From there too: its words are wanted (words/); these are, on the
+    /// clipboard; and where a code leads is opened.
+    Words,
+    Copy(String),
+    Follow(String),
 }
 
 /// The shell's 3 px dots, centred on (x, y).
@@ -95,8 +98,8 @@ impl Contact {
     /// The picture is taken: the lattices go, but for that screen's, which
     /// the print takes along. `full`: a fullscreen window has that screen,
     /// and no print comes in front of it: its
-    /// lattice says that the picture is taken. (Unless it is to be marked or
-    /// read, which you asked for.)
+    /// lattice says that the picture is taken. (Unless it is to be marked,
+    /// which you asked for.)
     pub fn take(&mut self, monitor: &str, cut: [u32; 4], now: Instant, photo: impl FnOnce(u32, u32) -> tiny_skia::Pixmap) {
         let Some(sel) = self.sel.as_mut() else { return };
         let Some(f) = sel.field(monitor) else { return };
@@ -128,7 +131,13 @@ pub fn handle(app: &mut App, ask: Ask) {
         Ask::Save => hand::save(app),
         Ask::Toss => crate::take::toss(app),
         Ask::Mark => bench::mark(app),
-        Ask::Words => words::ask(app),
+        Ask::Words => words::ask(app, words::What::Words),
+        Ask::Copy(text) if !crate::idle::locked() => {
+            app.copy(text);
+            app.flush();
+        }
+        Ask::Follow(link) if !crate::idle::locked() => bench::follow(app, &link),
+        Ask::Copy(_) | Ask::Follow(_) => {}
         Ask::Done => bench::done(app),
         Ask::Back => {
             bench::back(app);
@@ -198,7 +207,7 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
     let to = app.st.contact.sel.as_ref().map_or(To::Print, |s| s.to);
     // On the clipboard before anything else happens. (One that is to be
     // marked is not there until it is, nor in the clipboard's history: there
-    // may be something on it to hide. One that is read: its words are.)
+    // may be something on it to hide.)
     let size = (cut[2], cut[3]);
     let rgba = std::sync::Arc::new(rgba);
     let png = hand::encode(rgba.clone(), size);
@@ -207,7 +216,7 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
         app.flush();
     }
     app.st.contact.take(monitor, cut, now, |w, h| shrink(&rgba, size, (w, h)));
-    (app.png, app.negative, app.reader) = (None, None, None);
+    (app.png, app.negative) = (None, None);
     let place = app.st.contact.sel.as_ref().and_then(|s| s.field(monitor)).map(|f| f.place(cut));
     match place.filter(|_| app.st.contact.print.is_some()) {
         Some(from) if to == To::Mark => {
@@ -220,9 +229,6 @@ fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {
         Some(_) => {
             drop(rgba);
             send(app, hand::Goods::Picture(png), monitor);
-            if to == To::Words {
-                words::ask(app);
-            }
         }
         None => {}
     }

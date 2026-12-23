@@ -1,11 +1,13 @@
 // Its signs, in the bar's dots.
 use crate::art;
 use crate::gfx::Canvas;
+use crate::theme::CRUST;
 use crate::ui::dots::{icon_sized, icon_sized_size, LED_DOT, LED_GAP};
 use crate::ui::draw::Rgba;
+use crate::ui::rrect;
 
 pub const PENCIL: &[&str] = &["....##.", "...####", "..#.##.", ".#.#.#.", "#...#..", "#..#...", "###...."];
-pub const LETTER: &[&str] = &[".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"];
+pub const TEXT: &[&str] = &["#######", "#..#..#", "...#...", "...#...", "...#...", "...#...", "..###.."];
 pub const ARROW: &[&str] = &["..#####", ".....##", "....#.#", "...#..#", "..#...#", ".#.....", "#......"];
 pub const BOX: &[&str] = &["#######", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#######"];
 pub const HIDE: &[&str] = &["#.#.#.#", ".#.#.#.", "#.#.#.#", ".#.#.#.", "#.#.#.#", ".#.#.#.", "#.#.#.#"];
@@ -13,9 +15,19 @@ pub const UNDO: &[&str] = &["..#....", ".#.....", "#####..", ".#...#.", "..#...#
 pub const REDO: &[&str] = &["....#..", ".....#.", "..#####", ".#...#.", "#...#..", "#......", ".###..."];
 pub const AWAY: &[&str] = art::CLOSE;
 pub const DONE: &[&str] = art::CHECK;
-/// An ink, chosen and not.
-pub const INK: &[&str] = &[".###.", "#####", "#####", "#####", ".###."];
-pub const DOT: &[&str] = &["##", "##"];
+/// The room for an ink.
+pub const INK: &[&str] = &["#####"];
+
+/// An ink in the middle of that place: a ring round it, and it is the one.
+pub fn ink(cv: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), c: Rgba, chosen: bool, over: bool) {
+    let (x, y) = ((x + w / 2.0).round(), (y + h / 2.0).round());
+    let mut round = |r: f32, c: Rgba| rrect(cv, x - r, y - r, 2.0 * r, 2.0 * r, r, c);
+    if chosen {
+        round(11.0, c);
+        round(9.0, CRUST.a(c.3));
+    }
+    round(if chosen || over { 7.0 } else { 6.0 }, c);
+}
 
 /// How wide it is.
 pub fn wide(rows: &[&str]) -> f32 {

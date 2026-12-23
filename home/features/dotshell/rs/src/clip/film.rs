@@ -8,7 +8,8 @@ use crate::launcher::service::Clip;
 use crate::state::State;
 use crate::theme::*;
 use crate::ui::dots::{led_text, led_text_w, LED_H};
-use crate::ui::draw::{fill_rect, Rgba};
+use crate::ui::draw::Rgba;
+use crate::ui::rrect;
 use crate::ui::text::{Style, Text};
 use tiny_skia::{PixmapPaint, Transform};
 
@@ -151,11 +152,11 @@ fn cel(text: &mut Text, preview: &str, f: &Frame) -> Option<Pic> {
         // A colour is seen as one.
         (None, Ok(s)) if loupe::parse(s).is_some() => {
             let c = loupe::parse(s)?;
-            loupe::field(&mut pm, [8.0, 8.0, FW as f32 - 8.0, FH as f32 - 8.0], 9.0, c);
+            loupe::field(&mut pm, [8.0, 8.0, FW as f32 - 8.0, FH as f32 - 8.0], c);
             let says = s.trim().to_uppercase();
-            // (In the place of four whole rows of them.)
-            fill_rect(&mut pm, 0.0, 44.0, FW as f32, 44.0, BASE);
-            led_text(&mut pm, ((FW as f32 - led_text_w(&says)) / 2.0).round(), ((FH as f32 - LED_H) / 2.0).round(), &says, TEXT, 0.0, 0);
+            let (w, y) = (led_text_w(&says) + 20.0, ((FH as f32 - LED_H) / 2.0).round());
+            rrect(&mut pm, ((FW as f32 - w) / 2.0).round(), y - 8.0, w, LED_H + 16.0, 8.0, CRUST.a(0.94));
+            led_text(&mut pm, ((FW as f32 - w) / 2.0).round() + 10.0, y, &says, TEXT, 0.0, 0);
         }
         (None, Ok(s)) => write(text, &mut pm, &tidy(s), TEXT),
         // Neither a picture nor text: what cliphist has to say of it.

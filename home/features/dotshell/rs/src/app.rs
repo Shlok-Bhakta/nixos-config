@@ -192,9 +192,8 @@ pub struct App {
     pub hushed: Option<Instant>,
     /// The print's picture, and the print while the pointer has it.
     pub png: Option<crate::contact::hand::Goods>,
-    /// The screenshot under a marked one, and who reads the words in it.
+    /// The screenshot under a marked one.
     pub negative: Option<std::sync::Arc<crate::contact::hand::Png>>,
-    pub reader: Option<crate::words::Reader>,
     pub reads: u32,
     pub lift: Option<crate::contact::hand::Lift>,
     /// Dropped, on programs that are not done with it.
@@ -283,7 +282,6 @@ impl App {
             child: None,
             png: None,
             negative: None,
-            reader: None,
             reads: 0,
             lift: None,
             given: vec![],
@@ -1433,7 +1431,10 @@ impl PointerHandler for App {
                     Pointer::Scroll { x, y, dir }
                 }
             };
-            if matches!(p, Pointer::Motion(..) | Pointer::Enter(..)) {
+            self.to_view(i, |v, cx| v.pointer(cx, &p));
+            // (Then what it looks like: over what it is now.)
+            let Some(i) = self.win_of(&ev.surface).filter(|_| matches!(p, Pointer::Motion(..) | Pointer::Enter(..))) else { continue };
+            {
                 let v = &self.wins[i].view;
                 let hand = if let Some(s) = v.points() {
                     s
@@ -1452,7 +1453,6 @@ impl PointerHandler for App {
                     self.point();
                 }
             }
-            self.to_view(i, |v, cx| v.pointer(cx, &p));
         }
     }
 }

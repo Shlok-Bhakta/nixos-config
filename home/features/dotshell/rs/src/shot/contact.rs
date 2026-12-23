@@ -15,7 +15,7 @@ use crate::state::State;
 use crate::ui::flow::Glide;
 use crate::ui::text::Text;
 use crate::view::{Cx, Out, Pointer};
-use crate::words::{self, lay, Reading};
+use crate::words::{self, lay, What};
 use smithay_client_toolkit::reexports::calloop::channel::Channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,7 +39,7 @@ pub struct Shoot {
     /// It takes so many ms to read (DOTSHELL_TOUR_READ: as long as it does),
     /// and what it will have read by when.
     pub reads: u64,
-    reading: Option<(Instant, Vec<lay::Word>)>,
+    reading: Option<(Instant, [Vec<lay::Word>; 2])>,
     /// In the pointer's hand, and where it is held.
     icon: Option<(Canvas, (i32, i32))>,
     /// What the print is dropped on takes it.
@@ -104,7 +104,6 @@ impl Shoot {
         if let Some(t) = st.bench.as_mut().filter(|t| t.open) {
             t.shut(now);
         }
-        self.reading = None;
         self.table.iter_mut().for_each(|h| h.dirty = true);
     }
 
@@ -164,18 +163,19 @@ impl Shoot {
     }
 
     fn read(&mut self, st: &mut State, now: Instant) {
-        let (Some(p), Some((px, size))) = (st.contact.print.as_mut().filter(|p| !p.leaving() && !p.away()), self.raw.clone()) else { return };
-        p.read = Some(Reading::new(now));
+        let (Some(m), Some((px, size))) = (st.bench.as_mut().and_then(|t| t.on.marks_mut()), self.raw.clone()) else { return };
         let began = Instant::now();
-        let (words, ms) = if std::env::var_os("DOTSHELL_TOUR_READ").is_some() {
-            let words = words::at_once(&px, size, p.steps.made(), p.k);
-            (words, began.elapsed().as_millis() as u64)
+        let (all, ms) = if std::env::var_os("DOTSHELL_TOUR_READ").is_some() {
+            let all = words::at_once(&px, size, st.contact.print.as_ref().map_or(1.0, |p| p.k));
+            (all, began.elapsed().as_millis() as u64)
         } else {
             // (Lines of words where there may be none.)
             let (w, h) = (size.0 as f32, size.1 as f32);
-            (lay::words(&(0..30).map(|i| format!("5\t1\t1\t1\t{}\t1\t{}\t{}\t{}\t{}\t90\tx\n", i / 6, w * (0.06 + 0.15 * (i % 6) as f32), h * (0.1 + 0.17 * (i / 6) as f32), w * 0.11, h * 0.06)).collect::<String>(), 1.0, 0.0, h), self.reads)
+            let some = (0..30).map(|i| format!("5\t1\t1\t1\t{}\t1\t{}\t{}\t{}\t{}\t90\tx\n", i / 6, w * (0.06 + 0.15 * (i % 6) as f32), h * (0.1 + 0.17 * (i / 6) as f32), w * 0.11, h * 0.06)).collect::<String>();
+            ([vec![], lay::words(&some, 1.0, 0.0, h)], self.reads)
         };
-        self.reading = Some((now + Duration::from_millis(ms), words));
+        m.says.reads = Some((words::Reader::none(), now));
+        self.reading = Some((now + Duration::from_millis(ms), all));
     }
 
     pub fn cancel(&mut self, st: &mut State, now: Instant) {
@@ -246,17 +246,16 @@ impl Shoot {
                         st.contact.print.as_mut().map(|p| p.start_out(now));
                         self.lay(st, text, now, f, with, from);
                     }
-                    To::Words => self.read(st, now),
                 }
             }
             Ask::Mark => {
                 if st.contact.print.as_ref().is_some_and(|p| !p.leaving() && !p.away()) {
-                    self.reading = None;
-                    st.contact.print.as_mut().map(|p| p.read = None);
                     self.lay(st, text, now, f, with, None);
                 }
             }
             Ask::Words => self.read(st, now),
+            Ask::Copy(_) => {}
+            Ask::Follow(_) => self.goes_back(st, false, now),
             Ask::Done => self.goes_back(st, true, now),
             Ask::Back => self.goes_back(st, false, now),
             Ask::Drag(x, y) => {
@@ -307,10 +306,10 @@ impl Shoot {
             }
         }
         if self.reading.as_ref().is_some_and(|r| r.0 <= now) {
-            if let (Some((_, words)), Some(p)) = (self.reading.take(), st.contact.print.as_mut()) {
-                let (at, size) = (p.sharp(now), p.px);
-                p.read.iter_mut().for_each(|r| r.found(&words, size, at));
-                self.print.iter_mut().for_each(|h| h.dirty = true);
+            if let (Some((_, [codes, words])), Some(m)) = (self.reading.take(), st.bench.as_mut().and_then(|t| t.on.marks_mut())) {
+                m.says_are(What::Codes, codes);
+                m.says_are(What::Words, words);
+                self.table.iter_mut().for_each(|h| h.dirty = true);
             }
         }
     }

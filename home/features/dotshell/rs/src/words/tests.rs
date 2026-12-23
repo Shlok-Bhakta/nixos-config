@@ -1,5 +1,4 @@
 use super::*;
-use crate::contact::hand;
 use std::sync::mpsc;
 
 fn ms(n: u64) -> Duration {
@@ -18,7 +17,7 @@ fn stand_in(name: &str, does: &str) -> &'static str {
 fn start(program: &'static str) -> (Reader, mpsc::Receiver<End>) {
     let px = (0..300 * 200u32).flat_map(|i| [(i % 300 * 7) as u8, (i / 300 * 5) as u8, (i % 251) as u8, 255]).collect();
     let (tx, rx) = mpsc::channel();
-    let r = Reader::start(1, program, hand::encode(Arc::new(px), (300, 200)), vec![], 1.0, move |e| {
+    let r = Reader::start(1, What::Words, program, (Arc::new(px), (300, 200)), 1.0, move |e| {
         let _ = tx.send(e);
     });
     (r, rx)
@@ -41,14 +40,14 @@ fn a_reader_reads_the_page_and_says_the_words() {
     // It gets a PGM of the enlarged picture, all of it.
     let p = stand_in("reads", "n=$(wc -c); [ $n = 601615 ] || exit 3; printf '5\\t1\\t1\\t1\\t1\\t1\\t50\\t80\\t60\\t30\\t91\\thello\\n5\\t1\\t1\\t1\\t1\\t2\\t125\\t80\\t60\\t30\\t91\\tyou\\n'");
     let (_r, rx) = start(p);
-    let End::Words(words, text) = rx.recv_timeout(ms(20_000)).unwrap() else { panic!("no words") };
-    assert_eq!(text, "hello you");
+    let End::Found(words) = rx.recv_timeout(ms(20_000)).unwrap() else { panic!("no words") };
+    assert_eq!(lay::lay(words.clone()).1, "hello you");
     assert_eq!(words[0].at, [10.0, 20.0, 30.0, 30.0]);
     let (_r, rx) = start("/nowhere/tesseract");
     assert!(matches!(rx.recv_timeout(ms(20_000)).unwrap(), End::Missing));
     // One that fails, and one that never listens.
     let (_r, rx) = start(stand_in("fails", "exec cat >/dev/null; exit 1"));
-    assert!(matches!(rx.recv_timeout(ms(20_000)).unwrap(), End::Failed | End::Words(..)));
+    assert!(matches!(rx.recv_timeout(ms(20_000)).unwrap(), End::Failed | End::Found(..)));
     let (_r, rx) = start(stand_in("deaf", "exit 1"));
     assert!(matches!(rx.recv_timeout(ms(20_000)).unwrap(), End::Failed));
 }
@@ -137,7 +136,7 @@ fn a_code_is_found_dark_or_light() {
 }
 
 #[test]
-fn a_code_takes_the_place_of_the_words_if_it_is_what_was_taken() {
+fn a_code_says_what_it_says_and_nothing_a_terminal_obeys() {
     let leash = Mutex::new(Leash::default());
     let says = |name: &str, what: &str| {
         let p = stand_in(name, &format!("cat >/dev/null; printf '%s' '{what}'"));
@@ -147,10 +146,6 @@ fn a_code_takes_the_place_of_the_words_if_it_is_what_was_taken() {
     assert_eq!(says("codes", "[[[0,90,150,190],\"two\"],[[0,0,150,80],\"o\\u001b\\u202en\\u200be\\r\\n\"]]"), ["one", "two"]);
     // An empty one, and no sense at all.
     assert_eq!(says("small", "[[[0,0,60,60],\"small\"],[[0,0,200,200],\" \"]]"), ["small"]);
-    let at = |r| [lay::Word::alone(r, "x".into(), 0)];
-    assert!(code::all(&at([0.0, 0.0, 100.0, 100.0]), (400, 200)));
-    assert!(!code::all(&at([0.0, 0.0, 90.0, 100.0]), (400, 200)));
-    assert!(!code::all(&[], (400, 200)));
     assert!(says("nonsense", "oh no").is_empty());
     assert!(code::codes("/nowhere/dotshell".as_ref(), &[0; 16], (2, 2), &leash).is_empty());
     // And called off, it says nothing.
