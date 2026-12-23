@@ -282,6 +282,11 @@ fn what_a_microphone_heard_is_in_no_film() {
     assert!(aloud(&raw));
     recover(&raw);
     assert!(sounds(&film) && left() == 1);
+    // Made before the shell was gone, but what it was made of was still there.
+    make();
+    std::fs::copy(&raw, &film).unwrap();
+    recover(&raw);
+    assert!(!raw.exists() && left() == 1);
     std::fs::remove_file(&film).unwrap();
     // (One without any says so.)
     run(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=64x64:r=10:d=0.5", "-c:v", "libx264", "-f", "matroska"]).arg(&raw)).unwrap();

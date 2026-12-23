@@ -77,11 +77,12 @@ fn get(l: &str, k: &str) -> Option<String> {
 }
 
 impl Reel {
+    #[cfg(test)]
     pub fn read(path: &Path) -> Option<Reel> {
         Reel::ask(path, &Kid::default())
     }
 
-    fn ask(path: &Path, kid: &Kid) -> Option<Reel> {
+    pub fn ask(path: &Path, kid: &Kid) -> Option<Reel> {
         let stamp = Stamp::of(path)?;
         let mut c = child::tool("ffprobe");
         c.args(["-v", "error", "-show_entries", "stream=index,codec_type,width,height,color_space,color_transfer,color_range,sample_aspect_ratio:stream_side_data=rotation:stream_disposition=attached_pic:packet=stream_index,pts_time,duration_time,flags:format=format_name,start_time,duration", "-of", "compact"]);

@@ -398,6 +398,12 @@ pub fn discard(raw: &Path) {
 /// What a recorder left when its shell died, as a film.
 pub fn recover(raw: &Path) {
     let hush = hushed(raw).exists();
+    // It was one already, all of it (or it had not that name), and only this
+    // was still to go.
+    let long = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    if long(raw) > 0 && long(&raw.with_extension("mp4")) >= long(raw) / 10 * 9 {
+        return discard(raw);
+    }
     if !begun(raw) || finish(raw, None, None, None, !hush).is_some() || hush {
         discard(raw);
     }

@@ -317,9 +317,10 @@ impl Film {
                 f.settled();
             }
             None => {
-                let tx = f.tx.clone();
+                let (kid, tx) = (Kid::default(), f.tx.clone());
+                f.kids.push(kid.clone());
                 let _ = std::thread::Builder::new().name("reel".into()).spawn(move || {
-                    let _ = tx.send(Seen::Film(Reel::read(&first).map(Arc::new)));
+                    let _ = tx.send(Seen::Film(Reel::ask(&first, &kid).map(Arc::new)));
                 });
             }
         }

@@ -138,7 +138,8 @@ fn ask(args: &[&str]) -> Option<String> {
 }
 
 fn show(app: &mut App, text: &str) {
-    if crate::idle::locked() || app.shot.is_some() || app.wins.iter().any(|w| matches!(w.kind, Kind::Launcher | Kind::Idle)) {
+    // (Nor in place of a list that was opened while the clipboard was asked.)
+    if crate::idle::locked() || app.shot.is_some() || app.wins.iter().any(|w| matches!(w.kind, Kind::Launcher | Kind::Idle | Kind::Sheet)) {
         return;
     }
     app.sheet(Box::new(PocketView::new(text)));
