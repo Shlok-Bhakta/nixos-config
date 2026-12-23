@@ -1483,9 +1483,9 @@ impl App {
             return;
         }
         // Nor does what is switched on and off by one: on the frozen screens
-        // all of them, on a film Space, X and M.
+        // all of them, on a film Space, X, M and A; and one V is one film more.
         let film = self.st.bench.as_mut().is_some_and(|t| t.on.film_mut().is_some());
-        if self.st.contact.sel.is_some() || film && matches!(k.code, 57 | 45 | 50) {
+        if self.st.contact.sel.is_some() || film && matches!(k.code, 57 | 45 | 50 | 30 | 47) {
             return;
         }
         let every = Duration::from_millis((1000 / self.kbd.rate.max(1)) as u64);
