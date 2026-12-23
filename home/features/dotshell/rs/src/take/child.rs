@@ -254,14 +254,15 @@ pub fn finish(raw: &Path, long: Option<Duration>, how: Option<How>, px: Option<(
     if film.exists() {
         return None;
     }
-    // (Matroska counts in milliseconds.)
+    // (Matroska counts in milliseconds. A GPU's encoder may write pictures out
+    // of their order: each has two times, and unsaid, setts makes them one.)
     let last = long.map_or(0, |d| d.as_millis());
     // (The GPU's makes its colours BT.601's, whatever the size. Unsaid, a
     // browser takes them for BT.709's, and pink is orange.)
     let matrix = if how.or_else(|| whose(raw)) == Some(How::Cpu) { 1 } else { 6 };
     let colours = format!(":colour_primaries=1:transfer_characteristics=1:matrix_coefficients={matrix}");
     let level = px.map_or(String::new(), |p| format!(":level={}", level(p)));
-    let filter = format!("setts=duration='if(eq(NEXT_PTS,NOPTS),max(DURATION,{last}-PTS),NEXT_PTS-PTS)',h264_metadata=video_full_range_flag=0{colours}{level}");
+    let filter = format!("setts=pts=PTS:dts=DTS:duration='if(eq(NEXT_PTS,NOPTS),max(DURATION,{last}-if(eq(DTS,NOPTS),PTS,DTS)),NEXT_PTS-PTS)',h264_metadata=video_full_range_flag=0{colours}{level}");
     let done = ffmpeg().arg("-i").arg(raw).args(["-map", "0:v:0", "-c", "copy", "-bsf:v", &filter, "-movflags", "+faststart", "-video_track_timescale", "60000", "-f", "mp4"]).arg(&part).status();
     if done.is_ok_and(|s| s.success()) && !film.exists() && std::fs::rename(&part, &film).is_ok() {
         return Some(film);

@@ -449,3 +449,26 @@ fn a_click_on_the_bars_sign_ends_it() {
     let wide = clicks(Some(("0:07".into(), false)));
     assert!((50..200).contains(&wide), "{wide}");
 }
+
+/// A GPU's encoder may write pictures out of their order. Every one keeps
+/// its time.
+#[test]
+fn pictures_out_of_order_keep_their_time() {
+    let has = |n: &str| std::process::Command::new(n).arg("-version").output().is_ok_and(|o| o.status.success());
+    if !has("ffmpeg") || !has("ffprobe") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("dotshell-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let raw = dir.join(".a.take.mkv");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=60:d=0.5", "-c:v", "libx264", "-bf", "3", "-pix_fmt", "yuv420p"])
+        .arg(&raw)
+        .status();
+    assert!(made.unwrap().success());
+    let film = super::child::finish(&raw, Some(ms(500)), None, Some((64, 64)));
+    let out = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time", "-of", "csv=p=0"]).arg(film.as_ref().unwrap()).output().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let at: Vec<i32> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim_matches(',').parse::<f32>().ok()).map(|t| (t * 60.0).round() as i32).collect();
+    assert_eq!(at, (0..30).collect::<Vec<_>>());
+}
