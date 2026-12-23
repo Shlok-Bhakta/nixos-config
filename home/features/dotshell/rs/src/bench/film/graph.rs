@@ -17,13 +17,18 @@ pub struct Graph {
 }
 
 /// From where on the pieces have to be made so that `n` comes out right: a
-/// fade and what comes up over something are made from their start.
+/// fade, into black as well, and what comes up over something are made from
+/// their start.
 fn begin(p: &[Piece], mut n: u32) -> u32 {
     let s = pieces::starts(p);
     loop {
         let i = pieces::at(p, n);
+        // (Going black, from where that begins: it goes on as dark as it is.)
+        let dark = s[i] + p[i].long() - p[i].outs.min(p[i].long());
         if n > s[i] && n - s[i] < p[i].ins.max(p[i].over) {
             n = s[i];
+        } else if p[i].outs > 0 && n >= dark && dark > s[i] {
+            n = dark - 1;
         } else if n == s[i] && p[i].over > 0 {
             // (The one under it, which may be in a fade itself.)
             let j = n - s[i - 1];

@@ -417,6 +417,11 @@ pub fn toss(app: &mut App) {
         app.st.contact.print.iter_mut().for_each(|p| p.leave(Instant::now(), false));
         return app.dirty_kind(Kind::Print);
     }
+    // (Nor is it the one that could not be made.)
+    if app.st.contact.print.as_ref().is_some_and(|p| p.owes()) {
+        app.st.contact.print.iter_mut().for_each(|p| p.leave(Instant::now(), false));
+        return app.dirty_kind(Kind::Print);
+    }
     let Some(hand::Goods::File(film)) = app.png.clone() else { return };
     let data = std::env::var("XDG_DATA_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")));
     let t = crate::when::local(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));

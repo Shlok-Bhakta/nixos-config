@@ -234,24 +234,20 @@ impl Print {
         self.film.as_ref().is_some_and(|f| f.works.is_some())
     }
 
-    /// It is made, and this is its start. None: there is none.
-    pub fn worked(&mut self, first: Option<Vec<Pixmap>>, now: Instant) {
+    /// It could not be made: what the print shows is in no file. The film it
+    /// is from is not that, and is neither given away for it nor thrown away.
+    pub fn owes(&self) -> bool {
+        self.film.as_ref().is_some_and(|f| f.works.is_none() && f.cut.as_ref().is_some_and(|c| c.due))
+    }
+
+    /// It is made, or could not be.
+    pub fn worked(&mut self, made: bool) {
         let Some(f) = self.film.as_mut() else { return };
         f.works = None;
         self.used = Duration::ZERO;
         self.since = None;
-        match first {
-            Some(p) if !p.is_empty() => {
-                f.frames = p.into_iter().map(Pic::new).collect();
-                f.played = Duration::ZERO;
-                f.plays = f.plays.map(|_| now);
-            }
-            Some(_) => {}
-            None => {
-                self.saved = Saved::Failed;
-                f.cut.iter_mut().for_each(|c| c.due = true);
-            }
-        }
+        f.cut.iter_mut().for_each(|c| c.due = !made);
+        self.saved = if made { Saved::No } else { Saved::Failed };
     }
 
     /// It could not be thrown away: it is as it was, and says so.
@@ -609,7 +605,10 @@ impl Print {
 
     /// What it shows now.
     fn picture(&self, now: Instant) -> &Pic {
-        self.film.as_ref().and_then(|f| f.frames.get(f.shows(now).0)).unwrap_or(&self.photo)
+        // (One that was cut may begin in black, which would say nothing: until
+        // it plays it shows what the bench gave it.)
+        let film = self.film.as_ref().filter(|f| f.cut.is_none() || !f.at(now).is_zero());
+        film.and_then(|f| f.frames.get(f.shows(now).0)).unwrap_or(&self.photo)
     }
 
     /// All of it but the lattice, with the screen's (dx, dy) at the canvas's

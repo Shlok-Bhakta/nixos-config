@@ -367,7 +367,7 @@ fn expire(app: &App, file: Arc<Mutex<Option<(PathBuf, Instant)>>>) {
 pub fn lift(app: &mut App, grip: (f32, f32)) {
     let now = Instant::now();
     // (Not one that is still being made.)
-    if app.st.contact.print.as_ref().is_some_and(|p| p.works()) {
+    if app.st.contact.print.as_ref().is_some_and(|p| p.works() || p.owes()) {
         return;
     }
     let Some(goods) = app.png.clone().filter(|_| app.lift.is_none()) else { return };
@@ -468,6 +468,9 @@ pub fn finished(app: &mut App, source: Option<&WlDataSource>) {
 pub fn save(app: &mut App) {
     if app.st.contact.print.as_ref().is_some_and(|p| p.works()) {
         return;
+    }
+    if app.st.contact.print.as_ref().is_some_and(|p| p.owes()) {
+        return crate::bench::film::write::again(app);
     }
     let png = match app.png.clone() {
         Some(Goods::Picture(p)) => p,

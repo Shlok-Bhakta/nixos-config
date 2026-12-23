@@ -119,7 +119,8 @@ pub fn split(p: &mut Vec<Piece>, n: u32, id: u32) -> bool {
     let i = at(p, n);
     let Some(q) = p.get(i).copied() else { return false };
     let j = n.saturating_sub(s[i]);
-    if j == 0 || j >= q.long() {
+    // (Nor where two are over each other: neither is there alone.)
+    if j == 0 || j >= q.long() || j <= q.over && q.over > 0 {
         return false;
     }
     p[i].b = q.a + j;

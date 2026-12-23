@@ -280,9 +280,17 @@ impl Film {
         }
     }
 
+    /// Which one is to be seen: the playhead's; or, while a fade is pulled,
+    /// the one where that has all its light.
+    fn seen(&self) -> u32 {
+        let Some(Hold { what: Grip::Fade(i, right), .. }) = self.hold else { return self.head };
+        let (s, p) = (pieces::starts(&self.now)[i], self.now[i]);
+        s + if right { p.long() - 1 - p.outs } else { p.ins.min(p.long() - 1) }
+    }
+
     /// What is to be seen now, by its films' own pictures.
     fn picture(&self) -> Option<Look> {
-        let l = pieces::look(&self.now, self.head)?;
+        let l = pieces::look(&self.now, self.seen())?;
         let own = |(of, n): At| (of, self.reels[of].picture(n));
         Some(Look { at: own(l.at), over: l.over.map(|(a, k)| (own(a), k)), ..l })
     }
@@ -505,7 +513,8 @@ impl Film {
             I | O => self.change(now, |f| {
                 let i = f.chosen_piece();
                 let (at, p) = (pieces::starts(&f.now)[i], f.now[i]);
-                let j = f.head - at;
+                // (At the very end one sees the last one still.)
+                let j = (f.head - at).min(p.long() - 1);
                 // (The picture one sees is the first one, or the last.)
                 if k.code == I {
                     pieces::trim(&mut f.now, i, false, (p.a + j) as i64, f.reels[p.of].long);
@@ -579,11 +588,12 @@ impl Film {
         (!self.reels.is_empty()).then(|| Cut { reels: self.reels.clone(), steps: self.steps.clone(), due: self.due })
     }
 
-    /// The print's photo of it: its first picture.
+    /// The print's photo of it: its first picture that is not dark.
     pub fn photo(&self, size: (u32, u32)) -> Option<Pixmap> {
         let p = self.now.first()?;
-        let k = self.reels[p.of].picture(p.a);
-        let of = self.sharp.iter().find(|s| s.0 == (p.of, k)).map(|s| &s.1).or_else(|| self.near(p.of, p.a))?;
+        let n = (p.a + p.ins).min(p.b - 1);
+        let k = self.reels[p.of].picture(n);
+        let of = self.sharp.iter().find(|s| s.0 == (p.of, k)).map(|s| &s.1).or_else(|| self.near(p.of, n))?;
         // (One of another shape lies in the first one's, with black.)
         let (w, h) = eyes::within((of.width(), of.height()), size);
         let small = shrink(of.data(), (of.width(), of.height()), (w, h));
@@ -630,6 +640,7 @@ impl Film {
             Grip::Piece(_) => self.go(self.strip.when(&self.now, &spots, x), now),
         }
         self.hold = Some(Hold { was: self.now.clone(), what, x, scale, origin, moved: false, at: x, over: vec![] });
+        self.want(now);
         true
     }
 
@@ -708,6 +719,7 @@ impl Film {
     /// It is let go of: that was a step.
     pub fn settle(&mut self, now: Instant) {
         let Some(h) = self.hold.take() else { return };
+        self.want(now);
         if h.what == Grip::Head || !h.moved {
             return;
         }
@@ -769,10 +781,10 @@ impl Film {
             }
             cv.draw_image(0, 0, p, &PixmapPaint { opacity: a, quality, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, x + dx, y + dy));
         };
-        if let Some((_, p)) = self.still.as_ref().filter(|s| s.0 == self.head || self.play.is_some()) {
+        if let Some((_, p)) = self.still.as_ref().filter(|s| s.0 == self.seen() || self.play.is_some()) {
             return lay(cv, p, a);
         }
-        let (Some(l), Some(n)) = (self.picture(), pieces::look(&self.now, self.head)) else { return };
+        let (Some(l), Some(n)) = (self.picture(), pieces::look(&self.now, self.seen())) else { return };
         let mut drawn = self.last;
         if let Some((k, p)) = self.best(l.at, n.at.1) {
             lay(cv, p, a);

@@ -326,11 +326,6 @@ pub fn plays(film: &Path, small: (u32, u32)) -> Vec<Pixmap> {
     frames(film, small, &format!("fps={RATE},scale"), PLAYS * RATE)
 }
 
-/// Its first picture.
-pub fn first(film: &Path, small: (u32, u32)) -> Vec<Pixmap> {
-    frames(film, small, "scale", 1)
-}
-
 /// The first `most` pictures of a film, `w` x `h`.
 fn frames(film: &Path, (w, h): (u32, u32), how: &str, most: u32) -> Vec<Pixmap> {
     let out = ffmpeg()

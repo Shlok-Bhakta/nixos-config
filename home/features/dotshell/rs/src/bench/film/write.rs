@@ -18,6 +18,7 @@ use super::Order;
 use crate::app::{App, Kind};
 use crate::contact::hand::Goods;
 use crate::contact::print::Works;
+use crate::contact::Saved;
 use crate::take::{self, child};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::io::{BufRead, BufReader};
@@ -171,7 +172,7 @@ pub fn write(reels: &[Arc<Reel>], pieces: &[Piece], kid: &Kid, tell: impl Fn(f32
 
 enum Said {
     So(f32),
-    There(Result<PathBuf, Fails>, Vec<Pixmap>),
+    There(Result<PathBuf, Fails>),
     /// What its print plays.
     Plays(Vec<Pixmap>),
 }
@@ -194,13 +195,13 @@ pub fn give(app: &mut App, order: Option<Order>) {
     let id = IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let Some(p) = app.st.contact.print.as_mut() else { return };
     let small = p.photo_size();
+    p.saved = Saved::No;
     let Some(f) = p.film.as_mut() else { return };
     f.works = Some(Works { id, far: 0.0, kid: kid.clone() });
     let (tx, rx) = channel::channel();
     let _ = std::thread::Builder::new().name("write".into()).spawn(move || {
         let film = write(&order.reels, &order.pieces, &kid, |k| drop(tx.send(Said::So(k))));
-        let first = film.as_ref().map(|f| child::first(f, small)).unwrap_or_default();
-        let _ = tx.send(Said::There(film.clone(), first));
+        let _ = tx.send(Said::There(film.clone()));
         if let Ok(f) = film {
             let _ = tx.send(Said::Plays(child::plays(&f, small)));
         }
@@ -215,8 +216,8 @@ pub fn give(app: &mut App, order: Option<Order>) {
                     app.dirty_kind(Kind::Print);
                 }
             }
-            Said::There(film, first) => {
-                there(app, id, film.clone(), first);
+            Said::There(film) => {
+                there(app, id, film.clone());
                 made = film.ok();
             }
             Said::Plays(frames) => {
@@ -228,6 +229,16 @@ pub fn give(app: &mut App, order: Option<Order>) {
             }
         }
     });
+}
+
+/// It could not be written, and is to be tried again.
+pub fn again(app: &mut App) {
+    let cut = app.st.contact.print.as_ref().and_then(|p| p.film.as_ref()?.cut.as_ref());
+    let order = cut.and_then(|c| Some(Order { reels: c.reels.clone(), pieces: c.steps.made().last()?.clone() }));
+    if order.is_some() {
+        give(app, order);
+        app.dirty_kind(Kind::Print);
+    }
 }
 
 fn works(app: &mut App, id: u32) -> Option<&mut Works> {
@@ -257,11 +268,11 @@ fn copy(app: &mut App) {
     }
 }
 
-fn there(app: &mut App, id: u32, film: Result<PathBuf, Fails>, first: Vec<Pixmap>) {
+fn there(app: &mut App, id: u32, film: Result<PathBuf, Fails>) {
     let waits = works(app, id).is_some() && app.st.contact.print.as_ref().is_some_and(|p| !p.leaving());
     if waits {
         if let Some(p) = app.st.contact.print.as_mut() {
-            p.worked(film.is_ok().then_some(first), Instant::now());
+            p.worked(film.is_ok());
         }
         app.dirty_kind(Kind::Print);
     }

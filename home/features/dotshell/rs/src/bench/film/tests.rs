@@ -190,6 +190,17 @@ fn what_is_written_is_what_the_pieces_say() {
     let gone = Arc::new(gone);
     assert_eq!(write::write(&[gone], &p, &Kid::default(), |_| ()), Err(write::Fails::Not));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), had, "no half films");
+    // From within a fade it goes on as dark as it is there, not from its start.
+    let mut p = vec![Piece::whole(0, 0, 200), Piece { a: 20, b: 120, ins: 40, ..Piece::whole(1, 0, 200) }];
+    (p[0].a, p[0].b, p[0].outs) = (100, 200, 60);
+    // (Its second field is white in both of these.)
+    for from in [30, 41, 60, 98, 99, 100, 115] {
+        let px = eyes::Play::new(&reels, &p, from, (64, 64)).pics.recv().unwrap();
+        let l = look(&p, from).unwrap();
+        let i = (0..8).find(|i| l.at.1 >> i & 1 == 1).unwrap();
+        let g = px.data()[(12 * 64 + i * 8 + 3) * 4 + 1] as f32;
+        assert!((g - 255.0 * l.light).abs() < 30.0, "from {from}: {g}, not {}", 255.0 * l.light);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -345,4 +356,58 @@ fn nothing_flashes_as_the_pieces_change() {
         let far = (0..was.len()).filter(|x| !near(*x)).map(|x| ((was[x] - is[x]).abs(), x)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
         assert!(was.iter().sum::<f32>() > 30_000.0 && far.0 < 3.0, "{what}: {far:?} {} {}", was[far.1], is[far.1]);
     }
+}
+
+/// At the very end nothing is there any more: O keeps the last picture, and
+/// gives none back that was taken off. Two that are over each other are not
+/// split there.
+#[test]
+fn nothing_comes_back_that_was_cut_off() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    let key = |f: &mut Film, code| f.key(&Key { code, ch: None, shift: false, ctrl: false, alt: false, logo: false }, now);
+    (f.now[0].a, f.now[0].b) = (0, 200);
+    f.step();
+    key(&mut f, keys::END);
+    key(&mut f, 24);
+    assert_eq!((f.now[0].b, f.steps.made().len()), (200, 1), "O at the end");
+    f.head = 200;
+    key(&mut f, 23);
+    assert_eq!((f.now[0].a, f.now[0].b), (199, 200), "I there keeps the last one");
+    f.undo(now);
+    f.head = 100;
+    f.does(Sign::Split, now);
+    f.does(Sign::Cross, now);
+    let (all, s) = (long(&f.now), starts(&f.now)[1]);
+    for n in s..s + 40 {
+        f.head = n;
+        let was = f.now.clone();
+        f.does(Sign::Split, now);
+        assert_eq!(long(&f.now), all, "at {n}");
+        assert_eq!(f.now == was, n - s <= 30, "at {n}");
+        if f.now != was {
+            f.undo(now);
+        }
+    }
+}
+
+/// A film that comes out of black: its print shows the first picture that is
+/// lit, and so does the bench while that fade is pulled.
+#[test]
+fn a_fade_is_pulled_by_what_it_ends_with() {
+    let (mut f, now) = (five(), std::time::Instant::now());
+    for i in 0..f.small[0].which.len() {
+        let mut px = Pixmap::new(320, 180).unwrap();
+        px.fill(tiny_skia::Color::from_rgba8(f.small[0].which[i].min(250) as u8, 0, 0, 255));
+        f.takes(Seen::Small { of: 0, i, px }, now);
+    }
+    f.stands([0.0, 0.0, 900.0, strip::FOOT]);
+    let red = |f: &Film| f.photo((160, 90)).unwrap().pixel(80, 45).unwrap().red();
+    assert!(red(&f) < 8);
+    assert!(f.press(14.0, 27.0, now) && f.pull(194.0, now));
+    assert_eq!((f.now[0].ins, f.head, f.picture().map(|l| (l.at.1, l.light))), (60, 0, Some((60, 1.0))));
+    f.settle(now);
+    assert_eq!(f.picture().map(|l| (l.at.1, l.light)), Some((0, 0.0)));
+    assert!((50..70).contains(&red(&f)), "{}", red(&f));
+    assert!(f.press(886.0, 27.0, now) && f.pull(796.0, now));
+    assert_eq!((f.now[0].outs, f.head, f.picture().map(|l| (l.at.1, l.light))), (30, 0, Some((269, 1.0))));
 }

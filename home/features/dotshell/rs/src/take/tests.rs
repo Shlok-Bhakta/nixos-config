@@ -472,3 +472,18 @@ fn pictures_out_of_order_keep_their_time() {
     let at: Vec<i32> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim_matches(',').parse::<f32>().ok()).map(|t| (t * 60.0).round() as i32).collect();
     assert_eq!(at, (0..30).collect::<Vec<_>>());
 }
+
+/// What the print shows could not be written. It plays nothing, and until it
+/// is written says that it owes; then it is a film like any other.
+#[test]
+fn a_print_whose_film_could_not_be_made_owes_it() {
+    let mut d = Desk::new(1);
+    let print = |d: &mut Desk| d.st.contact.print.take().unwrap();
+    let mut p = print(&mut d);
+    assert!(!p.owes());
+    p.film.as_mut().unwrap().cut = Some(crate::bench::film::Cut { reels: vec![], steps: Default::default(), due: false });
+    p.worked(false);
+    assert!(p.owes() && p.saved == crate::contact::Saved::Failed);
+    p.worked(true);
+    assert!(!p.owes() && p.saved == crate::contact::Saved::No);
+}

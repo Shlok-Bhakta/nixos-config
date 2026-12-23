@@ -320,7 +320,7 @@ impl Shoot {
             if let Some(p) = st.contact.print.as_mut() {
                 p.film.iter_mut().filter_map(|f| f.works.as_mut()).for_each(|w| w.far = far);
                 if far >= 1.0 {
-                    p.worked(Some(vec![]), now);
+                    p.worked(true);
                     self.writes = None;
                 }
             }
