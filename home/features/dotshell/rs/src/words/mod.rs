@@ -268,7 +268,7 @@ fn look(program: &str, rgba: &[u8], (w, h): (u32, u32), k: f32, leash: &Mutex<Le
     if !child.and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success()) {
         return Err(End::Failed);
     }
-    Ok(lay::words(&String::from_utf8_lossy(&out), page.times as f32, prep::RIM as f32))
+    Ok(lay::words(&String::from_utf8_lossy(&out), page.times as f32, prep::RIM as f32, h as f32))
 }
 
 /// `dotshell --read <png> [pixels to one of the shell's]`: prints them.

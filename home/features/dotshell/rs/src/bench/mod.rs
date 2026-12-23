@@ -121,6 +121,15 @@ pub fn seen(app: &mut App) {
     app.dirty_kind(Kind::Print);
 }
 
+/// A frame of the table's has been on screen: the first, or perhaps the first
+/// with the print in it, which goes from its corner then.
+pub fn shown(app: &mut App) {
+    if app.st.bench.as_mut().is_some_and(Table::takes) {
+        app.dirty_kind(Kind::Print);
+    }
+    seen(app);
+}
+
 /// False: it has already.
 pub fn sets_off(st: &mut State, now: Instant) -> bool {
     let (Some(t), Some(p)) = (st.bench.as_mut().filter(|t| !t.seen), st.contact.print.as_mut()) else { return false };

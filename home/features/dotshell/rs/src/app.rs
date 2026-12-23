@@ -1259,7 +1259,7 @@ impl CompositorHandler for App {
                 self.close_kind(Kind::Flight);
                 crate::bench::landed(self);
             }
-            Some(Kind::Table) => crate::bench::seen(self),
+            Some(Kind::Table) => crate::bench::shown(self),
             None => crate::contact::capture::seen(self, surface),
             _ => {}
         }

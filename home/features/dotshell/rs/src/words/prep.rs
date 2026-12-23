@@ -8,8 +8,9 @@
 // words are as black as the others. Then it is enlarged.
 
 /// So many pixels of one colour in a row are ground, or in the middle of a
-/// thick letter, which has the same ground nearer by.
-const RUN: usize = 12;
+/// thick letter, which has the same ground nearer by. (Not fewer: the bars of
+/// a heading's letters are as long, and it was read as hollow ones.)
+const RUN: usize = 28;
 /// This much apart is the same colour.
 const SAME: i16 = 3;
 /// How far the blackest near a pixel may be from it, and the least it counts
