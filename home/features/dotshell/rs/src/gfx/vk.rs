@@ -105,6 +105,9 @@ pub struct Target {
     pub h: u32,
 }
 
+/// Sets a descriptor pool holds: two for each image.
+const POOL_SETS: u32 = 256;
+
 pub struct Vk {
     _entry: ash::Entry,
     instance: ash::Instance,
@@ -123,9 +126,8 @@ pub struct Vk {
     pipe_layout: vk::PipelineLayout,
     module: vk::ShaderModule,
     samplers: [vk::Sampler; 2],
-    /// Descriptor pools, the last one being filled, and its free sets.
-    pools: Vec<vk::DescriptorPool>,
-    pool_left: u32,
+    /// Descriptor pools, and how many sets of each are in use.
+    pools: Vec<(vk::DescriptorPool, u32)>,
     pipes: HashMap<(Blend, vk::Format), vk::Pipeline>,
     slots: Vec<Slot>,
     /// Frames submitted so far; the one being recorded is frame + 1.
@@ -192,7 +194,8 @@ impl Vk {
                 vk::PhysicalDeviceType::INTEGRATED_GPU => 0,
                 vk::PhysicalDeviceType::DISCRETE_GPU => 1,
                 vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
-                // A software rasteriser is slower than drawing on the CPU.
+                // Fine for a test, but slower than drawing on the CPU.
+                vk::PhysicalDeviceType::CPU if cfg!(test) => 3,
                 _ => continue,
             };
             let qfs = unsafe { instance.get_physical_device_queue_family_properties(pd) };
@@ -267,7 +270,6 @@ impl Vk {
             module: vk::ShaderModule::null(),
             samplers: [vk::Sampler::null(); 2],
             pools: vec![],
-            pool_left: 0,
             pipes: HashMap::new(),
             slots: vec![],
             frame: 0,
@@ -346,28 +348,32 @@ impl Vk {
         }
     }
 
+    /// Another descriptor pool: its place in `pools`.
+    fn pool(&mut self) -> Result<usize, String> {
+        let sizes = [
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: POOL_SETS },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: POOL_SETS },
+        ];
+        let ci = vk::DescriptorPoolCreateInfo::default().flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET).max_sets(POOL_SETS).pool_sizes(&sizes);
+        self.pools.push((ok(unsafe { self.device.create_descriptor_pool(&ci, None) }, "descriptor pool")?, 0));
+        Ok(self.pools.len() - 1)
+    }
+
     fn sets(&mut self, view: vk::ImageView) -> Result<([vk::DescriptorSet; 2], vk::DescriptorPool), String> {
-        if self.pool_left < 2 {
-            let sizes = [
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: 256 },
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 256 },
-            ];
-            let ci = vk::DescriptorPoolCreateInfo::default().flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET).max_sets(256).pool_sizes(&sizes);
-            self.pools.push(ok(unsafe { self.device.create_descriptor_pool(&ci, None) }, "descriptor pool")?);
-            self.pool_left = 256;
-        }
-        let pool = *self.pools.last().unwrap();
         let layouts = [self.set_layout, self.set_layout];
-        let sets = ok(unsafe { self.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts)) }, "descriptor sets");
-        let sets = match sets {
-            Ok(s) => s,
-            Err(_) => {
-                // Freed sets fragment a pool: start another.
-                self.pool_left = 0;
-                return self.sets(view);
+        // The first with room, so that the later ones empty and can go.
+        // (Freed sets can leave a pool in pieces: then it says no.)
+        let room = (0..self.pools.len()).filter(|&i| self.pools[i].1 + 2 <= POOL_SETS);
+        let found = room.map(|i| (i, take_sets(&self.device, self.pools[i].0, &layouts))).find(|x| x.1.is_ok());
+        let (at, sets) = match found {
+            Some((at, sets)) => (at, sets?),
+            None => {
+                let at = self.pool()?;
+                (at, take_sets(&self.device, self.pools[at].0, &layouts)?)
             }
         };
-        self.pool_left -= 2;
+        self.pools[at].1 += 2;
+        let pool = self.pools[at].0;
         for (k, &set) in sets.iter().enumerate() {
             let ii = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let si = [vk::DescriptorImageInfo::default().sampler(self.samplers[k])];
@@ -546,6 +552,11 @@ impl Vk {
         while i < g.len() {
             if g[i].0 <= done {
                 let (_, x) = g.swap_remove(i);
+                if let Dead::Image(.., pool) = &x {
+                    if let Some(p) = self.pools.iter_mut().find(|p| p.0 == *pool) {
+                        p.1 -= 2;
+                    }
+                }
                 unsafe { destroy(d, x) };
             } else {
                 i += 1;
@@ -735,7 +746,8 @@ impl Vk {
         self.bury_done(u64::MAX);
     }
 
-    /// Drops what is kept only for speed (staging and instance buffers).
+    /// Drops what is kept only for speed (staging and instance buffers, empty
+    /// descriptor pools).
     pub fn trim(&mut self) {
         self.idle();
         for s in &mut self.slots {
@@ -743,6 +755,13 @@ impl Vk {
             s.staging = None;
         }
         self.bury_done(u64::MAX);
+        let d = &self.device;
+        self.pools.retain(|&(p, used)| {
+            if used == 0 {
+                unsafe { d.destroy_descriptor_pool(p, None) };
+            }
+            used > 0
+        });
     }
 
     pub fn gpu_time(&mut self) -> Vec<u64> {
@@ -914,7 +933,7 @@ impl Drop for Vk {
             for (_, p) in self.pipes.drain() {
                 d.destroy_pipeline(p, None);
             }
-            for p in self.pools.drain(..) {
+            for (p, _) in self.pools.drain(..) {
                 d.destroy_descriptor_pool(p, None);
             }
             for s in self.samplers {
@@ -1022,6 +1041,10 @@ fn transition(d: &ash::Device, cmd: vk::CommandBuffer, image: vk::Image, was: vk
     unsafe { d.cmd_pipeline_barrier(cmd, ss, ds, vk::DependencyFlags::empty(), &[], &[], &b) };
 }
 
+fn take_sets(d: &ash::Device, pool: vk::DescriptorPool, layouts: &[vk::DescriptorSetLayout]) -> Result<Vec<vk::DescriptorSet>, String> {
+    ok(unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(layouts)) }, "descriptor sets")
+}
+
 unsafe fn destroy(d: &ash::Device, x: Dead) {
     unsafe {
         match x {
@@ -1036,5 +1059,36 @@ unsafe fn destroy(d: &ash::Device, x: Dead) {
                 d.free_memory(mem, None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Images that come and go use the same descriptor pools again. (Needs a
+    /// Vulkan device, a software one will do; without one there is nothing to
+    /// test.)
+    #[test]
+    fn pools_are_used_again() {
+        let Ok(mut vk) = Vk::new(None) else { return eprintln!("no Vulkan here: not tested") };
+        let f = vk::Format::R8G8B8A8_UNORM;
+        let kept = vk.texture(4, 4, f, false).unwrap();
+        for _ in 0..50 {
+            let some: Vec<_> = (0..40).map(|_| vk.texture(4, 4, f, false).unwrap()).collect();
+            drop(some);
+            vk.idle();
+        }
+        assert_eq!(vk.pools.len(), 1);
+        assert_eq!(vk.pools[0].1, 2);
+        // More than one pool holds, then nothing: the spare ones go.
+        let many: Vec<_> = (0..300).map(|_| vk.texture(4, 4, f, false).unwrap()).collect();
+        assert_eq!(vk.pools.len(), 3);
+        drop(many);
+        vk.trim();
+        assert_eq!(vk.pools.len(), 1);
+        drop(kept);
+        vk.trim();
+        assert!(vk.pools.is_empty());
     }
 }
