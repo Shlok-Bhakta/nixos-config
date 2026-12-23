@@ -2,11 +2,17 @@
 # (by a signal, or because it wants to), it stays ended; so it does if it
 # can't live: three times in a row for less than ten seconds, as when the
 # compositor is gone.
+#
+# What it has to say is in the journal: journalctl --user -t dotshell
+log=()
+if systemd-cat -t dotshell true 2>/dev/null; then
+  log=(systemd-cat -t dotshell)
+fi
 short=0
 while :; do
   since=$SECONDS
   code=0
-  "${DOTSHELL_BIN:-dotshell}" "$@" || code=$?
+  "${log[@]}" "${DOTSHELL_BIN:-dotshell}" "$@" || code=$?
   case $code in
     # Its own end; INT, TERM.
     0 | 130 | 143) exit 0 ;;
@@ -17,6 +23,6 @@ while :; do
   else
     short=0
   fi
-  echo "dotshell ended with $code: again" >&2
+  "${log[@]}" echo "dotshell ended with $code: again" >&2
   sleep 1
 done

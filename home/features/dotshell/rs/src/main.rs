@@ -134,6 +134,24 @@ fn again(started: std::time::Instant, e: &dyn std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+/// How a crash is told: where, but not with what if that was put together
+/// there: a clip or a notification may be in it. For the same reason no
+/// picture of the memory is left on the disk.
+fn last_words() {
+    std::panic::set_hook(Box::new(|p| {
+        let what = p.payload().downcast_ref::<&'static str>().copied().unwrap_or("(its words are left out)");
+        let at = p.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
+        eprintln!("dotshell: crashed at {at}: {what}");
+    }));
+    unsafe {
+        let mut most: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_CORE, &mut most) == 0 {
+            most.rlim_cur = 0;
+            libc::setrlimit(libc::RLIMIT_CORE, &most);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // Before any thread: it may set the Vulkan loader's driver filter.
@@ -162,6 +180,7 @@ fn main() {
     if args.get(1).map(|s| s.as_str()) == Some("lock") {
         std::process::exit(lock::run());
     }
+    last_words();
     if args.get(1).map(|s| s.as_str()) == Some("messages") {
         std::process::exit(messages::run(&args[2..]));
     }

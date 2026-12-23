@@ -29,6 +29,7 @@ let
     runtimeInputs = [
       dotshell
       pkgs.coreutils
+      pkgs.systemd # systemd-cat
     ];
     text = builtins.readFile ./dotshell-keep.sh;
   };

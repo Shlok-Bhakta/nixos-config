@@ -34,6 +34,10 @@ pointer rests on it, and so does the frozen screen once nothing has been done
 for a moment (src/hints.rs). Super+/ on the launcher, a dropdown or the
 clock's blind has the keys of that; again, and it is all of them.
 
+What the shell has to say is in the journal (`journalctl --user -t dotshell`;
+dotshell-keep puts it there). A crash is told by where it was, never with
+words that may be a clip's or a notification's, and leaves no core dump.
+
 Layer surfaces are drawn only when what they show changes, by one of two
 renderers: on the GPU (Vulkan, the default) or with tiny-skia into
 shared memory (`DOTSHELL_RENDER=cpu`, and the automatic fallback when there is
