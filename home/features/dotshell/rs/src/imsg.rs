@@ -143,14 +143,10 @@ static TX: OnceLock<mpsc::Sender<Ev>> = OnceLock::new();
 /// which shows them, doesn't).
 static ANNOUNCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Also lists more conversations: the Messages app shows them all, the
-/// dropdown only the latest.
+/// No toasts from this process: the Messages app is where they are read.
 pub fn quiet() {
     ANNOUNCE.store(false, std::sync::atomic::Ordering::Relaxed);
-    LIMIT.store(1000, std::sync::atomic::Ordering::Relaxed);
 }
-
-static LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(30);
 
 /// Conversations opened here, by when their last message was: the Mac can
 /// only mark messages read through BlueBubbles' Private API, so "seen" is
@@ -451,7 +447,8 @@ pub fn first(name: &str) -> &str {
 }
 
 fn threads(api: &Api, book: &Book) -> Option<Vec<Thread>> {
-    let limit = LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    // (All of them: asked for the newest thirty, BlueBubbles gives others.)
+    let limit = 1000;
     let data = api.post("chat/query", &json!({ "limit": limit, "offset": 0, "sort": "lastmessage", "with": ["lastMessage", "participants"] })).ok()?;
     Some(list(&data, book, &seen()))
 }
