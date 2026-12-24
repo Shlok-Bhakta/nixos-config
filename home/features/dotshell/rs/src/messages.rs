@@ -380,6 +380,17 @@ impl Page {
 
     fn seek(&mut self) {
         let Some(w) = self.wanted.clone() else { return };
+        if let Some(addr) = w.strip_prefix(imsg::NEW) {
+            // (By the time it is asked for they may have written.)
+            let k = imsg::key(addr);
+            if self.st.up && self.st.people.iter().any(|p| imsg::key(&p.0) == k) {
+                let has = self.st.threads.iter().find(|t| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == k)).map(|t| t.thread.clone());
+                self.wanted = None;
+                self.focus = Focus::Draft;
+                self.select(has.unwrap_or(w));
+            }
+            return;
+        }
         let with = w.strip_prefix(imsg::WITH);
         let is = |t: &&Thread| t.thread == w || t.also.contains(&w) || with.is_some_and(|k| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == k));
         if let Some(g) = self.st.threads.iter().find(is).map(|t| t.thread.clone()) {
@@ -1110,6 +1121,10 @@ mod tests {
         p.want("any;+;chat77".into());
         assert_eq!((p.chat.as_str(), p.search.as_str()), ("any;+;chat77", ""));
         p.want("with:5555550102".into());
+        assert_eq!(p.chat, "any;-;+15555550102");
+        p.want("new:+15555550140".into());
+        assert_eq!((p.chat.as_str(), p.thread().unwrap().name.as_str()), ("new:+15555550140", "Samira Lund"));
+        p.want("new:+15555550102".into());
         assert_eq!(p.chat, "any;-;+15555550102");
         // Not here yet: as soon as it is.
         p.want("with:5555550177".into());

@@ -77,6 +77,46 @@ pub fn sender(st: &Imsg, title: &str) -> Option<Sender> {
     Some(Sender { key, photo })
 }
 
+/// Someone to write to, found by name.
+pub struct Found {
+    pub name: String,
+    /// Which letters of it were typed.
+    pub lit: Vec<usize>,
+    /// What to open Messages with.
+    pub chat: String,
+}
+
+/// Whoever has a name, or a group a word, that starts with `q`: who was
+/// heard from last first, then the groups, then the rest of the contacts.
+pub fn find(st: &Imsg, q: &str, most: usize) -> Vec<Found> {
+    let q: Vec<char> = q.trim().to_lowercase().chars().collect();
+    let mut out: Vec<Found> = vec![];
+    if q.len() < 2 {
+        return out;
+    }
+    // (Letter by letter, so that they are the same ones in the name as shown.)
+    let begins = |name: &str| {
+        let n: Vec<char> = name.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+        let at = (0..n.len()).find(|&i| (i == 0 || !n[i - 1].is_alphanumeric()) && n[i].is_alphabetic() && n[i..].starts_with(&q))?;
+        Some((at..at + q.len()).collect::<Vec<_>>())
+    };
+    let (groups, ones): (Vec<&Thread>, Vec<&Thread>) = st.threads.iter().partition(|t| group(&t.thread));
+    for t in ones.into_iter().chain(groups) {
+        if let Some(lit) = begins(&t.name) {
+            out.push(Found { name: t.name.clone(), lit, chat: t.thread.clone() });
+        }
+    }
+    for (addr, name) in st.people.iter().filter(|p| !p.0.contains('@')) {
+        if !out.iter().any(|f| f.name == *name) {
+            if let Some(lit) = begins(name) {
+                out.push(Found { name: name.clone(), lit, chat: format!("{NEW}{addr}") });
+            }
+        }
+    }
+    out.truncate(most);
+    out
+}
+
 /// The conversation a notification is about. (One in a group is titled with
 /// who wrote it, as any other of theirs: what it says tells which it is.)
 pub fn meant(st: &Imsg, title: &str, body: &str) -> Option<String> {
@@ -798,6 +838,18 @@ pub mod tests {
         assert_eq!(is("Samira Lund", "hi").unwrap(), "with:5555550140");
         assert_eq!(is("Somebody Else", "see you at six then"), None);
         assert_eq!(sender(&st, "Sam Okafor").unwrap().key, "5555550102");
+    }
+
+    #[test]
+    fn someone_is_found_by_the_start_of_a_name() {
+        let st = told();
+        let is = |q: &str| find(&st, q, 3).into_iter().map(|f| (f.name, f.chat, f.lit)).collect::<Vec<_>>();
+        // The one heard from, the group with one of that name, then who was never written to.
+        assert_eq!(is("sam").iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["Sam Okafor", "Robin, Sam, Only", "Samira Lund"]);
+        assert_eq!(is("oka")[..], [("Sam Okafor".to_string(), "any;-;+15555550102".to_string(), vec![4, 5, 6])]);
+        assert_eq!(is("lund")[0].1, "new:+15555550140");
+        // Not one letter, not the middle of a word, and no numbers.
+        assert!(is("s").is_empty() && is("amira").is_empty() && is("555").is_empty());
     }
 
     #[test]

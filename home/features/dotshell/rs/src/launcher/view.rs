@@ -6,6 +6,7 @@ use super::apps::{self, EMBLEM_N, PALETTE};
 use super::calc::{self, Answer};
 use super::{emoji, Ask, Data, Mode, MODES};
 use crate::contact::loupe;
+use crate::imsg;
 use crate::timer;
 use crate::ui::chip;
 use crate::art;
@@ -41,6 +42,9 @@ const WINDOW: &[&str] = &["#######", "#######", "#.....#", "#.....#", "#.....#",
 const FOLDER: &[&str] = &["###....", "#..####", "#######", "#.....#", "#.....#", "#.....#", "#######"];
 const HOURGLASS: &[&str] = &["#######", ".#...#.", "..#.#..", "...#...", "..#.#..", ".#####.", "#######"];
 const STOP: &[&str] = &[".......", ".#####.", ".#####.", ".#####.", ".#####.", ".#####.", "......."];
+/// So many people at the most are offered among the apps.
+const PEOPLE: usize = 3;
+
 /// What ? searches with, when it is not given an address.
 const SEARCH: &str = "https://www.google.com/search?q=";
 
@@ -58,6 +62,8 @@ enum Act {
     Web(String),
     Dir(String),
     Timer(timer::Cmd),
+    /// Messages, at this conversation.
+    Chat(String),
 }
 
 /// Every list is rows of these.
@@ -77,12 +83,14 @@ struct Row {
     colour: Option<loupe::Colour>,
     /// A text clip.
     clip_id: String,
+    /// Someone.
+    face: Option<crate::imsg::Sender>,
     act: Act,
 }
 
 impl Row {
     fn new(title: String, note: String, act: Act) -> Row {
-        Row { title, note, value: String::new(), lit: vec![], app: None, glyph: "", icon: &[], image: None, colour: None, clip_id: String::new(), act }
+        Row { title, note, value: String::new(), lit: vec![], app: None, glyph: "", icon: &[], image: None, colour: None, clip_id: String::new(), face: None, act }
     }
 }
 
@@ -244,7 +252,25 @@ impl LauncherView {
     }
 
     fn list(&self, st: &crate::state::State) -> Vec<Row> {
-        self.rows(&st.launcher, st.timer.current.as_ref(), crate::when::now(st))
+        let mut out = self.rows(&st.launcher, st.timer.current.as_ref(), crate::when::now(st));
+        if st.launcher.mode == Mode::Apps {
+            // People, after the apps with a word that starts so, but before
+            // those that only have the letters somewhere.
+            let who = imsg::find(&st.imsg, &self.input, PEOPLE);
+            let starts = |r: &Row| {
+                let name: Vec<char> = r.title.chars().collect();
+                r.app.is_none() || r.lit.first().is_some_and(|&i| i == 0 || !name[i - 1].is_alphanumeric()) && r.lit.windows(2).all(|w| w[1] == w[0] + 1)
+            };
+            let at = out.iter().position(|r| !starts(r)).unwrap_or(out.len());
+            let people = who.into_iter().map(|f| {
+                let mut r = Row::new(f.name.clone(), "message".into(), Act::Chat(f.chat));
+                r.lit = f.lit;
+                r.face = imsg::sender(&st.imsg, &f.name);
+                r
+            });
+            out.splice(at..at, people);
+        }
+        out
     }
 
     fn rows(&self, d: &Data, timer: Option<&timer::Timer>, now: i64) -> Vec<Row> {
@@ -593,6 +619,7 @@ impl LauncherView {
                 let open = if self.alt { format!("ghostty --working-directory={q}") } else { format!("nautilus --new-window {q}") };
                 cx.out.push(Out::Hypr(apps::exec(&format!("zoxide add {q}; {open}"))));
             }
+            Act::Chat(c) => cx.out.push(Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), c.clone()])),
             Act::Timer(c) => {
                 timer::run(cx.st, c);
                 cx.out.push(Out::Changed);
@@ -765,6 +792,9 @@ impl LauncherView {
             if counted {
                 let s = format!("{:02}", rank + 1);
                 dots::text(pm, lx + 72.0 - dots::text_w(&s), cy - dots::TEXT_H / 2.0, &s, if on { accent } else { OVERLAY0 }, if on { GLOW } else { 0.0 }, 1);
+            }
+            if let Some(f) = &item.face {
+                crate::messages::robot::face(pm, lx + 14.0 + (EMBLEM_N as f32 * 3.0 - 32.0) / 2.0, cy - 16.0, 32.0, &f.key, f.photo.as_ref());
             }
             if !item.icon.is_empty() && item.app.is_none() {
                 let (iw, ih) = dots::icon_sized_size(item.icon, 2.0, 1.0);
@@ -1282,5 +1312,42 @@ impl View for LauncherView {
         self.input = chars.into_iter().collect();
         self.typed(cx);
         self.sync(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_are_among_the_apps() {
+        let mut st = crate::state::State { launcher: Data::demo(), imsg: imsg::tests::told(), ..Default::default() };
+        st.launcher.mode = Mode::Apps;
+        let mut v = LauncherView::new();
+        let titles = |v: &LauncherView, st: &crate::state::State| v.list(st).iter().map(|r| r.title.clone()).collect::<Vec<_>>();
+        let all = titles(&v, &st).len();
+        assert_eq!(all, st.launcher.apps.len().min(60));
+        v.input = "sam".into();
+        assert_eq!(titles(&v, &st)[..3], ["Sam Okafor", "Robin, Sam, Only", "Samira Lund"]);
+        // An app of that name is still the first.
+        v.input = "rob".into();
+        let mut one = st.launcher.apps[0].clone();
+        one.name = "Robocode".into();
+        st.launcher.apps.push(one);
+        assert_eq!(titles(&v, &st)[..2], ["Robocode", "Robin Vale"]);
+        let (mut text, mut out) = (crate::ui::text::Text::default(), vec![]);
+        let mut cx = Cx { st: &mut st, text: &mut text, out: &mut out, now: Instant::now(), screen_w: 1920.0, screen_h: 1080.0 };
+        let r = v.list(cx.st).swap_remove(1);
+        v.run(&mut cx, &r);
+        assert!(cx.out.iter().any(|o| matches!(o, Out::Spawn(c) if c[1..] == ["messages", "any;-;+15555550101"])));
+        if let Some(d) = std::env::var_os("DOTSHELL_LOOK") {
+            let (w, h) = v.size(&mut cx);
+            v.draw(&mut cx, &mut Canvas::Cpu(Pixmap::new(1, 1).unwrap()));
+            v.paste(&mut cx, "sa");
+            cx.now += std::time::Duration::from_secs(1);
+            let mut pm = Canvas::Cpu(Pixmap::new(w, h).unwrap());
+            v.draw(&mut cx, &mut pm);
+            pm.pixmap().unwrap().save_png(std::path::PathBuf::from(d).join("launcher.png")).unwrap();
+        }
     }
 }
