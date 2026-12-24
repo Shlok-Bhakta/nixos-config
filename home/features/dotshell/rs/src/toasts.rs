@@ -334,8 +334,11 @@ pub fn tick(app: &mut App) -> Option<Duration> {
                 app.dirty_all();
             }
             Ask::Fill(code) => {
+                // (In the panel, where the pointer has been a while: as it is now.)
+                let panel = app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel);
+                let aim = if panel { app.st.pilot.typed_in(std::time::Instant::now()) } else { app.st.pilot.aim.clone() };
                 app.handle(vec![crate::view::Out::ClosePanel], None);
-                crate::imsg::fill(code);
+                crate::imsg::fill(code, aim);
             }
             Ask::Copy(code) => {
                 let said = format!("Copied {code}");

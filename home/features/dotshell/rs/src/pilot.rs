@@ -103,10 +103,18 @@ pub struct Pilot {
     jobs: Vec<Job>,
     /// The window in focus.
     pub focus: Option<String>,
+    /// The windows that had it, and since when, newest last.
+    stays: Vec<(String, Instant)>,
+    /// Where one was typing when the pointer came to a notification.
+    pub aim: Option<String>,
     /// The window each shell was last seen in, newest last.
     homes: Vec<(u32, String)>,
     timer: Option<RegistrationToken>,
 }
+
+/// The focus goes with the pointer: a window that had it for less than this
+/// was only on the way.
+const PASSING: Duration = Duration::from_millis(600);
 
 /// In the place of a shell, for the lights that are no command's.
 const AGENTS: u32 = 0;
@@ -196,6 +204,28 @@ impl Pilot {
 
     /// An agent in this window has come to something: its number says so
     /// until one goes there, as for a command in a terminal.
+    /// This window has the focus now.
+    fn focused(&mut self, window: &str, now: Instant) {
+        self.focus = Some(window.to_string()).filter(|a| !a.is_empty());
+        if !window.is_empty() && self.stays.last().is_none_or(|s| s.0 != window) {
+            self.stays.push((window.into(), now));
+            let old = self.stays.len().saturating_sub(8);
+            self.stays.drain(..old);
+        }
+    }
+
+    /// The window one was in, not one the pointer went over on its way here.
+    pub fn typed_in(&self, now: Instant) -> Option<String> {
+        let mut until = now;
+        for (window, since) in self.stays.iter().rev() {
+            if until.saturating_duration_since(*since) >= PASSING {
+                return Some(window.clone());
+            }
+            until = *since;
+        }
+        None
+    }
+
     fn agent(&mut self, window: &str, space: Option<i64>, light: Light, seen: &[i64], now: Instant) {
         if space.is_none_or(|s| seen.contains(&s)) {
             return;
@@ -227,6 +257,7 @@ impl Pilot {
     /// The window closed: what ran there has nowhere to be shown.
     fn closed(&mut self, window: &str) -> Vec<RegistrationToken> {
         self.homes.retain(|h| h.1 != window);
+        self.stays.retain(|s| s.0 != window);
         let mut watches = vec![];
         self.jobs.retain_mut(|j| {
             if j.window == window {
@@ -359,14 +390,15 @@ fn let_go(app: &mut App, watch: impl IntoIterator<Item = RegistrationToken>) {
 /// The window in focus, when the shell starts.
 pub fn begin(app: &mut App) {
     let v = crate::sources::hypr("j/activewindow").and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    app.st.pilot.focus = v.and_then(|v| Some(v["address"].as_str()?.trim_start_matches("0x").to_string())).filter(|a| !a.is_empty());
+    let window = v.as_ref().and_then(|v| v["address"].as_str()).unwrap_or("").trim_start_matches("0x");
+    app.st.pilot.focused(window, Instant::now());
 }
 
 /// Hyprland's events about windows.
 pub fn event(app: &mut App, ev: &str, arg: &str) {
     match ev {
         "activewindowv2" => {
-            app.st.pilot.focus = Some(arg.to_string()).filter(|a| !a.is_empty());
+            app.st.pilot.focused(arg, Instant::now());
             if app.st.pilot.front(arg) {
                 refresh(app);
             }
@@ -854,6 +886,27 @@ mod tests {
         p.closed("a");
         p.end(10, 0, &[1], now);
         assert!(p.lamps(&[1], now).is_empty() && p.next(now).is_none());
+    }
+
+    #[test]
+    fn a_window_the_pointer_only_crossed_was_not_typed_in() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut p = Pilot::default();
+        assert_eq!(p.typed_in(t0), None);
+        p.focused("login", t0);
+        assert_eq!(p.typed_in(ms(5000)).as_deref(), Some("login"));
+        // On the way to the notification, over another one or two.
+        p.focused("editor", ms(5000));
+        p.focused("chat", ms(5300));
+        assert_eq!(p.typed_in(ms(5500)).as_deref(), Some("login"));
+        // Nothing in focus for a moment (the panel has it) is no window.
+        p.focused("", ms(5500));
+        assert_eq!((p.focus.as_deref(), p.typed_in(ms(5550)).as_deref()), (None, Some("login")));
+        // One that was stayed in is where one is; one that closed is not.
+        assert_eq!(p.typed_in(ms(7000)).as_deref(), Some("chat"));
+        p.closed("chat");
+        assert_eq!(p.typed_in(ms(5500)).as_deref(), Some("login"));
     }
 
     #[test]

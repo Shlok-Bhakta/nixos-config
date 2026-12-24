@@ -1566,6 +1566,9 @@ impl PointerHandler for App {
                     self.hand = self.wins[i].view.points().unwrap_or(if self.wins[i].view.cross() { Shape::Crosshair } else { Shape::Default });
                     self.bare = self.wins[i].view.bare(&self.st);
                     self.point();
+                    if self.wins[i].kind == Kind::Toasts {
+                        self.st.pilot.aim = self.st.pilot.typed_in(Instant::now());
+                    }
                     Pointer::Enter(x, y)
                 }
                 PointerEventKind::Leave { .. } => {

@@ -758,21 +758,31 @@ fn announce(chat: &str, name: &str, text: &str) {
 /// What can be done with the code in a message.
 pub const CODE: [(&str, &str); 2] = [("fill-code", "Fill in"), ("copy-code", "Copy code")];
 
-/// Types a code where one was typing: into the window in focus, a digit at a
-/// time (boxes that take one each move on in between), once the pointer's
-/// click is done with. Copied instead if there is no window.
-pub fn fill(code: String) {
+/// Whether this window is on a workspace that shows.
+fn shows(window: &str) -> bool {
+    let ask = |what| crate::sources::hypr(what).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let (Some(clients), Some(screens)) = (ask("j/clients"), ask("j/monitors")) else { return false };
+    let Some(c) = clients.as_array().and_then(|l| l.iter().find(|c| c["address"].as_str().is_some_and(|a| a.trim_start_matches("0x") == window))) else { return false };
+    let on = c["workspace"]["name"].as_str();
+    on.is_some() && screens.as_array().is_some_and(|l| l.iter().any(|m| m["activeWorkspace"]["name"].as_str() == on || m["specialWorkspace"]["name"].as_str() == on))
+}
+
+/// Types a code where one was typing (`aim`, or else the window in focus), a
+/// digit at a time (boxes that take one each move on in between), once the
+/// pointer's click is done with. All of it goes there, wherever the pointer
+/// takes the focus meanwhile. Copied instead if there is no window.
+pub fn fill(code: String, aim: Option<String>) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(250));
-        let window = crate::sources::hypr("j/activewindow").and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|w| w["address"].as_str().map(String::from));
-        if window.is_none_or(|a| a.is_empty()) {
+        let front = || crate::sources::hypr("j/activewindow").and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|w| Some(w["address"].as_str()?.trim_start_matches("0x").to_string()));
+        let Some(window) = aim.filter(|a| shows(a)).or_else(front).filter(|a| !a.is_empty()) else {
             let there = crate::launcher::service::copied(code.as_bytes());
             crate::ipc::send(&["say".into(), if there { "No window to fill it in: copied" } else { "No window to fill it in" }.into()]);
             return;
-        }
+        };
         for d in code.chars().filter(char::is_ascii_digit) {
             for state in ["down", "up"] {
-                crate::sources::dispatch(&format!("hl.dsp.send_key_state({{ mods = \"\", key = \"{d}\", state = \"{state}\" }})"));
+                crate::sources::dispatch(&format!("hl.dsp.send_key_state({{ mods = \"\", key = \"{d}\", state = \"{state}\", window = \"address:0x{window}\" }})"));
             }
             std::thread::sleep(Duration::from_millis(35));
         }
