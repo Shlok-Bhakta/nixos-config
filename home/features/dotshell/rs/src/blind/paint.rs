@@ -18,32 +18,51 @@ pub fn g4(v: f32) -> f32 {
     (v / PIT).round() * PIT
 }
 
-/// Today's hours across a stretch of the screen: 6 AM at x0, midnight 18
-/// hours on, every hour a whole number of grid columns.
+/// Today's hours across a stretch of the screen, up to midnight, every hour a
+/// whole number of grid columns. From 6 AM: the night is over, and the day has
+/// the room. While it is still night, all 24.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Axis {
     pub x0: f32,
     pub pxh: f32,
+    /// The hour at x0.
+    pub first: i32,
+}
+
+/// The hour a day begins with, as it is shown at this time.
+pub fn first(now: &Now) -> i32 {
+    if now.min < 360 { 0 } else { 6 }
 }
 
 impl Axis {
     /// The bar, the day and the week: from an eighth in, clear of the bar's
     /// status icons at the right.
-    pub fn ruler(w: f32) -> Axis {
+    pub fn ruler(w: f32, now: &Now) -> Axis {
         let x0 = g4(w / 8.0);
-        Axis { x0, pxh: PIT * ((w - x0 - 168.0) / 72.0).floor().max(1.0) }
+        Axis::over(x0, w - 168.0, first(now))
     }
     /// The calendar's slats, left of the pocket.
-    pub fn month(w: f32) -> Axis {
+    pub fn month(w: f32, now: &Now) -> Axis {
         let x0 = g4(w * 0.10625);
-        Axis { x0, pxh: PIT * ((pocket_x(w) - 28.0 - x0) / 72.0).floor().max(1.0) }
+        Axis::over(x0, pocket_x(w) - 28.0, first(now))
+    }
+    fn over(x0: f32, x1: f32, first: i32) -> Axis {
+        Axis { x0, pxh: PIT * ((x1 - x0) / (PIT * (24 - first) as f32)).floor().max(1.0), first }
     }
     /// Minute of the day to x.
     pub fn x(&self, m: f32) -> f32 {
-        self.x0 + (m - 360.0) / 60.0 * self.pxh
+        self.x0 + (m - self.from() as f32) / 60.0 * self.pxh
+    }
+    /// And back.
+    pub fn m(&self, x: f32) -> f32 {
+        self.from() as f32 + (x - self.x0) / self.pxh * 60.0
+    }
+    /// The first minute shown.
+    pub fn from(&self) -> i32 {
+        self.first * 60
     }
     pub fn end(&self) -> f32 {
-        self.x0 + 18.0 * self.pxh
+        self.x0 + (24 - self.first) as f32 * self.pxh
     }
 }
 
@@ -247,7 +266,7 @@ pub fn sky_runs(cv: &mut Canvas, d: &Day, ax: &Axis, y: f32, h: f32, dim: f32, n
     let end = ax.end();
     while x <= end {
         let c = if x < end {
-            let m = 360.0 + (x + 2.0 - ax.x0) / ax.pxh * 60.0;
+            let m = ax.m(x + 2.0);
             let (c, a) = sky_at(d, m);
             let k = if d.n == now.day && (m as i32) < now.min { 0.6 } else { 1.0 } * dim;
             Some(c.a((a * k * 1000.0).round() / 1000.0))
@@ -267,8 +286,12 @@ pub fn sky_runs(cv: &mut Canvas, d: &Day, ax: &Axis, y: f32, h: f32, dim: f32, n
 }
 
 /// Where a plan sits on the axis, on the grid, a column short at its end so
-/// plans back to back stay apart; None if it is not inside the hours shown.
+/// plans back to back stay apart; None if there is nothing of it. One that is
+/// over before the hours shown begin waits at their edge.
 pub fn span(p: &Plan, ax: &Axis) -> Option<(f32, f32)> {
+    if p.to <= ax.from() {
+        return Some((ax.x0, PIT));
+    }
     let xa = g4(ax.x(p.from as f32)).max(ax.x0);
     let xb = g4(ax.x(p.to as f32)).min(ax.end());
     (xb - xa >= PIT).then_some((xa, (xb - xa - PIT).max(PIT)))

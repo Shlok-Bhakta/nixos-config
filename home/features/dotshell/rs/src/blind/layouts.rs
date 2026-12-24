@@ -100,7 +100,7 @@ pub fn ruler(cv: &mut Canvas, today: &Day, ax: &Axis, now: &Now) {
     sky_runs(cv, today, ax, 0.0, s, 1.2, now);
     blocks(cv, today, ax, 0.0, 1.0, 8.0, 1.0, now, 0.8);
     let mut b = Batch::default();
-    for h in 7..24 {
+    for h in ax.first + 1..24 {
         b.add(g4(ax.x(h as f32 * 60.0)) + 2.5, 34.5, OVERLAY1.a(0.55), 0.0);
     }
     b.draw(cv);
@@ -149,9 +149,10 @@ pub fn tags(cv: &mut Canvas, st: &State, today: &Day, ax: &Axis, now: &Now) {
 fn strip(cv: &mut Canvas, ax: &Axis) {
     let w = cv.width() as f32;
     fab(cv, 0.0, 0.0, w, STRIP, TEXT.a(0.03));
-    for h in 6..=24 {
+    for h in ax.first..=24 {
         let x = ax.x(h as f32 * 60.0);
-        let s = sky::hour_name(h);
+        // (NOON says which half it is already, where the hours are narrow.)
+        let s = if h == 13 && ax.pxh < 72.0 { "1".into() } else { sky::hour_name(h) };
         let sw = d2w(&s);
         let c = if h % 6 == 0 { SUBTEXT1 } else { SUBTEXT0 };
         d2(cv, (if h == 24 { x - sw } else { x - sw / 2.0 }).round(), 4.0, &s, c.a(if h % 3 == 0 { 1.0 } else { 0.8 }), 0.0);
@@ -204,7 +205,7 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
     }
     blocks(cv, d, ax, by, 1.0, 13.0, 1.0, now, 1.0);
     let mut b = Batch::default();
-    for h in 6..=24 {
+    for h in ax.first..=24 {
         b.add(g4(ax.x(h as f32 * 60.0)) + 2.5, by + bh + 6.5, OVERLAY1.a(0.55), 0.0);
         if h < 24 {
             b.add(g4(ax.x(h as f32 * 60.0 + 30.0)) + 2.5, by + bh + 6.5, OVERLAY1.a(0.2), 0.0);
@@ -252,7 +253,7 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
     // The weather across the hours: every three hours its sky and
     // temperature, and the temperature as a rising curve of dots.
     if let Some(wx) = &d.wx {
-        for h in [6, 9, 12, 15, 18, 21] {
+        for h in (ax.first..24).step_by(3) {
             let m = h * 60;
             let x = g4(ax.x(m as f32)) + PIT;
             let night = m < sr || m > ss;
@@ -268,7 +269,7 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
         let (lo, hi) = (wx.lo as f32, (wx.hi as f32).max(wx.lo as f32 + 10.0));
         let mut x = ax.x0;
         while x < ax.end() {
-            let m = 360.0 + (x + 2.0 - ax.x0) / ax.pxh * 60.0;
+            let m = ax.m(x + 2.0);
             if let Some(t) = wx.at(m) {
                 let f = ((t - lo) / (hi - lo)).clamp(0.0, 1.0);
                 let n = 1 + (f * 7.0).round() as i32;
@@ -520,7 +521,7 @@ pub fn fold_backs(st: &State, row: &Row, w: f32, now: &Now) -> Vec<[f32; 4]> {
     if b.mode != Mode::Fold {
         return vec![];
     }
-    let ax = Axis::month(w);
+    let ax = Axis::month(w, now);
     let (top, foot) = (row.y + 2.0, (row.y + 4.0 + D2H + 2.0).min(row.y + row.h));
     let mut out = vec![];
     if let Some(wx) = &d.wx {
@@ -718,7 +719,7 @@ fn title_w() -> f32 {
 /// is room. The chosen day is marked by its own layer (mark()).
 pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Row], now: &Now) -> Vec<Hit> {
     let w = cv.width() as f32;
-    let ax = Axis::month(w);
+    let ax = Axis::month(w, now);
     let px = pocket_x(w);
     let right = px - 16.0;
     let floor = b.stop(super::CAL);
@@ -752,7 +753,7 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
         x += 20.0 + d2(cv, g4(x) + 20.0, 14.0, &name, SUBTEXT0, 0.0) + 20.0;
     }
     let mut tb = Batch::default();
-    for h in 6..=24 {
+    for h in ax.first..=24 {
         let xx = g4(ax.x(h as f32 * 60.0));
         tb.add(xx + 2.5, 70.5, OVERLAY1.a(if h % 3 == 0 { 0.7 } else { 0.3 }), 0.0);
         if h % 3 == 0 {
@@ -788,9 +789,9 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
 /// cloth), a lit edge, and a tab joining it to the pocket. Drawn on a
 /// canvas as wide as the blind and 16 px taller than the row (laid 8 px
 /// above it).
-pub fn mark(cv: &mut Canvas, row: &Row) {
+pub fn mark(cv: &mut Canvas, row: &Row, now: &Now) {
     let w = cv.width() as f32;
-    let ax = Axis::month(w);
+    let ax = Axis::month(w, now);
     let px = pocket_x(w);
     let (y, h) = (8.0, row.h);
     let b = band(y, h);
@@ -881,12 +882,14 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
     // The hours, top to bottom.
     let fy = floor - 208.0;
     let py0 = g4(196.0 + 2.0 * 26.0);
-    let phh = ((fy - 24.0 - py0) / 18.0).clamp(12.0, 30.0);
-    let py = |m: f32| py0 + (m - 360.0) / 60.0 * phh;
+    // (From midnight if there is something on before six.)
+    let first = if d.timed.iter().any(|p| p.from < 360) { 0 } else if today { super::paint::first(now) } else { 6 };
+    let phh = ((fy - 24.0 - py0) / (24 - first) as f32).clamp(12.0, 30.0);
+    let py = |m: f32| py0 + (m - first as f32 * 60.0) / 60.0 * phh;
     let cx = x + 66.0;
     let cw = 24.0;
     let mut tb = Batch::default();
-    for h in 6..=24 {
+    for h in first..=24 {
         let yh = py(h as f32 * 60.0);
         tb.add(cx - 9.5, (yh / PIT).floor() * PIT + 2.5, OVERLAY1.a(if h % 3 == 0 { 0.7 } else { 0.3 }), 0.0);
         if h % 3 == 0 {
@@ -900,7 +903,7 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
         let (a, b) = (g4(py(from as f32)), g4(py(to as f32)));
         fab(cv, cx, a, cw, b - a, c);
     };
-    for m in (360..=1440).step_by(15) {
+    for m in (first * 60..=1440).step_by(15) {
         let c = (m < 1440).then(|| {
             let (c, a) = sky_at(&d, m as f32);
             let k = if today && m < now.min { 0.6 } else { 1.0 } * if past { 0.55 } else { 1.0 };
@@ -922,11 +925,8 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
     for p in &d.timed {
         let done = past || (today && p.to <= now.min);
         let al = if done { 0.6 } else { 1.0 };
-        let y0 = g4(py(p.from.max(360) as f32));
+        let y0 = g4(py(p.from as f32));
         let y1 = (g4(py(p.to as f32)) - PIT).max(y0 + 8.0);
-        if p.to <= 360 {
-            continue;
-        }
         lit(cv, cx, y0, cw, y1 - y0, p.color.a(if done { 0.35 } else { 0.95 }), if done { 0.0 } else { 0.8 });
         let mut lines = sky::wrap(&p.label(), max_c);
         lines.truncate(2);

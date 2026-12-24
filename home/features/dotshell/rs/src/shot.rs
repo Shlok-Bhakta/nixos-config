@@ -23,6 +23,7 @@
 // a day of December. "+charging" plugs the demo in; "+t<ms>", "+from<Page>"
 // and DOTSHELL_FRAMES are for motion (see run()). "+level<n>" sets the
 // demo brightness and volume to n percent, "+ram<n>" its memory to n GB;
+// "+at<hhmm>" makes it that time of day (before "+timer");
 // "+mute" and "+unmute" settle, then flip the mute (frames count from the
 // flip); "+caffeinate" turns keep-awake on, "+super" super caffeinate.
 use crate::state::{Open, State};
@@ -194,6 +195,16 @@ pub fn run(what: &str, out: &str) -> i32 {
     if let Some(d) = day {
         st.calendar.pick = Some((2026, 11, d));
     }
+    // "+at<hhmm>": at another time of the demo's day.
+    let what = match what.rsplit_once("+at").and_then(|(w, t)| Some((w, t.parse::<i64>().ok()?))) {
+        Some((w, t)) => {
+            let day = crate::blind::sky::day_of(crate::when::now(&st));
+            st.fixed_now = Some(crate::blind::sky::midnight(day) + (t / 100 * 60 + t % 100) * 60);
+            st.bar.time = format!("{:02}:{:02}", (t / 100 + 11) % 12 + 1, t % 100);
+            w
+        }
+        None => what,
+    };
     let what = match what.strip_suffix("+timer") {
         Some(w) => {
             crate::timer::demo(&mut st);

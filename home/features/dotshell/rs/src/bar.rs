@@ -476,9 +476,13 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     if let Some(r) = &ruler {
         sp.alpha = a_rul;
         r.ruler.draw(pm, a_rul, r.live, r.t);
-        let date = r.ruler.date();
-        let dw = led_text_w(date);
         let (iw, ih) = icon_size(ROLL_UP);
+        // (While the clock is where it would be, soon after the day begins,
+        // the date steps aside: the mark alone.)
+        let whole = led_text_w(r.ruler.date()) + 12.0 + iw;
+        let room = r.ruler.now_x() - 12.0 - led_text_w(&d.time).ceil() - 9.0;
+        let date = if 17.0 + whole + 8.0 <= room { r.ruler.date() } else { "" };
+        let dw = if date.is_empty() { -12.0 } else { led_text_w(date) };
         let mw = dw + 12.0 + iw;
         let my = js_round((s - LED_H) / 2.0);
         sp.put_fx(pm, format!("rollup{date}"), 17.0, my, mw, LED_H, fx(&Act::RollUp), |p, ox, oy| {

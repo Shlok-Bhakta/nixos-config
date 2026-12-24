@@ -329,6 +329,7 @@ pub fn hour_name(h: i32) -> String {
     }
     match h {
         6 => "6AM".into(),
+        0 => "12AM".into(),
         12 => "NOON".into(),
         13 => "1PM".into(),
         24 => "12".into(),

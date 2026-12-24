@@ -1,5 +1,5 @@
 // The clock's blind ("Notched Blind"). Click the bar's clock and the bar
-// becomes today, 6 AM to midnight: plans as lit stretches, the clock riding
+// becomes today, 6 AM to midnight (all 24 hours before 6 AM): plans as lit stretches, the clock riding
 // at now. Under the bar hangs a blind that pulls down notch by notch: the
 // day (its hours big, the weather hour by hour, the timers), the week (seven
 // slats) and, at the floor, the calendar (the month as rows of days, the

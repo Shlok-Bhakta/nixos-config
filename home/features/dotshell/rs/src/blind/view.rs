@@ -140,7 +140,7 @@ impl Ruler {
     /// Ready for a bar `w` wide: drawn afresh if what it shows changed.
     pub fn prepare(&mut self, st: &State, w: f32) {
         let now = Now::of(st);
-        let ax = Axis::ruler(w);
+        let ax = Axis::ruler(w, &now);
         self.now_x = ax.x(now.min as f32);
         let key = data_key(st, &now, w);
         let mut spark = self.spark;
@@ -438,7 +438,7 @@ impl BlindView {
         let wi = w as u32;
         match face {
             Face::Day => {
-                let ax = Axis::ruler(w);
+                let ax = Axis::ruler(w, &now);
                 let h = (super::STOPS[DAY] + PIT) as u32;
                 if self.day.ensure(key_of(base, "day"), wi, h, |cv| {
                     cv.fill(CLOTH);
@@ -451,7 +451,7 @@ impl BlindView {
                 }
             }
             Face::Week => {
-                let ax = Axis::ruler(w);
+                let ax = Axis::ruler(w, &now);
                 let h = (super::STOPS[WEEK] + 2.0 * PIT) as u32;
                 if self.week.ensure(key_of(base, "week"), wi, h, |cv| {
                     cv.fill(CLOTH);
@@ -461,7 +461,7 @@ impl BlindView {
                 }
             }
             Face::Month(..) => {
-                let ax = Axis::month(w);
+                let ax = Axis::month(w, &now);
                 let floor = b.stop(CAL);
                 let h = floor as u32;
                 let timing = layouts::timing(st, &now);
@@ -486,7 +486,7 @@ impl BlindView {
                 match rows.iter().find(|r| r.n == b.sel).copied() {
                     Some(r) => {
                         let moved = self.mark.ensure(key_of(w.to_bits() as u64, (r.n, r.y.to_bits(), r.h.to_bits())), wi, (r.h + 16.0) as u32, |cv| {
-                            layouts::mark(cv, &r);
+                            layouts::mark(cv, &r, &now);
                             vec![]
                         });
                         if moved || fresh {
@@ -580,14 +580,14 @@ impl BlindView {
     }
 
     /// The spark and the rain over the face, while live.
-    fn live(&mut self, pm: &mut Canvas, face: Face, hem: f32, live: f32, veil: f32, t: f32, w: f32) {
+    fn live(&mut self, pm: &mut Canvas, face: Face, hem: f32, live: f32, veil: f32, t: f32, w: f32, now: &Now) {
         if live <= 0.02 {
             return;
         }
         let (i, ax) = match face {
-            Face::Day => (0, Axis::ruler(w)),
-            Face::Week => (1, Axis::ruler(w)),
-            Face::Month(..) => (2, Axis::month(w)),
+            Face::Day => (0, Axis::ruler(w, now)),
+            Face::Week => (1, Axis::ruler(w, now)),
+            Face::Month(..) => (2, Axis::month(w, now)),
         };
         for v in self.scratch.iter_mut() {
             v.clear();
@@ -881,7 +881,7 @@ impl View for BlindView {
         if hem >= 1.0 {
             self.lay_face(pm, face, [0, 0, w as i32, hem as i32], sel);
             let live = st.blind.live(now);
-            self.live(pm, face, hem, live, veil, clock(now), w);
+            self.live(pm, face, hem, live, veil, clock(now), w, &Now::of(st));
             self.lay_thread(pm, face, hem as i32);
             self.fade_out(pm, hem, now);
             // Under the ruler: the weather now and what is next, until the
@@ -893,7 +893,7 @@ impl View for BlindView {
                 let key = data_key(st, &nowv, w);
                 self.tags.ensure(key, w as u32, STRIP as u32, |cv| {
                     let today = Day::get(st, nowv.day, None);
-                    layouts::tags(cv, st, &today, &Axis::ruler(w), &nowv);
+                    layouts::tags(cv, st, &today, &Axis::ruler(w, &nowv), &nowv);
                     vec![]
                 });
                 self.tags.lay(pm, 0.0, 0.0, [0, 0, w as i32, hem as i32], a);
