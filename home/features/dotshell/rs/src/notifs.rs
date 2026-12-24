@@ -32,7 +32,10 @@ pub struct Entry {
 
 #[derive(Default)]
 pub struct Notifs {
+    /// Nothing comes up. Or, between that and everything: it comes up, but
+    /// says only whose it is (`veiled`).
     pub quiet: bool,
+    pub veiled: bool,
     /// Everything the server holds, toast-only (transient) ones included.
     pub tracked: Vec<Notif>,
     /// Arrival times by id (ms since the epoch), for ages and the order.
@@ -394,16 +397,32 @@ impl Notifs {
         self.schedule();
     }
 
+    /// How still it is: 0 all, 1 private, 2 quiet.
+    pub fn still(&self) -> u8 {
+        if self.quiet { 2 } else { self.veiled.into() }
+    }
+
+    /// What a toast shows of one: while private no more than whose it is.
+    /// (The shell's own say nothing about anybody.)
+    pub fn shown(&self, n: &Notif) -> Notif {
+        let mut n = n.clone();
+        if self.veiled && n.id < TAKE / 2 {
+            n.body = "Private".into();
+        }
+        n
+    }
+
     /// Whether Clear all has anything to do.
     pub fn clearable(&self) -> bool {
         self.tracked.iter().any(|n| !n.transient && n.id < DIALOG)
     }
 
-    /// Quiet, or no more, by hand: that stays so.
+    /// All, then private, then quiet, by hand: that stays so.
     pub fn hush(&mut self) {
-        self.quiet = !self.quiet;
+        (self.veiled, self.quiet) = (!self.veiled && !self.quiet, self.veiled && !self.quiet);
         if let Some(p) = crate::when::state_path("quiet").filter(|_| !cfg!(test)) {
-            let _ = if self.quiet { std::fs::write(p, "") } else { std::fs::remove_file(p) };
+            let how = if self.quiet { "" } else { "private" };
+            let _ = if self.quiet || self.veiled { std::fs::write(p, how) } else { std::fs::remove_file(p) };
         }
     }
 
@@ -417,7 +436,8 @@ impl Notifs {
     pub fn kept() -> Notifs {
         let text = Self::place().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let mut n = Self::read(&text);
-        n.quiet = !cfg!(test) && crate::when::state_path("quiet").is_some_and(|p| p.exists());
+        let how = crate::when::state_path("quiet").filter(|_| !cfg!(test)).and_then(|p| std::fs::read_to_string(p).ok());
+        (n.quiet, n.veiled) = how.map_or((false, false), |h| (h.trim() != "private", h.trim() == "private"));
         n
     }
 
@@ -558,6 +578,27 @@ impl Notifs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn between_all_and_nothing_only_what_they_say_is_kept_back() {
+        let mut n = Notifs::default();
+        let one = |id| Notif { id, app: "Messages".into(), summary: "Ada".into(), body: "secret".into(), timeout: -1, ..Default::default() };
+        n.hush();
+        assert_eq!(n.still(), 1);
+        n.incoming(one(1), Instant::now());
+        assert_eq!(n.toasts, [1]);
+        let s = n.shown(n.get(1).unwrap());
+        assert_eq!((s.summary.as_str(), s.body.as_str()), ("Ada", "Private"));
+        // In the panel it is all there; and the shell's own are nobody's.
+        assert_eq!(n.get(1).unwrap().body, "secret");
+        assert_eq!(n.shown(&one(TAKE)).body, "secret");
+        n.hush();
+        assert_eq!(n.still(), 2);
+        n.incoming(one(2), Instant::now());
+        assert_eq!(n.toasts, [1]);
+        n.hush();
+        assert_eq!((n.still(), n.shown(&one(3)).body.as_str()), (0, "secret"));
+    }
 
     fn one(id: u32, app: &str, timeout: i32) -> Notif {
         Notif { id, app: app.into(), summary: "Hello".into(), timeout, ..Default::default() }

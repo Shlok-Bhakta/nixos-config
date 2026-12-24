@@ -17,7 +17,6 @@ in
   home.stateVersion = lib.mkDefault "25.11";
 
   home.sessionVariables = {
-    EDITOR = "code";
     XCURSOR_SIZE = 24;
     TABCOMPLETE_COLLECTOR_URL = "http://100.100.163.102:8787";
   };
@@ -33,6 +32,7 @@ in
     ../features/dotshell
     ../features/excalidraw
     ../features/eza
+    ../features/files
     ../features/ghostty
     ../features/git
     ../features/gitui

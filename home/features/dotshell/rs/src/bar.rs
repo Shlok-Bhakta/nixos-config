@@ -157,8 +157,8 @@ pub struct Data {
     pub walk: Option<f32>,
     /// The bell's bead string: six places, (app tint, critical) when filled.
     pub beads: Vec<Option<(Rgba, bool)>>,
-    /// Do not disturb.
-    pub quiet: bool,
+    /// Do not disturb: 0 not, 1 without what they say, 2 not at all.
+    pub still: u8,
     /// The power profile, when the machine has them; tints the battery icon.
     pub profile: Option<crate::machine::Profile>,
     /// A running timer's draining row (timer.rs).
@@ -214,7 +214,7 @@ impl Default for Data {
             plate: None,
             walk: None,
             beads: vec![None; 6],
-            quiet: false,
+            still: 0,
             profile: None,
             timer: None,
             privacy: [false; 3],
@@ -258,7 +258,7 @@ enum Item {
     /// Percent, charging, its colour.
     Battery(u32, bool, Rgba),
     /// The newest unread notification's colour (red if critical), quiet.
-    Bell(Option<Rgba>, bool),
+    Bell(Option<Rgba>, u8),
     /// (How bright, in tenths.)
     Privacy([bool; 3], Option<(String, u8)>),
     Cuts(u32),
@@ -296,11 +296,11 @@ impl Item {
             Item::Icon(rows, c, g, slots) => icon(pm, x, y, rows, *c, *g, slots),
             Item::Battery(pct, charging, c) => battery(pm, x, y, *pct, *charging, *c),
             // Unread: a badge on the bell in the newest one's colour.
-            Item::Bell(badge, quiet) => {
-                let c = if *quiet { OFF } else { SUBTEXT1 };
+            Item::Bell(badge, still) => {
+                let c = [SUBTEXT1, crate::panels::kit::LILAC, OFF][*still as usize % 3];
                 let rows: Vec<String> = art::bar::BELL.iter().map(|r| if badge.is_some() { r.to_string() } else { r.replace('b', ".") }).collect();
                 let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
-                icon(pm, x, y, &rows, c, if *quiet { 0.0 } else { 3.6 }, &[('b', badge.unwrap_or(c), 6.0)]);
+                icon(pm, x, y, &rows, c, if *still == 2 { 0.0 } else { 3.6 }, &[('b', badge.unwrap_or(c), 6.0)]);
             }
             Item::Privacy(on, film) => crate::privacy::draw(pm, x, y, *on, film.as_ref().map(|f| (f.0.as_str(), f.1))),
             Item::Cuts(n) => crate::privacy::cuts(pm, x, y, *n),
@@ -573,7 +573,7 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     // The beads' last filled place is the newest.
     let newest = d.beads.iter().rev().flatten().next().map(|&(c, critical)| if critical { RED } else { c });
     let critical = d.beads.iter().flatten().any(|b| b.1);
-    items.push((Item::Bell(if critical { Some(RED) } else { newest }, d.quiet), Act::Panel("Notif")));
+    items.push((Item::Bell(if critical { Some(RED) } else { newest }, d.still), Act::Panel("Notif")));
 
     let widths: Vec<f32> = items.iter().map(|(it, _)| it.size().0.ceil()).collect();
     let total: f32 = widths.iter().sum::<f32>() + SPACING * (items.len() as f32 - 1.0);

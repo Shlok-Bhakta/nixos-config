@@ -134,7 +134,7 @@ impl View for Toasts {
         // (Covered, they are the picture they were.)
         if !self.covered {
             self.hem = None;
-            let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| vec![Card { n: n.clone(), age: String::new(), fresh: false }]).collect();
+            let faces = nf.toasts.iter().filter_map(|id| nf.get(*id)).map(|n| vec![Card { n: nf.shown(n), age: String::new(), fresh: false }]).collect();
             self.deck.sync(cx.text, faces, None, &[], now);
         }
         self.there.toward(if self.covered && nf.cover != Cover::Coming { 0.0 } else { 1.0 }, now, PART_MS);
@@ -254,9 +254,9 @@ pub fn turn(st: &mut State, now: Instant, up: bool, card: Option<(f32, f32, f32)
     nf.cover = cover;
     changed |= nf.reap(now);
     let beads = nf.beads();
-    if st.bar.beads != beads || st.bar.quiet != nf.quiet {
+    if st.bar.beads != beads || st.bar.still != nf.still() {
         st.bar.beads = beads;
-        st.bar.quiet = nf.quiet;
+        st.bar.still = nf.still();
         changed = true;
     }
     let asks = nf.outbox.drain(..).collect();

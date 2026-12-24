@@ -15,6 +15,7 @@
 // The lock ends all of it but the clipboard: what you copied you can still
 // paste when you are back.
 pub mod capture;
+pub mod file;
 pub mod hand;
 pub mod loupe;
 pub mod print;

@@ -1169,6 +1169,8 @@ impl App {
             ["cheats", "open"] => self.cheats(true),
             ["cheats", "close"] => self.cheats(false),
             ["pocket"] => crate::pocket::toggle(self),
+            // (A path may have spaces in it.)
+            ["mark", path @ ..] if !path.is_empty() => crate::contact::file::mark(self, &path.join(" "), &focused),
             // The display key; again, the next of its four.
             ["displays"] => crate::displays::key(self),
             // The brightness keys while the laptop's own screen is dark.

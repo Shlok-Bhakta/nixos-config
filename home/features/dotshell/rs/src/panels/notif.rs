@@ -2,7 +2,6 @@
 // and every notification held. Opening it is reading it (notifs.rs follows
 // the open dropdown). At rest nothing in it moves and it asks for no frames.
 use super::kit::{self, FG, GOLD, LILAC, MUT};
-use super::phase::label;
 use super::Panel;
 use crate::art;
 use crate::cards::{self, carry_out, Card, Deck, Key as CardKey};
@@ -52,7 +51,9 @@ pub struct NotifPanel {
     hours: Option<([Hour; 24], [Hour; 24], Glide)>,
     /// How far `Clear all` is there, and how far Quiet is on.
     clear: Option<Glide>,
+    /// 0 all, 1 private, 2 quiet; and the word beside it, going over.
     quiet: Option<Glide>,
+    word: Option<(u8, u8, Glide)>,
     /// Arrivals counted so far, to swell for each, and what flies to the
     /// ring: a dot of this colour from this place in the list, since then.
     seen: usize,
@@ -81,6 +82,7 @@ impl NotifPanel {
             hours: None,
             clear: None,
             quiet: None,
+            word: None,
             seen: 0,
             flies: vec![],
             swing: None,
@@ -108,6 +110,8 @@ const LAND_MS: u64 = 200;
 const SWING_MS: u64 = 700;
 /// What the keyboard finds in the header.
 const HEADER: [&str; 2] = ["clear", "quiet"];
+/// The switch at its right, with its word.
+const ROOM: f32 = 122.0;
 
 /// Today an hour at a time, as Life in Dots and Away Time count it: per
 /// hour of the day, how many arrived and whether any was critical; the
@@ -387,32 +391,56 @@ impl Panel for NotifPanel {
         let y = ui.next(0.);
         let mid = y + HEAD / 2.0;
         let on = |id: &str| self.head.is_some_and(|h| HEADER[h] == id);
-        let (_, k) = kit::hover(ui, "quiet", right - 90., mid - 17., 90., 34.);
-        ui.toggle("quiet", right - 40., mid - 9., nf.quiet);
-        // (With its knob.)
-        let q = self.quiet.get_or_insert(Glide::still(if nf.quiet { 1.0 } else { 0.0 }));
-        q.toward(if nf.quiet { 1.0 } else { 0.0 }, now, 160);
-        label(ui, right - 82., mid - 9.5, 44., "Quiet", 14., kit::mix(kit::mix(MUT, FG, k), GOLD, q.get(now)), false);
-        ui.hit(right - 90., mid - 17., 90., 34., "quiet");
+        let (_, k) = kit::hover(ui, "quiet", right - ROOM, mid - 17., ROOM, 34.);
+        // A switch with a place between on and off.
+        let still = nf.still();
+        let q = self.quiet.get_or_insert(Glide::still(still as f32));
+        q.toward(still as f32, now, 160);
+        let at = q.get(now);
+        let lit = at.min(1.0);
+        ui.paint(|pm, _| {
+            let (x, y) = (right - 50., mid - 9.);
+            crate::ui::rrect(pm, x, y, 50.0, 18.0, 6.0, FG.a(0.08));
+            crate::ui::rrect(pm, x + 2.0 + 16.0 * at, y + 2.0, 14.0, 14.0, 4.0, kit::mix(kit::mix(kit::DIM, FG, 0.25), GOLD, lit));
+        });
+        // The word goes before the next one comes.
+        let (was, is, over) = self.word.get_or_insert((still, still, Glide::still(1.0)));
+        if *is != still {
+            (*was, *is) = (*is, still);
+            *over = Glide::still(0.0);
+            over.go(1.0, now, 0, 200, Curve::Even);
+        }
+        let t = over.get(now);
+        for (n, a) in [(*was, 1.0 - 2.0 * t), (*is, 2.0 * t - 1.0)].into_iter().filter(|w| w.1 > 0.0) {
+            let (s, c) = [("Quiet", kit::mix(MUT, FG, k)), ("Private", GOLD), ("Quiet", GOLD)][n as usize % 3];
+            ui.paint(|pm, text| {
+                let Some(mut c2) = Canvas::new(60, 24) else { return };
+                let st = Style::new(14., c).phase(false);
+                let w = text.measure(s, st, None).0;
+                text.draw(&mut c2, 60.0 - w.ceil(), 0.0, s, st, None);
+                cards::lay(pm, &c2, right - 58. - 60., mid - 9.5, a);
+            });
+        }
+        ui.hit(right - ROOM, mid - 17., ROOM, 34., "quiet");
         if on("quiet") {
-            ui.paint(|pm, _| kit::focus(pm, right - 90., mid - 17., 90., 34., kit::ROW_R));
+            ui.paint(|pm, _| kit::focus(pm, right - ROOM, mid - 17., ROOM, 34., kit::ROW_R));
         }
         let clear = self.clear.get_or_insert(Glide::still(if nf.clearable() { 1.0 } else { 0.0 }));
         clear.toward(if nf.clearable() { 1.0 } else { 0.0 }, now, 120);
         let there = clear.get(now);
         if there > 0.0 {
-            let (_, k) = kit::hover(ui, "clear", right - 178., mid - 17., 76., 34.);
+            let (_, k) = kit::hover(ui, "clear", right - ROOM - 84., mid - 17., 76., 34.);
             ui.paint(|pm, text| {
                 let Some(mut c) = Canvas::new(76, 34) else { return };
                 text.draw(&mut c, 0.0, 7.5, "Clear all", Style::new(14., kit::mix(MUT, FG, k)).phase(false).center(), Some(76.));
                 if on("clear") {
                     kit::focus(&mut c, 0.0, 0.0, 76., 34., kit::ROW_R);
                 }
-                cards::lay(pm, &c, right - 178., mid - 17., there);
+                cards::lay(pm, &c, right - ROOM - 84., mid - 17., there);
             });
         }
         if nf.clearable() {
-            ui.hit(right - 178., mid - 17., 76., 34., "clear");
+            ui.hit(right - ROOM - 84., mid - 17., 76., 34., "clear");
         }
         ui.advance(HEAD + UNDER);
         // The cards, through a window that scrolls once they outgrow it. It
@@ -530,7 +558,7 @@ impl Panel for NotifPanel {
 
     fn animating(&self, now: Instant) -> bool {
         let label = |g: &Option<Glide>| g.is_some_and(|g| g.busy(now));
-        self.deck.busy(now) || self.push.busy(now) || self.thumb.busy(now) || label(&self.clear) || label(&self.quiet)
+        self.deck.busy(now) || self.push.busy(now) || self.thumb.busy(now) || label(&self.clear) || label(&self.quiet) || self.word.as_ref().is_some_and(|w| w.2.busy(now))
     }
 
     fn alive(&self, now: Instant) -> bool {

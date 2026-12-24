@@ -317,7 +317,7 @@ impl Page {
                 ("Dismiss", "DEL", "The one chosen"),
                 ("Dismiss", "DRAG+CARD", "Sideways, off the edge"),
                 ("Dismiss", "M CLICK+CARD", "At once"),
-                ("Bar", "M CLICK+BELL", "Quiet on, off"),
+                ("Bar", "M CLICK+BELL", "All, private, quiet"),
             ],
             Page::Settings => &[
                 ("Pages", "↑|↓", "One up, down"),
