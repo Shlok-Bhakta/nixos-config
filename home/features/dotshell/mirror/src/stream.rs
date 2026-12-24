@@ -33,6 +33,27 @@ pub struct ScreenMediaStream {
     pub video_udp: UdpSocketHandle,
 }
 
+/// Before the phone's own words for not showing its screen.
+pub const REFUSED: &str = "the phone refuses: ";
+
+/// What the phone says of an error: an archived NSError within the answer,
+/// of which the sentences are kept.
+fn said(e: &str) -> Option<String> {
+    let mut out: Vec<String> = vec![];
+    for part in e.split("Data([").skip(1) {
+        let bytes: Vec<u8> = part.split(']').next()?.split(',').map_while(|n| n.trim().parse().ok()).collect();
+        let Ok(plist::Value::Dictionary(d)) = plist::from_bytes(&bytes) else { continue };
+        for o in d.get("$objects").and_then(|o| o.as_array()).into_iter().flatten() {
+            if let Some(s) = o.as_string().filter(|s| s.contains(' ')).map(str::trim) {
+                if !out.iter().any(|o| o == s) {
+                    out.push(s.into());
+                }
+            }
+        }
+    }
+    (!out.is_empty()).then(|| out.join(" / "))
+}
+
 /// Connect the displayservice and start the audio+video screen-sharing session.
 ///
 /// Mirrors what Device Hub does: an audio stream is started first to establish
@@ -126,11 +147,32 @@ pub async fn start_screen_media_stream(
     let _answer = client
         .start_media_stream(params)
         .await
-        .map_err(|e| format!("video startMediaStream failed: {e:?}"))?;
+        .map_err(|e| {
+            let e = format!("{e:?}");
+            // (In the log as short as it is telling.)
+            match said(&e) {
+                Some(why) => format!("{REFUSED}{why}"),
+                None => format!("video startMediaStream failed: {e}"),
+            }
+        })?;
     log!("video stream started (session {client_session_id})");
     Ok(ScreenMediaStream {
         client,
         audio_udp,
         video_udp,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_phones_own_words_are_found() {
+        let mut d = plist::Dictionary::new();
+        d.insert("$objects".into(), plist::Value::Array(["$null", "NSLocalizedDescription", "The device is locked."].map(|s| s.into()).to_vec()));
+        let mut b = vec![];
+        plist::Value::Dictionary(d).to_writer_binary(&mut b).unwrap();
+        let e = format!(r#"CoreDevice(DeviceError("Dictionary({{\"userInfo\": Data({b:?}), \"code\": Integer(3)}})"))"#);
+        assert_eq!(super::said(&e).as_deref(), Some("The device is locked."));
+        assert_eq!(super::said("Timeout"), None);
+    }
 }

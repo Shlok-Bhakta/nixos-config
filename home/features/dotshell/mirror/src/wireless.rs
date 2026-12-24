@@ -164,12 +164,12 @@ impl Failure {
         match self {
             Failure::Unreachable(e) => {
                 eprintln!("dotmirror: {e}");
-                "The phone didn't answer. Unlock it and keep it on the same Wi-Fi, or plug it in.".into()
+                "The phone didn’t answer. Unlock it, and put it on this Wi-Fi or turn on its Tailscale. A cable works too.".into()
             }
             Failure::Untrusted => "The phone no longer trusts this laptop over Wi-Fi: plug it in once and open Phone screen again.".into(),
             Failure::Other(e) => {
                 eprintln!("dotmirror: {e}");
-                "The phone stopped answering. Unlock it and keep it on the same Wi-Fi.".into()
+                "The phone stopped answering. Unlock it and keep it awake.".into()
             }
         }
     }
@@ -182,7 +182,49 @@ async fn dial(addr: SocketAddr) -> Result<TcpStream, Failure> {
         Ok(Ok(s)) => s,
     };
     let _ = s.set_nodelay(true);
-    Ok(s)
+    let slow: Vec<u64> = std::env::var("DOTMIRROR_SLOW").unwrap_or_default().split(',').filter_map(|n| n.parse().ok()).collect();
+    match slow[..] {
+        [ms, kb, ref dead @ ..] => slowed(s, ms, kb, dead.first().copied()).await.map_err(|e| Failure::Other(format!("slowed: {e}"))),
+        _ => Ok(s),
+    }
+}
+
+/// To try things: the same connection as a far or poor network would have it
+/// (DOTMIRROR_SLOW=<ms each way>,<kbit/s>), and one that says no more after a
+/// while, as when the network under it is gone (,<seconds>).
+async fn slowed(far: TcpStream, ms: u64, kb: u64, dead: Option<u64>) -> io::Result<TcpStream> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let (near, ours) = tokio::join!(TcpStream::connect(l.local_addr()?), l.accept());
+    let (near, ours) = (near?, ours?.0);
+    let end = dead.map(|s| Instant::now() + Duration::from_secs(s));
+    let _ = (near.set_nodelay(true), ours.set_nodelay(true));
+    let ((fr, fw), (or, ow)) = (far.into_split(), ours.into_split());
+    for (mut r, mut w) in [(fr, ow), (or, fw)] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<(Instant, Vec<u8>)>(64);
+        tokio::spawn(async move {
+            let mut buf = vec![0; 16 << 10];
+            while let Ok(n @ 1..) = r.read(&mut buf).await {
+                if tx.send((Instant::now(), buf[..n].to_vec())).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut free = Instant::now();
+            while let Some((at, b)) = rx.recv().await {
+                free = free.max(at) + Duration::from_micros(b.len() as u64 * 8000 / kb.max(1));
+                tokio::time::sleep_until((free + Duration::from_millis(ms)).into()).await;
+                if end.is_some_and(|e| Instant::now() > e) {
+                    std::future::pending::<()>().await;
+                }
+                if w.write_all(&b).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(near)
 }
 
 fn other(what: &str) -> impl Fn(IdeviceError) -> Failure + '_ {

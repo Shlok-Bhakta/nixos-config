@@ -15,6 +15,9 @@
 //                              the pairing records, allow Wi-Fi
 //   dotmirror --discover       where the phone is on the network and
 //                              whether it answers (pairs nothing)
+//   dotmirror --probe          whether a picture gets through, and how much
+//                              of it: counts packets for a few seconds, shows
+//                              and keeps nothing. With --host only that way.
 //
 // --pairing F (lockdown's record) is still accepted and ignored: the phone
 // won't run CoreDevice's tunnel over a lockdown connection on Wi-Fi, so the
@@ -166,6 +169,8 @@ struct Shared {
     /// until a keyframe comes.
     broken: bool,
     status: String,
+    /// When the last of the video came.
+    heard: Option<std::time::Instant>,
     /// Closing on purpose: no "went away" notice.
     closing: bool,
     /// It did not work out, or is over: nothing moves any more.
@@ -188,6 +193,13 @@ fn main() {
     if args.iter().any(|a| a == "--discover") {
         let host = opts.host.as_deref().and_then(|h| h.parse().ok());
         tokio::runtime::Runtime::new().expect("tokio").block_on(wireless::report(&opts.record, host, opts.port));
+        return;
+    }
+    if args.iter().any(|a| a == "--probe") {
+        if let Err(e) = tokio::runtime::Runtime::new().expect("tokio").block_on(probe(&opts)) {
+            eprintln!("dotmirror: {e}");
+            std::process::exit(1);
+        }
         return;
     }
     if args.iter().any(|a| a == "--setup") {
@@ -217,7 +229,7 @@ fn main() {
     let event_loop = EventLoop::<Wake>::with_user_event().build().expect("no display");
     let proxy = event_loop.create_proxy();
     let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), ..Default::default() }));
-    let (tx, rx) = mpsc::unbounded_channel::<Input>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Input>();
     let quit = tx.clone();
 
     {
@@ -247,9 +259,30 @@ fn main() {
                     }
                 });
             }
-            if let Err(e) = rt.block_on(phone(opts, shared.clone(), proxy.clone(), rx)) {
+            // Lost on the way (the laptop or the phone went to another
+            // network): found again, by whichever way there is now.
+            let mut tries = 0;
+            loop {
+                let Err(e) = rt.block_on(phone(&opts, shared.clone(), proxy.clone(), &mut rx)) else { break };
                 eprintln!("dotmirror: {e}");
-                shared.lock().unwrap().status = e;
+                let mut s = shared.lock().unwrap();
+                if s.closing {
+                    break;
+                }
+                // (One that never came is not lost: that is said, and stays.)
+                if s.frame.take().is_some() {
+                    tries = 1;
+                } else if (1..AGAIN.len()).contains(&tries) {
+                    tries += 1;
+                } else {
+                    s.status = e;
+                    break;
+                }
+                s.status = "Lost the phone. Finding it again…".into();
+                (s.content, s.broken) = (None, false);
+                drop(s);
+                let _ = proxy.send_event(Wake::Frame);
+                std::thread::sleep(AGAIN[tries - 1]);
             }
             let _ = proxy.send_event(Wake::Gone);
             // The window may stay, with why it is over: killed, it goes at once.
@@ -278,6 +311,11 @@ fn hang_up(shared: &Arc<Mutex<Shared>>, tx: &mpsc::UnboundedSender<Input>) {
         std::process::exit(0);
     });
 }
+
+/// How long after losing the phone it is looked for, and then again.
+const AGAIN: [Duration; 6] = [Duration::from_millis(300), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(8)];
+/// No video for so long: is the phone still there?
+const SILENT: Duration = Duration::from_secs(4);
 
 /// What the command line asks.
 struct Opts {
@@ -462,15 +500,26 @@ fn ddi_pick(manifest: &[u8], ap: Option<u64>) -> Result<(Vec<u8>, Vec<u8>), Stri
     Ok((image, trust))
 }
 
+/// ffmpeg, which goes with the picture it was for.
+struct Decoder(std::process::Child);
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 const DISPLAY_SERVICE: &str = "com.apple.coredevice.displayservice";
 
 /// RTP in, Annex-B HEVC out to the decoder, until the stream ends.
-async fn read_video(video: idevice::tcp::handle::UdpSocketHandle, vtx: std::sync::mpsc::Sender<Vec<u8>>) {
+async fn read_video(video: idevice::tcp::handle::UdpSocketHandle, vtx: std::sync::mpsc::Sender<Vec<u8>>, shared: Arc<Mutex<Shared>>) {
     let debug = std::env::var_os("DOTMIRROR_DEBUG").is_some();
     let mut depack = HevcDepacketizer::new();
     let (mut pkts, mut bytes, mut last) = (0u64, 0u64, std::time::Instant::now());
     while let Ok(dg) = video.recv().await {
         pkts += 1;
+        shared.lock().unwrap().heard = Some(std::time::Instant::now());
         if let Some(pkt) = RtpPacket::parse(&dg.data) {
             depack.push(pkt.sequence_number, pkt.timestamp, pkt.payload);
             let out = depack.take_output();
@@ -496,12 +545,56 @@ async fn tunnel(provider: &dyn IdeviceProvider) -> Result<(idevice::tcp::handle:
     Ok((adapter, handshake))
 }
 
-/// The phone is found and answers, but what it films does not come through:
-/// that is how it goes from one network to another.
-const NO_PICTURE: &str = "No picture gets through here. Put the phone and the laptop on the same Wi-Fi.";
+/// `dotmirror --probe`: each step to a picture and how long it took, then what
+/// comes of the video in a few seconds. Only counted: none of it is decoded.
+async fn probe(opts: &Opts) -> Result<(), String> {
+    let mut record = wireless::read_record(&opts.record).ok_or("no pairing record")?;
+    let host = opts.host.as_deref().map(|h| h.parse::<IpAddr>().map_err(|e| format!("bad --host {h}: {e}"))).transpose()?;
+    let addrs = match host {
+        Some(h) => vec![SocketAddr::new(h, opts.port.unwrap_or(49152))],
+        None => wireless::candidates(&record, None, opts.port).await,
+    };
+    let t = std::time::Instant::now();
+    let (_, (mut adapter, mut handshake, _control)) = wireless::tunnel_any(&addrs, &mut record).await.map_err(|f| f.message())?;
+    println!("tunnel up after {} ms, screen service {}", t.elapsed().as_millis(), handshake.services.contains_key(DISPLAY_SERVICE));
+    let mut _control = _control;
+    if !handshake.services.contains_key(DISPLAY_SERVICE) {
+        ddi_over_tunnel(&mut adapter, &mut handshake).await?;
+        println!("developer image there after {} ms", t.elapsed().as_millis());
+        (_, (adapter, handshake, _control)) = wireless::tunnel_any(&addrs, &mut record).await.map_err(|f| f.message())?;
+    }
+    let mut session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
+    println!("stream asked for after {} ms", t.elapsed().as_millis());
+    let (mut n, mut bytes, mut most, mut lost, mut out, mut first, mut next) = (0u32, 0usize, 0usize, 0u32, 0usize, None, None::<u16>);
+    let mut depack = HevcDepacketizer::new();
+    let end = tokio::time::Instant::now() + Duration::from_secs(8);
+    while let Ok(Ok(dg)) = tokio::time::timeout_at(end, session.video_udp.recv()).await {
+        first.get_or_insert_with(|| t.elapsed().as_millis());
+        (n, bytes, most) = (n + 1, bytes + dg.data.len(), most.max(dg.data.len()));
+        if let Some(p) = RtpPacket::parse(&dg.data) {
+            // (One that comes late was counted as missing: it is not.)
+            match p.sequence_number.wrapping_sub(next.unwrap_or(p.sequence_number)) {
+                gap @ 0..0x8000 => {
+                    lost += gap as u32;
+                    next = Some(p.sequence_number.wrapping_add(1));
+                }
+                _ => lost = lost.saturating_sub(1),
+            }
+            depack.push(p.sequence_number, p.timestamp, p.payload);
+            out += depack.take_output().len();
+        }
+    }
+    println!("video: {n} packets, {bytes} bytes, longest {most}, {lost} missing, {out} bytes for the decoder, first after {first:?} ms");
+    let _ = session.client.stop_media_stream().await;
+    Ok(())
+}
+
+/// The phone is found and answers, but no picture comes. (It is not for being
+/// on another network: over the tailnet, far and slow, it does.)
+const NO_PICTURE: &str = "The phone answers, but sends no picture. Unlock it and keep it awake.";
 
 /// The device side: tunnel, screen stream into ffmpeg, frames out, input in.
-async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake>, mut rx: mpsc::UnboundedReceiver<Input>) -> Result<(), String> {
+async fn phone(opts: &Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake>, rx: &mut mpsc::UnboundedReceiver<Input>) -> Result<(), String> {
     // A Wi-Fi tunnel is made while finding the phone; it's used as is.
     let mut link = None;
     let mut route = match usb_phone().await {
@@ -528,13 +621,13 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
                 Some(h) => Some(h.parse::<IpAddr>().map_err(|e| format!("bad --host {h}: {e}"))?),
                 None => None,
             };
-            shared.lock().unwrap().status = "Looking for the phone on Wi-Fi…".into();
+            shared.lock().unwrap().status = "Looking for the phone…".into();
             let _ = wake.send_event(Wake::Frame);
             let addrs = wireless::candidates(&record, host, opts.port).await;
             if addrs.is_empty() {
-                return Err("Can't find the phone on Wi-Fi. Keep it unlocked and on the same network as this laptop, or plug it in.".into());
+                return Err("Can’t find the phone. Unlock it, and put it on this Wi-Fi or turn on its Tailscale. A cable works too.".into());
             }
-            shared.lock().unwrap().status = "Connecting over Wi-Fi…".into();
+            shared.lock().unwrap().status = "Connecting…".into();
             let _ = wake.send_event(Wake::Frame);
             let (addr, (a, h, c)) = wireless::tunnel_any(&addrs, &mut record).await.map_err(|f| f.message())?;
             link = Some((a, h, Some(c)));
@@ -595,7 +688,7 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
     }
 
     // ffmpeg: Annex-B HEVC in, fixed-size RGB frames out.
-    let mut ff = Command::new("ffmpeg")
+    let mut ff = Decoder(Command::new("ffmpeg")
         .args(["-loglevel", "info", "-hide_banner", "-fflags", "nobuffer", "-flags", "low_delay"])
         // Decoded and scaled on the GPU, handed over as RGB: a fraction of
         // the CPU that decoding in software takes.
@@ -608,10 +701,10 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
-    let mut ff_in = ff.stdin.take().unwrap();
-    let mut ff_out = ff.stdout.take().unwrap();
-    let ff_err = ff.stderr.take().unwrap();
+        .map_err(|e| format!("ffmpeg: {e}"))?);
+    let mut ff_in = ff.0.stdin.take().unwrap();
+    let mut ff_out = ff.0.stdout.take().unwrap();
+    let ff_err = ff.0.stderr.take().unwrap();
 
     // ffmpeg's own account: printed for DOTMIRROR_DEBUG, and watched for a
     // lost reference frame (a dropped packet), which freezes the picture.
@@ -667,8 +760,22 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
         eprintln!("dotmirror: {e}");
         if over_wifi { NO_PICTURE.to_string() } else { e }
     };
-    let mut session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await.map_err(no_picture)?;
-    let mut reader = tokio::spawn(read_video(session.video_udp, vtx.clone()));
+    // (Refused, the phone is there and well, and may be only locked.)
+    let mut asked = 0;
+    let mut session = loop {
+        match stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await {
+            Ok(s) => break s,
+            Err(e) if e.starts_with(stream::REFUSED) && asked < 20 => {
+                asked += 1;
+                eprintln!("dotmirror: {e}");
+                shared.lock().unwrap().status = "The phone won’t show its screen yet. Unlock it…".into();
+                let _ = wake.send_event(Wake::Frame);
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
+            Err(e) => return Err(no_picture(e)),
+        }
+    };
+    let mut reader = tokio::spawn(read_video(session.video_udp, vtx.clone(), shared.clone()));
     // Input only lands while the stream runs (dtuhidd's gate).
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut touch = UniversalHidServiceClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("touch: {e:?}"))?;
@@ -679,6 +786,14 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
     // for the stream again, which starts with a fresh one.
     let mut since = std::time::Instant::now();
     let mut restarts = 0;
+    // (What was pressed while there was nothing to press.)
+    while let Ok(ask) = rx.try_recv() {
+        if matches!(ask, Input::Quit) {
+            let _ = session.client.stop_media_stream().await;
+            return Ok(());
+        }
+    }
+    let door = handshake.services.get(DISPLAY_SERVICE).map(|s| s.port);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -696,6 +811,16 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
                     s.broken = false;
                     (s.frame.is_none(), b)
                 };
+                // Nothing for a while: it may only show nothing (its screen
+                // is off), or be gone. A door it has says which, and is only
+                // knocked on.
+                let still = shared.lock().unwrap().heard.is_none_or(|t| t.elapsed() > SILENT);
+                if let (true, false, Some(port)) = (still, blank, door) {
+                    if !matches!(tokio::time::timeout(SILENT, adapter.connect(port)).await, Ok(Ok(_))) {
+                        return Err("The phone went away".into());
+                    }
+                    shared.lock().unwrap().heard = Some(std::time::Instant::now());
+                }
                 let stuck = blank && restarts < 3 && since.elapsed() > Duration::from_secs(4);
                 if blank && restarts >= 3 && since.elapsed() > Duration::from_secs(6) {
                     let _ = session.client.stop_media_stream().await;
@@ -710,7 +835,7 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
                     reader.abort();
                     let _ = session.client.stop_media_stream().await;
                     session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await.map_err(no_picture)?;
-                    reader = tokio::spawn(read_video(session.video_udp, vtx.clone()));
+                    reader = tokio::spawn(read_video(session.video_udp, vtx.clone(), shared.clone()));
                     since = std::time::Instant::now();
                 }
             }
@@ -736,7 +861,6 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
         }
     }
     let _ = session.client.stop_media_stream().await;
-    let _ = ff.kill();
     Err("The phone went away".into())
 }
 
