@@ -924,6 +924,7 @@ impl App {
                     let _ = self.services.launcher.send(a);
                 }
                 Out::Contact(a) => crate::contact::handle(self, a),
+                Out::Displays(a) => crate::displays::handle(self, a),
                 Out::Take => {
                     crate::take::end(self);
                 }
@@ -1166,6 +1167,10 @@ impl App {
             ["cheats", "open"] => self.cheats(true),
             ["cheats", "close"] => self.cheats(false),
             ["pocket"] => crate::pocket::toggle(self),
+            // The display key; again, the next of its four.
+            ["displays"] => crate::displays::key(self),
+            // The brightness keys while the laptop's own screen is dark.
+            ["light", to @ ("up" | "down")] => crate::displays::ddc::by_key(self, *to == "up"),
             ["timer", rest @ ..] => {
                 if let Err(e) = crate::timer::command(&mut self.st, rest) {
                     return e;

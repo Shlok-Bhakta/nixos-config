@@ -24,6 +24,7 @@ in
 
     xdg.configFile = {
       "hypr/hyprland.lua".source = ./hyprland.lua;
+      "hypr/displays.lua".source = ./displays.lua;
       "hypr/wallpaper.gif".source = wallpaperPath;
       "hypr/fn-keys.sh" = {
         source = ./fn-keys.sh;

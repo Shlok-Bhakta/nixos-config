@@ -37,6 +37,7 @@ mod contact;
 mod cut;
 mod body;
 mod dbus;
+mod displays;
 mod film;
 mod hints;
 mod github;
@@ -294,6 +295,7 @@ fn main() {
     app.st.bar.brightness = sys.brightness();
     hypr_spaces(&mut app);
     pilot::begin(&mut app);
+    displays::look(&mut app);
     app.st.gaps_out = sources::gaps_out().unwrap_or_default();
     // Fetch the forecast now so the clock's blind has it the first time it opens.
     weather::refresh(&mut app.st);
@@ -613,6 +615,9 @@ fn hypr_events(app: &mut App) -> bool {
             let (ev, arg) = line.trim_end().split_once(">>").unwrap_or((line.trim_end(), ""));
             stirred |= keybed::stirs(ev);
             looks |= matches!(ev, "fullscreen" | "workspacev2" | "activespecialv2" | "openwindow" | "closewindow" | "moveworkspacev2");
+            if matches!(ev, "monitoraddedv2" | "monitorremovedv2" | "monitorremoved" | "configreloaded") {
+                displays::stirred(app);
+            }
             if matches!(ev, "workspacev2" | "activespecialv2") {
                 bench::back(app);
             }

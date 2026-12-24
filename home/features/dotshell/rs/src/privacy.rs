@@ -128,7 +128,8 @@ pub fn apply(app: &mut App) {
     let p = &mut app.st.privacy;
     // (Filming it is no different: what comes up would be in it.)
     let sharing = !p.screen().is_empty() || app.st.bar.film.is_some();
-    match (sharing, p.quiet_before) {
+    // (So is a picture that is on a wall as well.)
+    match (sharing || app.st.displays.mirrored(), p.quiet_before) {
         (true, None) => {
             p.quiet_before = Some(app.st.notifs.quiet);
             app.st.notifs.quiet = true;

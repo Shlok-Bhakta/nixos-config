@@ -47,6 +47,8 @@ pub struct State {
     /// The running timer, if any.
     pub timer: crate::timer::Timers,
     pub warn: crate::warn::Warn,
+    /// The laptop's screen and those plugged into it.
+    pub displays: crate::displays::Displays,
     pub twice: crate::imsg::twice::Twice,
     /// Who is capturing the microphone, a camera or the screen.
     pub privacy: crate::privacy::Privacy,

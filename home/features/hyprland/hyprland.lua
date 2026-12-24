@@ -4,68 +4,38 @@ package.path = home .. "/.config/hypr/?.lua;" .. home .. "/.config/hypr/?/init.l
 local profile = require("profile")
 local mainMod = "SUPER"
 
+-- A laptop's screens: its own, and those that come and go (displays.lua).
+local displays = profile.panel and require("displays")
+if displays then
+  -- For dotshell, after something was chosen: hyprctl eval 'displays_changed()'
+  function displays_changed()
+    displays.apply()
+  end
+end
+
 local configuredOutputs = {}
 for _, monitor in ipairs(profile.monitors) do
-  hl.monitor(monitor)
+  if not displays then
+    hl.monitor(monitor)
+  end
   configuredOutputs[monitor.output] = true
 end
-
--- Monitor rules only match exact names, so outputs covered by
--- profile.external_monitors get a rule built from their mode list.
-local function isExternalOutput(name)
-  local rule = profile.external_monitors
-  if not rule or configuredOutputs[name] then
-    return false
-  end
-  for _, prefix in ipairs(rule.outputs) do
-    if name:sub(1, #prefix) == prefix then
-      return true
+if displays then
+  displays.apply()
+  hl.on("monitor.removed", function(monitor)
+    displays.apply(monitor.name)
+    -- The last one but the laptop's, which is shut: as if it was shut now.
+    if displays.lid_shut() and #displays.others(monitor.name) == 0 then
+      hl.exec_cmd("dotshell-lock")
+      hl.exec_cmd(home .. "/.config/hypr/fn-keys.sh lid-shut")
     end
-  end
-  return false
-end
-
--- Fastest mode at the wanted resolution that reaches min_refresh (59.94 Hz
--- counts as 60). Falls back to "preferred" when there is none.
-local function externalMonitorMode(monitor)
-  local rule = profile.external_monitors
-  local best
-  for _, mode in ipairs(monitor.available_modes or {}) do
-    if
-      mode.width == rule.width
-      and mode.height == rule.height
-      and mode.refresh_rate >= rule.min_refresh - 0.1
-      and (not best or mode.refresh_rate > best.refresh_rate)
-    then
-      best = mode
-    end
-  end
-  if not best then
-    return "preferred"
-  end
-  return string.format("%dx%d@%.2f", best.width, best.height, best.refresh_rate)
-end
-
-local function configureExternalMonitor(monitor)
-  if not isExternalOutput(monitor.name) then
-    return
-  end
-  local rule = profile.external_monitors
-  hl.monitor({
-    output = monitor.name,
-    mode = externalMonitorMode(monitor),
-    position = rule.position,
-    scale = rule.scale,
-  })
-end
-
--- Outputs already connected when the config is reloaded.
-for _, monitor in ipairs(hl.get_monitors()) do
-  configureExternalMonitor(monitor)
+  end)
 end
 
 hl.on("monitor.added", function(monitor)
-  configureExternalMonitor(monitor)
+  if displays then
+    displays.apply()
+  end
 
   -- Profile outputs get the wallpaper at startup. Anything else is a hotplug,
   -- and awww-daemon only restores its (empty or stale) per-output cache.
@@ -707,12 +677,24 @@ bind(mod("SHIFT + grave"), hl.dsp.window.move({ workspace = "special:magic" }), 
 bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("dotshell msg launcher mode power"), "Shell: Power menu")
 
 -- Lid close must lock immediately. logind suspends in parallel; without this
--- bind (and hypridle inhibit_sleep) resume can come back unlocked.
-bind("switch:on:Lid Switch", hl.dsp.exec_cmd("dotshell-lock"), "Media: Lock on lid close", { locked = true })
--- Super caffeinate (hold the Caffeinate button, plugged in) keeps the laptop
--- on with the lid shut: then the screen goes off once it has locked.
-bind("switch:on:Lid Switch", hl.dsp.exec_cmd(home .. "/.config/hypr/fn-keys.sh lid-shut"), "Media: Screen off, lid shut", { locked = true })
-bind("switch:off:Lid Switch", hl.dsp.dpms({ action = "on" }), "Media: Screen on, lid open", { locked = true })
+-- bind (and hypridle inhibit_sleep) resume can come back unlocked. With a
+-- monitor plugged in neither happens: the work goes on over there.
+bind("switch:on:Lid Switch", function()
+  if displays and #displays.others() > 0 then
+    displays.apply()
+    return
+  end
+  hl.exec_cmd("dotshell-lock")
+  -- Super caffeinate (hold the Caffeinate button, plugged in) keeps the laptop
+  -- on with the lid shut: then the screen goes off once it has locked.
+  hl.exec_cmd(home .. "/.config/hypr/fn-keys.sh lid-shut")
+end, "Media: Lock on lid close", { locked = true })
+bind("switch:off:Lid Switch", function()
+  if displays then
+    displays.apply()
+  end
+  hl.dispatch(hl.dsp.dpms({ action = "on" }))
+end, "Media: Screen on, lid open", { locked = true })
 
 local fnKeys = home .. "/.config/hypr/fn-keys.sh"
 local mediaRepeat = { locked = true, repeating = true }
@@ -726,9 +708,20 @@ bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), "Media: Play / pa
 bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), "Media: Play / pause", mediaOnce)
 bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), "Media: Previous / next", mediaOnce)
 bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), "Media: Previous / next", mediaOnce)
-bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("brightnessctl --class backlight set 5%+"), "Media: Brightness", mediaRepeat)
-bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl --class backlight set 5%-"), "Media: Brightness", mediaRepeat)
-bind("XF86Display", hl.dsp.exec_cmd("wdisplays"), "Media: Displays", mediaOnce)
+-- The laptop's own light, unless its screen is off and a monitor is all there
+-- is to look at. (With both on, the monitor's is on the display key's sheet.)
+local function brightness(way, by)
+  return function()
+    if displays and displays.dark then
+      hl.exec_cmd("dotshell msg light " .. way)
+    else
+      hl.exec_cmd("brightnessctl --class backlight set " .. by)
+    end
+  end
+end
+bind("XF86MonBrightnessUp", brightness("up", "5%+"), "Media: Brightness", mediaRepeat)
+bind("XF86MonBrightnessDown", brightness("down", "5%-"), "Media: Brightness", mediaRepeat)
+bind("XF86Display", hl.dsp.exec_cmd("dotshell msg displays"), "Media: Displays")
 bind("XF86WLAN", hl.dsp.exec_cmd("bash " .. fnKeys .. " wifi"), "Media: Wi-Fi", mediaOnce)
 bind("XF86Tools", hl.dsp.exec_cmd("dotshell msg panel toggle Settings"), "Media: Settings")
 bind("XF86Bluetooth", hl.dsp.exec_cmd("bash " .. fnKeys .. " bluetooth"), "Media: Bluetooth", mediaOnce)

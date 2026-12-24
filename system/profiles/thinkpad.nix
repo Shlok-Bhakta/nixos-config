@@ -45,6 +45,11 @@ in
     ];
   };
 
+  # How bright a monitor is, over the cable its picture comes by (dotshell's
+  # display sheet).
+  hardware.i2c.enable = true;
+  users.users.shlok.extraGroups = [ "i2c" ];
+
   # Display C-states, framebuffer compression, panel self-refresh.
   # Deep S3 is the lid-closed battery win vs the kernel default of s2idle.
   boot.kernelParams = [

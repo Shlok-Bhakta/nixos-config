@@ -107,6 +107,7 @@ pub enum Out {
     Phone(crate::phone::Ask),
     Launcher(crate::launcher::Ask),
     Contact(crate::contact::Ask),
+    Displays(crate::displays::Ask),
     /// What is being filmed ends here (take/).
     Take,
     /// The film that is being written, and has no print that says so, is not
