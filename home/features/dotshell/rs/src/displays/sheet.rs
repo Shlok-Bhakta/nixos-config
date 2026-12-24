@@ -351,9 +351,9 @@ impl Sheet {
                 outline(pm, (x, y, w, h), c.a(c.3 * (0.75 + 0.25 * hot)));
             });
             if how != How::Mirror {
-                let st = Style::new(13.0, if dark { FG.a(0.35) } else { FG }).phase(false).center();
+                let look = Style::new(13.0, if dark { FG.a(0.35) } else { FG }).phase(false).center();
                 let same = i == 0 && st.displays.others.iter().any(|o| st.displays.plan(o).how == How::Mirror);
-                ui.label(x + 4.0, y + h / 2.0 - 9.0, if same { "Same picture" } else { &s.label }, st, Some(w - 8.0));
+                ui.label(x + 4.0, y + h / 2.0 - 9.0, if same { "Same picture" } else { &s.label }, look, Some(w - 8.0));
             }
             if i > 0 && how == How::Extend {
                 ui.hit(x, y, w, h, format!("map:{}", s.name));
