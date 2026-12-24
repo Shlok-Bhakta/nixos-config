@@ -5,7 +5,7 @@
 // second, as MusicPanel.qml's timer did.
 use crate::app::App;
 use crate::dbus::{get, prop, Props};
-use crate::tip::say;
+use crate::tip::tell as say;
 use futures_lite::future::{or, pending};
 use futures_lite::StreamExt;
 use std::time::{Duration, Instant};

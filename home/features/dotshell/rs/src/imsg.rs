@@ -755,6 +755,30 @@ fn announce(chat: &str, name: &str, text: &str) {
     }
 }
 
+/// What can be done with the code in a message.
+pub const CODE: [(&str, &str); 2] = [("fill-code", "Fill in"), ("copy-code", "Copy code")];
+
+/// Types a code where one was typing: into the window in focus, a digit at a
+/// time (boxes that take one each move on in between), once the pointer's
+/// click is done with. Copied instead if there is no window.
+pub fn fill(code: String) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        let window = crate::sources::hypr("j/activewindow").and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|w| w["address"].as_str().map(String::from));
+        if window.is_none_or(|a| a.is_empty()) {
+            let there = crate::launcher::service::copied(code.as_bytes());
+            crate::ipc::send(&["say".into(), if there { "No window to fill it in: copied" } else { "No window to fill it in" }.into()]);
+            return;
+        }
+        for d in code.chars().filter(char::is_ascii_digit) {
+            for state in ["down", "up"] {
+                crate::sources::dispatch(&format!("hl.dsp.send_key_state({{ mods = \"\", key = \"{d}\", state = \"{state}\" }})"));
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+    });
+}
+
 /// The code in a message that is about one: "Your code is 123 456".
 pub fn code(text: &str) -> Option<String> {
     let low = text.to_lowercase();
@@ -793,7 +817,7 @@ fn toast(chat: &str, name: &str, text: &str) {
     let hints: HashMap<&str, zbus::zvariant::Value> = Some((crate::notify::CHAT, chat.into())).filter(|_| !chat.is_empty()).into_iter().collect();
     let mut actions = vec!["default", ""];
     if code(text).is_some() {
-        actions.extend(["copy-code", "Copy code"]);
+        actions.extend(CODE.iter().flat_map(|a| [a.0, a.1]));
     }
     let _ = futures_lite::future::block_on(c.call_method(
         Some("org.freedesktop.Notifications"),

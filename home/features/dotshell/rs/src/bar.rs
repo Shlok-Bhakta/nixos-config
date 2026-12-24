@@ -920,10 +920,13 @@ impl View for BarView {
                 }
                 // Over the cup: one of caffeinate's quips, under it. Over the
                 // privacy dots: who is capturing what. Over the battery: its
-                // percentage, which the bar no longer spells out.
-                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Stick | Act::Panel("Power"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
+                // percentage, which the bar no longer spells out. Over the
+                // clock: what was said under it lately.
+                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Stick | Act::Panel("Power" | "Clock"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
                 // (Only the shell itself: the time says it.)
                 let over = over.filter(|o| o.0 != Act::Privacy || !cx.st.privacy.tip().is_empty());
+                let lately = || cx.st.said.list(cx.now, crate::tip::LATELY).filter(|_| !cx.st.blind.on(&self.monitor));
+                let over = over.filter(|o| o.0 != Act::Panel("Clock") || lately().is_some());
                 match (over, self.tipping) {
                     (Some((a, c)), false) => {
                         self.tipping = true;
@@ -932,6 +935,7 @@ impl View for BarView {
                             Act::Privacy => cx.st.privacy.tip(),
                             Act::Stick => crate::sticks::tip(cx.st),
                             // The level; charging shows in the icon.
+                            Act::Panel("Clock") => lately().unwrap_or_default(),
                             Act::Panel(_) => format!("{}%", js_round(b.battery * 100.0)),
                             _ if b.lid => "stays on with the lid shut".into(),
                             _ => crate::tip::quip(),

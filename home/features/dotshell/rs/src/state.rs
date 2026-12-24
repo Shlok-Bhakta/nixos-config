@@ -20,6 +20,8 @@ pub struct State {
     pub sticks: crate::sticks::Sticks,
     /// An application was started and has no window yet.
     pub opening: Option<crate::tip::Opening>,
+    /// What was said under the bar lately (tip.rs).
+    pub said: crate::tip::Said,
     /// When the last window came.
     pub came: Option<std::time::Instant>,
     /// When each of the last ones did.

@@ -1229,6 +1229,7 @@ impl App {
             ["say", what @ ..] => crate::tip::say(self, &what.join(" ")),
             ["opening", name @ ..] => crate::tip::opening(self, name.join(" ")),
             ["unopened", name @ ..] => crate::tip::unopened(self, &name.join(" ")),
+            ["recent"] => crate::tip::recent(self),
             ["ended", code, secs, name @ ..] => crate::tip::ended(self, code, secs, &name.join(" ")),
             ["mode", keys @ ..] => crate::tip::mode(self, Some(keys.join(" "))),
             // The picture just taken: a file of it, as a click on it makes.

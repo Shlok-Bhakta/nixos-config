@@ -333,6 +333,10 @@ pub fn tick(app: &mut App) -> Option<Duration> {
                 }
                 app.dirty_all();
             }
+            Ask::Fill(code) => {
+                app.handle(vec![crate::view::Out::ClosePanel], None);
+                crate::imsg::fill(code);
+            }
             Ask::Copy(code) => {
                 let said = format!("Copied {code}");
                 app.handle(vec![crate::view::Out::Copy(code), crate::view::Out::Say(said)], None);

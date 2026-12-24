@@ -108,6 +108,19 @@ pub struct Pilot {
     timer: Option<RegistrationToken>,
 }
 
+/// In the place of a shell, for the lights that are no command's.
+const AGENTS: u32 = 0;
+
+/// What T3 Code's notifications are about, by their titles.
+fn meant(title: &str) -> Option<Light> {
+    match title {
+        "Input needed" | "Approval needed" => Some(Light::Waiting),
+        "Thread failed" | "Usage limit reached" => Some(Light::Failed),
+        "Thread completed" => Some(Light::Done),
+        _ => None,
+    }
+}
+
 /// Shells whose window is remembered (for what is typed ahead there).
 const HOMES: usize = 64;
 
@@ -177,8 +190,22 @@ impl Pilot {
             if j.light == Some(Light::Waiting) {
                 j.light = None;
             }
-            j.runs()
+            j.shell != AGENTS && j.runs()
         });
+    }
+
+    /// An agent in this window has come to something: its number says so
+    /// until one goes there, as for a command in a terminal.
+    fn agent(&mut self, window: &str, space: Option<i64>, light: Light, seen: &[i64], now: Instant) {
+        if space.is_none_or(|s| seen.contains(&s)) {
+            return;
+        }
+        // (One light a window, for the one that matters most.)
+        if let Some(j) = self.jobs.iter_mut().find(|j| j.shell == AGENTS && j.window == window) {
+            j.light = j.light.max(Some(light));
+            return;
+        }
+        self.jobs.push(Job { shell: AGENTS, window: window.into(), space: Some(space), started: now, how: How { quiet: true, ..Default::default() }, light: Some(light), behind: false, watch: None });
     }
 
     fn moved(&mut self, window: &str, space: Option<i64>) {
@@ -308,6 +335,19 @@ pub fn command(app: &mut App, words: &[&str]) -> Result<(), String> {
     }
     refresh(app);
     Ok(())
+}
+
+/// A notification that came: one of T3 Code's lights up where that is.
+pub fn agent(app: &mut App, n: &crate::notify::Notif) {
+    let Some(light) = meant(&n.summary).filter(|_| !n.phone && n.app.contains("T3 Code")) else { return };
+    let list = crate::sources::hypr("j/clients").and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let Some(c) = list.as_ref().and_then(|l| l.as_array()).and_then(|l| l.iter().find(|c| c["class"] == "com.t3tools.T3Code")) else { return };
+    let w = &c["workspace"];
+    let id = w["id"].as_i64().or_else(|| w["address"].as_str()?.parse().ok());
+    let at = space(id, w["name"].as_str().unwrap_or(""));
+    let window = c["address"].as_str().unwrap_or("").trim_start_matches("0x");
+    app.st.pilot.agent(window, at, light, &on_screen(app), Instant::now());
+    refresh(app);
 }
 
 fn let_go(app: &mut App, watch: impl IntoIterator<Item = RegistrationToken>) {
@@ -650,6 +690,26 @@ mod tests {
 
     fn lamp(p: &Pilot, seen: &[i64], now: Instant) -> Vec<(i64, u8, Option<Light>)> {
         p.lamps(seen, now).into_iter().map(|l| (l.space, l.dots, l.light)).collect()
+    }
+
+    #[test]
+    fn an_agent_that_waits_is_seen_from_afar() {
+        let (t0, mut p) = (Instant::now(), Pilot::default());
+        p.agent("t3", Some(6), meant("Thread completed").unwrap(), &[1], t0);
+        assert_eq!(lamp(&p, &[1], t0), [(6, 0, Some(Light::Done))]);
+        p.agent("t3", Some(6), meant("Input needed").unwrap(), &[1], t0);
+        p.agent("t3", Some(6), Light::Done, &[1], t0);
+        assert_eq!(lamp(&p, &[1], t0), [(6, 0, Some(Light::Waiting))]);
+        assert_eq!((p.next(t0), p.jobs.len(), meant("Someone said input needed")), (None, 1, None));
+        // It moves along, and is out for good once one was there.
+        p.moved("t3", Some(7));
+        p.seen(&[6]);
+        assert_eq!(lamp(&p, &[1], t0), [(7, 0, Some(Light::Waiting))]);
+        p.seen(&[7]);
+        assert_eq!((lamp(&p, &[1], at(t0, 900)), p.jobs.len()), (vec![], 0));
+        // In sight there is nothing to say.
+        p.agent("t3", Some(7), Light::Waiting, &[7], t0);
+        assert!(p.jobs.is_empty());
     }
 
     #[test]

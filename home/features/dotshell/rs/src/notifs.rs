@@ -575,8 +575,9 @@ impl Notifs {
         let Some(n) = self.get(id) else { return };
         let stays = n.resident;
         let answer = (n.from.is_some() || n.chat.is_some()) && matches!(key, "default" | "reply" | "inline-reply");
-        let code = Some(n).filter(|n| key == "copy-code" && n.chat.is_some()).and_then(|n| crate::imsg::code(&n.body));
+        let code = Some(n).filter(|n| crate::imsg::CODE.iter().any(|c| c.0 == key) && (n.chat.is_some() || n.phone)).and_then(|n| crate::imsg::code(&n.body));
         self.outbox.push(match code {
+            Some(c) if key == "fill-code" => Ask::Fill(c),
             Some(c) => Ask::Copy(c),
             None if answer => Ask::Chat(n.clone()),
             None => Ask::Action(id, key.to_string()),
@@ -790,6 +791,13 @@ mod tests {
         assert!(matches!(&nf.outbox[0], Ask::Chat(n) if n.body == "hi"));
         other.press(9, "copy-code", None);
         assert_eq!(other.outbox[0], Ask::Action(9, "copy-code".into()));
+        // The code in one is copied, or typed.
+        for (key, want) in [("copy-code", Ask::Copy("481220".into())), ("fill-code", Ask::Fill("481220".into()))] {
+            nf.incoming(Notif { phone: true, body: "Your code is 481 220".into(), actions: crate::imsg::CODE.map(|(k, l)| (k.into(), l.into())).into(), ..one(12, "Mail", 1000) }, Instant::now());
+            nf.outbox.clear();
+            nf.press(12, key, None);
+            assert_eq!(nf.outbox[0], want);
+        }
     }
 
     #[test]

@@ -52,9 +52,55 @@ pub fn to_read(text: &str) -> u64 {
     (700 + 45 * text.chars().count() as u64).clamp(1600, 5000)
 }
 
+/// The last things that were said, newest first: a word that is gone in two
+/// seconds is easily missed. In memory only.
+#[derive(Default)]
+pub struct Said(Vec<(Instant, String, String)>);
+
+impl Said {
+    const MOST: usize = 5;
+    /// Longer than this and it would be two lines.
+    const LONG: usize = 48;
+
+    fn add(&mut self, now: Instant, time: String, text: &str) {
+        let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.is_empty() {
+            return;
+        }
+        let one = if one.chars().count() > Self::LONG { one.chars().take(Self::LONG - 1).collect::<String>().trim_end().to_string() + "…" } else { one };
+        // (Said again: that is the one to know of.)
+        self.0.retain(|s| s.2 != one);
+        self.0.insert(0, (now, time, one));
+        self.0.truncate(Self::MOST);
+    }
+
+    /// A line each with its time, of those no older than this.
+    pub fn list(&self, now: Instant, old: Duration) -> Option<String> {
+        let of: Vec<String> = self.0.iter().filter(|s| now.saturating_duration_since(s.0) < old).map(|(_, time, s)| format!("{time}   {s}")).collect();
+        (!of.is_empty()).then(|| of.join("\n"))
+    }
+}
+
+/// For this long the clock has them when it is pointed at.
+pub const LATELY: Duration = Duration::from_secs(600);
+
+/// `dotshell msg recent`: the same by a key or from the launcher, of the last
+/// few hours.
+pub fn recent(app: &mut App) {
+    let list = app.st.said.list(Instant::now(), Duration::from_secs(6 * 3600)).unwrap_or_else(|| "Nothing has happened yet".into());
+    tell(app, &list);
+}
+
 /// Under the bar's middle, for a moment: what was just done, where nothing
-/// else shows it. (Not under the lock, where some of the keys work too.)
+/// else shows it; and it can be read again (Said).
 pub fn say(app: &mut App, text: &str) {
+    app.st.said.add(Instant::now(), crate::sources::clock().0, text);
+    tell(app, text);
+}
+
+/// The same for what is over as soon as it is seen: where a song is, or what
+/// was said before. (Not under the lock, where some of the keys work too.)
+pub fn tell(app: &mut App, text: &str) {
     if !crate::idle::locked() {
         app.st.opening = None;
         app.st.hinted = false;
@@ -179,7 +225,12 @@ const MAX_W: f32 = 380.0;
 const LINES: usize = 3;
 /// The surface has room for the longest note, so that the words can change
 /// (every step of a song that is wound on) without it changing size.
-const ROOM: (f32, f32) = (MAX_W + 24.0, NECK + 84.0);
+const ROOM: (f32, f32) = (MAX_W + 24.0, NECK + 116.0);
+
+/// A list has all of its lines.
+fn lines(text: &str) -> usize {
+    LINES.max(text.lines().count())
+}
 
 pub struct TipView {
     text: String,
@@ -229,7 +280,7 @@ impl View for TipView {
     }
 
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
-        let st = Style::new(12.0, PEACH).lines(LINES);
+        let st = Style::new(12.0, PEACH).lines(lines(&self.text));
         let (tw, th) = cx.text.measure(&self.text, st, Some(MAX_W));
         let k = self.grown(cx.now);
         let (w0, h0) = self.changed.map_or((0.0, 0.0), |c| (c.1, c.2));
@@ -268,7 +319,7 @@ impl View for TipView {
         }
         // (Words that need more room come as it is made.)
         let k = self.grown(now);
-        cx.text.draw(&mut layer, x + 12.0, NECK + 8.0, &self.text, Style::new(12.0, PEACH.a(k)).lines(LINES), Some(MAX_W));
+        cx.text.draw(&mut layer, x + 12.0, NECK + 8.0, &self.text, Style::new(12.0, PEACH.a(k)).lines(lines(&self.text)), Some(MAX_W));
         let pp = PixmapPaint { opacity, ..Default::default() };
         pm.draw_canvas(0, drop.round() as i32, &layer, &pp, Transform::identity());
     }
@@ -310,6 +361,27 @@ mod tests {
         assert_eq!(outcome(2, 90, "make", &[]).as_deref(), Some("make did not work"));
         // Its own window came as it began; it was stopped.
         assert_eq!((outcome(1, 90, "mpv", &[88]), outcome(143, 90, "make", &[])), (None, None));
+    }
+
+    #[test]
+    fn what_was_said_can_be_read_again() {
+        let (mut s, now) = (Said::default(), Instant::now());
+        let at = |m: u64| now + Duration::from_secs(60 * m);
+        assert_eq!(s.list(now, LATELY), None);
+        for (m, what) in [(0, "Copied"), (1, "Printing"), (2, ""), (12, "Copied"), (13, "make  did not\nwork"), (13, &"long ".repeat(30))] {
+            s.add(at(m), format!("1:{m:02}"), what);
+        }
+        let list = s.list(at(13), LATELY).unwrap();
+        assert_eq!(list.lines().skip(1).collect::<Vec<_>>(), ["1:13   make did not work", "1:12   Copied"]);
+        assert!(list.lines().next().unwrap().ends_with('…'));
+        assert_eq!(s.list(at(13), LATELY * 9).unwrap().lines().count(), 4);
+        (0..9).for_each(|i| s.add(at(14), "1:14".into(), &format!("{i}")));
+        assert_eq!(s.list(at(14), LATELY).unwrap().lines().count(), Said::MOST);
+        // All of them fit on the surface there is.
+        let mut text = crate::ui::text::Text::default();
+        let (w, h) = text.measure(&vec!["12:58   ".to_string() + &"w".repeat(Said::LONG); Said::MOST].join("\n"), Style::new(12.0, PEACH).lines(Said::MOST), None);
+        eprintln!("{w} x {h}");
+        assert!(h + 16.0 <= ROOM.1 - NECK);
     }
 
     #[test]

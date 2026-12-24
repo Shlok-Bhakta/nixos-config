@@ -299,6 +299,7 @@ pub fn run(what: &str, out: &str) -> i32 {
         None if what == "cut" => cut_view(&mut st, "2"),
         Some(("cut", n)) => cut_view(&mut st, n),
         // The note under the privacy dots on hover.
+        Some(("tip", "recent")) => Box::new(crate::tip::TipView::new("12:41   Copied\n12:39   make did not work\n12:38   Night light on\n12:31   The VPN didn’t connect  ·  Home\n12:30   That is no longer in the clipboard’s history".into(), 960.0, None)),
         Some(("tip", "privacy")) => {
             st.privacy.pw = crate::pw::Capture { mic: vec!["Firefox".into()], camera: vec![], screen: vec!["Helium".into()] };
             st.privacy.direct = vec!["Helium".into()];

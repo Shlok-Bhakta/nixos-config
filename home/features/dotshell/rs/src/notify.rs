@@ -73,8 +73,9 @@ pub enum Ask {
     Action(u32, String),
     /// A message to answer in Messages: what its notification said.
     Chat(Notif),
-    /// The code in one of them.
+    /// The code in one of them; to be typed where one was.
     Copy(String),
+    Fill(String),
 }
 
 struct Server {
@@ -111,12 +112,18 @@ impl Server {
         let phone = hint::<String>(&hints, "x-kde-origin-name").is_some_and(|o| o == "iPhone");
         let app = hint::<String>(&hints, "x-kde-display-appname").filter(|a| phone && !a.is_empty()).unwrap_or(app_name);
         let app = if app == "Tether" { IPHONE.into() } else { app };
+        let body = crate::notifs::plain(&body);
+        let mut actions: Vec<(String, String)> = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect();
+        // A code that came by mail, say, is as good as one in a message.
+        if phone && crate::imsg::code(&body).is_some() {
+            actions.extend(crate::imsg::CODE.map(|(k, l)| (k.into(), l.into())));
+        }
         let n = Notif {
             id,
             app,
             summary,
-            body: crate::notifs::plain(&body),
-            actions: actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect(),
+            body,
+            actions,
             critical: urgency == 2,
             resident: hint::<bool>(&hints, "resident").unwrap_or(false),
             transient: hint::<bool>(&hints, "transient").unwrap_or(false),
@@ -172,7 +179,7 @@ pub fn start(next: u32, send: impl Fn(Fact) + Send + Sync + 'static) -> async_ch
                     Ask::Closed(id, reason) => Server::notification_closed(&e, id, reason).await,
                     Ask::Action(id, key) => Server::action_invoked(&e, id, &key).await,
                     // (Ours.)
-                    Ask::Chat(..) | Ask::Copy(..) => Ok(()),
+                    Ask::Chat(..) | Ask::Copy(..) | Ask::Fill(..) => Ok(()),
                 };
                 if let Err(e) = r {
                     eprintln!("dotshell: notification signal: {e}");

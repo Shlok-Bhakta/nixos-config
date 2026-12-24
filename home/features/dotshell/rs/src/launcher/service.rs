@@ -95,6 +95,15 @@ pub fn thumb_dir() -> PathBuf {
     PathBuf::from(std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/tmp".into())).join("dotshell-clips")
 }
 
+/// Puts that on the clipboard; whether it is there.
+pub fn copied(what: &[u8]) -> bool {
+    let done = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().and_then(|mut c| {
+        let gave = c.stdin.take().map_or(Ok(()), |mut to| to.write_all(what));
+        c.wait().map(|s| s.success() && gave.is_ok())
+    });
+    done.unwrap_or(false)
+}
+
 pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask> {
     let (tx, rx) = mpsc::channel::<Ask>();
     let report = Arc::new(report);
@@ -158,11 +167,7 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                         let Some(o) = got.ok().filter(|o| o.status.success() && !o.stdout.is_empty()) else {
                             return report(Fact::Told("That is no longer in the clipboard’s history".into()));
                         };
-                        let there = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().and_then(|mut c| {
-                            let gave = c.stdin.take().map_or(Ok(()), |mut to| to.write_all(&o.stdout));
-                            c.wait().map(|s| s.success() && gave.is_ok())
-                        });
-                        report(Fact::Told(if there.unwrap_or(false) { "Copied" } else { "That could not be copied" }.into()));
+                        report(Fact::Told(if copied(&o.stdout) { "Copied" } else { "That could not be copied" }.into()));
                     });
                 }
                 Ask::Lock => {

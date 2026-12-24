@@ -404,6 +404,7 @@ fn main() {
                             return imsg::twice::phone(app, n);
                         }
                     }
+                    pilot::agent(app, &n);
                     app.st.notifs.incoming(n, std::time::Instant::now())
                 }
                 notify::Fact::Close(id) => {
