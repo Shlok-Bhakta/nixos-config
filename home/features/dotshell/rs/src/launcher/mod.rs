@@ -146,6 +146,10 @@ fn state_dir() -> PathBuf {
 }
 
 pub fn save(name: &str, text: &str) {
+    // (Whoever runs the tests has launched and picked things too.)
+    if cfg!(test) {
+        return;
+    }
     let dir = state_dir();
     let _ = std::fs::create_dir_all(&dir);
     let tmp = dir.join(format!(".{name}.tmp"));

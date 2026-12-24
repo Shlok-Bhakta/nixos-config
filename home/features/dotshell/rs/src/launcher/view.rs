@@ -256,7 +256,7 @@ fn percent(q: &str) -> String {
 /// The browser's window comes forward, if it is open: Hyprland doesn't
 /// follow a tab opened from outside.
 pub fn to_browser() -> bool {
-    to_window(&["ardia", "helium"])
+    to_window(&["ardia"])
 }
 
 /// False if there is none.
@@ -745,7 +745,7 @@ impl LauncherView {
                 // The page opens in the browser's last window, so go there
                 // first: Hyprland doesn't follow a tab opened from outside.
                 // With no browser open, xdg-open starts one here.
-                match last_window(&["ardia", "helium"], "") {
+                match last_window(&["ardia"], "") {
                     Some(address) => cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))),
                     None => cx.out.push(Out::Opening("Browser".into())),
                 }

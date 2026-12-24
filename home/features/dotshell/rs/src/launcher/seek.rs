@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,8 @@ pub struct Hit {
 pub struct Tab {
     pub id: String,
     pub title: String,
+    /// What the page calls itself, if the tab was given another name.
+    pub page: String,
     pub url: String,
 }
 
@@ -194,6 +196,11 @@ pub fn inside(path: &str, line: usize) -> String {
 // once (allowed for that time only), or became another version, which it asks
 // about anew.
 
+/// So long it may take when it need not ask; and how often in a row it has
+/// taken longer.
+const QUICK: Duration = Duration::from_millis(1500);
+static SLOW: AtomicU32 = AtomicU32::new(0);
+
 /// Which Ardia this is.
 fn ardia() -> Option<String> {
     let found = std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("ardia")).find(|p| p.is_file())?;
@@ -243,21 +250,35 @@ pub fn tabs() -> Option<Vec<Tab>> {
     if ardia()? != to {
         return None;
     }
-    match ask(&["tabs", "--json"], Duration::from_millis(1500)) {
-        None | Some((1, _)) => {
-            let _ = std::fs::remove_file(allowed()?);
-            None
+    match ask(&["tabs", "--json"], QUICK) {
+        Some((1, _)) => {}
+        // (Once it may only be busy, as when it has just been started.)
+        None if SLOW.fetch_add(1, Ordering::Relaxed) == 0 => return None,
+        None => {}
+        Some((_, said)) => {
+            SLOW.store(0, Ordering::Relaxed);
+            return Some(listed(&said));
         }
-        Some((_, said)) => Some(listed(&said)),
     }
+    let _ = std::fs::remove_file(allowed()?);
+    None
 }
 
 /// Has Ardia ask whether they are, and says how that went.
 pub fn allow() -> &'static str {
     super::view::to_window(&["ardia"]);
-    match ask(&["tabs", "--json"], Duration::from_secs(65)).filter(|a| a.0 == 0).and_then(|_| std::fs::write(allowed()?, ardia()?).ok()) {
+    let yes = |most| ask(&["tabs", "--json"], most).is_some_and(|a| a.0 == 0);
+    if !yes(Duration::from_secs(65)) {
+        return "Ardia keeps its tabs to itself";
+    }
+    // (Allowed for this once, it asks again right away.)
+    if !yes(QUICK) {
+        return "Ardia allowed it only once: it takes “Always Allow”";
+    }
+    SLOW.store(0, Ordering::Relaxed);
+    match allowed().zip(ardia()).and_then(|(at, which)| std::fs::write(at, which).ok()) {
         Some(()) => "Ardia’s tabs are in the launcher now",
-        None => "Ardia keeps its tabs to itself",
+        None => "That could not be kept",
     }
 }
 
@@ -272,7 +293,8 @@ fn gather(v: &serde_json::Value, out: &mut Vec<Tab>) {
                 let title = ["customTitle", "title"].iter().filter_map(|k| s(k)).find(|t| !t.is_empty()).unwrap_or(url);
                 // (An empty one is nothing to go to.)
                 if !title.is_empty() && !out.iter().any(|t: &Tab| t.id == id) {
-                    out.push(Tab { id: id.into(), title: title.into(), url: url.into() });
+                    let page = s("title").filter(|t| !t.is_empty()).unwrap_or(title);
+                    out.push(Tab { id: id.into(), title: title.into(), page: page.into(), url: url.into() });
                 }
                 return;
             }
@@ -287,7 +309,7 @@ pub fn show(tab: &Tab) {
     let done = ask(&["tabs", "activate", &tab.id], Duration::from_millis(1500));
     // (Its window soon goes by its title.)
     for _ in 0..if done.is_some_and(|a| a.0 == 0) && !tab.title.is_empty() { 10 } else { 0 } {
-        if super::view::to_page(&tab.title) {
+        if super::view::to_page(&tab.title) || super::view::to_page(&tab.page) {
             return;
         }
         std::thread::sleep(Duration::from_millis(30));

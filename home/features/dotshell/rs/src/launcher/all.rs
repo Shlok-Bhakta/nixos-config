@@ -389,7 +389,7 @@ impl LauncherView {
         let mut list: Vec<(u8, Row)> = d
             .tabs
             .iter()
-            .filter(|t| !d.windows.iter().any(|w| w.class == "ardia" && w.title.starts_with(&t.title)))
+            .filter(|t| !d.windows.iter().any(|w| w.class == "ardia" && (w.title.starts_with(&t.title) || w.title.starts_with(&t.page))))
             .filter_map(|t| {
                 let (kind, lit) = if q.is_empty() { (0, vec![]) } else { fit(&t.title, q).or_else(|| fit(t.host(), q).map(|m| (m.0, vec![]))).filter(|m| m.0 < 3)? };
                 let mut r = Row::new(t.title.clone(), t.host().into(), Act::Tab(t.clone()));
@@ -542,7 +542,7 @@ mod tests {
     #[test]
     fn a_tab_of_the_browser_is_found() {
         let mut st = there();
-        let tab = |id: &str, title: &str, url: &str| super::super::seek::Tab { id: id.into(), title: title.into(), url: url.into() };
+        let tab = |id: &str, title: &str, url: &str| super::super::seek::Tab { id: id.into(), title: title.into(), page: title.into(), url: url.into() };
         st.launcher.tabs = vec![tab("tab-1", "Heat pumps, compared", "https://www.example.com/a"), tab("tab-2", "Inbox", "https://mail.example.org/"), tab("tab-3", "On show", "https://example.com/")];
         st.launcher.windows = vec![super::super::Window { address: "0x1".into(), class: "ardia".into(), title: "On show - Ardia".into(), workspace: "B".into(), focus: 1 }];
         let tabs = |q: &str| typed(&st, q).into_iter().filter_map(|r| if let Act::Tab(t) = r.act { Some(t.id) } else { None }).collect::<Vec<_>>();

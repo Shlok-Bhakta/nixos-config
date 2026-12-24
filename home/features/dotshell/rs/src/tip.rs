@@ -52,6 +52,7 @@ fn middle(app: &App) -> f32 {
 pub fn say(app: &mut App, text: &str) {
     if !crate::idle::locked() {
         app.st.opening = None;
+        app.st.hinted = false;
         let x = middle(app);
         let monitor = app.st.bar.focused.clone();
         app.note(monitor, text.into(), x, Some(1600));
@@ -71,7 +72,7 @@ pub fn submap(app: &mut App, on: bool) {
     let had = std::mem::replace(&mut app.st.submap, on);
     if on {
         remind(app);
-    } else if had && app.st.mode.take().is_some() {
+    } else if had && app.st.mode.take().is_some() && std::mem::take(&mut app.st.hinted) {
         app.untip();
     }
 }
@@ -80,6 +81,7 @@ pub fn remind(app: &mut App) {
     if let Some(keys) = app.st.mode.clone().filter(|_| app.st.submap && !crate::idle::locked()) {
         let (x, monitor) = (middle(app), app.st.bar.focused.clone());
         app.note(monitor, keys, x, Some(600_000));
+        app.st.hinted = true;
     }
 }
 
@@ -97,6 +99,10 @@ pub struct Opening {
 }
 
 pub fn opening(app: &mut App, name: String) {
+    // (Another one is no longer waited for, so nothing would take its note away.)
+    if app.st.opening.take().is_some_and(|o| o.said) {
+        app.untip();
+    }
     let it = Opening { name, said: false, from: app.st.front.clone() };
     app.st.opening = Some(it.clone());
     let _ = app.lp.insert_source(Timer::from_duration(SLOW), move |_, _, app: &mut App| {
@@ -105,6 +111,7 @@ pub fn opening(app: &mut App, name: String) {
             let monitor = app.st.bar.focused.clone();
             app.note(monitor, format!("Opening {}", it.name), x, Some(MOST));
             app.st.opening = Some(Opening { said: true, ..it.clone() });
+            app.st.hinted = false;
         }
         TimeoutAction::Drop
     });

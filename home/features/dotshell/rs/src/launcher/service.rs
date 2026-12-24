@@ -148,11 +148,14 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 }
                 Ask::CopyClip(id) => {
                     std::thread::spawn(move || {
-                        let Ok(mut dec) = Command::new("cliphist").arg("decode").arg(&id).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
-                        if let Some(out) = dec.stdout.take() {
-                            let _ = Command::new("wl-copy").stdin(Stdio::from(out)).stdout(Stdio::null()).stderr(Stdio::null()).status();
-                        }
-                        if !dec.wait().is_ok_and(|s| s.success()) {
+                        // (All of it first: what is on the clipboard now stays if there is nothing.)
+                        let got = Command::new("cliphist").arg("decode").arg(&id).stdin(Stdio::null()).stderr(Stdio::null()).output();
+                        if let Some(o) = got.ok().filter(|o| o.status.success() && !o.stdout.is_empty()) {
+                            if let Ok(mut c) = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                                let _ = c.stdin.take().map(|mut to| to.write_all(&o.stdout));
+                                let _ = c.wait();
+                            }
+                        } else {
                             report(Fact::Told("That is no longer in the clipboard’s history".into()));
                         }
                     });

@@ -23,6 +23,8 @@ pub struct State {
     /// What the keys do for now, if not what they always do.
     pub mode: Option<String>,
     pub submap: bool,
+    /// What they do is what the note under the bar says.
+    pub hinted: bool,
     /// The window that had the focus last, as Hyprland's events call it.
     pub front: String,
     /// Notifications: held, toasts, quiet, the day's log.
