@@ -25,6 +25,23 @@ pub struct Tab {
     /// What the page calls itself, if the tab was given another name.
     pub page: String,
     pub url: String,
+    /// Put to sleep: looking into it would wake it.
+    pub asleep: bool,
+}
+
+/// What a tab's page says, and the same in small letters (as long, so that a
+/// place in the one is that in the other).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    pub text: String,
+    pub low: String,
+}
+
+impl Page {
+    pub fn new(text: String) -> Page {
+        let low = text.to_lowercase();
+        if low.len() == text.len() { Page { text, low } } else { Page { text: low.clone(), low } }
+    }
 }
 
 impl Tab {
@@ -326,6 +343,30 @@ pub fn tabs() -> Option<Vec<Tab>> {
     None
 }
 
+/// So much of a page is looked through, and of so many tabs.
+const LONG: usize = 200_000;
+const PAGES: usize = 60;
+
+/// What the pages of these tabs say, for as long as the launcher is up. (Read
+/// as an agent would read them: nothing in them changes.)
+pub fn pages(tabs: &[String]) -> std::collections::HashMap<String, Page> {
+    // (An id is letters, digits and dashes: it goes into the script as it is.)
+    let ids: Vec<&String> = tabs.iter().filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).take(PAGES).collect();
+    if ids.is_empty() {
+        return Default::default();
+    }
+    let script = format!(
+        "const want=new Set({ids:?});const out=[];await Promise.all((await listTabs()).filter(t=>want.has(t.appTabId)).map(async t=>{{try{{const p=await attachTab(t.targetId);out.push([t.appTabId,await p.eval('document.body?document.body.innerText.slice(0,{LONG}):\"\"')])}}catch(e){{}}}}));return JSON.stringify(out)"
+    );
+    ask(&["browse", "script", "--json", &script], 2 * QUICK).map(|a| read_out(&a.1)).unwrap_or_default()
+}
+
+fn read_out(said: &[u8]) -> std::collections::HashMap<String, Page> {
+    let v: serde_json::Value = serde_json::from_slice(said).unwrap_or_default();
+    let list: Vec<(String, String)> = v["data"]["value"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    list.into_iter().map(|(id, text)| (id, Page::new(text))).collect()
+}
+
 /// Has Ardia ask whether they are, and says how that went.
 pub fn allow() -> &'static str {
     super::view::to_window(&["ardia"]);
@@ -359,7 +400,8 @@ fn gather(v: &serde_json::Value, out: &mut Vec<Tab>) {
                 // (An empty one is nothing to go to.)
                 if !title.is_empty() && !out.iter().any(|t: &Tab| t.id == id) {
                     let page = s("title").filter(|t| !t.is_empty()).unwrap_or(title);
-                    out.push(Tab { id: id.into(), title: title.into(), page: page.into(), url: url.into() });
+                    let asleep = o.get("asleep").and_then(|a| a.as_bool()).unwrap_or(false);
+                    out.push(Tab { id: id.into(), title: title.into(), page: page.into(), url: url.into(), asleep });
                 }
                 return;
             }

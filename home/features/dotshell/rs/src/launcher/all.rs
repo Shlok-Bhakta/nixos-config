@@ -160,8 +160,12 @@ pub fn fit(name: &str, q: &str) -> Option<(u8, Vec<usize>)> {
     (2..=5).contains(&qc.len()).then(|| apps::matches(&n, &qc)).flatten().filter(|m| m.1.first().is_some_and(|&i| begins(i)))
 }
 
+/// How a tab fits whose page only says it.
+const IN_PAGE: u8 = 8;
+
 fn tier(kind: u8) -> u8 {
     match kind {
+        IN_PAGE => SAID,
         0 => BEGINS,
         1 => WORD,
         2 => PART,
@@ -402,6 +406,24 @@ impl LauncherView {
                 Some((kind, r))
             })
             .collect();
+        // Then those whose page says it, wherever they are. (One that is on
+        // show too: its window's title does not say so.)
+        let low = q.to_lowercase();
+        for t in d.tabs.iter().filter(|_| q.chars().count() >= 3) {
+            if list.iter().any(|(_, r)| matches!(&r.act, Act::Tab(o) if o.id == t.id)) {
+                continue;
+            }
+            let Some((p, at)) = d.pages.as_ref().and_then(|p| p.get(&t.id)).and_then(|p| Some((p, p.low.find(&low)?))) else { continue };
+            if fit(&t.title, q).is_some_and(|m| m.0 < 3) {
+                continue;
+            }
+            let mut r = Row::new(t.title.clone(), said(&p.text, at), Act::Tab(t.clone()));
+            (r.app, r.value) = (browser, "tab".into());
+            if browser.is_none() {
+                r.icon = GLOBE;
+            }
+            list.push((IN_PAGE, r));
+        }
         list.sort_by_key(|t| t.0);
         // (Ardia is there, but was never asked for them.)
         if let Some((kind, lit)) = (d.tabs_shut && d.windows.iter().any(|w| w.class == "ardia")).then(|| if q.is_empty() { Some((9, vec![])) } else { fit(ASK_TABS, q).filter(|m| m.0 < 3 && q.len() > 2) }).flatten() {
@@ -544,14 +566,21 @@ mod tests {
     #[test]
     fn a_tab_of_the_browser_is_found() {
         let mut st = there();
-        let tab = |id: &str, title: &str, url: &str| super::super::seek::Tab { id: id.into(), title: title.into(), page: title.into(), url: url.into() };
+        let tab = |id: &str, title: &str, url: &str| super::super::seek::Tab { id: id.into(), title: title.into(), page: title.into(), url: url.into(), asleep: false };
         st.launcher.tabs = vec![tab("tab-1", "Heat pumps, compared", "https://www.example.com/a"), tab("tab-2", "Inbox", "https://mail.example.org/"), tab("tab-3", "On show", "https://example.com/")];
         st.launcher.windows = vec![super::super::Window { address: "0x1".into(), class: "ardia".into(), title: "On show - Ardia".into(), workspace: "B".into(), focus: 1 }];
-        let tabs = |q: &str| typed(&st, q).into_iter().filter_map(|r| if let Act::Tab(t) = r.act { Some(t.id) } else { None }).collect::<Vec<_>>();
-        assert_eq!(tabs("heat"), ["tab-1"]);
-        assert_eq!(tabs("mail"), ["tab-2"], "by whose page it is");
-        assert_eq!(tabs("on show"), [""; 0], "the window is it");
+        let of = |st: &State, q: &str| typed(st, q).into_iter().filter_map(|r| if let Act::Tab(t) = r.act { Some(t.id) } else { None }).collect::<Vec<_>>();
+        assert_eq!(of(&st, "heat"), ["tab-1"]);
+        assert_eq!(of(&st, "mail"), ["tab-2"], "by whose page it is");
+        assert_eq!(of(&st, "on show"), [""; 0], "the window is it");
         assert!(matches!(typed(&st, "on show")[0].act, Act::Focus(_)));
+        // By what its page says, once that is known, and with that line.
+        assert_eq!(of(&st, "compressor"), [""; 0]);
+        let page = |s: &str| super::super::seek::Page::new(s.into());
+        st.launcher.pages = Some([("tab-1", page("Intro\nThe Compressor is what hums")), ("tab-3", page("a heat İ compressor"))].map(|(k, p)| (k.to_string(), p)).into());
+        assert_eq!(of(&st, "compressor"), ["tab-1", "tab-3"], "the one on show too");
+        assert_eq!(typed(&st, "compressor").iter().find(|r| matches!(&r.act, Act::Tab(t) if t.id == "tab-1")).unwrap().note, "The Compressor is what hums");
+        assert_eq!(of(&st, "heat"), ["tab-1", "tab-3"], "by its name first");
         let asks = |st: &State, q: &str| typed(st, q).iter().any(|r| matches!(r.act, Act::Allow));
         assert!(!asks(&st, "tabs"), "they are there");
         (st.launcher.tabs, st.launcher.tabs_shut) = (vec![], true);

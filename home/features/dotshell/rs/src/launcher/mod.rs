@@ -122,6 +122,8 @@ pub struct Data {
     pub dirs: Vec<String>,
     /// The browser's tabs, read with the windows.
     pub tabs: Vec<seek::Tab>,
+    /// What their pages say, once that is looked for (None: not yet asked for).
+    pub pages: Option<HashMap<String, seek::Page>>,
     /// The browser has not been asked whether they may be seen here.
     pub tabs_shut: bool,
     /// What files are asked for, those last found, and one of them from
@@ -192,6 +194,12 @@ impl Data {
                 self.tabs_shut = list.is_none();
                 self.tabs = list.unwrap_or_default();
             }
+            // (The launcher may be gone already.)
+            Fact::Pages(p) => {
+                if self.pages.is_some() {
+                    self.pages = Some(p);
+                }
+            }
             Fact::Told(_) => {}
             // (Those of before stand until these are there.)
             Fact::Files(q, list) => {
@@ -234,6 +242,7 @@ impl Data {
         // Windows come and go; the next look reads them afresh.
         self.windows.clear();
         self.tabs.clear();
+        self.pages = None;
         self.files.clear();
         self.files_want.clear();
         self.files_for.clear();

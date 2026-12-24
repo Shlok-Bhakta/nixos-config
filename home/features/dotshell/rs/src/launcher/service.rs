@@ -39,6 +39,8 @@ pub enum Ask {
     /// The browser's tabs; and this one, to the front.
     Tabs,
     Show(seek::Tab),
+    /// What the pages of these say.
+    Pages(Vec<String>),
     /// Has the browser ask whether they may be seen here.
     Allow,
     /// Files by name and by what they say; `true` looks first which there are.
@@ -81,6 +83,7 @@ pub enum Fact {
     Notes(Arc<Vec<Note>>),
     /// (None: they are not to be seen.)
     Tabs(Option<Vec<seek::Tab>>),
+    Pages(HashMap<String, seek::Page>),
     /// How something went.
     Told(String),
     /// A new note is at this place, to be opened.
@@ -208,6 +211,9 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                     });
                 }
                 Ask::Windows => report(Fact::Windows(windows())),
+                Ask::Pages(ids) => {
+                    std::thread::spawn(move || report(Fact::Pages(seek::pages(&ids))));
+                }
                 Ask::Tabs => {
                     std::thread::spawn(move || report(Fact::Tabs(seek::tabs())));
                 }

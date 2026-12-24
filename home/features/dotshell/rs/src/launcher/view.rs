@@ -648,6 +648,13 @@ impl LauncherView {
         if cx.st.launcher.mode == Mode::Calc {
             self.answer = calc::eval(&self.input);
         }
+        // Three letters in, what the browser's pages say counts too.
+        let d = &mut cx.st.launcher;
+        if matches!(d.mode, Mode::All | Mode::Windows) && d.pages.is_none() && !d.tabs.is_empty() && self.input.trim().chars().count() >= 3 {
+            d.pages = Some(Default::default());
+            let ids = d.tabs.iter().filter(|t| !t.asleep).map(|t| t.id.clone()).collect();
+            cx.out.push(Out::Launcher(Ask::Pages(ids)));
+        }
     }
 
     /// What the pen wrote is what is typed.
