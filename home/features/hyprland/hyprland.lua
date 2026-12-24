@@ -785,7 +785,18 @@ bind(mod("CTRL + N"), hl.dsp.exec_cmd("dotshell msg panel toggle Notif"), "Shell
 -- The cheatsheet reads these binds from Hyprland each time it opens.
 bind(mod("slash"), hl.dsp.exec_cmd("dotshell msg cheats toggle"), "Shell: Keybinds")
 bind(mod("CTRL + SHIFT + E"), hl.dsp.exit(), "Shell: Log out")
-bind(mod("grave"), hl.dsp.workspace.toggle_special("magic"), "Workspaces: Scratchpad")
+-- (One with nothing on it is not to be seen, and still has the keyboard.)
+bind(mod("grave"), function()
+  local some = hl.get_active_special_workspace() ~= nil
+  for _, w in ipairs(hl.get_windows()) do
+    some = some or (w.workspace and w.workspace.name == "special:magic")
+  end
+  if some then
+    hl.dispatch(hl.dsp.workspace.toggle_special("magic"))
+  else
+    hl.exec_cmd("dotshell msg say The scratchpad is empty")
+  end
+end, "Workspaces: Scratchpad")
 bind(mod("SHIFT + grave"), hl.dsp.window.move({ workspace = "special:magic" }), "Workspaces: Send to scratchpad")
 bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("dotshell msg launcher mode power"), "Shell: Power menu")
 

@@ -1075,6 +1075,11 @@ impl Page {
     }
 }
 
+/// The shell has the place for a note like this.
+fn said_so() {
+    std::thread::spawn(|| crate::ipc::send(&["say".into(), "Copied".into()]));
+}
+
 impl Msgs {
     fn render(&mut self) {
         if std::mem::take(&mut self.paste) {
@@ -1122,6 +1127,7 @@ impl Msgs {
         let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]);
         source.set_selection(dd, self.serial);
         self.copied = Some((source, Given::Words(Arc::new(text))));
+        said_so();
     }
 
     fn give_photo(&mut self, photo: Arc<Vec<u8>>) {
@@ -1129,6 +1135,7 @@ impl Msgs {
         let source = m.create_copy_paste_source(&self.qh, ["image/png"]);
         source.set_selection(dd, self.serial);
         self.copied = Some((source, Given::Photo(crate::contact::hand::photo(photo))));
+        said_so();
     }
 
     /// Reads the clipboard's text through a pipe and types it where the caret is.
@@ -1608,6 +1615,61 @@ mod tests {
         assert_eq!(names(&p)[0], "Robin Vale");
         look(&mut p, "among");
         assert!((0..3).all(|i| p.hits.iter().any(|h| h.id == format!("among{i}"))));
+    }
+
+    /// (See ape.rs.)
+    #[test]
+    fn whatever_is_pressed_it_goes_on() {
+        use crate::ape::{key, many, Dice, WORDS};
+        for seed in many() {
+            let mut dice = Dice::new(seed);
+            let mut p = page();
+            p.size = *dice.one(&[(1000, 700), (640, 420), (360, 300), (1800, 1100)]);
+            let chats: Vec<String> = p.st.threads.iter().map(|t| t.thread.clone()).collect();
+            talk(&mut p, dice.one(&chats).as_str());
+            for _ in 0..80 {
+                let (x, y) = if p.hits.is_empty() || dice.of(3) == 0 { (dice.part() * p.size.0 as f32, dice.part() * p.size.1 as f32) } else { let h = &p.hits[dice.of(p.hits.len())]; (h.x + h.w * dice.part(), h.y + h.h * dice.part()) };
+                // (Nothing is put into anyone's folders.)
+                let keeps = p.hit_at(x, y).is_some_and(|id| id == "keep") || p.open.is_some();
+                if p.menu.as_ref().is_some_and(|m| m.saves()) {
+                    p.menu = None;
+                }
+                match dice.of(16) {
+                    0..=3 if !keeps => p.press(x, y, dice.of(4) == 0),
+                    4 => p.pull(x, y),
+                    5 => p.let_go(x, y),
+                    6 => p.ask(x, y),
+                    7 => (p.back, p.dirty) = ((p.back + dice.part() * 900.0 - 300.0).max(0.0), true),
+                    8 => p.skip = (p.skip + dice.of(7)).saturating_sub(3),
+                    9 => {
+                        let to = Some(p.chat.clone()).filter(|_| p.focus == Focus::Draft);
+                        p.pasted(to, Ok(dice.one(WORDS).to_string()));
+                    }
+                    10 => {
+                        let mut st = p.st.clone();
+                        match dice.of(5) {
+                            0 => st.convo = None,
+                            1 => st.threads.clear(),
+                            2 => st.up = !st.up,
+                            3 => st.convo.iter_mut().for_each(|c| c.messages.truncate(dice.of(5))),
+                            _ => st = crate::imsg::tests::told(),
+                        }
+                        p.update(st);
+                    }
+                    11 => p.click("shut"),
+                    12 => p.size = *dice.one(&[(1000, 700), (300, 200), (2200, 1300)]),
+                    _ => {
+                        let k = key(&mut dice);
+                        if p.open.is_none() || !k.ctrl {
+                            p.key(k);
+                        }
+                    }
+                }
+                if dice.of(3) > 0 {
+                    look(&mut p, "ape");
+                }
+            }
+        }
     }
 
     fn typed(p: &mut Page, s: &str) {

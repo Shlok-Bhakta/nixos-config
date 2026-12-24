@@ -734,8 +734,9 @@ impl LauncherView {
                 // The page opens in the browser's last window, so go there
                 // first: Hyprland doesn't follow a tab opened from outside.
                 // With no browser open, xdg-open starts one here.
-                if let Some(address) = last_window(&["ardia", "helium"], "") {
-                    cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})")));
+                match last_window(&["ardia", "helium"], "") {
+                    Some(address) => cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))),
+                    None => cx.out.push(Out::Opening("Browser".into())),
                 }
                 cx.out.push(Out::Hypr(apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))));
             }

@@ -60,17 +60,24 @@ impl Panel for Sound {
             kit::slider(ui, &format!("app{i}"), level);
             ui.advance(8.0);
         }
-        if !snd.apps.is_empty() {
-            kit::rule(ui);
+        if snd.apps.is_empty() {
+            let y = ui.next(0.0);
+            label(ui, ui.x + kit::INSET, y + 2.0, ui.w - 2.0 * kit::INSET, "No app is playing", 14.0, MUT, false);
+            ui.advance(24.0);
         }
+        kit::rule(ui);
         let y = ui.next(0.0);
         let level = if snd.mic_muted { 0.0 } else { snd.mic_volume };
         icon(ui, ui.x + kit::INSET + 10.0, y + 16.0, art::MIC, 3.0, if busy { GOLD } else { FG }, if busy { 1.4 } else { 0.0 });
-        let said = if snd.mic_muted { "Muted".to_string() } else { format!("{:.0}%", level * 100.0) };
-        label(ui, ui.x + kit::INSET + 34.0, y + 7.0, 100.0, &said, 14.0, MUT, false);
-        ui.toggle("micmute", ui.x + ui.w - kit::INSET - 34.0, y + 7.0, !snd.mic_muted);
+        let said = if snd.sources.is_empty() { "No microphone".into() } else if snd.mic_muted { "Muted".to_string() } else { format!("{:.0}%", level * 100.0) };
+        label(ui, ui.x + kit::INSET + 34.0, y + 7.0, 140.0, &said, 14.0, MUT, false);
+        if !snd.sources.is_empty() {
+            ui.toggle("micmute", ui.x + ui.w - kit::INSET - 34.0, y + 7.0, !snd.mic_muted);
+        }
         ui.advance(32.0);
-        kit::slider(ui, "mic", level);
+        if !snd.sources.is_empty() {
+            kit::slider(ui, "mic", level);
+        }
         for (i, d) in snd.sources.iter().enumerate() {
             device(ui, &format!("source{i}"), d, None);
         }

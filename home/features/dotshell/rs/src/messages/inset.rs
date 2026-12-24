@@ -110,13 +110,20 @@ pub fn pointer(ev: &Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
     })
     .unwrap_or(false);
     let (copy, photo, url) = with(cx.st, cx.text, |p| (p.copy.take(), p.photo.take(), p.url.take())).unwrap_or_default();
-    cx.out.extend(photo.map(Out::Photo));
-    cx.out.extend(copy.map(Out::Copy));
+    copied(cx, copy, photo);
     if let Some(url) = url {
         super::web::open(url);
         cx.out.push(Out::ClosePanel);
     }
     done
+}
+
+fn copied(cx: &mut Cx, text: Option<String>, photo: Option<std::sync::Arc<Vec<u8>>>) {
+    if text.is_some() || photo.is_some() {
+        cx.out.push(Out::Say("Copied".into()));
+    }
+    cx.out.extend(text.map(Out::Copy));
+    cx.out.extend(photo.map(Out::Photo));
 }
 
 pub fn key(k: &Key, cx: &mut Cx) {
@@ -130,10 +137,7 @@ pub fn key(k: &Key, cx: &mut Cx) {
         Some((p.copy.take(), p.photo.take()))
     });
     match done.flatten() {
-        Some((copy, photo)) => {
-            cx.out.extend(copy.map(Out::Copy));
-            cx.out.extend(photo.map(Out::Photo));
-        }
+        Some((copy, photo)) => copied(cx, copy, photo),
         None => cx.out.push(Out::Phone(Ask::Open(String::new()))),
     }
 }
