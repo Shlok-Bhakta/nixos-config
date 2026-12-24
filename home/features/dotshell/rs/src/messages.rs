@@ -53,8 +53,9 @@ use smithay_client_toolkit::{
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
-use crate::gfx::Canvas;
+use crate::gfx::{Canvas, Pic};
 use tiny_skia::Pixmap;
 
 mod album;
@@ -115,6 +116,10 @@ struct Page {
     /// Asked for on the command line, opened once the list knows it.
     wanted: Option<String>,
     drafts: HashMap<String, String>,
+    /// A picture pasted, to go with what is written; as shown until then.
+    encl: HashMap<String, (Arc<Vec<u8>>, Pic)>,
+    /// So often it was not sent, as far as has been seen to.
+    failures: u32,
     search: String,
     focus: Focus,
     /// List scrolled this many rows; conversation scrolled back this far.
@@ -290,6 +295,8 @@ impl Page {
             chat: String::new(),
             wanted,
             drafts: HashMap::new(),
+            encl: HashMap::new(),
+            failures: 0,
             search: String::new(),
             focus: Focus::Draft,
             skip: 0,
@@ -317,6 +324,17 @@ impl Page {
                 self.select(g);
             }
         }
+        // It was not sent: what was written is there again.
+        if let Some(c) = self.convo().filter(|c| c.failures > self.failures) {
+            let (n, (text, picture)) = (c.failures, c.unsent.clone());
+            self.failures = n;
+            if self.draft().is_empty() {
+                *self.draft() = text;
+            }
+            if let Some(p) = picture {
+                self.enclose(p);
+            }
+        }
         // Nothing chosen yet: the newest conversation, as Messages opens.
         if self.chat.is_empty() && self.wanted.is_none() {
             if let Some(t) = self.st.threads.first() {
@@ -332,6 +350,7 @@ impl Page {
             return;
         }
         self.chat = chat.clone();
+        self.failures = 0;
         self.back = 0.0;
         self.focus = Focus::Draft;
         imsg::open(chat);
@@ -416,12 +435,26 @@ impl Page {
             return;
         }
         let body = self.draft().trim().to_string();
-        if body.is_empty() {
+        let picture = self.encl.remove(&self.chat).map(|e| e.0);
+        if body.is_empty() && picture.is_none() {
             return;
         }
         self.draft().clear();
         self.back = 0.0;
-        imsg::reply(body);
+        imsg::reply_with(body, picture);
+    }
+
+    /// To go with what is written here; if it is a picture at all.
+    fn enclose(&mut self, data: Arc<Vec<u8>>) {
+        if self.chat.is_empty() {
+            return;
+        }
+        if let Some(pm) = album::decode(&data, (240, 120)) {
+            self.encl.insert(self.chat.clone(), (data, Pic::new(pm)));
+            self.focus = Focus::Draft;
+            self.back = 0.0;
+        }
+        self.dirty = true;
     }
 
     /// The conversation above or below in the list.
@@ -488,7 +521,7 @@ impl Page {
             if self.focus == Focus::Search {
                 self.search.clear();
                 self.focus = Focus::Draft;
-            } else if !self.chat.is_empty() {
+            } else if self.encl.remove(&self.chat).is_none() && !self.chat.is_empty() {
                 self.draft().clear();
             }
         } else if is(&[keys::ENTER, keys::KPENTER]) {
@@ -505,6 +538,9 @@ impl Page {
                 Focus::Draft => self.send(),
             }
         } else if is(&[keys::BACKSPACE]) {
+            if self.focus == Focus::Draft && self.drafts.get(&self.chat).map_or(true, |d| d.is_empty()) {
+                self.encl.remove(&self.chat);
+            }
             let s = match self.focus {
                 Focus::Search => &mut self.search,
                 Focus::Draft => {
@@ -536,6 +572,9 @@ impl Page {
             "draft" => self.focus = Focus::Draft,
             "newest" => self.back = 0.0,
             "send" => self.send(),
+            "drop" => {
+                self.encl.remove(&self.chat);
+            }
             "shut" => {
                 self.open = None;
                 self.album.shut();
@@ -608,7 +647,12 @@ impl Msgs {
     fn paste(&mut self) {
         let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
         let want = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
-        let Some(mime) = offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string())) else { return };
+        // A picture, if there are no words (a program that copies words may
+        // well offer a picture of them too).
+        let find = |want: &[&str]| offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string()));
+        let words = find(&want);
+        let picture = words.is_none();
+        let Some(mime) = words.or_else(|| find(&["image/png", "image/jpeg"])) else { return };
         let Ok(pipe) = offer.receive(mime) else { return };
         let fd: std::os::fd::OwnedFd = pipe.into();
         unsafe {
@@ -618,11 +662,11 @@ impl Msgs {
         let mut got: Vec<u8> = vec![];
         let src = smithay_client_toolkit::reexports::calloop::generic::Generic::new(fd, smithay_client_toolkit::reexports::calloop::Interest::READ, smithay_client_toolkit::reexports::calloop::Mode::Level);
         let _ = self.lp.insert_source(src, move |_, fd, m: &mut Msgs| {
-            let mut buf = [0u8; 8192];
+            let mut buf = [0u8; 65536];
             loop {
                 let n = unsafe { libc::read(std::os::fd::AsRawFd::as_raw_fd(&**fd), buf.as_mut_ptr() as *mut _, buf.len()) };
                 if n > 0 {
-                    if got.len() < 64 * 1024 {
+                    if got.len() < if picture { 64 << 20 } else { 64 * 1024 } {
                         got.extend_from_slice(&buf[..n as usize]);
                     }
                     continue;
@@ -632,8 +676,12 @@ impl Msgs {
                 }
                 break;
             }
-            let text = String::from_utf8_lossy(&got).into_owned();
-            m.type_text(&text);
+            if picture {
+                m.enclose(Arc::new(std::mem::take(&mut got)));
+            } else {
+                let text = String::from_utf8_lossy(&got).into_owned();
+                m.type_text(&text);
+            }
             m.render();
             Ok(smithay_client_toolkit::reexports::calloop::PostAction::Remove)
         });
@@ -983,6 +1031,36 @@ mod tests {
         assert!(p.draft().is_empty());
         p.key(Key { code: keys::ESC, ..Default::default() });
         assert!(p.open.is_none());
+    }
+
+    #[test]
+    fn a_picture_pasted_waits_for_its_words_and_comes_back_if_it_was_not_sent() {
+        let mut p = page();
+        talk(&mut p, "any;+;chat77");
+        let mut png = vec![];
+        let img = image::RgbaImage::from_fn(320, 200, |x, y| image::Rgba([80 + (x / 3) as u8, 120, 60 + (y / 2) as u8, 255]));
+        image::DynamicImage::from(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let png = Arc::new(png);
+        p.enclose(Arc::new(b"no picture".to_vec()));
+        assert!(p.encl.is_empty());
+        p.enclose(png.clone());
+        p.type_text("this one");
+        look(&mut p, "paste");
+        assert!(p.hits.iter().any(|h| h.id == "send") && p.hits.iter().any(|h| h.id == "drop"));
+        // (It belongs to this conversation.)
+        let other = p.st.convo.clone();
+        p.send();
+        assert!(p.encl.is_empty() && p.draft().is_empty());
+        let mut st = p.st.clone();
+        st.convo = other.map(|c| Convo { error: "Not sent: the Mac said no".into(), failures: 1, unsent: ("this one".into(), Some(png)), ..c });
+        p.update(st.clone());
+        assert!(p.encl.len() == 1 && p.draft() == "this one");
+        look(&mut p, "unsent");
+        // Once: thrown away, it stays away.
+        p.key(Key { code: keys::ESC, ..Default::default() });
+        p.key(Key { code: keys::ESC, ..Default::default() });
+        p.update(st);
+        assert!(p.encl.is_empty() && p.draft().is_empty());
     }
 
     #[test]

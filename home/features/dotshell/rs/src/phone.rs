@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -94,6 +94,9 @@ pub struct Convo {
     /// A send on its way, or why the last one failed.
     pub sending: bool,
     pub error: String,
+    /// What was not sent after all, and how often that has happened here.
+    pub unsent: (String, Option<Arc<Vec<u8>>>),
+    pub failures: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

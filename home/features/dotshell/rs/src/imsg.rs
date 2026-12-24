@@ -32,7 +32,8 @@ pub const NEW: &str = "new:";
 
 enum Ev {
     Open(String),
-    Reply(String),
+    /// Words, and a picture (a PNG or a JPEG) before them.
+    Reply(String, Option<Arc<Vec<u8>>>),
     /// Something changed on the Mac (a message in `chat`, or "" for any).
     Changed(String, Option<Value>),
     Up(bool),
@@ -102,8 +103,12 @@ pub fn open(chat: String) {
 }
 
 pub fn reply(body: String) {
+    reply_with(body, None);
+}
+
+pub fn reply_with(body: String, picture: Option<Arc<Vec<u8>>>) {
     if let Some(tx) = TX.get() {
-        let _ = tx.send(Ev::Reply(body));
+        let _ = tx.send(Ev::Reply(body, picture));
     }
 }
 
@@ -134,12 +139,19 @@ impl Api {
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let mut r = self
-            .agent
-            .post(&self.url(path))
-            .header("Content-Type", "application/json")
-            .send(body.to_string())
-            .map_err(|e| e.to_string())?;
+        self.put(path, "application/json", body.to_string().as_bytes())
+    }
+
+    /// A picture, into a conversation there is.
+    fn picture(&self, chat: &str, temp: &str, data: &[u8]) -> Result<Value, String> {
+        let (name, mime) = if data.starts_with(&[0xff, 0xd8]) { ("picture.jpg", "image/jpeg") } else { ("picture.png", "image/png") };
+        let mark = format!("----{temp}----");
+        let body = form(&[("chatGuid", chat), ("tempGuid", temp), ("name", name), ("method", "apple-script")], (name, mime, data), &mark);
+        self.put("message/attachment", &format!("multipart/form-data; boundary={mark}"), &body)
+    }
+
+    fn put(&self, path: &str, kind: &str, body: &[u8]) -> Result<Value, String> {
+        let mut r = self.agent.post(&self.url(path)).header("Content-Type", kind).send(body).map_err(|e| e.to_string())?;
         let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
         let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         if v["status"].as_i64() == Some(200) {
@@ -148,6 +160,20 @@ impl Api {
             Err(v["error"]["message"].as_str().or(v["message"].as_str()).unwrap_or("The Mac said no").to_string())
         }
     }
+}
+
+/// What a form with a file in it looks like on the wire. `mark` parts it, and
+/// is nowhere in it.
+fn form(fields: &[(&str, &str)], file: (&str, &str, &[u8]), mark: &str) -> Vec<u8> {
+    let mut out = vec![];
+    for (name, value) in fields {
+        out.extend(format!("--{mark}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
+    }
+    let (name, mime, data) = file;
+    out.extend(format!("--{mark}\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").bytes());
+    out.extend(data);
+    out.extend(format!("\r\n--{mark}--\r\n").bytes());
+    out
 }
 
 /// A handle without the tag Messages adds to filtered texts ("(smsfp)").
@@ -460,6 +486,44 @@ fn announce(name: &str, text: &str) {
     ));
 }
 
+/// How saying something went.
+#[derive(Default)]
+struct Said {
+    sent: Vec<Value>,
+    /// The picture is through, whatever became of the words.
+    pictured: bool,
+    error: Option<String>,
+}
+
+fn say(api: &Api, chat: &str, text: &str, picture: Option<&Vec<u8>>) -> Said {
+    let temp = |what: &str| format!("dotshell-{what}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
+    let mut out = Said::default();
+    let new = chat.strip_prefix(NEW);
+    if let Some(data) = picture {
+        let r = if new.is_some() { Err("write something first, then the picture".into()) } else { api.picture(chat, &temp("p"), data) };
+        match r {
+            Ok(m) => (out.pictured, out.sent) = (true, vec![m]),
+            Err(e) => {
+                out.error = Some(e);
+                return out;
+            }
+        }
+    }
+    if text.is_empty() {
+        return out;
+    }
+    // Someone new gets a text message: every phone takes those.
+    let r = match new {
+        Some(addr) => api.post("chat/new", &json!({ "addresses": [addr], "tempGuid": temp("t"), "message": text, "method": "apple-script", "service": "SMS" })).map(|c| c["messages"][0].clone()),
+        None => api.post("message/text", &json!({ "chatGuid": chat, "tempGuid": temp("t"), "message": text, "method": "apple-script" })),
+    };
+    match r {
+        Ok(m) => out.sent.push(m),
+        Err(e) => out.error = Some(e),
+    }
+    out
+}
+
 /// Starts the threads; summaries go to `send`. Does nothing without the
 /// config file.
 pub fn start(send: impl Fn(Imsg) + Send + 'static) {
@@ -517,29 +581,24 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         }
                     }
                 }
-                Ev::Reply(text) => {
+                Ev::Reply(text, picture) => {
                     let Some(c) = st.convo.as_mut() else { continue };
                     c.sending = true;
                     c.error.clear();
                     let chat = c.thread.clone();
                     send(st.clone());
-                    let temp = format!("dotshell-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
-                    // Someone new gets a text message: every phone takes those.
-                    let r = match chat.strip_prefix(NEW) {
-                        Some(addr) => api.post("chat/new", &json!({ "addresses": [addr], "tempGuid": temp, "message": text, "method": "apple-script", "service": "SMS" })).map(|c| c["messages"][0].clone()),
-                        None => api.post("message/text", &json!({ "chatGuid": chat, "tempGuid": temp, "message": text, "method": "apple-script" })),
-                    };
+                    let r = say(&api, &chat, &text, picture.as_deref());
                     if let Some(c) = st.convo.as_mut().filter(|c| c.thread == chat) {
                         c.sending = false;
-                        match r {
-                            Ok(m) => {
-                                if let Some(m) = message(&m, &book) {
-                                    if !c.messages.iter().any(|x| x.handle == m.handle) {
-                                        c.messages.push(m);
-                                    }
-                                }
+                        for m in r.sent.iter().filter_map(|m| message(m, &book)) {
+                            if !c.messages.iter().any(|x| x.handle == m.handle) {
+                                c.messages.push(m);
                             }
-                            Err(e) => c.error = format!("Not sent: {e}"),
+                        }
+                        if let Some(e) = r.error {
+                            c.error = format!("Not sent: {e}");
+                            c.failures += 1;
+                            c.unsent = (text, picture.filter(|_| !r.pictured));
                         }
                     }
                     if let Some(t) = threads(&api, &book) {
@@ -690,6 +749,73 @@ pub mod tests {
         book.set(&contacts, phone);
         let all = list(&chats, &book, &HashMap::from([("any;-;+15555550101".to_string(), i64::MAX)]));
         assert!(st.threads[0].unread && !all[0].unread && all[1].unread);
+    }
+
+    /// Answers like the Mac's server, `n` times, and keeps what it was sent.
+    fn server(answers: Vec<(u16, Value)>) -> (Api, std::thread::JoinHandle<Vec<(String, Vec<u8>)>>) {
+        use std::io::{BufRead, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            let mut got = vec![];
+            for (code, answer) in answers {
+                let (s, _) = l.accept().unwrap();
+                let mut r = std::io::BufReader::new(s);
+                let (mut head, mut len) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    head += &line;
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                got.push((head, body));
+                let a = answer.to_string();
+                write!(r.get_mut(), "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{a}", a.len()).unwrap();
+            }
+            got
+        });
+        (Api { cfg: Cfg { url, password: "p w".into() }, agent: ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into() }, t)
+    }
+
+    #[test]
+    fn a_picture_goes_before_its_words() {
+        let ok = |g: &str| (200, json!({ "status": 200, "data": { "guid": g } }));
+        let (api, t) = server(vec![ok("a"), ok("b")]);
+        let data = b"\x89PNG\r\n--not a mark--\r\n".to_vec();
+        let r = say(&api, "any;+;chat77", "look", Some(&data));
+        assert!(r.error.is_none() && r.pictured && r.sent.len() == 2);
+        let got = t.join().unwrap();
+        assert!(got[0].0.starts_with("POST /api/v1/message/attachment?password=p%20w ") && got[1].0.starts_with("POST /api/v1/message/text?"));
+        // As a form is read: what the head says parts it does, and all is there.
+        let mark = got[0].0.lines().find_map(|l| l.split_once("boundary=")).unwrap().1.trim().to_string();
+        let text = String::from_utf8_lossy(&got[0].1).into_owned();
+        assert_eq!(text.matches(&format!("--{mark}\r\n")).count(), 5);
+        assert!(text.ends_with(&format!("--{mark}--\r\n")) && text.contains("name=\"chatGuid\"\r\n\r\nany;+;chat77\r\n"));
+        assert!(got[0].1.windows(data.len()).any(|w| w == data));
+    }
+
+    #[test]
+    fn what_was_not_sent_is_said_to_be_so() {
+        // The picture did not go: nor do the words.
+        let (api, t) = server(vec![(500, json!({ "status": 500, "error": { "message": "no" } }))]);
+        let r = say(&api, "any;-;x", "look", Some(&vec![1]));
+        assert!(r.error.is_some() && !r.pictured && r.sent.is_empty());
+        t.join().unwrap();
+        // The picture did.
+        let (api, t) = server(vec![(200, json!({ "status": 200, "data": {} })), (500, json!({ "status": 500 }))]);
+        let r = say(&api, "any;-;x", "look", Some(&vec![1]));
+        assert!(r.error.is_some() && r.pictured && r.sent.len() == 1);
+        t.join().unwrap();
+        // To someone new, a picture has nowhere to go yet.
+        let (api, _t) = server(vec![]);
+        assert!(say(&api, "new:+15555550140", "", Some(&vec![1])).error.is_some());
     }
 
     #[test]

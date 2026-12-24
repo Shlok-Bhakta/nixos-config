@@ -30,6 +30,7 @@ const FACE: f32 = 28.0;
 /// when it comes.
 const SHOT: f32 = 220.0;
 const TILE: f32 = 150.0;
+const ENCL: f32 = 72.0;
 const FILE: (f32, f32) = (240.0, 44.0);
 
 pub fn picture(s: &Sent) -> bool {
@@ -163,7 +164,11 @@ impl Page {
         self.faces(pm, x0 + 22.0, 12.0, 40.0, &t, BASE);
         let fy = h - 18.0 - FIELD;
         let (top, mut hits) = (HEAD + 1.0, vec![]);
-        let room = fy - 14.0 - top;
+        // Over the line: a picture to go with it, and why the last did not.
+        let error = convo.as_ref().map(|c| c.error.clone()).unwrap_or_default();
+        let encl = self.encl.get(&self.chat).map(|e| (e.1.width() as f32, e.1.height() as f32)).map(|(w, h)| ((ENCL * w / h).round().clamp(30.0, 220.0), ENCL));
+        let over = encl.map_or(0.0, |e| e.1 + 10.0) + if error.is_empty() { 0.0 } else { 20.0 };
+        let room = fy - 14.0 - over - top;
         if let Some(mut layer) = Canvas::new(mw.max(1.0) as u32, room.max(1.0) as u32) {
             if let Some(c) = &convo {
                 hits = self.history(&mut layer, c, &t, mw, room);
@@ -194,7 +199,19 @@ impl Page {
         let (fx, fw, focus) = (x0 + 22.0, mw - 44.0, self.focus);
         let draft = self.drafts.get(&self.chat).cloned().unwrap_or_default();
         let sending = convo.as_ref().is_some_and(|c| c.sending);
-        let error = convo.map(|c| c.error).unwrap_or_default();
+        if !error.is_empty() {
+            ui.label(fx + 4.0, fy - 23.0, &error, Style::new(12.0, RED), Some(fw - 8.0));
+        }
+        if let (Some((ew, eh)), Some(e)) = (encl, self.encl.get(&self.chat)) {
+            let ey = fy - 10.0 - over + 10.0 - 4.0;
+            ui.paint(|pm, _| {
+                crate::ui::image(pm, &e.1, fx, ey, ew, eh, 10.0, 1.0);
+                rrect_border(pm, fx, ey, ew, eh, 10.0, TEXT.a(0.15));
+                rrect(pm, fx + ew + 8.0, ey, 24.0, 24.0, 12.0, SURFACE0);
+            });
+            ui.label(fx + ew + 16.0, ey + 2.0, "×", Style::new(14.0, TEXT), None);
+            ui.hit(fx + ew + 8.0, ey, 24.0, 24.0, "drop");
+        }
         ui.paint(|pm, _| {
             rrect(pm, fx, fy, fw, FIELD, 12.0, TEXT.a(0.05));
             rrect_border(pm, fx, fy, fw, FIELD, 12.0, if !error.is_empty() { RED.a(0.5) } else if focus == Focus::Draft { MAUVE.a(0.45) } else { TEXT.a(0.07) });
@@ -202,9 +219,6 @@ impl Page {
         let ty = fy + (FIELD - 19.0) / 2.0;
         let tw = if sending {
             ui.label(fx + 14.0, ty, "Sending…", Style::new(14.0, OVERLAY1), None);
-            None
-        } else if draft.is_empty() && !error.is_empty() {
-            ui.label(fx + 14.0, ty, &error, Style::new(13.0, RED), Some(fw - 28.0));
             None
         } else if draft.is_empty() {
             ui.label(fx + 18.0, ty, if t.service == "iMessage" { "iMessage" } else { "Text message" }, Style::new(14.0, OVERLAY0), None);
@@ -222,7 +236,7 @@ impl Page {
             ui.paint(|pm, _| fill(pm, fx + 15.0 + tw, fy + 11.0, 2.0, FIELD - 22.0, MAUVE));
         }
         ui.hit(fx, fy, fw - 36.0, FIELD, "draft");
-        if !draft.trim().is_empty() && !sending {
+        if (!draft.trim().is_empty() || encl.is_some()) && !sending {
             // A send dot at the end of the line, for the mouse.
             let (cx, cy) = (fx + fw - 30.0, fy + (FIELD - 22.0) / 2.0);
             ui.paint(|pm, _| rrect(pm, cx, cy, 22.0, 22.0, 11.0, MAUVE));
