@@ -13,7 +13,7 @@ use smithay_client_toolkit::reexports::calloop::{channel, LoopHandle};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{Connection, MatchRule, MessageStream};
 
 const UDISKS: &str = "org.freedesktop.UDisks2";
@@ -297,6 +297,7 @@ pub fn action(st: &mut State, id: u32, key: &str) -> Vec<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zbus::zvariant::OwnedValue;
 
     fn v(x: impl Into<Value<'static>>) -> OwnedValue {
         OwnedValue::try_from(x.into()).unwrap()

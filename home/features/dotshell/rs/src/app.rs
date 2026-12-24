@@ -1216,6 +1216,11 @@ impl App {
             }
             // The picture just taken: a file of it, as a click on it makes.
             ["keep"] => {
+                // (On the table still: with what is drawn on it, as its tick
+                // does it, and then the file.)
+                if self.st.bench.as_ref().is_some_and(|t| t.open) {
+                    crate::bench::done(self);
+                }
                 if self.st.contact.print.as_ref().is_some_and(|p| !p.leaving()) {
                     crate::contact::handle(self, crate::contact::Ask::Save);
                 } else {
