@@ -80,6 +80,13 @@ pub trait Panel {
     fn live(&mut self, _ui: &mut Ui, _st: &State) {}
     /// Clipboard text for a text field, if the panel has one open.
     fn paste(&mut self, _text: &str, _cx: &mut Cx) {}
+    /// A picture from there.
+    fn picture(&mut self, _data: Vec<u8>, _cx: &mut Cx) {}
+    /// The pointer as the conversation shown sees it, from its own corner
+    /// (its hit is called "chat"); true if it was for it.
+    fn within(&mut self, _ev: &Pointer, _id: Option<&str>, _cx: &mut Cx) -> bool {
+        false
+    }
 }
 
 /// The settings page a dropdown name means: a page's own name, or the name
@@ -308,6 +315,18 @@ impl View for PanelView {
             Pointer::Press { x, y, .. } | Pointer::Release { x, y, .. } | Pointer::Scroll { x, y, .. } | Pointer::Pan { x, y, .. } => self.hit_at(x, y).map(|h| h.id.clone()),
             _ => None,
         };
+        if let Some((hx, hy)) = self.hits.iter().find(|h| h.id == "f/chat").map(|h| (h.x, h.y)) {
+            let mut ev = ev.clone();
+            match &mut ev {
+                Pointer::Enter(x, y) | Pointer::Motion(x, y) | Pointer::Press { x, y, .. } | Pointer::Release { x, y, .. } | Pointer::Scroll { x, y, .. } | Pointer::Pan { x, y, .. } => (*x, *y) = (*x - hx, *y - hy),
+                _ => {}
+            }
+            if self.panel.within(&ev, id.as_deref(), cx) {
+                self.pressed = None;
+                cx.out.push(Out::Changed);
+                return;
+            }
+        }
         if self.panel.pointer(ev, id.as_deref(), cx) {
             self.pressed = None;
             return;
@@ -367,6 +386,12 @@ impl View for PanelView {
             }
             _ => {}
         }
+    }
+
+    fn picture(&mut self, cx: &mut Cx, data: Vec<u8>) {
+        self.stale = true;
+        self.panel.picture(data, cx);
+        cx.out.push(Out::Changed);
     }
 
     fn paste(&mut self, cx: &mut Cx, text: &str) {

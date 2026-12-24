@@ -1625,14 +1625,26 @@ impl App {
         // (Files, for a film on the bench.)
         let films = self.win_of(&to).is_some_and(|i| self.wins[i].kind == Kind::Table) && crate::bench::film_there(self).is_some();
         let want: &[&str] = if films { &[crate::contact::hand::URIS] } else { &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"] };
-        let Some(mime) = offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string())) else {
+        let find = |want: &[&str]| offer.with_mime_types(|m| want.iter().find(|w| m.iter().any(|x| x == *w)).map(|w| w.to_string()));
+        let Some(mime) = find(want) else {
+            // A picture, for whoever is written to in a dropdown.
+            let panel = self.win_of(&to).is_some_and(|i| self.wins[i].kind == Kind::Panel);
+            if let Some(pipe) = find(&["image/png", "image/jpeg"]).filter(|_| panel).and_then(|m| offer.receive(m).ok()) {
+                self.drain(pipe.into(), 64 << 20, move |app, got| {
+                    if let Some(i) = app.win_of(&to).filter(|_| app.key_on.as_ref() == Some(&to)) {
+                        app.to_view(i, |v, cx| v.picture(cx, got));
+                        app.render();
+                    }
+                });
+                return;
+            }
             if films {
                 crate::take::say(self, false, "No film copied", "Copy one in the file manager.");
             }
             return;
         };
         let Ok(pipe) = offer.receive(mime) else { return };
-        self.drain(pipe.into(), move |app, got| {
+        self.drain(pipe.into(), 64 << 10, move |app, got| {
             // (What is there by now, or has the keyboard, may be another one.)
             let Some(i) = app.win_of(&to) else { return };
             if films {
@@ -1646,7 +1658,7 @@ impl App {
     }
 
     /// All that comes out of another program's pipe, once it is all there.
-    fn drain(&mut self, fd: std::os::fd::OwnedFd, then: impl FnOnce(&mut App, Vec<u8>) + 'static) {
+    fn drain(&mut self, fd: std::os::fd::OwnedFd, most: usize, then: impl FnOnce(&mut App, Vec<u8>) + 'static) {
         unsafe {
             let flags = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_GETFL);
             libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_SETFL, flags | libc::O_NONBLOCK);
@@ -1659,7 +1671,7 @@ impl App {
                 let n = unsafe { libc::read(std::os::fd::AsRawFd::as_raw_fd(&**fd), buf.as_mut_ptr() as *mut _, buf.len()) };
                 if n > 0 {
                     // A pasted novel is not a search; keep it bounded.
-                    if got.len() < 64 * 1024 {
+                    if got.len() < most {
                         got.extend_from_slice(&buf[..n as usize]);
                     }
                     continue;
@@ -1706,7 +1718,7 @@ impl App {
         let ends = o.selected_action == DndAction::Copy;
         self.dirty_kind(Kind::Table);
         match o.receive(crate::contact::hand::URIS.into()) {
-            Ok(pipe) => self.drain(pipe.into(), move |app, got| {
+            Ok(pipe) => self.drain(pipe.into(), 64 << 10, move |app, got| {
                 if ends {
                     o.finish();
                 }

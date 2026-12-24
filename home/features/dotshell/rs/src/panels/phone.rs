@@ -278,6 +278,18 @@ impl Phone {
     }
 }
 
+/// The conversation open is iMessage's: shown as its own window does. (One
+/// the phone link brings has words only.)
+fn mac(st: &State) -> bool {
+    st.phone.convo.is_some() && (crate::imsg::on() || st.imsg.up)
+}
+
+impl Drop for Phone {
+    fn drop(&mut self) {
+        crate::messages::inset::away();
+    }
+}
+
 impl Part for Phone {
     fn typing(&self, st: &State) -> bool {
         st.phone.convo.is_some()
@@ -286,6 +298,12 @@ impl Part for Phone {
 
 impl Panel for Phone {
     fn ui(&mut self, ui: &mut Ui, st: &State) {
+        if mac(st) {
+            let h = ui.pm.as_ref().map_or(super::settings::CHAT_HEIGHT, |pm| pm.height() as f32);
+            crate::messages::inset::draw(ui, st, h);
+            ui.y += h;
+            return;
+        }
         if st.phone.convo.is_some() {
             return self.convo(ui, st);
         }
@@ -392,8 +410,20 @@ impl Panel for Phone {
         self.ringing.is_some()
     }
 
+    fn picture(&mut self, data: Vec<u8>, cx: &mut Cx) {
+        if mac(cx.st) {
+            crate::messages::inset::picture(data, cx);
+        }
+    }
+
+    fn within(&mut self, ev: &crate::view::Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
+        mac(cx.st) && crate::messages::inset::pointer(ev, id, cx)
+    }
+
     fn paste(&mut self, text: &str, cx: &mut Cx) {
-        if cx.st.phone.convo.is_some() {
+        if mac(cx.st) {
+            crate::messages::inset::paste(text, cx);
+        } else if cx.st.phone.convo.is_some() {
             self.draft.extend(text.chars().filter(|c| !c.is_control()));
         }
     }
@@ -408,6 +438,11 @@ impl Panel for Phone {
                 return true;
             }
             return false;
+        }
+        if mac(cx.st) {
+            crate::messages::inset::key(k, cx);
+            cx.out.push(Out::Changed);
+            return true;
         }
         match k.code {
             keys::ESC => {

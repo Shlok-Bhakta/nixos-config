@@ -181,6 +181,8 @@ pub trait View {
     }
     /// Text from the clipboard (Ctrl+V, Shift+Insert) for a focused text field.
     fn paste(&mut self, _cx: &mut Cx, _text: &str) {}
+    /// A picture from there, when it holds no words.
+    fn picture(&mut self, _cx: &mut Cx, _data: Vec<u8>) {}
     /// The bar answers where a dropdown's icon is.
     fn icon_of(&self, _panel: &str) -> Option<f32> {
         None

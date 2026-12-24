@@ -74,17 +74,30 @@ struct Block {
 impl Page {
     pub(super) fn draw(&mut self, pm: &mut Canvas) {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        self.hold();
+        self.boxes.clear();
+        if self.slim {
+            self.hits = match self.open.clone() {
+                Some(s) => self.alone(pm, w, h, &s),
+                None => self.beside(pm, w, h),
+            };
+            return;
+        }
         fill(pm, 0.0, 0.0, SIDE, h, MANTLE);
         fill(pm, SIDE, 0.0, w - SIDE, h, BASE);
         fill(pm, SIDE, 0.0, 1.0, h, CRUST);
-        self.hold();
-        self.boxes.clear();
         let mut hits = self.side(pm, h);
         hits.extend(self.beside(pm, w, h));
         if let Some(s) = self.open.clone() {
             hits = self.alone(pm, w, h, &s);
         }
         self.hits = hits;
+    }
+
+    /// Where the conversation begins, from the left and from the top; and
+    /// what is left free beside it.
+    fn from(&self) -> (f32, f32, f32) {
+        if self.slim { (0.0, 46.0, 2.0) } else { (SIDE + 1.0, HEAD, 24.0) }
     }
 
     /// One person, or two of several.
@@ -192,22 +205,28 @@ impl Page {
     }
 
     fn beside(&mut self, pm: &mut Canvas, w: f32, h: f32) -> Vec<Hit> {
-        let (x0, mw) = (SIDE + 1.0, w - SIDE - 1.0);
+        let slim = self.slim;
+        let (x0, head, edge) = self.from();
+        let mw = w - x0;
         let Some(t) = self.thread() else {
             let msg = if self.set { "PICK A CONVERSATION" } else { "MESSAGES" };
             dots::text(pm, x0 + ((mw - dots::text_w(msg)) / 2.0).round(), (h / 2.0 - 12.0).round(), msg, OVERLAY0, 0.0, 1);
             return vec![];
         };
         let convo = self.convo().cloned();
-        self.faces(pm, x0 + 22.0, 12.0, 40.0, &t, BASE);
+        if slim {
+            self.faces(pm, 32.0, 4.0, 32.0, &t, BASE);
+        } else {
+            self.faces(pm, x0 + 22.0, 12.0, 40.0, &t, BASE);
+        }
         // As high as what is written, to a point.
-        let (fx, fw) = (x0 + 22.0, mw - 44.0);
+        let (fx, fw) = if slim { (0.0, mw) } else { (x0 + 22.0, mw - 44.0) };
         let draft = self.drafts.get(&self.chat).cloned().unwrap_or_default();
         let most = (((h - 340.0) / LINE) as usize).clamp(1, LINES);
         let tall = rows(&mut self.text, &draft, Focus::Draft, fw - 14.0 - FIELD).len().clamp(1, most) as f32 * LINE;
         let field = tall + FIELD - LINE;
-        let fy = h - 18.0 - field;
-        let (top, mut hits) = (HEAD + 1.0, vec![]);
+        let fy = h - if slim { 1.0 } else { 18.0 } - field;
+        let (top, mut hits) = (head + 1.0, vec![]);
         // Over the line: a picture to go with it, and why the last did not.
         let error = self.errors.get(&self.chat).cloned().unwrap_or_default();
         let encl = self.encl.get(&self.chat).map(|e| (e.1.width() as f32, e.1.height() as f32)).map(|(w, h)| ((ENCL * w / h).round().clamp(30.0, 220.0), ENCL));
@@ -226,14 +245,25 @@ impl Page {
         }
         let mut text = std::mem::take(&mut self.text);
         let mut ui = Ui::new(Some(pm), &mut text, x0, 0.0, mw, self.at);
-        ui.label(x0 + 74.0, 11.0, &t.name, Style::new(17.0, TEXT), Some(mw - 100.0));
-        ui.label(x0 + 74.0, 36.0, &about(&t), Style::new(12.0, OVERLAY1), Some(mw - 100.0));
-        ui.paint(|pm, _| fill(pm, x0, HEAD, mw, 1.0, SURFACE0.a(0.6)));
+        if slim {
+            // The way back, and the way to the whole window.
+            for (id, x, w, rows) in [("back", 0.0, 28.0, crate::art::BACK), ("openapp", mw - 34.0, 34.0, crate::art::OPEN)] {
+                let c = if ui.hovered(x, 0.0, w, head) { TEXT } else { OVERLAY1 };
+                sign(&mut ui, x, 0.0, w, 40.0, rows, c);
+                ui.hit(x, 0.0, w, head, id);
+            }
+            ui.label(74.0, 2.0, &t.name, Style::new(15.0, TEXT), Some(mw - 114.0));
+            ui.label(74.0, 22.0, &about(&t), Style::new(11.5, OVERLAY1), Some(mw - 114.0));
+        } else {
+            ui.label(x0 + 74.0, 11.0, &t.name, Style::new(17.0, TEXT), Some(mw - 100.0));
+            ui.label(x0 + 74.0, 36.0, &about(&t), Style::new(12.0, OVERLAY1), Some(mw - 100.0));
+        }
+        ui.paint(|pm, _| fill(pm, x0, head, mw, 1.0, SURFACE0.a(0.6)));
         ui.hit(x0, top, mw, room, "msgs");
         ui.hits.append(&mut hits);
         if self.back > 0.0 {
             let (dw, dh) = (32.0, 24.0);
-            let (dx, dy) = (x0 + mw - 24.0 - dw, top + room - dh - 4.0);
+            let (dx, dy) = (x0 + mw - edge - dw, top + room - dh - 4.0);
             ui.paint(|pm, _| rrect(pm, dx, dy, dw, dh, 12.0, SURFACE0));
             sign(&mut ui, dx, dy, dw, dh, &["..#..", "..#..", "#.#.#", ".###.", "..#.."], TEXT);
             ui.hit(dx, dy, dw, dh, "newest");
@@ -343,11 +373,12 @@ impl Page {
     fn history(&mut self, pm: &mut Canvas, c: &Convo, t: &Thread, w: f32, room: f32) -> Vec<Hit> {
         let now = now();
         let mut text = std::mem::take(&mut self.text);
-        let at = self.at.map(|(x, y)| (x - SIDE - 1.0, y - HEAD - 1.0));
+        let at = self.at.map(|(x, y)| (x - self.from().0, y - self.from().1 - 1.0));
+        let edge = self.from().2;
         let mut ui = Ui::new(Some(pm), &mut text, 0.0, 0.0, w, at);
         let group = imsg::group(&t.thread);
-        let left = if group { 24.0 + FACE + 8.0 } else { 24.0 };
-        let most = (w * 0.62).clamp(240.0, 560.0).min(w - left - 24.0).max(40.0);
+        let left = if group { edge + FACE + 8.0 } else { edge };
+        let most = (w * if self.slim { 0.8 } else { 0.62 }).clamp(240.0, 560.0).min(w - left - edge).max(40.0);
         const FOOT: f32 = 8.0;
         let mut y = room - FOOT;
         let mut blocks = vec![];
@@ -380,7 +411,7 @@ impl Page {
                 bottom -= FAILED;
                 let s = Style::new(11.0, RED);
                 let sw = ui.measure("Not delivered", s, None).0;
-                ui.label(w - 28.0 - sw, bottom + 3.0, "Not delivered", s, None);
+                ui.label(w - edge - 4.0 - sw, bottom + 3.0, "Not delivered", s, None);
             }
             if b.stamp {
                 let s = crate::panels::phone::stamp(m.when, now);
@@ -392,19 +423,19 @@ impl Page {
                 ui.label(left + 4.0, y + 1.0, &m.from.name, Style::new(11.5, tint(&m.from.key)), Some(most));
             }
             if b.face {
-                ui.paint(|pm, _| face(pm, 24.0, bottom - FACE, FACE, &m.from.key, self.album.faces.get(&m.from.key)));
+                ui.paint(|pm, _| face(pm, edge, bottom - FACE, FACE, &m.from.key, self.album.faces.get(&m.from.key)));
             }
             let th = b.text.map_or(0.0, |t| t.1 + 16.0);
             let above = b.sent.iter().map(|s| s.2 + s.4).fold(0.0, f32::max) + if b.text.is_some() { 4.0 } else { 0.0 };
             if !b.sent.is_empty() {
-                let (x, y) = (if m.outgoing { w - 24.0 - b.sent_w } else { left }, bottom - th - above);
+                let (x, y) = (if m.outgoing { w - edge - b.sent_w } else { left }, bottom - th - above);
                 for &(k, sx, sy, sw, sh) in &b.sent {
                     self.part(&mut ui, &m.sent[k], x + sx, y + sy, sw, sh);
                 }
             }
             if let Some((tw, _)) = b.text {
                 let bw = (tw + 28.0).min(most);
-                let (x, y) = (if m.outgoing { w - 24.0 - bw } else { left }, bottom - th);
+                let (x, y) = (if m.outgoing { w - edge - bw } else { left }, bottom - th);
                 let (bg, edge) = if m.outgoing { (MAUVE.a(0.22), MAUVE.a(0.32)) } else { (TEXT.a(0.06), TEXT.a(0.10)) };
                 ui.paint(|pm, _| {
                     rrect(pm, x, y, bw, th, 14.0, bg);
@@ -417,7 +448,7 @@ impl Page {
                 let bw = b.text.map_or(b.sent_w, |t| (t.0 + 28.0).min(most));
                 let s = marks(&m.marks);
                 let mw = ui.measure(&s, Style::new(12.0, SUBTEXT0), None).0.ceil() + 14.0;
-                let (x, y) = (if m.outgoing { (w - 24.0 - bw - 6.0 - mw).max(4.0) } else { (left + bw + 6.0).min(w - mw - 4.0) }, bottom - 29.0);
+                let (x, y) = (if m.outgoing { (w - edge - bw - 6.0 - mw).max(4.0) } else { (left + bw + 6.0).min(w - mw - 4.0) }, bottom - 29.0);
                 ui.paint(|pm, _| rrect(pm, x, y, mw, 23.0, 11.5, if m.marks.iter().any(|k| k.0.is_empty()) { MAUVE.a(0.22) } else { SURFACE0 }));
                 ui.label(x + 7.0, y + 3.0, &s, Style::new(12.0, SUBTEXT0), None);
             }

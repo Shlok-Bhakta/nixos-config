@@ -123,6 +123,14 @@ impl Album {
         kept
     }
 
+    /// Lets go of what was fetched. (Some may be on its way: it is asked for
+    /// again once it is wanted.)
+    pub fn empty(&mut self) {
+        self.shots.clear();
+        self.order.clear();
+        self.shut();
+    }
+
     pub fn meet(&mut self, faces: &Arc<HashMap<String, Vec<u8>>>) {
         if !Arc::ptr_eq(faces, &self.known) {
             self.known = faces.clone();

@@ -115,6 +115,8 @@ enum Msg {
     Body(String),
     Phone(phone::Phone),
     Imsg(imsg::Imsg),
+    /// Something fetched is there to be drawn.
+    Fetched,
     Notify(notify::Fact),
     Launcher(launcher::Fact),
 }
@@ -274,6 +276,11 @@ fn main() {
         let _ = t.send(Msg::Imsg(f));
     });
 
+    let t = tx.clone();
+    messages::inset::start(move || {
+        let _ = t.send(Msg::Fetched);
+    });
+
     // First facts.
     let sys = sources::Sysfs::probe();
     let mut cpu = sources::Cpu::default();
@@ -300,8 +307,10 @@ fn main() {
             Msg::Machine(f) => return machine::apply(app, f),
             Msg::Body(f) => return body::apply(app, f),
             Msg::Phone(f) => return phone::apply(app, f),
+            Msg::Fetched => return app.dirty_all(),
             Msg::Imsg(f) => {
                 app.st.imsg = f;
+                app.st.imsg_rev += 1;
                 phone::merge(&mut app.st);
                 return app.dirty_all();
             }

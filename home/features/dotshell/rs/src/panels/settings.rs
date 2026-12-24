@@ -1769,6 +1769,18 @@ impl Panel for Settings {
             p.paste(t, cx)
         }
     }
+    fn picture(&mut self, data: Vec<u8>, cx: &mut Cx) {
+        if let Some(p) = self.part(current(cx.st)) {
+            p.picture(data, cx)
+        }
+    }
+    fn within(&mut self, ev: &Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
+        let id = id.and_then(unwrap).filter(|i| i.0 == "f").map(|i| i.1);
+        self.part(current(cx.st)).is_some_and(|p| p.within(ev, id.as_deref(), cx))
+    }
+    fn inert(&self, id: &str) -> bool {
+        matches!(id, "f/chat" | "f/msgs" | "f/held" | "f/draft")
+    }
     fn animating(&self, now: Instant) -> bool {
         let busy = |since: Option<Instant>, ms: f32| since.is_some_and(|s| now.saturating_duration_since(s).as_secs_f32() * 1000. < ms);
         busy(self.boot, REVEAL_MS)

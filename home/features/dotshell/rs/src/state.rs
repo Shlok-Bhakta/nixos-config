@@ -38,6 +38,8 @@ pub struct State {
     pub phone: crate::phone::Phone,
     /// iMessage through the Mac (BlueBubbles), when it's set up.
     pub imsg: crate::imsg::Imsg,
+    /// Goes up whenever that is another.
+    pub imsg_rev: u64,
     /// A fixed "now" (seconds since the epoch) for --shot; None when live.
     pub fixed_now: Option<i64>,
     /// The launcher's lists and what outlives its window.

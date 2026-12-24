@@ -61,6 +61,7 @@ use tiny_skia::Pixmap;
 
 mod album;
 pub mod codes;
+pub mod inset;
 pub mod line;
 /// A face, for a small round place.
 pub fn small_face(data: &[u8]) -> Option<Pixmap> {
@@ -149,6 +150,11 @@ struct Page {
     /// pressed last.
     drag: bool,
     pressed: Option<(f32, f32, Instant, u32)>,
+
+    /// In something else (inset.rs): no list beside it, and the edges of what it is in.
+    slim: bool,
+    /// The shell's facts it goes by.
+    seen: Option<u64>,
 
     /// What was clickable last frame, and the list rows' chats in order.
     hits: Vec<Hit>,
@@ -395,6 +401,8 @@ impl Page {
             boxes: vec![],
             drag: false,
             pressed: None,
+            slim: false,
+            seen: None,
             hits: vec![],
             rows: vec![],
             at: None,
@@ -772,9 +780,14 @@ impl Page {
     /// The button goes down: on a line's text it is where one writes next,
     /// twice it takes a word, three times a line of it.
     fn press(&mut self, x: f32, y: f32, extend: bool) {
-        let Some(id) = self.hit_at(x, y) else { return };
-        self.click(&id);
-        if !matches!(id.as_str(), "search" | "draft") || !self.hold() {
+        if let Some(id) = self.hit_at(x, y) {
+            self.press_on(&id, x, y, extend);
+        }
+    }
+
+    fn press_on(&mut self, id: &str, x: f32, y: f32, extend: bool) {
+        self.click(id);
+        if !matches!(id, "search" | "draft") || !self.hold() {
             self.pressed = None;
             return;
         }
@@ -838,7 +851,9 @@ impl Page {
                 return;
             }
         }
-        if k.ctrl && is(&[keys::Q, keys::W]) {
+        if self.slim && (is(&[keys::TAB]) || k.ctrl && is(&[keys::Q, keys::W, keys::F, keys::K]) || (k.ctrl || k.alt) && is(&[keys::UP, keys::DOWN])) {
+            // (Those are a window's.)
+        } else if k.ctrl && is(&[keys::Q, keys::W]) {
             self.exit = true;
         } else if k.ctrl && is(&[keys::F, keys::K]) {
             self.focus = Focus::Search;
@@ -1294,7 +1309,7 @@ mod tests {
     }
 
     /// A window with made up people in it, and pictures that are just there.
-    fn page() -> Page {
+    pub(super) fn page() -> Page {
         let mut p = Page::new(true, None, Album::new(|_| {}));
         p.update(crate::imsg::tests::told());
         for (guid, w, h) in [("wide", 400, 240), ("tall", 180, 320), ("square", 300, 300)] {
@@ -1310,7 +1325,7 @@ mod tests {
         p
     }
 
-    fn talk(p: &mut Page, chat: &str) {
+    pub(super) fn talk(p: &mut Page, chat: &str) {
         p.select(chat.into());
         let sent = |g: &str| Sent { guid: g.into(), mime: "image/jpeg".into(), name: format!("{g}.jpg"), bytes: 1000 };
         let t0 = now() - 7200;
