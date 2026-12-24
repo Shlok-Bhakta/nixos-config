@@ -1422,6 +1422,8 @@ fn blind_frames(st: &State, w: &Win, now: Instant) -> bool {
         && match w.kind {
             Kind::Bar => st.blind.bar_busy(now),
             Kind::Blind => st.blind.busy(now),
+            // (They stand under it.)
+            Kind::Toasts => st.blind.moving(),
             _ => false,
         }
 }

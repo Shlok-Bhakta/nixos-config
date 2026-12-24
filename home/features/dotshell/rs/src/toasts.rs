@@ -4,6 +4,7 @@
 // open only while there is something to show, and hands its corner over to a
 // dropdown or the blind and back without a hole between them.
 use crate::app::{App, Kind};
+use crate::blind::{HEM, STRIP};
 use crate::cards::{carry_out, Card, Deck};
 use crate::gfx::Canvas;
 use crate::state::State;
@@ -52,6 +53,10 @@ pub struct Toasts {
     /// The blind's hem when it began to cover them, and when last drawn.
     hem: Option<(f32, f32)>,
     covered: bool,
+    /// How far down they stand, under the blind while that is not all the way
+    /// down; with its hem, or where that is going to be (`back`).
+    down: f32,
+    rides: bool,
     /// The last frame drawn was of a move: one more, at rest.
     moving: bool,
     /// It had nothing in it, and nothing is on its way.
@@ -61,7 +66,7 @@ pub struct Toasts {
 impl Toasts {
     /// New ones come in from the side.
     pub fn new() -> Toasts {
-        Toasts { pointer: None, hits: vec![], deck: Deck::new(WIDTH, SPACING, true), frames: vec![], there: Glide::still(1.0), hem: None, covered: false, moving: false, bare: false }
+        Toasts { pointer: None, hits: vec![], deck: Deck::new(WIDTH, SPACING, true), frames: vec![], there: Glide::still(1.0), hem: None, covered: false, down: 0.0, rides: true, moving: false, bare: false }
     }
 
     /// They were there before something covered them: they stand where they
@@ -71,6 +76,7 @@ impl Toasts {
         let mut t = Toasts::new();
         t.deck.here();
         t.there = Glide::still(if fade { 0.0 } else { 1.0 });
+        t.rides = !fade;
         t
     }
 
@@ -93,6 +99,21 @@ impl Toasts {
             }
             _ => None,
         }
+    }
+
+    /// Under the ruler and the days, never on them.
+    fn below(&mut self, cx: &mut Cx, tall: f32) -> f32 {
+        let monitor = cx.st.bar.focused.clone();
+        let b = &mut cx.st.blind;
+        if !b.on(&monitor) {
+            self.rides = true;
+            return 0.0;
+        }
+        b.step(cx.now);
+        let foot = |hem: f32| (hem * (STRIP + HEM) / STRIP).min(hem + HEM);
+        let (is, goes) = (foot(b.hem), foot(b.stop(b.stage)));
+        self.rides |= is <= goes + 1.0;
+        (if self.rides { is } else { goes }).min(tall - 200.0).max(0.0).round()
     }
 
     fn hover(&self, cx: &mut Cx) {
@@ -123,6 +144,10 @@ impl View for Toasts {
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let now = cx.now;
         let cut = self.cut(cx);
+        let stood = self.down;
+        if cx.st.notifs.cover == Cover::None {
+            self.down = self.below(cx, pm.height() as f32);
+        }
         let nf = &cx.st.notifs;
         // (A dropdown's place they take at once, however far gone they were;
         // from under the blind they fade back.)
@@ -141,9 +166,9 @@ impl View for Toasts {
         let there = self.there.get(now);
         let (w, h) = (pm.width() as f32, pm.height() as f32);
         if there >= 1.0 && cut.is_none() {
-            self.hits = self.deck.draw(cx.text, pm, SLACK, 0.0, h, self.pointer, now);
+            self.hits = self.deck.draw(cx.text, pm, SLACK, -self.down, h, self.pointer, now);
         } else if let Some(mut all) = Canvas::new(pm.width(), pm.height()).filter(|_| there > 0.0) {
-            self.hits = self.deck.draw(cx.text, &mut all, SLACK, 0.0, h, self.pointer, now);
+            self.hits = self.deck.draw(cx.text, &mut all, SLACK, -self.down, h, self.pointer, now);
             // What is above, below, left and right of the cover.
             let (l, t, r, b) = cut.map_or((0.0, 0.0, 0.0, 0.0), |c| (c.0.clamp(0.0, w), c.1.clamp(0.0, h), c.2.clamp(0.0, w), c.3.clamp(0.0, h)));
             for (x0, y0, x1, y1) in [(0.0, 0.0, w, t), (0.0, b.max(t), w, h), (0.0, t, l, b), (r.max(l), t, w, b)] {
@@ -154,10 +179,10 @@ impl View for Toasts {
                 }
             }
         }
-        self.frames = self.deck.frames(now).into_iter().map(|f| (f.0, f.1 + SLACK, f.2, f.3, f.4)).collect();
+        self.frames = self.deck.frames(now).into_iter().map(|f| (f.0, f.1 + SLACK, f.2 + self.down, f.3, f.4)).collect();
         // (Gone from sight, what still moves in them does not count.)
         let gone = there <= 0.0 && self.there.end() <= 0.0;
-        self.moving = !gone && (self.deck.busy(now) || self.there.busy(now));
+        self.moving = !gone && (self.deck.busy(now) || self.there.busy(now) || self.down != stood);
         self.bare = !self.moving && (self.frames.is_empty() || there <= 0.0);
         if self.covered {
             // Nothing of what is only on its way out takes the pointer.
@@ -404,6 +429,39 @@ mod tests {
             let (x, y, w, h) = crate::panels::find_hit(self.view.as_ref().unwrap().hits(), id).unwrap();
             (x + w / 2.0, y + h / 2.0)
         }
+    }
+
+    #[test]
+    fn they_stand_under_the_ruler() {
+        let mut c = Corner::new(0);
+        c.st.notifs.incoming(Notif { id: 9, app: "Mail".into(), summary: "stays".into(), critical: true, ..Default::default() }, c.now);
+        c.run(40);
+        let top = |c: &Corner| c.view.as_ref().unwrap().frames[0].2;
+        assert_eq!(top(&c), 0.0);
+        c.st.bar.focused = "A".into();
+        c.st.blind.monitor = Some("A".into());
+        c.st.blind.floor = 1000.0;
+        for (stage, foot) in [(crate::blind::RULER, 72.0), (crate::blind::DAY, 324.0), (crate::blind::RULER, 72.0), (0, 0.0)] {
+            c.st.blind.set_stage(stage, c.now);
+            let mut was = top(&c);
+            for _ in 0..60 {
+                c.run(1);
+                let is = top(&c);
+                assert!((is - was).abs() < 80.0 && is >= c.st.blind.hem.min(foot) - 1.0, "{was} to {is}, hem {}", c.st.blind.hem);
+                was = is;
+            }
+            assert_eq!(was, foot);
+        }
+        // Up from the calendar they are where it will end, not all the way down.
+        c.st.blind.monitor = Some("A".into());
+        c.st.blind.set_stage(crate::blind::CAL, c.now);
+        c.run(60);
+        assert!(c.view.is_none());
+        c.st.blind.set_stage(crate::blind::RULER, c.now);
+        c.run(2);
+        assert_eq!(top(&c), 72.0);
+        c.run(60);
+        assert_eq!(top(&c), 72.0);
     }
 
     #[test]
