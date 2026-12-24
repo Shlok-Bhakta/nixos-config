@@ -13,7 +13,7 @@ pub mod emoji;
 pub mod seek;
 pub mod service;
 mod view;
-pub use view::{open_note, app_of, emblem_cells, to_browser};
+pub use view::{to_note, app_of, emblem_cells, to_browser};
 
 pub use service::{Ask, Fact};
 pub use view::LauncherView;
@@ -201,7 +201,7 @@ impl Data {
                 }
             }
             // (warn.rs says so.)
-            Fact::Noted(..) => {}
+            Fact::Noted(..) | Fact::Written(_) => {}
             Fact::Notes(list) => self.notes = list,
             Fact::Thumbs(new) => self.thumbs.extend(new),
             // A late reply, for an entry no longer chosen, is dropped.

@@ -279,7 +279,7 @@ pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
     let unit = st.warn.about.iter().find(|a| a.0 == id).map(|a| a.1.clone());
     match (key, unit) {
         ("signin", _) | ("default", _) if id == BASE + Of::Wifi as u32 => return Some(vec![Out::Net(crate::net::Ask::SignIn), Out::Spawn(vec!["xdg-open".into(), crate::net::SIGN_IN.into()])]),
-        ("open" | "default", _) if id == BASE + Of::Note as u32 => return Some(crate::launcher::open_note(&st.warn.note).into_iter().map(Out::Hypr).collect()),
+        ("open" | "default", _) if id == BASE + Of::Note as u32 => return Some(crate::launcher::to_note(&st.warn.note)),
         ("pair" | "no", _) => return Some(vec![Out::Bt(crate::bt::Ask::Answer(key == "pair"))]),
         ("save", _) => crate::machine::set_profile(st, Profile::Saver),
         ("big", _) => in_terminal("dust -d 3 ~ 2>/dev/null; echo; df -h /; read -r _"),

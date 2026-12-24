@@ -83,6 +83,8 @@ pub enum Fact {
     Tabs(Option<Vec<seek::Tab>>),
     /// How something went.
     Told(String),
+    /// A new note is at this place, to be opened.
+    Written(String),
     Files(String, Vec<seek::Hit>),
     Inside(String, usize, String),
     /// What was written, and where; or None, it could not be.
@@ -212,12 +214,14 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 }
                 Ask::Write(title) => {
                     std::thread::spawn(move || match vaults().first().and_then(|v| seek::write(v, &title).ok()) {
-                        Some(p) => {
+                        Some((p, new)) => {
+                            let name = p.file_stem().unwrap_or_default().to_string_lossy();
+                            if new {
+                                report(Fact::Told(format!("New note: {name}")));
+                            }
                             // (Obsidian is to have seen that it is there.)
                             std::thread::sleep(std::time::Duration::from_millis(300));
-                            super::view::open_note(&p.to_string_lossy()).iter().for_each(|c| {
-                                crate::sources::dispatch(c);
-                            });
+                            report(Fact::Written(p.to_string_lossy().into_owned()));
                         }
                         None => report(Fact::Noted(title, None)),
                     });

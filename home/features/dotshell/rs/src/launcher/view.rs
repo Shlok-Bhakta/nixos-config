@@ -289,6 +289,14 @@ pub fn open_note(path: &str) -> Vec<String> {
     window.into_iter().chain([apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))]).collect()
 }
 
+/// The same from the shell, which says that Obsidian is on its way. (It says
+/// so itself where it is open already.)
+pub fn to_note(path: &str) -> Vec<Out> {
+    let how = open_note(path);
+    let slow = (how.len() == 1).then(|| Out::Opening("Obsidian".into()));
+    slow.into_iter().chain(how.into_iter().map(Out::Hypr)).collect()
+}
+
 /// A command for Ghostty, run in the login shell so aliases work, which
 /// stays open afterwards. In its own tmux session, as every Ghostty window
 /// is: closing the window detaches, and `tmux attach` brings it back.
@@ -749,10 +757,7 @@ impl LauncherView {
             }
             Act::Chat(c) => cx.out.push(Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), c.clone()])),
             Act::Note(p) => {
-                let how = open_note(p);
-                // (It says so itself where it is open already.)
-                cx.out.extend((how.len() == 1).then(|| Out::Opening("Obsidian".into())));
-                cx.out.extend(how.into_iter().map(Out::Hypr));
+                cx.out.extend(to_note(p));
             }
             Act::Jot(text) => cx.out.push(Out::Launcher(Ask::Jot(text.clone()))),
             Act::Write(title) => cx.out.push(Out::Launcher(Ask::Write(title.clone()))),

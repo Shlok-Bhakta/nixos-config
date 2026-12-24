@@ -362,7 +362,7 @@ pub fn jot(vault: &Path, text: &str, t: i64) -> std::io::Result<PathBuf> {
 }
 
 /// A note by this name: the one there is, or a new one.
-pub fn write(vault: &Path, title: &str) -> std::io::Result<PathBuf> {
+pub fn write(vault: &Path, title: &str) -> std::io::Result<(PathBuf, bool)> {
     let name = filename(title);
     if name.is_empty() {
         return Err(std::io::ErrorKind::InvalidInput.into());
@@ -370,7 +370,7 @@ pub fn write(vault: &Path, title: &str) -> std::io::Result<PathBuf> {
     let file = vault.join(format!("{name}.md"));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
-        _ => Ok(file),
+        made => Ok((file, made.is_ok())),
     }
 }
 
@@ -448,10 +448,11 @@ mod tests {
         std::fs::write(&f, "# Today\nno end").unwrap();
         jot(&dir, "and rice", t).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "# Today\nno end\n- and rice\n");
-        let n = write(&dir, "What: a/b?").unwrap();
+        let (n, new) = write(&dir, "What: a/b?").unwrap();
+        assert!(new);
         assert_eq!(n.file_name().unwrap(), "What a b.md");
         std::fs::write(&n, "kept").unwrap();
-        assert_eq!(write(&dir, "What a b").unwrap(), n);
+        assert_eq!(write(&dir, "What a b").unwrap(), (n.clone(), false));
         assert_eq!(std::fs::read_to_string(&n).unwrap(), "kept");
         assert!(write(&dir, "///").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
