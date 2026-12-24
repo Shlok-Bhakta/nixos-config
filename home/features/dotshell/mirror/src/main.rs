@@ -73,6 +73,8 @@ const LONG: u32 = 1040;
 const CRUST: u32 = 0x0011_111b;
 /// Mocha subtext0, for the status line.
 const SUBTEXT: u32 = 0x00a6_adc8;
+/// And mauve, for what can be done.
+const MAUVE: u32 = 0x00cb_a6f7;
 
 /// Draws `s` in the dot font (uppercase, 2 px dots on a 3 px pitch, as on
 /// the bar), word-wrapped and centred in a `w`x`h` buffer.
@@ -80,20 +82,29 @@ fn dot_text(buf: &mut [u32], w: u32, h: u32, s: &str, color: u32) {
     const PITCH: u32 = 3;
     const CELL: u32 = 7 * PITCH;
     let per_line = ((w.saturating_sub(48)) / CELL).max(8) as usize;
-    let mut lines: Vec<String> = vec![];
-    for word in s.to_uppercase().split_whitespace() {
-        match lines.last_mut() {
-            Some(l) if l.chars().count() + 1 + word.chars().count() <= per_line => {
-                l.push(' ');
-                l.push_str(word);
+    // A second line of its own is what can be done about it.
+    let mut lines: Vec<(String, u32, u32)> = vec![];
+    for (i, part) in s.to_uppercase().lines().enumerate() {
+        let first = lines.len();
+        let (color, gap) = if i == 0 { (color, 0) } else { (MAUVE, 26) };
+        for word in part.split_whitespace() {
+            match lines[first..].last_mut() {
+                Some(l) if l.0.chars().count() + 1 + word.chars().count() <= per_line => {
+                    l.0.push(' ');
+                    l.0.push_str(word);
+                }
+                last => {
+                    let gap = if last.is_none() { gap } else { 0 };
+                    lines.push((word.to_string(), color, gap));
+                }
             }
-            _ => lines.push(word.to_string()),
         }
     }
     let line_h = 8 * PITCH + 12;
-    let total = lines.len() as u32 * line_h;
+    let total = lines.iter().map(|l| l.2 + line_h).sum::<u32>();
     let mut y0 = h.saturating_sub(total) / 2;
-    for line in lines {
+    for (line, color, gap) in lines {
+        y0 += gap;
         let n = line.chars().count() as u32;
         let lw = (n * 7).saturating_sub(2) * PITCH;
         let x0 = w.saturating_sub(lw) / 2;
@@ -157,6 +168,8 @@ struct Shared {
     status: String,
     /// Closing on purpose: no "went away" notice.
     closing: bool,
+    /// It did not work out, or is over: nothing moves any more.
+    over: bool,
 }
 
 enum Wake {
@@ -227,7 +240,8 @@ fn main() {
                 rt.spawn(async move {
                     loop {
                         tokio::time::sleep(Duration::from_millis(60)).await;
-                        if shared.lock().unwrap().frame.is_none() && proxy.send_event(Wake::Frame).is_err() {
+                        let (nothing, over) = { let s = shared.lock().unwrap(); (s.frame.is_none(), s.over) };
+                        if over || nothing && proxy.send_event(Wake::Frame).is_err() {
                             break;
                         }
                     }
@@ -238,6 +252,13 @@ fn main() {
                 shared.lock().unwrap().status = e;
             }
             let _ = proxy.send_event(Wake::Gone);
+            // The window may stay, with why it is over: killed, it goes at once.
+            rt.block_on(async {
+                if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                    term.recv().await;
+                    std::process::exit(0);
+                }
+            });
         });
     }
 
@@ -886,9 +907,8 @@ impl ApplicationHandler<Wake> for App {
                 // The window stays, says why, and is there for another try.
                 self.over = true;
                 let mut s = self.shared.lock().unwrap();
-                eprintln!("dotmirror: {}", s.status);
-                s.frame = None;
-                s.status = format!("{}. Click to try again", s.status.trim_end_matches('.'));
+                (s.frame, s.over) = (None, true);
+                s.status = format!("{}\nClick to try again", s.status.trim_end_matches('.'));
                 drop(s);
                 if let Some(w) = &self.window {
                     w.request_redraw();
