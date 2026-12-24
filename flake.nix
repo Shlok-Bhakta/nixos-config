@@ -39,6 +39,11 @@
     };
     # Hyprland keeps its own nixpkgs so hyprland.cachix.org hits.
     hyprland.url = "github:hyprwm/Hyprland";
+    # The default browser: its official Linux build.
+    ardia = {
+      url = "github:ardia-browser/ardia";
+      inputs.nixpkgs.follows = "UNSTABLE";
+    };
     helium = {
       url = "github:schembriaiden/helium-browser-nix-flake";
       inputs.nixpkgs.follows = "UNSTABLE";

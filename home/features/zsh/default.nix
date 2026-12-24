@@ -21,9 +21,9 @@
       update = "sudo nixos-rebuild switch";
       gnrs = "git add . && git commit -m \"update config\" && git push && sudo nixos-rebuild switch --flake \"${config.home.homeDirectory}/nixos-config\" | lolcat -f";
       nrs = "nh os switch | lolcat";
-      # Pull the newest prebuilt apps (unstable, AI tools, Helium) and the
+      # Pull the newest prebuilt apps (unstable, AI tools, browsers) and the
       # newest official Blender and T3 Code releases. Rebuild with `nrs` afterwards.
-      bump-apps = "nix flake update UNSTABLE ai-unstable helium --flake ${config.home.homeDirectory}/nixos-config && ${config.home.homeDirectory}/nixos-config/pkgs/blender-bin/update.sh && ${config.home.homeDirectory}/nixos-config/pkgs/t3code-bin/update.sh";
+      bump-apps = "nix flake update UNSTABLE ai-unstable ardia helium --flake ${config.home.homeDirectory}/nixos-config && ${config.home.homeDirectory}/nixos-config/pkgs/blender-bin/update.sh && ${config.home.homeDirectory}/nixos-config/pkgs/t3code-bin/update.sh";
       C = "code";
       c = "code .";
       cn = "code ${config.home.homeDirectory}/nixos-config";

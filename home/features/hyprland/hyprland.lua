@@ -673,7 +673,7 @@ end)
 bind(mod("Space"), hl.dsp.exec_cmd("dotshell msg launcher toggle"), "Launch: Launcher")
 bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode apps"), "Launch: Apps")
 bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"), "Launch: Terminal")
-bind(mod("CTRL + B"), hl.dsp.exec_cmd("helium"), "Launch: Browser")
+bind(mod("CTRL + B"), hl.dsp.exec_cmd("ardia"), "Launch: Browser")
 bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"), "Launch: Files")
 bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"), "Launch: VS Code")
 -- The launcher's other lists, opened straight to; the same keys close them.
@@ -800,7 +800,7 @@ hl.window_rule({
   suppress_event = "maximize",
 })
 
-borderRule("helium-border", { class = "^helium.*" }, {
+borderRule("browser-border", { class = "^(ardia|helium).*" }, {
   "rgba(f9e2afee)",
   "rgba(f9e2afee)",
 })

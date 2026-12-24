@@ -65,6 +65,26 @@
         "type": "github"
       }
     },
+    "ardia": {
+      "inputs": {
+        "nixpkgs": [
+          "UNSTABLE"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798092638,
+        "narHash": "sha256-Gtjpr5mdpkj+cNJgsi8xe+js5NF/00qPl0VRD1xvaJs=",
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "rev": "af7a6e15ccbbebb47b4f6ffe89e4cf82b6ef91e2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "type": "github"
+      }
+    },
     "base16": {
       "inputs": {
         "fromYaml": "fromYaml"
@@ -834,6 +854,7 @@
       "inputs": {
         "UNSTABLE": "UNSTABLE",
         "ai-unstable": "ai-unstable",
+        "ardia": "ardia",
         "dekit": "dekit",
         "guac-local": "guac-local",
         "helium": "helium",

@@ -1,4 +1,5 @@
-# Default browser. Chromium-based, so PWAs work ("Install page as app") and
+# The browser before Ardia, kept for its data to be imported from (Ardia:
+# Settings › General › Import) and for the apps installed in it.
 # `helium --app=URL` gives a chromeless app window.
 { pkgs, inputs, ... }:
 
@@ -16,26 +17,7 @@ let
     '';
     inherit (helium-unwrapped) meta;
   };
-
-  browserTypes = [
-    "text/html"
-    "application/xhtml+xml"
-    "x-scheme-handler/http"
-    "x-scheme-handler/https"
-    "x-scheme-handler/about"
-    "x-scheme-handler/unknown"
-  ];
 in
 {
   home.packages = [ helium ];
-
-  xdg.mimeApps = {
-    enable = true;
-    defaultApplications = builtins.listToAttrs (
-      map (type: {
-        name = type;
-        value = [ "helium.desktop" ];
-      }) browserTypes
-    );
-  };
 }

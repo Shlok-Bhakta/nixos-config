@@ -25,6 +25,7 @@ in
   imports = [
     ../features/ai
     ../features/bat
+    ../features/ardia
     ../features/btop
     ../features/cliphist
     ../features/dconf
@@ -57,7 +58,7 @@ in
   programs.home-manager.enable = true;
 
   # Home Manager owns mimeapps.list, so apps can't register handlers at
-  # runtime. Browser defaults live in features/helium.
+  # runtime. Browser defaults live in features/ardia.
   xdg.mimeApps.defaultApplications = {
     "x-scheme-handler/discord" = [ "discord.desktop" ];
     "x-scheme-handler/claude-cli" = [ "claude-code-url-handler.desktop" ];

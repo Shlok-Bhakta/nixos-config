@@ -200,11 +200,11 @@ fn percent(q: &str) -> String {
     q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else if b == b' ' { "+".into() } else { format!("%{b:02X}") }).collect()
 }
 
-/// The browser window used last (Helium's main windows; its web apps have
-/// classes of their own).
+/// The browser window used last (its main windows; web apps have classes
+/// of their own).
 fn browser_window() -> Option<String> {
     let list: serde_json::Value = serde_json::from_str(&crate::sources::hypr("j/clients")?).ok()?;
-    let c = list.as_array()?.iter().filter(|c| c["class"].as_str() == Some("helium")).min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX))?;
+    let c = list.as_array()?.iter().filter(|c| matches!(c["class"].as_str(), Some("ardia" | "helium"))).min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX))?;
     c["address"].as_str().map(String::from)
 }
 
