@@ -1085,18 +1085,20 @@ impl LauncherView {
         // The closer look: a copied picture or colour, a clip in full, or the
         // emoji at size.
         let image = hit.and_then(|h| h.image.clone());
-        let full = hit
+        // (With the line of it that was found, where one was.)
+        let (full, found) = hit
             .filter(|h| !h.clip_id.is_empty() && h.clip_id == d.peek_for && (d.peek_text.chars().count() > 60 || d.peek_text.trim().contains('\n')))
-            .map(|_| d.peek_text.clone())
+            .map(|_| (d.peek_text.clone(), None))
             .or_else(|| {
                 // A note, from a little before where it is said.
                 let (i, at) = hit?.note_at?;
                 let text = &d.notes.get(i)?.text;
                 let from = text[..at.min(text.len())].rmatch_indices('\n').nth(3).map_or(0, |(n, _)| n + 1);
-                Some(text[from..].trim_end().to_string())
+                let line = text[from..at.max(from).min(text.len())].matches('\n').count();
+                Some((text[from..].trim_end().to_string(), (at > 0).then_some(line)))
             })
             // (Of a file the last one read, until this one is.)
-            .or_else(|| hit?.inside.as_ref().map(|_| d.inside.2.clone()))
+            .or_else(|| hit?.inside.as_ref().map(|_| (d.inside.2.clone(), super::seek::nth(d.inside.1))))
             .unwrap_or_default();
         let glyph = hit.map_or("", |h| h.glyph);
         let colour = hit.and_then(|h| h.colour);
@@ -1165,7 +1167,25 @@ impl LauncherView {
             }
             if !full.is_empty() {
                 let s: String = full.chars().take(4000).collect();
-                cx.text.block(Some(pm), sx + 20.0, sy + 20.0, &s, Style::new(13.0, SUBTEXT1), sw - 40.0, sh - 40.0, 1.15, 0, false, true);
+                let (st, lines) = (Style::new(13.0, SUBTEXT1), s.split('\n').collect::<Vec<_>>());
+                let at = found.filter(|n| *n < lines.len());
+                let parts = match at {
+                    Some(n) => vec![(lines[..n].join("\n"), n > 0, false), (lines[n].to_string(), true, true), (lines[n + 1..].join("\n"), n + 1 < lines.len(), false)],
+                    None => vec![(s.clone(), true, false)],
+                };
+                let mut y = sy + 20.0;
+                for (part, _, here) in parts.iter().filter(|p| p.1) {
+                    let room = sy + sh - 20.0 - y;
+                    if room < 17.0 {
+                        break;
+                    }
+                    let st = if *here { Style::new(13.0, TEXT) } else { st };
+                    if *here {
+                        let h = cx.text.block(None, 0.0, 0.0, part, st, sw - 40.0, room, 1.15, 0, false, false).1;
+                        fill(pm, sx, y - 2.0, sw - 1.0, h + 3.0, hit.map_or(TEXT, |r| colour_of(&r.act)).a(0.12));
+                    }
+                    y += cx.text.block(Some(pm), sx + 20.0, y, part, st, sw - 40.0, room, 1.15, 0, false, false).1;
+                }
             }
             if !glyph.is_empty() {
                 let h = hit.unwrap();

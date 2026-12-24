@@ -972,7 +972,9 @@ impl View for BarView {
                     // A parting line for a moment, as caffeinate says goodbye.
                     self.tipping = false;
                     crate::coffee::ask(cx, to);
-                    cx.out.push(Out::Tip(Some((crate::tip::quip(), centre, Some(1800)))));
+                    let quip = crate::tip::quip();
+                    let ms = crate::tip::to_read(&quip);
+                    cx.out.push(Out::Tip(Some((quip, centre, Some(ms)))));
                 }
             }
             // (Another button does nothing to a thread in hand.)

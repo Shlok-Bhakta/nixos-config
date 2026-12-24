@@ -47,6 +47,11 @@ fn middle(app: &App) -> f32 {
     app.wins.iter().find(|w| w.monitor == *name).map_or(1920.0, |w| w.screen_w) / 2.0
 }
 
+/// How long that takes to be read, in ms: a word or two at a glance.
+pub fn to_read(text: &str) -> u64 {
+    (700 + 45 * text.chars().count() as u64).clamp(1600, 5000)
+}
+
 /// Under the bar's middle, for a moment: what was just done, where nothing
 /// else shows it. (Not under the lock, where some of the keys work too.)
 pub fn say(app: &mut App, text: &str) {
@@ -55,7 +60,7 @@ pub fn say(app: &mut App, text: &str) {
         app.st.hinted = false;
         let x = middle(app);
         let monitor = app.st.bar.focused.clone();
-        app.note(monitor, text.into(), x, Some(1600));
+        app.note(monitor, text.into(), x, Some(to_read(text)));
     }
 }
 
@@ -257,6 +262,11 @@ impl View for TipView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn there_is_time_to_read_it() {
+        assert_eq!((to_read("Copied"), to_read(&"a".repeat(44)), to_read(&"a".repeat(400))), (1600, 2680, 5000));
+    }
 
     #[test]
     fn new_words_come_without_a_blink() {

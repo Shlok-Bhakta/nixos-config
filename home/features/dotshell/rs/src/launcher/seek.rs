@@ -172,6 +172,11 @@ pub fn stop() {
     ASKED.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Which of the lines `inside` gives is this one.
+pub fn nth(line: usize) -> Option<usize> {
+    line.checked_sub(line.saturating_sub(5) + 1)
+}
+
 /// A file from a little before this line, if it is text.
 pub fn inside(path: &str, line: usize) -> String {
     let Ok(f) = std::fs::File::open(path) else { return String::new() };
@@ -402,6 +407,18 @@ mod tests {
 
     fn words(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn the_line_found_is_known_in_what_is_shown() {
+        // (rg counts from one; a file found by its name has none.)
+        assert_eq!([0, 1, 4, 5, 6, 41].map(nth), [None, Some(0), Some(3), Some(4), Some(4), Some(4)]);
+        let f = std::env::temp_dir().join(format!("dotshell-nth-{}", std::process::id()));
+        std::fs::write(&f, (1..=80).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        for n in [1, 4, 5, 6, 41, 80] {
+            assert_eq!(inside(&f.to_string_lossy(), n).split('\n').nth(nth(n).unwrap()), Some(&*format!("line {n}")));
+        }
+        std::fs::remove_file(&f).unwrap();
     }
 
     #[test]
