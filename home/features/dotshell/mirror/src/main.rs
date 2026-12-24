@@ -316,6 +316,10 @@ fn hang_up(shared: &Arc<Mutex<Shared>>, tx: &mpsc::UnboundedSender<Input>) {
 const AGAIN: [Duration; 6] = [Duration::from_millis(300), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(8)];
 /// No video for so long: is the phone still there?
 const SILENT: Duration = Duration::from_secs(4);
+/// On mobile data the phone keeps its door shut: how often it is tried again
+/// (a Wi-Fi may be joined any moment), and for how long.
+const SHUT_LOOK: Duration = Duration::from_secs(3);
+const SHUT_FOR: Duration = Duration::from_secs(600);
 
 /// What the command line asks.
 struct Opts {
@@ -623,13 +627,27 @@ async fn phone(opts: &Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wak
             };
             shared.lock().unwrap().status = "Looking for the phone…".into();
             let _ = wake.send_event(Wake::Frame);
-            let addrs = wireless::candidates(&record, host, opts.port).await;
-            if addrs.is_empty() {
-                return Err("Can’t find the phone. Unlock it, and put it on this Wi-Fi or turn on its Tailscale. A cable works too.".into());
-            }
-            shared.lock().unwrap().status = "Connecting…".into();
-            let _ = wake.send_event(Wake::Frame);
-            let (addr, (a, h, c)) = wireless::tunnel_any(&addrs, &mut record).await.map_err(|f| f.message())?;
+            let since = std::time::Instant::now();
+            let (addr, (a, h, c)) = loop {
+                let addrs = wireless::candidates(&record, host, opts.port).await;
+                if addrs.is_empty() {
+                    return Err("Can’t find the phone. Unlock it, and put it on this Wi-Fi or turn on its Tailscale. A cable works too.".into());
+                }
+                if since.elapsed() < SHUT_LOOK {
+                    shared.lock().unwrap().status = "Connecting…".into();
+                    let _ = wake.send_event(Wake::Frame);
+                }
+                match wireless::tunnel_any(&addrs, &mut record).await {
+                    Ok(link) => break link,
+                    // It may join one any moment: then this goes on by itself.
+                    Err(f @ wireless::Failure::Shut(_)) if since.elapsed() < SHUT_FOR => {
+                        shared.lock().unwrap().status = f.message();
+                        let _ = wake.send_event(Wake::Frame);
+                        tokio::time::sleep(SHUT_LOOK).await;
+                    }
+                    Err(f) => return Err(f.message()),
+                }
+            };
             link = Some((a, h, Some(c)));
             Route::Wifi(addr, record)
         }

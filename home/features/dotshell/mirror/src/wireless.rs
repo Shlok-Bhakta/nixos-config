@@ -154,6 +154,9 @@ pub async fn pair_over_usb(adapter: &mut AdapterHandle, handshake: &RsdHandshake
 pub enum Failure {
     /// Nothing answered at that address.
     Unreachable(String),
+    /// The phone is there, but that door of it is shut: iOS opens it only
+    /// while the phone is on some Wi-Fi (seen on mobile data, over Tailscale).
+    Shut(String),
     /// The phone answered but doesn't know our record.
     Untrusted,
     Other(String),
@@ -166,6 +169,10 @@ impl Failure {
                 eprintln!("dotmirror: {e}");
                 "The phone didn’t answer. Unlock it, and put it on this Wi-Fi or turn on its Tailscale. A cable works too.".into()
             }
+            Failure::Shut(e) => {
+                eprintln!("dotmirror: {e}");
+                "The phone is on mobile data, and it only shares its screen on Wi-Fi. Any Wi-Fi will do.".into()
+            }
             Failure::Untrusted => "The phone no longer trusts this laptop over Wi-Fi: plug it in once and open Phone screen again.".into(),
             Failure::Other(e) => {
                 eprintln!("dotmirror: {e}");
@@ -175,9 +182,19 @@ impl Failure {
     }
 }
 
+/// Whether an address is a tailnet's: there it is surely the phone's own (on
+/// a network the last one it had may be anybody's by now).
+fn tailnet(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64,
+        IpAddr::V6(a) => a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
 async fn dial(addr: SocketAddr) -> Result<TcpStream, Failure> {
     let s = match timeout(Duration::from_secs(4), TcpStream::connect(addr)).await {
         Err(_) => return Err(Failure::Unreachable(format!("{addr}: timed out"))),
+        Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused && tailnet(addr.ip()) => return Err(Failure::Shut(format!("{addr}: {e}"))),
         Ok(Err(e)) => return Err(Failure::Unreachable(format!("{addr}: {e}"))),
         Ok(Ok(s)) => s,
     };
@@ -282,8 +299,9 @@ pub async fn tunnel_any(addrs: &[SocketAddr], record: &mut RpPairingFile) -> Res
                 eprintln!("dotmirror: {addr}: {}", f.message());
                 let rank = |f: &Failure| match f {
                     Failure::Unreachable(_) => 0,
-                    Failure::Other(_) => 1,
-                    Failure::Untrusted => 2,
+                    Failure::Shut(_) => 1,
+                    Failure::Other(_) => 2,
+                    Failure::Untrusted => 3,
                 };
                 if worst.as_ref().is_none_or(|w| rank(&f) >= rank(w)) {
                     worst = Some(f);
