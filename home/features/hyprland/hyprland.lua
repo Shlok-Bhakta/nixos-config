@@ -373,7 +373,7 @@ local function allInPlace()
   elseif moved > 0 then
     words = "Everything is back in its place"
   end
-  hl.exec_cmd("notify-send --app-name=Windows --expire-time=2500 --transient '" .. words .. "'")
+  hl.exec_cmd("dotshell msg say '" .. words .. "'")
 end
 
 -- SUPER held alone for 600 ms (input:repeat_delay's default): dotshell shows

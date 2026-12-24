@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A word under the bar; a notification only when dotshell is not there.
 notify() {
-  notify-send --app-name="ThinkPad" --expire-time=2000 "$@"
+  dotshell msg say "$1" 2>/dev/null || notify-send --app-name="ThinkPad" --expire-time=2000 --transient "$1"
 }
 
 wifi() {

@@ -9,7 +9,7 @@ use crate::net::Online;
 use crate::notify::Notif;
 use crate::state::State;
 use crate::view::Out;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Its notifications' ids, away from those the server gives out.
@@ -25,6 +25,7 @@ enum Of {
     Pairing = 4,
     Sound = 5,
     Note = 6,
+    Gear = 7,
     /// And up: one for each unit.
     Unit = 16,
 }
@@ -34,6 +35,8 @@ pub struct Warn {
     /// How low it has been said to be: 0 (not), then LOW's.
     battery: usize,
     disk: usize,
+    /// The same of what is connected over Bluetooth: how many of FLAT's.
+    gear: HashMap<String, usize>,
     /// The units said to have stopped, and which one a notification is about.
     down: Option<HashSet<String>>,
     about: Vec<(u32, Unit)>,
@@ -72,6 +75,28 @@ fn say(st: &mut State, id: u32, app: &str, summary: String, body: String, critic
 
 fn unsay(st: &mut State, id: u32) {
     st.notifs.close(id, crate::notifs::CLOSED);
+}
+
+// ---- the headphones' battery ----------------------------------------------------
+
+const FLAT: [f32; 2] = [0.15, 0.05];
+
+/// Headphones, a mouse, a keyboard running low: said before they are gone,
+/// once at each step, and again only after they were charged.
+pub fn gear(st: &mut State) {
+    let id = BASE + Of::Gear as u32;
+    let known: Vec<_> = st.bt.devices.iter().filter(|d| d.connected && !d.phone && d.battery >= 0.0).map(|d| (d.path.clone(), d.name.clone(), d.battery)).collect();
+    for (path, name, level) in known {
+        let was = st.warn.gear.get(&path).copied().unwrap_or(0);
+        let step = FLAT.iter().filter(|l| level <= **l + 0.001).count();
+        if step > was {
+            st.warn.gear.insert(path, step);
+            say(st, id, "Bluetooth", format!("{name} at {}%", crate::when::js_round(level as f64 * 100.0)), "It needs charging soon".into(), false, &[]);
+        } else if was > 0 && level > 0.25 {
+            st.warn.gear.remove(&path);
+            unsay(st, id);
+        }
+    }
 }
 
 // ---- the battery --------------------------------------------------------------
@@ -485,6 +510,23 @@ mod tests {
         st.bt.pairing = None;
         pairing(&mut st);
         assert!(said(&st).is_empty());
+    }
+
+    #[test]
+    fn headphones_running_low_are_told_once_a_step() {
+        let mut st = State::default();
+        let mut at = |battery: f32, phone: bool, connected: bool| {
+            st.bt.devices = vec![crate::bt::Device { path: "/a".into(), name: "Buds".into(), connected, battery, phone, ..Default::default() }];
+            gear(&mut st);
+            said(&st).into_iter().map(|s| s.0).collect::<Vec<_>>()
+        };
+        assert!(at(-1.0, false, true).is_empty() && at(0.4, false, true).is_empty() && at(0.1, true, true).is_empty());
+        assert_eq!(at(0.1, false, true), ["Buds at 10%"]);
+        assert_eq!(at(0.1, false, false), ["Buds at 10%"]);
+        assert_eq!(at(0.08, false, true), ["Buds at 10%"], "coming back is no news");
+        assert_eq!(at(0.05, false, true), ["Buds at 5%"]);
+        assert!(at(0.8, false, true).is_empty());
+        assert_eq!(at(0.15, false, true), ["Buds at 15%"]);
     }
 
     #[test]

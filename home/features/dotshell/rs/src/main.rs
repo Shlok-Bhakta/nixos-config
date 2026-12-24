@@ -386,6 +386,7 @@ fn main() {
                 d.bt_connected = b.connected();
                 app.st.bt = b;
                 warn::pairing(&mut app.st);
+                warn::gear(&mut app.st);
             }
             Msg::Media(m) => {
                 d.media = m.has;

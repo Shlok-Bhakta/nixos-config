@@ -20,6 +20,8 @@ pub struct Device {
     pub paired: bool,
     /// 0-1, or -1 when the device does not say.
     pub battery: f32,
+    /// A phone: it looks after its own battery.
+    pub phone: bool,
     /// What it is busy with, in a word, and what went wrong with the last.
     pub doing: Option<&'static str>,
     pub failed: Option<(Instant, &'static str)>,
@@ -111,7 +113,7 @@ async fn read(c: &Connection) -> (Bt, Option<String>) {
             .find(|s| !s.is_empty())
             .unwrap_or_default();
         let battery = ifaces.get("org.bluez.Battery1").and_then(|b| prop::<u8>(b, "Percentage")).map_or(-1.0, |p| p as f32 / 100.0);
-        bt.devices.push(Device { path: path.to_string(), name, connected, paired, battery, ..Default::default() });
+        bt.devices.push(Device { path: path.to_string(), name, connected, paired, battery, phone: prop::<String>(d, "Icon").as_deref() == Some("phone"), ..Default::default() });
     }
     bt.devices.sort_by(|a, b| b.connected.cmp(&a.connected).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     bt.devices.truncate(8);
