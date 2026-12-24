@@ -206,7 +206,7 @@ impl Page {
             let (dw, dh) = (32.0, 24.0);
             let (dx, dy) = (x0 + mw - 24.0 - dw, top + room - dh - 4.0);
             ui.paint(|pm, _| rrect(pm, dx, dy, dw, dh, 12.0, SURFACE0));
-            ui.label(dx + 11.0, dy + 3.0, "↓", Style::new(14.0, TEXT), None);
+            sign(&mut ui, dx, dy, dw, dh, &["..#..", "..#..", "#.#.#", ".###.", "..#.."], TEXT);
             ui.hit(dx, dy, dw, dh, "newest");
         }
 
@@ -224,7 +224,7 @@ impl Page {
                 rrect_border(pm, fx, ey, ew, eh, 10.0, TEXT.a(0.15));
                 rrect(pm, fx + ew + 8.0, ey, 24.0, 24.0, 12.0, SURFACE0);
             });
-            ui.label(fx + ew + 16.0, ey + 2.0, "×", Style::new(14.0, TEXT), None);
+            sign(&mut ui, fx + ew + 8.0, ey, 24.0, 24.0, crate::art::CLOSE, TEXT);
             ui.hit(fx + ew + 8.0, ey, 24.0, 24.0, "drop");
         }
         ui.paint(|pm, _| {
@@ -252,11 +252,11 @@ impl Page {
         }
         ui.hit(fx, fy, fw - 36.0, FIELD, "draft");
         if !draft.trim().is_empty() || encl.is_some() {
-            // A send dot at the end of the line, for the mouse.
-            let (cx, cy) = (fx + fw - 30.0, fy + (FIELD - 22.0) / 2.0);
-            ui.paint(|pm, _| rrect(pm, cx, cy, 22.0, 22.0, 11.0, MAUVE));
-            ui.label(cx + 6.0, cy + 1.0, "↑", Style::new(14.0, CRUST), None);
-            ui.hit(cx, cy, 22.0, 22.0, "send");
+            // A paper plane at the end of the line, for the mouse.
+            let cx = fx + fw - FIELD;
+            let c = if ui.hovered(cx, fy, FIELD, FIELD) { TEXT } else { MAUVE };
+            sign(&mut ui, cx, fy, FIELD, FIELD, &["#......", "###....", ".#####.", "..#####", ".#####.", "###....", "#......"], c);
+            ui.hit(cx, fy, FIELD, FIELD, "send");
         }
         let hits = std::mem::take(&mut ui.hits);
         drop(ui);
@@ -506,6 +506,13 @@ fn marks(all: &[(String, String)]) -> String {
     }
     let s = each.join(" ");
     if all.len() > each.len() { format!("{s} {}", all.len()) } else { s }
+}
+
+/// A sign in the middle of its button: of dots, as a letter sits where its
+/// font has it. (Of an odd number of dots, in an even button: whole pixels.)
+fn sign(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, rows: &[&str], c: Rgba) {
+    let (sw, sh) = dots::icon_sized_size(rows, 2.0, 1.0);
+    ui.paint(|pm, _| dots::icon_sized(pm, x + (w - sw) / 2.0, y + (h - sh) / 2.0, rows, 2.0, 1.0, c, 0.0));
 }
 
 fn body() -> Style {
