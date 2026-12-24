@@ -302,9 +302,15 @@ fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit
     }
     // The icon, level with the first two lines.
     let mid = PAD + (APP_H + 2.0 + SUMMARY_H) / 2.0;
-    let g = glyph(app);
-    let (iw, ih) = icon_sized_size(g, 2.5, 1.0);
-    icon_sized(&mut pm, ICON - iw / 2.0, (mid - ih / 2.0).round(), g, 2.5, 1.0, tint, 0.9);
+    match &n.from {
+        // Someone's message: their face.
+        Some(s) => crate::messages::robot::face(&mut pm, ICON - 15.0, mid.round() - 15.0, 30.0, &s.key, s.photo.as_ref()),
+        None => {
+            let g = glyph(app);
+            let (iw, ih) = icon_sized_size(g, 2.5, 1.0);
+            icon_sized(&mut pm, ICON - iw / 2.0, (mid - ih / 2.0).round(), g, 2.5, 1.0, tint, 0.9);
+        }
+    }
     if f.c.fresh {
         crate::ui::draw::halo(&mut pm, 7.5, mid, tint, 0.35, 3.0);
         crate::panels::phase::draw(&mut pm, 0.0, 0.0, &[crate::panels::phase::pt(7.5, mid, 2.4, tint)]);

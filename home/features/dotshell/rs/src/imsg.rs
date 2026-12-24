@@ -7,6 +7,7 @@
 // stays quiet. New messages arrive over socket.io's long-polling transport,
 // one request held open at a time (the server answers within 25 s with a
 // ping), so there's no polling loop.
+use crate::gfx::Pic;
 use crate::phone::{Convo, Message, Sent, Thread, Who};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -23,12 +24,70 @@ pub struct Imsg {
     pub convo: Option<Convo>,
     /// Everyone in the contacts who can be written to: (address, name).
     pub people: Arc<Vec<(String, String)>>,
-    /// Their pictures, as files, by `key` (the Messages app only).
+    /// Their pictures, as files, by `key`.
     pub faces: Arc<HashMap<String, Vec<u8>>>,
 }
 
 /// What starts the name of a conversation that is yet to be: an address follows.
 pub const NEW: &str = "new:";
+/// The conversation with someone, whatever it is called: their `key` follows.
+pub const WITH: &str = "with:";
+
+/// Who a notification is from.
+#[derive(Clone)]
+pub struct Sender {
+    pub key: String,
+    pub photo: Option<Pic>,
+}
+
+impl PartialEq for Sender {
+    fn eq(&self, o: &Sender) -> bool {
+        self.key == o.key && self.photo.is_some() == o.photo.is_some()
+    }
+}
+
+impl std::fmt::Debug for Sender {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Sender")
+    }
+}
+
+/// The one a message's notification is titled with, as the phone does it: by
+/// name, or number, or a group's name.
+fn titled(st: &Imsg, title: &str) -> Option<String> {
+    let digits: String = title.chars().filter(char::is_ascii_digit).collect();
+    let number = Some(digits[digits.len().saturating_sub(10)..].to_string()).filter(|k| k.len() >= 5 && !title.chars().any(char::is_alphabetic));
+    let is = |w: &Who| w.name == title || number.as_ref() == Some(&w.key);
+    let named = st.threads.iter().flat_map(|t| &t.who).find(|w| is(w)).map(|w| w.key.clone());
+    let named = named.or_else(|| st.people.iter().find(|p| p.1 == title).map(|p| key(&p.0)));
+    named.or_else(|| st.threads.iter().find(|t| t.name == title).map(|t| t.thread.clone()))
+}
+
+pub fn sender(st: &Imsg, title: &str) -> Option<Sender> {
+    thread_local!(static MADE: std::cell::RefCell<HashMap<String, (usize, Pic)>> = Default::default());
+    let key = titled(st, title)?;
+    let photo = st.faces.get(&key).and_then(|f| {
+        MADE.with_borrow_mut(|made| {
+            if made.get(&key).is_none_or(|m| m.0 != f.len()) {
+                made.insert(key.clone(), (f.len(), Pic::new(crate::messages::small_face(f)?)));
+            }
+            made.get(&key).map(|m| m.1.clone())
+        })
+    });
+    Some(Sender { key, photo })
+}
+
+/// The conversation a notification is about. (One in a group is titled with
+/// who wrote it, as any other of theirs: what it says tells which it is.)
+pub fn meant(st: &Imsg, title: &str, body: &str) -> Option<String> {
+    let who = titled(st, title)?;
+    let start = |s: &str| s.trim().chars().take(40).collect::<String>();
+    let says = |t: &Thread| !t.preview.is_empty() && !body.trim().is_empty() && (body.trim().starts_with(&start(&t.preview)) || t.preview.starts_with(&start(body)));
+    let theirs = || st.threads.iter().filter(|t| t.thread == who || t.who.iter().any(|w| w.key == who));
+    let one = |t: &&Thread| !group(&t.thread) || t.thread == who;
+    let found = theirs().find(|t| says(t)).or_else(|| theirs().find(one));
+    Some(found.map_or_else(|| format!("{WITH}{who}"), |t| t.thread.clone()))
+}
 
 enum Ev {
     Open(String),
@@ -49,10 +108,6 @@ static ANNOUNCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub fn quiet() {
     ANNOUNCE.store(false, std::sync::atomic::Ordering::Relaxed);
     LIMIT.store(1000, std::sync::atomic::Ordering::Relaxed);
-}
-
-fn quietly() -> bool {
-    !ANNOUNCE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 static LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(30);
@@ -223,7 +278,7 @@ struct Book {
 impl Book {
     fn read(&mut self, api: &Api) {
         self.asked = Some(Instant::now());
-        let mac = api.get(if quietly() { "contact?extraProperties=avatar" } else { "contact" });
+        let mac = api.get("contact?extraProperties=avatar");
         let phone = crate::phone::contacts();
         if mac.is_none() && phone.is_none() {
             return;
@@ -725,6 +780,22 @@ pub mod tests {
         let mut book = Book::default();
         book.set(&contacts, phone);
         Imsg { up: true, threads: list(&chats, &book, &HashMap::new()), convo: None, people: book.people.clone(), faces: book.faces.clone() }
+    }
+
+    #[test]
+    fn a_notification_leads_to_what_it_is_about() {
+        let st = told();
+        let is = |title: &str, body: &str| meant(&st, title, body);
+        assert_eq!(is("Robin Vale", "see you at six then").unwrap(), "any;-;+15555550101");
+        // Something else of theirs: still theirs, and not the group's.
+        assert_eq!(is("Robin Vale", "hello?").unwrap(), "any;-;+15555550101");
+        // Titled with who wrote it, but said in the group.
+        assert_eq!(is("Robin Vale", "Attachment: 1 Image").unwrap(), "any;+;chat77");
+        assert_eq!(is("(555) 555-0101", "").unwrap(), "any;-;+15555550101");
+        // In the contacts, not among the conversations here.
+        assert_eq!(is("Samira Lund", "hi").unwrap(), "with:5555550140");
+        assert_eq!(is("Somebody Else", "see you at six then"), None);
+        assert_eq!(sender(&st, "Sam Okafor").unwrap().key, "5555550102");
     }
 
     #[test]

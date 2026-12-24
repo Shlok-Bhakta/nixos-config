@@ -521,6 +521,7 @@ pub fn say(app: &mut App, well: bool, what: &str, more: &str) {
         transient: true,
         timeout: 6000,
         tag: Some("take".into()),
+        from: None,
     };
     app.st.notifs.incoming(n, Instant::now());
     app.dirty_all();

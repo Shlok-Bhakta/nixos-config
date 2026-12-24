@@ -416,7 +416,8 @@ impl Notifs {
     pub fn act(&mut self, id: u32, key: &str) {
         let Some(n) = self.get(id) else { return };
         let stays = n.resident;
-        self.outbox.push(Ask::Action(id, key.to_string()));
+        let answer = n.from.is_some() && matches!(key, "default" | "reply" | "inline-reply");
+        self.outbox.push(if answer { Ask::Chat(n.summary.clone(), n.body.clone()) } else { Ask::Action(id, key.to_string()) });
         if !stays {
             self.close(id, DISMISSED);
         }
@@ -542,5 +543,14 @@ mod tests {
         nf.incoming(tagged(3, "Volume"), t);
         assert_eq!(nf.toasts, [2, 3]);
         assert_eq!(nf.outbox, [Ask::Closed(1, EXPIRED)]);
+        // Someone's message is answered in Messages, not where it came from.
+        let from = Some(crate::imsg::Sender { key: "1".into(), photo: None });
+        nf.incoming(Notif { from, body: "hi".into(), actions: vec![("default".into(), "".into()), ("copy-code".into(), "Copy".into())], ..one(9, "Messages", 1000) }, Instant::now());
+        nf.outbox.clear();
+        let mut other = Notifs { tracked: nf.tracked.clone(), ..Default::default() };
+        nf.press(9, "default", None);
+        assert_eq!(nf.outbox[0], Ask::Chat("Hello".into(), "hi".into()));
+        other.press(9, "copy-code", None);
+        assert_eq!(other.outbox[0], Ask::Action(9, "copy-code".into()));
     }
 }

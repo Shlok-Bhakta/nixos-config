@@ -393,6 +393,7 @@ fn finish(st: &mut State, t: &Timer) {
         transient: false,
         timeout: if critical { 0 } else { 8000 },
         tag: Some("dotshell-timer".into()),
+        from: None,
     };
     st.notifs.incoming(n, Instant::now());
     st.timer.flash = Some(Instant::now());

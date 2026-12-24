@@ -59,6 +59,10 @@ use crate::gfx::{Canvas, Pic};
 use tiny_skia::Pixmap;
 
 mod album;
+/// A face, for a small round place.
+pub fn small_face(data: &[u8]) -> Option<Pixmap> {
+    album::decode(data, (128, 64))
+}
 mod draw;
 pub mod robot;
 use album::{Album, Got, Shot};
@@ -173,13 +177,34 @@ fn pidfile() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("dotshell-messages.pid")
 }
 
+/// Where the window is told which conversation is wanted of it.
+fn door() -> std::path::PathBuf {
+    pidfile().with_extension("sock")
+}
+
+fn answer(tx: channel::Sender<String>) {
+    let _ = std::fs::remove_file(door());
+    let Ok(s) = std::os::unix::net::UnixDatagram::bind(door()) else { return };
+    std::thread::spawn(move || {
+        let mut b = [0; 1024];
+        while let Ok(n) = s.recv(&mut b) {
+            if tx.send(String::from_utf8_lossy(&b[..n]).into()).is_err() {
+                break;
+            }
+        }
+    });
+}
+
 /// Already open: bring that window forward instead of a second one.
-fn running() -> bool {
+fn running(chat: Option<&String>) -> bool {
     let Ok(pid) = std::fs::read_to_string(pidfile()) else { return false };
     let Ok(pid) = pid.trim().parse::<i32>() else { return false };
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
     if comm.trim() != "dotshell-messag" && comm.trim() != "dotshell-messages" {
         return false;
+    }
+    if let (Some(chat), Ok(s)) = (chat, std::os::unix::net::UnixDatagram::unbound()) {
+        let _ = s.send_to(chat.as_bytes(), door());
     }
     // Hyprland's Lua config takes Lua for dispatch.
     let _ = std::process::Command::new("hyprctl").args(["dispatch", r#"hl.dsp.focus({ window = "class:^(dotshell-messages)$" })"#]).output();
@@ -190,7 +215,8 @@ pub fn run(args: &[String]) -> i32 {
     unsafe {
         libc::prctl(libc::PR_SET_NAME, c"dotshell-messages".as_ptr() as libc::c_ulong, 0, 0, 0);
     }
-    if running() {
+    let chat = args.first().filter(|s| !s.is_empty());
+    if running(chat) {
         return 0;
     }
     let _ = std::fs::write(pidfile(), std::process::id().to_string());
@@ -235,6 +261,14 @@ pub fn run(args: &[String]) -> i32 {
     })
     .ok();
 
+    let (tx, rx) = channel::channel::<String>();
+    h.insert_source(rx, |ev, _, m: &mut Msgs| {
+        let ChanEvent::Msg(chat) = ev else { return };
+        m.want(chat);
+    })
+    .ok();
+    answer(tx);
+
     let (tx, rx) = channel::channel::<Got>();
     h.insert_source(rx, |ev, _, m: &mut Msgs| {
         let ChanEvent::Msg(g) = ev else { return };
@@ -266,7 +300,7 @@ pub fn run(args: &[String]) -> i32 {
         configured: false,
         enter_serial: 0,
         turned: 0.0,
-        page: Page::new(imsg::on(), args.first().cloned().filter(|s| !s.is_empty()), Album::new(fetched)),
+        page: Page::new(imsg::on(), chat.cloned(), Album::new(fetched)),
     };
     while !m.exit {
         if lp.dispatch(None, &mut m).is_err() {
@@ -275,6 +309,7 @@ pub fn run(args: &[String]) -> i32 {
         m.render();
     }
     let _ = std::fs::remove_file(pidfile());
+    let _ = std::fs::remove_file(door());
     0
 }
 
@@ -332,16 +367,32 @@ impl Page {
         }
     }
 
+    /// This conversation, from outside: as soon as it is known.
+    fn want(&mut self, chat: String) {
+        self.wanted = Some(chat);
+        if self.open.is_some() {
+            self.click("shut");
+        }
+        self.search.clear();
+        self.seek();
+        self.dirty = true;
+    }
+
+    fn seek(&mut self) {
+        let Some(w) = self.wanted.clone() else { return };
+        let with = w.strip_prefix(imsg::WITH);
+        let is = |t: &&Thread| t.thread == w || t.also.contains(&w) || with.is_some_and(|k| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == k));
+        if let Some(g) = self.st.threads.iter().find(is).map(|t| t.thread.clone()) {
+            self.wanted = None;
+            self.focus = Focus::Draft;
+            self.select(g);
+        }
+    }
+
     fn update(&mut self, f: Imsg) {
         self.st = f;
         self.album.meet(&self.st.faces);
-        if let Some(w) = self.wanted.clone() {
-            if let Some(t) = self.st.threads.iter().find(|t| t.thread == w || t.also.contains(&w)) {
-                let g = t.thread.clone();
-                self.wanted = None;
-                self.select(g);
-            }
-        }
+        self.seek();
         // What was just begun is a conversation like any other now.
         if let Some(addr) = self.chat.strip_prefix(imsg::NEW) {
             let k = imsg::key(addr);
@@ -1049,6 +1100,24 @@ mod tests {
         assert_eq!(names(&p)[0], "Robin Vale");
         look(&mut p, "among");
         assert!((0..3).all(|i| p.hits.iter().any(|h| h.id == format!("among{i}"))));
+    }
+
+    #[test]
+    fn it_goes_to_the_one_asked_for() {
+        let mut p = page();
+        assert_eq!(p.chat, "any;-;+15555550101");
+        p.search = "sam".into();
+        p.want("any;+;chat77".into());
+        assert_eq!((p.chat.as_str(), p.search.as_str()), ("any;+;chat77", ""));
+        p.want("with:5555550102".into());
+        assert_eq!(p.chat, "any;-;+15555550102");
+        // Not here yet: as soon as it is.
+        p.want("with:5555550177".into());
+        assert_eq!(p.chat, "any;-;+15555550102");
+        let mut st = p.st.clone();
+        st.threads.push(Thread { thread: "any;-;+15555550177".into(), who: vec![who("5555550177", "Lee")], ..Default::default() });
+        p.update(st);
+        assert_eq!(p.chat, "any;-;+15555550177");
     }
 
     #[test]

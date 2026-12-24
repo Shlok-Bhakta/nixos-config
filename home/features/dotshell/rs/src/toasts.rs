@@ -298,6 +298,12 @@ pub fn tick(app: &mut App) -> Option<Duration> {
             Ask::Closed(id, _) if crate::timer::ours(id) => {}
             // Our dialogs answer their asker, not the bus.
             Ask::Action(id, key) if id >= crate::notifs::DIALOG => app.answer(id, if key == "accept" { 0 } else { 1 }),
+            Ask::Chat(title, body) => {
+                if let Some(chat) = crate::imsg::meant(&app.st.imsg, &title, &body) {
+                    app.handle(vec![crate::view::Out::ClosePanel], None);
+                    crate::sources::spawn(&[&crate::words::me().to_string_lossy(), "messages", &chat]);
+                }
+            }
             Ask::Closed(id, why) if id >= crate::notifs::DIALOG => app.answer(id, if why == crate::notifs::EXPIRED { 2 } else { 3 }),
             a => {
                 let _ = app.services.notify.try_send(a);
@@ -574,4 +580,27 @@ mod tests {
         c.run(2);
         assert!(c.view.as_ref().unwrap().animating(c.now));
     }
+
+    /// Whose message it is shows: their picture, or their robot.
+    #[test]
+    fn a_message_comes_with_a_face() {
+        let mut c = Corner::new(0);
+        let mut pm = tiny_skia::Pixmap::new(64, 64).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(240, 160, 90, 255));
+        let photo = Some(crate::gfx::Pic::new(pm));
+        for (id, name, key, photo) in [(1, "Robin Vale", "5555550101", None), (2, "Sam Okafor", "5555550102", photo)] {
+            let from = Some(crate::imsg::Sender { key: key.into(), photo });
+            c.st.notifs.incoming(Notif { id, app: "Messages".into(), summary: name.into(), body: "see you at six then".into(), from, actions: vec![("default".into(), "".into()), ("reply".into(), "Reply".into())], timeout: 9000, ..Default::default() }, c.now);
+        }
+        c.st.notifs.incoming(Notif { id: 3, app: "Mail".into(), summary: "A letter".into(), body: "from no one we know".into(), timeout: 9000, ..Default::default() }, c.now);
+        c.run(60);
+        if let (Some(d), Some(pm)) = (std::env::var_os("DOTSHELL_LOOK"), c.pm.pixmap()) {
+            pm.save_png(std::path::PathBuf::from(d).join("toasts.png")).unwrap();
+        }
+        // (Newest first; the photo is the middle one's.)
+        let (_, x, y, ..) = *c.view.as_ref().unwrap().frames.iter().find(|f| f.0 == 2).unwrap();
+        let p = c.pm.pixmap().unwrap().pixel((x + 27.0) as u32, (y + 30.0) as u32).unwrap().demultiply();
+        assert!(p.red() > 200 && p.blue() < 130, "{p:?}");
+    }
+
 }

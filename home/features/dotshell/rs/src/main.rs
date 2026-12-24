@@ -353,7 +353,12 @@ fn main() {
                 app.st.media = m;
             }
             Msg::Notify(f) => match f {
-                notify::Fact::Notify(n) => app.st.notifs.incoming(n, std::time::Instant::now()),
+                notify::Fact::Notify(mut n) => {
+                    if n.app == "Messages" {
+                        n.from = imsg::sender(&app.st.imsg, &n.summary);
+                    }
+                    app.st.notifs.incoming(n, std::time::Instant::now())
+                }
                 notify::Fact::Close(id) => app.st.notifs.close(id, notifs::CLOSED),
             },
             Msg::Launcher(f) => app.st.launcher.apply(f),

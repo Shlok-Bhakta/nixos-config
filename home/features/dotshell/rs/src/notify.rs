@@ -28,6 +28,8 @@ pub struct Notif {
     pub timeout: i32,
     /// x-canonical-private-synchronous: a newer one with the tag replaces it.
     pub tag: Option<String>,
+    /// A message, and from someone we know of (main.rs).
+    pub from: Option<crate::imsg::Sender>,
 }
 
 impl Notif {
@@ -51,6 +53,8 @@ pub enum Ask {
     Closed(u32, u32),
     /// ActionInvoked(id, key).
     Action(u32, String),
+    /// A message to answer in Messages: what its notification said.
+    Chat(String, String),
 }
 
 struct Server {
@@ -94,6 +98,7 @@ impl Server {
             transient: hint::<bool>(&hints, "transient").unwrap_or(false),
             timeout: expire_timeout,
             tag: hint::<String>(&hints, "x-canonical-private-synchronous").filter(|t| !t.is_empty()),
+            from: None,
         };
         (self.send)(Fact::Notify(n));
         id
@@ -139,6 +144,8 @@ pub fn start(send: impl Fn(Fact) + Send + Sync + 'static) -> async_channel::Send
                 let r = match ask {
                     Ask::Closed(id, reason) => Server::notification_closed(&e, id, reason).await,
                     Ask::Action(id, key) => Server::action_invoked(&e, id, &key).await,
+                    // (Ours.)
+                    Ask::Chat(..) => Ok(()),
                 };
                 if let Err(e) = r {
                     eprintln!("dotshell: notification signal: {e}");
