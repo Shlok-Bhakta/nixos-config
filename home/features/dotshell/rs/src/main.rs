@@ -349,6 +349,7 @@ fn main() {
                 dbus::Fact::Battery { level, charging } => {
                     d.battery = level;
                     d.charging = charging;
+                    warn::charger(app);
                 }
                 dbus::Fact::Awake(to) => {
                     d.awake = to != dbus::Awake::Off;
@@ -360,6 +361,7 @@ fn main() {
                     if !on {
                         d.hold = None;
                     }
+                    warn::charger(app);
                 }
             },
             Msg::Sound(snd) => {

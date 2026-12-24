@@ -45,6 +45,9 @@ pub struct Warn {
     came: u32,
     /// The note last added to.
     note: String,
+    /// On the charger, as was last told; and that it is about to be told.
+    plugged: Option<bool>,
+    settling: bool,
 }
 
 pub fn ours(id: u32) -> bool {
@@ -92,6 +95,40 @@ pub fn battery(st: &mut State) {
     };
     let saves = st.machine.profiles && st.machine.profile != Some(Profile::Saver);
     say(st, id, "Battery", format!("Battery at {}%", crate::when::js_round(level as f64 * 100.0)), body, step > 1, if saves { &[("save", "Save power")] } else { &[] });
+}
+
+/// The charger came or went: a word on it, once it has made up its mind. (A
+/// cable half in comes and goes. And the bar hears of a charger that is back
+/// only after a while, of the battery that fills at once.)
+pub fn charger(app: &mut App) {
+    use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+    let on = |st: &State| st.bar.plugged || st.bar.charging;
+    let now = Some(on(&app.st));
+    let w = &mut app.st.warn;
+    if w.plugged == now || std::mem::replace(&mut w.settling, true) {
+        return;
+    }
+    let _ = app.lp.insert_source(Timer::from_duration(std::time::Duration::from_millis(1200)), move |_, _, app: &mut App| {
+        let now = on(&app.st);
+        app.st.warn.settling = false;
+        // (As it was when the shell came is no news.)
+        let was = app.st.warn.plugged.replace(now);
+        if was.is_some_and(|w| w != now) && app.st.bar.battery >= 0.0 {
+            let what = on_power(now, app.st.bar.charging, app.st.bar.battery);
+            crate::tip::say(app, &what);
+        }
+        TimeoutAction::Drop
+    });
+}
+
+fn on_power(plugged: bool, charging: bool, level: f32) -> String {
+    let n = crate::when::js_round(level as f64 * 100.0);
+    let how = match (plugged, charging && n < 100.0) {
+        (false, _) => "On battery",
+        (true, true) => "Charging",
+        (true, false) => "Plugged in",
+    };
+    format!("{how}  ·  {n}%")
 }
 
 // ---- the disk -----------------------------------------------------------------
@@ -367,6 +404,14 @@ mod tests {
         st.bt.pairing = None;
         pairing(&mut st);
         assert!(said(&st).is_empty());
+    }
+
+    #[test]
+    fn the_charger_is_told_as_it_is() {
+        assert_eq!(on_power(true, true, 0.63), "Charging  ·  63%");
+        // (UPower says "full" as it says "charging"; or it holds at a limit.)
+        assert_eq!((on_power(true, true, 1.0), on_power(true, false, 0.8)), ("Plugged in  ·  100%".into(), "Plugged in  ·  80%".into()));
+        assert_eq!(on_power(false, false, 0.63), "On battery  ·  63%");
     }
 
     #[test]
