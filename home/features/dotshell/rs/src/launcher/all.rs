@@ -24,14 +24,18 @@ const LOOSE: u8 = 6;
 const APPS: usize = 6;
 const PEOPLE: usize = 3;
 const WINDOWS: usize = 3;
+const TABS: usize = 4;
 const NOTES: usize = 4;
 const DIRS: usize = 2;
 const EMOJI: usize = 2;
 const CLIPS: usize = 3;
 
-const NOTE: &[&str] = &["#####..", "#...##.", "#.#..##", "#.....#", "#.###.#", "#.....#", "#######"];
+/// (Also a file.)
+pub(super) const NOTE: &[&str] = &["#####..", "#...##.", "#.#..##", "#.....#", "#.###.#", "#.....#", "#######"];
 const SUM: &[&str] = &[".......", ".......", "#######", ".......", "#######", ".......", "......."];
 
+/// A line of a page.
+const LINE: &[&str] = &["#######", ".......", "#####..", ".......", "#######", ".......", "###...."];
 const CAL: &[&str] = &["#######", "#######", "#.....#", "#.#.#.#", "#.....#", "#.#.#.#", "#######"];
 const FRAME: &[&str] = &["##...##", "#.....#", ".......", "...#...", ".......", "#.....#", "##...##"];
 const REC: &[&str] = &[".#####.", "#.....#", "#.###.#", "#.###.#", "#.###.#", "#.....#", ".#####."];
@@ -55,6 +59,8 @@ pub enum What {
     /// The same, once the launcher is gone from the screen.
     After(&'static str),
     List(Mode),
+    /// This into the line, to be gone on with.
+    Type(&'static str),
     /// One of the power menu's.
     Power(usize),
 }
@@ -80,6 +86,8 @@ pub const DEEDS: &[Deed] = &[
     deed("Keybinds", "shortcuts keys help", KEYS, What::Msg("cheats open")),
     deed("Clipboard", "copied paste history", art::CLIP, What::List(Mode::Clip)),
     deed("Emoji", "smileys", art::EMOJI, What::List(Mode::Emoji)),
+    deed("Search in files", "find grep text contents documents", FOLDER, What::List(Mode::Files)),
+    deed("New note", "quick daily obsidian write jot", NOTE, What::Type("note ")),
     deed("Calculator", "math sums", art::CALC, What::List(Mode::Calc)),
     deed("Lock", "", art::LOCK, What::Power(0)),
     deed("Suspend", "sleep", art::MOON, What::Power(1)),
@@ -186,6 +194,12 @@ fn said(text: &str, at: usize) -> String {
     if a > 0 { format!("…{s}") } else { s }
 }
 
+/// "n buy oats", "note Heat transfer": what is to be written.
+fn to_write(q: &str) -> Option<&str> {
+    let (word, rest) = q.split_once(' ')?;
+    (["n", "note"].contains(&word.to_lowercase().as_str())).then(|| rest.trim()).filter(|r| !r.is_empty())
+}
+
 impl Found {
     /// What is found for this now. (`rev`: what there is to find has changed.)
     pub fn look(&mut self, d: &Data, input: &str) {
@@ -208,6 +222,8 @@ impl Found {
             let whole = q.to_lowercase().replace(' ', "_");
             self.emoji = codes::find(&whole, 20).into_iter().filter(|e| e.1.starts_with(&whole) || e.1.contains(&format!("_{whole}"))).take(EMOJI).collect();
         }
+        // (To write one, one says so: those there are by that name first.)
+        let q = to_write(q).unwrap_or(q);
         let low = q.to_ascii_lowercase();
         let deep = q.chars().count() >= 3;
         for (i, n) in d.notes.iter().enumerate() {
@@ -254,6 +270,17 @@ impl LauncherView {
         out.extend(self.timers(q, st.timer.current.as_ref(), now).into_iter().map(|r| (SURE, r)));
         if is_url(q) {
             out.push((SURE, icon(Row::new(format!("Open {q}"), String::new(), Act::Web(q.into())), GLOBE)));
+        }
+
+        if let Some(text) = to_write(q).filter(|_| !d.notes.is_empty()) {
+            // Those that are there, a new one, and a line for today's.
+            let there = |s: &str| d.notes.iter().any(|n| n.name.to_lowercase() == s.to_lowercase());
+            let mut rows: Vec<Row> = self.notes(d).filter(|n| n.0 < SAID).map(|n| n.1).collect();
+            if !there(text) {
+                rows.push(icon(Row::new("New note".into(), text.into(), Act::Write(text.into())), NOTE));
+            }
+            rows.push(icon(Row::new("Add to today’s note".into(), text.into(), Act::Jot(text.into())), NOTE));
+            return rows;
         }
 
         // (An app, a person and a window of the same name, in this order.)
@@ -307,14 +334,9 @@ impl LauncherView {
             Some((tier(kind).max(WORD), r))
         });
         out.extend(fits.take(WINDOWS));
+        out.extend(self.tabs(d, q).take(TABS).map(|(k, r)| (tier(k).max(WORD), r)));
 
-        for (t, i, lit, at) in &f.notes {
-            let Some(n) = d.notes.get(*i) else { continue };
-            let mut r = icon(Row::new(n.name.clone(), at.map_or_else(|| n.folder.clone(), |a| said(&n.text, a)), Act::Note(n.path.clone())), NOTE);
-            r.lit = lit.clone();
-            r.note_at = Some((*i, at.unwrap_or(0)));
-            out.push(((*t).max(WORD), r));
-        }
+        out.extend(self.notes(d));
 
         // (By the folder's own name; those above it do not count.)
         let dirs = d.dirs.iter().filter_map(|p| {
@@ -346,6 +368,47 @@ impl LauncherView {
         let at = out.iter().position(|r| r.0 >= LOOSE).filter(|_| q.contains(' ')).unwrap_or(out.len());
         out.insert(at, (SAID, icon(Row::new(format!("Search the web for “{q}”"), String::new(), Act::Web(format!("?{q}"))), GLOBE)));
         out.into_iter().map(|r| r.1).collect()
+    }
+
+    /// The notes found, by name before by what they say.
+    fn notes<'a>(&'a self, d: &'a Data) -> impl Iterator<Item = (u8, Row)> + 'a {
+        self.found.notes.iter().filter_map(|(t, i, lit, at)| {
+            let n = d.notes.get(*i)?;
+            let mut r = Row::new(n.name.clone(), at.map_or_else(|| n.folder.clone(), |a| said(&n.text, a)), Act::Note(n.path.clone()));
+            (r.icon, r.lit, r.note_at) = (NOTE, lit.clone(), Some((*i, at.unwrap_or(0))));
+            Some(((*t).max(WORD), r))
+        })
+    }
+
+    /// The browser's tabs that fit, by title or by whose page it is, and how
+    /// well. (Not the one that is a window's title: that is the window.)
+    pub(super) fn tabs<'a>(&self, d: &'a Data, q: &str) -> impl Iterator<Item = (u8, Row)> + 'a {
+        let browser = super::view::app_of(&d.apps, "ardia");
+        let mut list: Vec<(u8, Row)> = d
+            .tabs
+            .iter()
+            .filter(|t| !d.windows.iter().any(|w| w.class == "ardia" && w.title.starts_with(&t.title)))
+            .filter_map(|t| {
+                let (kind, lit) = if q.is_empty() { (0, vec![]) } else { fit(&t.title, q).or_else(|| fit(t.host(), q).map(|m| (m.0, vec![]))).filter(|m| m.0 < 3)? };
+                let mut r = Row::new(t.title.clone(), t.host().into(), Act::Tab(t.id.clone()));
+                (r.lit, r.app, r.value) = (lit, browser, "tab".into());
+                if browser.is_none() {
+                    r.icon = GLOBE;
+                }
+                Some((kind, r))
+            })
+            .collect();
+        list.sort_by_key(|t| t.0);
+        list.into_iter()
+    }
+
+    /// A file, or a line of one.
+    pub(super) fn file(&self, h: &super::seek::Hit) -> Row {
+        let (folder, name) = h.path.rsplit_once('/').unwrap_or(("", &h.path));
+        let line = h.line.as_ref().map(|l| l.0);
+        let mut r = Row::new(name.into(), h.line.as_ref().map_or_else(|| tilde(folder), |l| l.1.clone()), Act::File(h.path.clone(), line));
+        (r.icon, r.lit, r.inside) = (if line.is_some() { LINE } else { NOTE }, h.lit.clone(), Some((h.path.clone(), line.unwrap_or(0))));
+        r
     }
 
     /// "t 25m tea" or "pomo" is a timer; "timer" the way to stop the one running.
@@ -466,6 +529,30 @@ mod tests {
         }
         // Nothing typed: the apps.
         assert!(typed(&st, "").iter().all(|r| r.app.is_some()));
+    }
+
+    #[test]
+    fn a_tab_of_the_browser_is_found() {
+        let mut st = there();
+        let tab = |id: &str, title: &str, url: &str| super::super::seek::Tab { id: id.into(), title: title.into(), url: url.into() };
+        st.launcher.tabs = vec![tab("tab-1", "Heat pumps, compared", "https://www.example.com/a"), tab("tab-2", "Inbox", "https://mail.example.org/"), tab("tab-3", "On show", "https://example.com/")];
+        st.launcher.windows = vec![super::super::Window { address: "0x1".into(), class: "ardia".into(), title: "On show - Ardia".into(), workspace: "B".into(), focus: 1 }];
+        let tabs = |q: &str| typed(&st, q).into_iter().filter_map(|r| if let Act::Tab(t) = r.act { Some(t) } else { None }).collect::<Vec<_>>();
+        assert_eq!(tabs("heat"), ["tab-1"]);
+        assert_eq!(tabs("mail"), ["tab-2"], "by whose page it is");
+        assert_eq!(tabs("on show"), [""; 0], "the window is it");
+        assert!(matches!(typed(&st, "on show")[0].act, Act::Focus(_)));
+    }
+
+    #[test]
+    fn a_note_is_opened_or_begun_or_added_to() {
+        let st = there();
+        let acts = |q: &str| typed(&st, q).into_iter().map(|r| r.act).collect::<Vec<_>>();
+        assert!(matches!(&acts("note bolts for the shelf")[..], [Act::Write(a), Act::Jot(b)] if a == "bolts for the shelf" && a == b));
+        assert!(matches!(&acts("n groc")[..], [Act::Note(_), Act::Write(_), Act::Jot(_)]));
+        // One there is under that very name is not begun again.
+        assert!(matches!(&acts("n groceries")[..], [Act::Note(_), Act::Jot(_)]));
+        assert!(!acts("notes on it").iter().any(|a| matches!(a, Act::Write(_))));
     }
 
     #[test]

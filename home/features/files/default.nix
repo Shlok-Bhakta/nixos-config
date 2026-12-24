@@ -15,16 +15,23 @@ let
     name = "edit";
     text = ''
       sock=''${XDG_RUNTIME_DIR:?}/nvim-files.sock
+      # (+12: at its 12th line.)
+      line=()
+      if [[ ''${1-} =~ ^\+[0-9]+$ ]]; then
+        line=("$1")
+        shift
+      fi
       files=()
       for f; do
         files+=("$(realpath -s -- "''${f#file://}")")
       done
       if nvim --server "$sock" --remote-expr 1 > /dev/null 2>&1; then
         [ "''${#files[@]}" = 0 ] || nvim --server "$sock" --remote "''${files[@]}"
+        [ "''${#line[@]}" = 0 ] || nvim --server "$sock" --remote-expr "execute('normal! ''${line[0]#+}Gzz')" > /dev/null
         hyprctl dispatch 'hl.dsp.focus({ window = "title:^Neovim$" })' > /dev/null
       else
         rm -f "$sock"
-        exec ghostty --title=Neovim -e nvim --listen "$sock" "''${files[@]}"
+        exec ghostty --title=Neovim -e nvim --listen "$sock" "''${line[@]}" "''${files[@]}"
       fi
     '';
   };

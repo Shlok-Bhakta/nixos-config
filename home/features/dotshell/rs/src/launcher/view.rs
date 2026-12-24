@@ -68,6 +68,13 @@ pub(super) enum Act {
     Chat(String),
     /// A note, by its file.
     Note(String),
+    /// This on today's note; a new one by this name.
+    Jot(String),
+    Write(String),
+    /// A tab of the browser's.
+    Tab(String),
+    /// A file, at this line.
+    File(String, Option<usize>),
     /// What the shell itself does.
     Do(What),
 }
@@ -93,12 +100,14 @@ pub(super) struct Row {
     pub(super) face: Option<crate::imsg::Sender>,
     /// A note, and where in it what is typed is said.
     pub(super) note_at: Option<(usize, usize)>,
+    /// A file to look into, and the line.
+    pub(super) inside: Option<(String, usize)>,
     pub(super) act: Act,
 }
 
 impl Row {
     pub(super) fn new(title: String, note: String, act: Act) -> Row {
-        Row { title, note, value: String::new(), lit: vec![], app: None, glyph: "", icon: &[], image: None, colour: None, clip_id: String::new(), face: None, note_at: None, act }
+        Row { title, note, value: String::new(), lit: vec![], app: None, glyph: "", icon: &[], image: None, colour: None, clip_id: String::new(), face: None, note_at: None, inside: None, act }
     }
 }
 
@@ -184,6 +193,7 @@ fn accent_of(mode: Mode, tint: Rgba) -> Rgba {
         Mode::Term => TEAL,
         Mode::Web => BLUE,
         Mode::Dirs => LAVENDER,
+        Mode::Files => ROSEWATER,
     }
 }
 
@@ -198,7 +208,9 @@ fn colour_of(act: &Act) -> Rgba {
             Act::Focus(_) => Mode::Windows,
             Act::Web(_) => Mode::Web,
             Act::Dir(_) => Mode::Dirs,
-            Act::Note(_) | Act::Chat(_) => Mode::Term,
+            Act::Note(_) | Act::Jot(_) | Act::Write(_) | Act::Chat(_) => Mode::Term,
+            Act::Tab(_) => Mode::Windows,
+            Act::File(..) => Mode::Files,
             _ => Mode::All,
         },
         MAUVE,
@@ -252,6 +264,13 @@ fn last_window(classes: &[&str]) -> Option<String> {
     c["address"].as_str().map(String::from)
 }
 
+/// What opens a note in Obsidian: its window comes first, if there is one.
+pub fn open_note(path: &str) -> Vec<String> {
+    let url = format!("obsidian://open?path={}", percent(path).replace('+', "%20"));
+    let window = last_window(&["obsidian", "md.obsidian.Obsidian"]).map(|a| format!("hl.dsp.focus({{ window = \"address:{a}\" }})"));
+    window.into_iter().chain([apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))]).collect()
+}
+
 /// A command for Ghostty, run in the login shell so aliases work, which
 /// stays open afterwards. In its own tmux session, as every Ghostty window
 /// is: closing the window detaches, and `tmux attach` brings it back.
@@ -265,11 +284,12 @@ fn in_ghostty(cmd: &str) -> String {
 fn hint(mode: Mode) -> &'static str {
     match mode {
         // The prefixes, named as their chips are.
-        Mode::All => ": emoji   @ windows   > run   $ term   ? web   ~ dirs",
+        Mode::All => ": emoji   @ windows   > run   $ term   ? web   ~ dirs   / files",
         Mode::Apps => "@ windows   > run   $ term   ? web   ~ dirs   t 25m timer",
         // The chip names the list; only the hidden key needs saying.
         Mode::Run => "ctrl ⏎ in Ghostty",
         Mode::Dirs => "ctrl ⏎ Ghostty here",
+        Mode::Files => "ctrl ⏎ its folder",
         Mode::Clip => "del forgets one",
         _ => "",
     }
@@ -349,8 +369,10 @@ impl LauncherView {
                     hits.push((kind, n, r));
                 }
                 hits.sort_by_key(|h| (h.0, h.1));
-                hits.into_iter().map(|h| h.2).collect()
+                // (And what is in the browser's, but not on show there.)
+                hits.into_iter().map(|h| h.2).chain(self.tabs(d, q.trim()).map(|t| t.1)).collect()
             }
+            Mode::Files => d.files.iter().map(|h| self.file(h)).collect(),
             Mode::Run | Mode::Term => {
                 let term = d.mode == Mode::Term;
                 let act = |c: &str| if term { Act::Term(c.to_string()) } else { Act::Shell(c.to_string()) };
@@ -521,6 +543,10 @@ impl LauncherView {
             self.entered(cx, mode);
         }
         self.pen.over(&self.input);
+        if mode == Mode::Files && cx.st.launcher.files_want != self.input {
+            cx.st.launcher.files_want = self.input.clone();
+            cx.out.push(Out::Launcher(Ask::Files(self.input.clone(), false)));
+        }
         if mode == Mode::All {
             self.found.look(&cx.st.launcher, &self.input);
         }
@@ -538,6 +564,10 @@ impl LauncherView {
                     d.look_want = id.clone();
                     cx.out.push(Out::Launcher(Ask::Look(id.clone())));
                 }
+            }
+            if let Some(at) = h.inside.as_ref().filter(|at| **at != d.inside_want) {
+                d.inside_want = at.clone();
+                cx.out.push(Out::Launcher(Ask::Inside(at.0.clone(), at.1)));
             }
             if matches!(mode, Mode::All | Mode::Apps) {
                 self.tint = match h.app {
@@ -557,9 +587,13 @@ impl LauncherView {
             Mode::Clip => cx.out.push(Out::Launcher(Ask::Clips { held: cx.st.launcher.thumbs.keys().cloned().collect() })),
             Mode::All => {
                 let had = cx.st.launcher.notes.clone();
-                cx.out.extend([Ask::Windows, Ask::Dirs, Ask::Words, Ask::Notes(had)].map(Out::Launcher));
+                cx.out.extend([Ask::Windows, Ask::Tabs, Ask::Dirs, Ask::Words, Ask::Notes(had)].map(Out::Launcher));
             }
-            Mode::Windows => cx.out.push(Out::Launcher(Ask::Windows)),
+            Mode::Windows => cx.out.extend([Ask::Windows, Ask::Tabs].map(Out::Launcher)),
+            Mode::Files => {
+                cx.st.launcher.files_want = self.input.clone();
+                cx.out.push(Out::Launcher(Ask::Files(self.input.clone(), true)));
+            }
             Mode::Dirs => cx.out.push(Out::Launcher(Ask::Dirs)),
             _ => {}
         }
@@ -684,14 +718,29 @@ impl LauncherView {
             }
             Act::Chat(c) => cx.out.push(Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), c.clone()])),
             Act::Note(p) => {
-                if let Some(address) = last_window(&["obsidian", "md.obsidian.Obsidian"]) {
-                    cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})")));
-                }
-                let url = format!("obsidian://open?path={}", percent(p).replace('+', "%20"));
-                cx.out.push(Out::Hypr(apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))));
+                cx.out.extend(open_note(p).into_iter().map(Out::Hypr));
+            }
+            Act::Jot(text) => cx.out.push(Out::Launcher(Ask::Jot(text.clone()))),
+            Act::Write(title) => cx.out.push(Out::Launcher(Ask::Write(title.clone()))),
+            Act::Tab(id) => cx.out.push(Out::Launcher(Ask::Show(id.clone()))),
+            // Ctrl+Enter shows where it is.
+            Act::File(p, line) => {
+                let q = apps::sh_quote(p);
+                cx.out.push(Out::Hypr(apps::exec(&match line {
+                    _ if self.alt => format!("nautilus --select {q}"),
+                    Some(n) => format!("edit +{n} {q}"),
+                    None => format!("xdg-open {q}"),
+                })));
             }
             Act::Do(what) => match *what {
                 What::List(m) => return self.pick(cx, m),
+                What::Type(s) => {
+                    self.input = s.into();
+                    self.pen.over(&self.input);
+                    self.pen.put(self.input.len(), false);
+                    self.typed(cx);
+                    return self.sync(cx);
+                }
                 // (What ends the session is asked for twice: here, and there.)
                 What::Power(i) if i > 1 => {
                     self.pick(cx, Mode::Power);
@@ -812,7 +861,8 @@ impl LauncherView {
         }
         // Typed, and nothing matches: a slashed lens where the first entry
         // would be, quiet and still. (The calculator answers in its own row.)
-        if rows.is_empty() && !self.input.trim().is_empty() && mode != Mode::Calc {
+        let looked = mode != Mode::Files || cx.st.launcher.files_for == self.input;
+        if rows.is_empty() && !self.input.trim().is_empty() && mode != Mode::Calc && looked {
             let (gw, gh) = dots::icon_sized_size(NO_MATCH, 3.0, 1.5);
             let (gx, gy) = if mode == Mode::Emoji {
                 let cell = ((mw - 40.0) / GRID_COLS as f32).floor();
@@ -1001,6 +1051,8 @@ impl LauncherView {
                 let from = text[..at.min(text.len())].rmatch_indices('\n').nth(3).map_or(0, |(n, _)| n + 1);
                 Some(text[from..].trim_end().to_string())
             })
+            // (Of a file the last one read, until this one is.)
+            .or_else(|| hit?.inside.as_ref().map(|_| d.inside.2.clone()))
             .unwrap_or_default();
         let glyph = hit.map_or("", |h| h.glyph);
         let colour = hit.and_then(|h| h.colour);
@@ -1467,6 +1519,43 @@ mod tests {
         v.key(&mut cx, &Key { code: keys::DELETE, ..Default::default() });
         assert!(matches!(cx.out.first(), Some(Out::Launcher(Ask::Delete(id))) if *id == ids[0]));
         assert_eq!(cx.st.launcher.clips.len(), ids.len() - 1);
+    }
+
+    #[test]
+    fn a_slash_looks_in_files_and_nothing_flickers_meanwhile() {
+        use super::super::{seek::Hit, Fact};
+        let mut st = crate::state::State { launcher: Data { mode: Mode::All, ..Default::default() }, ..Default::default() };
+        let (mut text, mut out) = (crate::ui::text::Text::default(), vec![]);
+        let mut cx = Cx { st: &mut st, text: &mut text, out: &mut out, now: Instant::now(), screen_w: 1920.0, screen_h: 1080.0 };
+        let mut v = LauncherView::new();
+        v.sync(&mut cx);
+        v.paste(&mut cx, "/lamp");
+        assert_eq!((cx.st.launcher.mode, v.input.as_str()), (Mode::Files, "lamp"));
+        assert!(cx.out.iter().any(|o| matches!(o, Out::Launcher(Ask::Files(q, true)) if q == "lamp")));
+        let hits = vec![Hit { path: "/home/someone/shell/lamp.rs".into(), line: None, lit: vec![0, 1, 2, 3] }, Hit { path: "/home/someone/shell/night.rs".into(), line: Some((41, "let lamp = Lamp::new(WARM);".into())), lit: vec![] }];
+        cx.st.launcher.apply(Fact::Files("lamp".into(), hits.clone()));
+        v.sync(&mut cx);
+        assert_eq!(cx.st.launcher.inside_want.1, 0);
+        cx.st.launcher.apply(Fact::Inside("/home/someone/shell/lamp.rs".into(), 0, "// A lamp\nuse crate::night;\n\npub struct Lamp {\n    on: bool,\n}".into()));
+        // One more letter: what was there stands until the new is.
+        cx.out.clear();
+        v.paste(&mut cx, "s");
+        assert!(matches!(&cx.out[..], [Out::Launcher(Ask::Files(q, false))] if q == "lamps"));
+        assert_eq!(v.list(cx.st).len(), 2);
+        cx.st.launcher.apply(Fact::Files("lam".into(), vec![]));
+        assert_eq!(v.list(cx.st).len(), 2, "a late answer to something else");
+        if let Some(d) = std::env::var_os("DOTSHELL_LOOK") {
+            let (w, h) = v.size(&mut cx);
+            v.draw(&mut cx, &mut Canvas::Cpu(Pixmap::new(1, 1).unwrap()));
+            cx.now += std::time::Duration::from_secs(1);
+            let mut pm = Canvas::Cpu(Pixmap::new(w, h).unwrap());
+            v.draw(&mut cx, &mut pm);
+            pm.pixmap().unwrap().save_png(std::path::PathBuf::from(d).join("files.png")).unwrap();
+        }
+        let r = v.list(cx.st).swap_remove(1);
+        cx.out.clear();
+        v.run(&mut cx, &r);
+        assert!(cx.out.iter().any(|o| matches!(o, Out::Hypr(c) if c.contains("edit +41 "))));
     }
 
     #[test]

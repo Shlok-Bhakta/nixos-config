@@ -24,6 +24,7 @@ enum Of {
     Wifi = 3,
     Pairing = 4,
     Sound = 5,
+    Note = 6,
     /// And up: one for each unit.
     Unit = 16,
 }
@@ -42,6 +43,8 @@ pub struct Warn {
     net: Option<(String, Online)>,
     pairing: Option<u32>,
     came: u32,
+    /// The note last added to.
+    note: String,
 }
 
 pub fn ours(id: u32) -> bool {
@@ -239,6 +242,15 @@ pub fn sound(st: &mut State) {
     }
 }
 
+/// Something was put on today's note, from the launcher; or could not be.
+pub fn noted(st: &mut State, text: String, at: Option<String>) {
+    let id = BASE + Of::Note as u32;
+    let Some(at) = at else { return say(st, id, "Notes", "That note could not be written".into(), text, false, &[]) };
+    st.warn.note = at;
+    let n = Notif { id, app: "Notes".into(), summary: "Added to today’s note".into(), body: text, actions: vec![("open".into(), "Open".into())], transient: true, timeout: 4000, ..Default::default() };
+    st.notifs.incoming(n, Instant::now());
+}
+
 /// Something pairs, and has a number to compare or to type.
 pub fn pairing(st: &mut State) {
     let id = BASE + Of::Pairing as u32;
@@ -267,6 +279,7 @@ pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
     let unit = st.warn.about.iter().find(|a| a.0 == id).map(|a| a.1.clone());
     match (key, unit) {
         ("signin", _) | ("default", _) if id == BASE + Of::Wifi as u32 => return Some(vec![Out::Net(crate::net::Ask::SignIn), Out::Spawn(vec!["xdg-open".into(), crate::net::SIGN_IN.into()])]),
+        ("open" | "default", _) if id == BASE + Of::Note as u32 => return Some(crate::launcher::open_note(&st.warn.note).into_iter().map(Out::Hypr).collect()),
         ("pair" | "no", _) => return Some(vec![Out::Bt(crate::bt::Ask::Answer(key == "pair"))]),
         ("save", _) => crate::machine::set_profile(st, Profile::Saver),
         ("big", _) => in_terminal("dust -d 3 ~ 2>/dev/null; echo; df -h /; read -r _"),

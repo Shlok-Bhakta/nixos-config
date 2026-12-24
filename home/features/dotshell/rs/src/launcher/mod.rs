@@ -1,17 +1,19 @@
 // Launcher.qml: a floating sheet with a pane down its left side and a list
 // on its right. Six lists share it, each with a tab: everything at once
 // (all.rs), apps, a calculator, the clipboard history, emoji and the power
-// menu. Five more are reached by typing a prefix into the first two: @ open windows, > a command, $ a
-// command in Ghostty, ? a web search, ~ folders zoxide knows. What outlives the window (the mode,
+// menu. Six more are reached by typing a prefix into the first two: @ open windows, > a command, $ a
+// command in Ghostty, ? a web search, ~ folders zoxide knows, / files by
+// name and by what is in them (seek.rs). What outlives the window (the mode,
 // sums, the clipboard as last read, launch and pick counts) is kept here in
 // State; the window itself is view.rs.
 pub mod all;
 pub mod apps;
 pub mod calc;
 pub mod emoji;
+pub mod seek;
 pub mod service;
 mod view;
-pub use view::{app_of, emblem_cells, to_browser};
+pub use view::{open_note, app_of, emblem_cells, to_browser};
 
 pub use service::{Ask, Fact};
 pub use view::LauncherView;
@@ -37,12 +39,13 @@ pub enum Mode {
     Term,
     Web,
     Dirs,
+    Files,
 }
 
 /// The lists with tabs, in tab order.
 pub const MODES: [Mode; 6] = [Mode::All, Mode::Apps, Mode::Calc, Mode::Clip, Mode::Emoji, Mode::Power];
 /// The lists a prefix opens.
-pub const PREFIXED: [Mode; 5] = [Mode::Windows, Mode::Run, Mode::Term, Mode::Web, Mode::Dirs];
+pub const PREFIXED: [Mode; 6] = [Mode::Windows, Mode::Run, Mode::Term, Mode::Web, Mode::Dirs, Mode::Files];
 
 impl Mode {
     pub fn parse(s: &str) -> Option<Mode> {
@@ -61,6 +64,7 @@ impl Mode {
             Mode::Term => "TERM",
             Mode::Web => "WEB",
             Mode::Dirs => "DIRS",
+            Mode::Files => "FILES",
         }
     }
     /// The character that opens it from the first two lists.
@@ -71,6 +75,7 @@ impl Mode {
             Mode::Term => Some('$'),
             Mode::Web => Some('?'),
             Mode::Dirs => Some('~'),
+            Mode::Files => Some('/'),
             _ => None,
         }
     }
@@ -115,6 +120,15 @@ pub struct Data {
     pub windows: Vec<Window>,
     /// zoxide's directories, best first, read when their list is entered.
     pub dirs: Vec<String>,
+    /// The browser's tabs, read with the windows.
+    pub tabs: Vec<seek::Tab>,
+    /// What files are asked for, those last found, and one of them from
+    /// inside (its path, the line, what is there).
+    pub files_want: String,
+    pub files_for: String,
+    pub files: Vec<seek::Hit>,
+    pub inside_want: (String, usize),
+    pub inside: (String, usize, String),
     /// Commands run from > and $, newest first.
     pub runs: Vec<String>,
     /// The notes in Obsidian's vaults, newest first; kept, and read again
@@ -168,6 +182,20 @@ impl Data {
             }
             Fact::Windows(list) => self.windows = list,
             Fact::Dirs(list) => self.dirs = list,
+            Fact::Tabs(list) => self.tabs = list,
+            // (Those of before stand until these are there.)
+            Fact::Files(q, list) => {
+                if q == self.files_want {
+                    (self.files, self.files_for) = (list, q);
+                }
+            }
+            Fact::Inside(path, line, text) => {
+                if (path.as_str(), line) == (self.inside_want.0.as_str(), self.inside_want.1) {
+                    self.inside = (path, line, text);
+                }
+            }
+            // (warn.rs says so.)
+            Fact::Noted(..) => {}
             Fact::Notes(list) => self.notes = list,
             Fact::Thumbs(new) => self.thumbs.extend(new),
             // A late reply, for an entry no longer chosen, is dropped.
@@ -194,6 +222,12 @@ impl Data {
         self.look = None;
         // Windows come and go; the next look reads them afresh.
         self.windows.clear();
+        self.tabs.clear();
+        self.files.clear();
+        self.files_want.clear();
+        self.files_for.clear();
+        self.inside_want = Default::default();
+        self.inside = Default::default();
     }
 
     /// DOTSHELL_DEMO=1's launcher: the apps, clips and pictures the

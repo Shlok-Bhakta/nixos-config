@@ -390,6 +390,7 @@ fn main() {
                 }
                 notify::Fact::Close(id) => app.st.notifs.close(id, notifs::CLOSED),
             },
+            Msg::Launcher(launcher::Fact::Noted(text, at)) => warn::noted(&mut app.st, text, at),
             Msg::Launcher(f) => app.st.launcher.apply(f),
             // Handled above.
             _ => {}

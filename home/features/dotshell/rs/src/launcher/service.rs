@@ -5,6 +5,7 @@
 // spoken to over D-Bus. Plain text is copied by the App itself.
 use super::all::Note;
 use super::apps::{self, Cells, Entry};
+use super::seek;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -35,6 +36,16 @@ pub enum Ask {
     Windows,
     /// zoxide's directories.
     Dirs,
+    /// The browser's tabs; and this one, to the front.
+    Tabs,
+    Show(String),
+    /// Files by name and by what they say; `true` looks first which there are.
+    Files(String, bool),
+    /// A file, from a little before this line.
+    Inside(String, usize),
+    /// A line for today's note; a note of its own by this name, and open it.
+    Jot(String),
+    Write(String),
     /// The notes in Obsidian's vaults, those already read given along.
     Notes(Arc<Vec<Note>>),
     /// The clipboard history's words, without its pictures.
@@ -66,6 +77,11 @@ pub enum Fact {
     Windows(Vec<super::Window>),
     Dirs(Vec<String>),
     Notes(Arc<Vec<Note>>),
+    Tabs(Vec<seek::Tab>),
+    Files(String, Vec<seek::Hit>),
+    Inside(String, usize, String),
+    /// What was written, and where; or None, it could not be.
+    Noted(String, Option<String>),
 }
 
 pub fn thumb_dir() -> PathBuf {
@@ -160,6 +176,44 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                     });
                 }
                 Ask::Windows => report(Fact::Windows(windows())),
+                Ask::Tabs => {
+                    std::thread::spawn(move || report(Fact::Tabs(seek::tabs())));
+                }
+                Ask::Show(tab) => {
+                    std::thread::spawn(move || seek::show(&tab));
+                }
+                Ask::Files(q, first) => {
+                    std::thread::spawn(move || {
+                        if let Some(list) = seek::files(&q, first) {
+                            report(Fact::Files(q, list));
+                        }
+                    });
+                }
+                Ask::Inside(path, line) => {
+                    std::thread::spawn(move || {
+                        let text = seek::inside(&path, line);
+                        report(Fact::Inside(path, line, text));
+                    });
+                }
+                Ask::Jot(text) => {
+                    std::thread::spawn(move || {
+                        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                        let done = vaults().first().and_then(|v| seek::jot(v, &text, t).ok());
+                        report(Fact::Noted(text, done.map(|p| p.to_string_lossy().into_owned())));
+                    });
+                }
+                Ask::Write(title) => {
+                    std::thread::spawn(move || match vaults().first().and_then(|v| seek::write(v, &title).ok()) {
+                        Some(p) => {
+                            // (Obsidian is to have seen that it is there.)
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            super::view::open_note(&p.to_string_lossy()).iter().for_each(|c| {
+                                crate::sources::dispatch(c);
+                            });
+                        }
+                        None => report(Fact::Noted(title, None)),
+                    });
+                }
                 Ask::Dirs => {
                     std::thread::spawn(move || {
                         let Ok(o) = Command::new("zoxide").args(["query", "--list"]).stdin(Stdio::null()).stderr(Stdio::null()).output() else { return };
@@ -178,7 +232,10 @@ fn vaults() -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
     let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(home).join(".config"));
     let Some(v) = std::fs::read(conf.join("obsidian/obsidian.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return vec![] };
-    v["vaults"].as_object().into_iter().flatten().filter_map(|(_, v)| Some(PathBuf::from(v["path"].as_str()?))).collect()
+    let mut all: Vec<_> = v["vaults"].as_object().into_iter().flatten().filter_map(|(_, v)| Some((v["open"].as_bool() != Some(true), -v["ts"].as_i64().unwrap_or(0), PathBuf::from(v["path"].as_str()?)))).collect();
+    // The one that is open first, then the one used last.
+    all.sort();
+    all.into_iter().map(|v| v.2).collect()
 }
 
 /// So much of a note is searched, and so many notes at the most.
