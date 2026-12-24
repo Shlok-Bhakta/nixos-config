@@ -150,8 +150,9 @@ impl Page {
             ns.bold = t.unread;
             ui.label(nx, y + 10.0, &t.name, ns, Some(room - ww - 8.0));
             ui.label(rx + rw - 14.0 - ww, y + 12.0, &when, small, None);
-            let flat = t.preview.replace('\n', " ");
-            ui.label(nx, y + 31.0, &flat, Style::new(12.5, if t.unread { SUBTEXT1 } else { SUBTEXT0 }), Some(room - if t.unread { 16.0 } else { 0.0 }));
+            let lost = self.errors.contains_key(&t.thread);
+            let flat = if lost { "Not sent".into() } else { t.preview.replace('\n', " ") };
+            ui.label(nx, y + 31.0, &flat, Style::new(12.5, if lost { RED } else if t.unread { SUBTEXT1 } else { SUBTEXT0 }), Some(room - if t.unread { 16.0 } else { 0.0 }));
             if t.unread {
                 ui.paint(|pm, _| rrect(pm, rx + rw - 22.0, y + 35.0, 8.0, 8.0, 4.0, BLUE));
             }

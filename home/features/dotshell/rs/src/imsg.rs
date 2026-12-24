@@ -47,6 +47,7 @@ pub struct Heard {
 pub struct Lost {
     pub n: u32,
     pub chat: String,
+    pub name: String,
     pub text: String,
     pub picture: Option<Arc<Vec<u8>>>,
     pub why: String,
@@ -263,15 +264,20 @@ pub fn say_to(chat: Option<String>, body: String, picture: Option<Arc<Vec<u8>>>)
 }
 
 static GOING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Those not sent, for a window that is gone by the time it is known.
+static LOST: std::sync::Mutex<Vec<Lost>> = std::sync::Mutex::new(vec![]);
 
-/// The window is closed: waits for what is still on its way, and lets it be
-/// said some other way if it did not go.
-pub fn leave() {
-    LEFT.store(true, Relaxed);
+/// The window is closed, having seen to `dealt` of those not sent: waits for
+/// what is still on its way, and lets it be said some other way if it did
+/// not go. So for `left` too, which was still there to be sent again.
+pub fn leave(dealt: u32, left: Vec<(String, String)>) {
     let t = Instant::now();
     while GOING.load(Relaxed) > 0 && t.elapsed() < Duration::from_secs(200) {
         std::thread::sleep(Duration::from_millis(50));
+    }
+    let late: Vec<Lost> = LOST.lock().map(|l| l.iter().filter(|l| l.n > dealt).cloned().collect()).unwrap_or_default();
+    for (name, text) in left.into_iter().chain(late.into_iter().map(|l| (l.name, l.text))) {
+        toast(&format!("Not sent to {name}"), if text.is_empty() { "A picture" } else { &text });
     }
 }
 
@@ -693,10 +699,11 @@ fn went(api: &Api, chat: &str, text: Option<&str>, since: i64, known: &[String])
     std::thread::sleep(Duration::from_millis(if cfg!(test) { 1 } else { 3000 }));
     let all = api.get(&format!("chat/{}/message?limit=15&sort=DESC&with=attachment,handle", enc(chat))).ok_or(())?;
     let is = |m: &&Value| {
-        let old = known.iter().any(|k| m["guid"].as_str() == Some(k)) || m["dateCreated"].as_i64().unwrap_or(0) < since - 120_000;
+        let old = known.iter().any(|k| m["guid"].as_str() == Some(k)) || m["dateCreated"].as_i64().unwrap_or(0) < since - 10_000;
         m["isFromMe"].as_bool() == Some(true) && !old && text.map_or_else(|| !sent(m).is_empty(), |t| written(m) == t.trim())
     };
-    Ok(all.as_array().into_iter().flatten().find(is).cloned())
+    // (There, but marked as failed: it did not.)
+    Ok(all.as_array().into_iter().flatten().find(is).filter(|m| m["error"].as_i64().unwrap_or(0) == 0).cloned())
 }
 
 /// `known`: the messages there were before.
@@ -760,7 +767,7 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
     std::thread::spawn(move || listen(events, tx));
 
     std::thread::spawn(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(90))).http_status_as_error(false).build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(Duration::from_secs(90))).http_status_as_error(false).build().into();
         let api = Api { cfg, agent };
         let mut st = Imsg::default();
         let mut book = Book::default();
@@ -832,16 +839,17 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         c.error = r.error.clone().unwrap_or_default();
                     }
                     if let Some(why) = r.error {
-                        if LEFT.load(Relaxed) {
-                            let name = st.threads.iter().find(|t| t.thread == chat).map_or("a message", |t| t.name.as_str());
-                            toast(&format!("Not sent to {name}"), &format!("{why}\n{text}"));
-                        }
+                        let name = st.threads.iter().find(|t| t.thread == chat).map_or_else(|| pretty(chat.trim_start_matches(NEW)), |t| t.name.clone());
                         let n = st.lost.last().map_or(0, |l| l.n) + 1;
-                        st.lost.push(Lost { n, chat, text, picture: picture.filter(|_| !r.pictured), why });
+                        st.lost.push(Lost { n, chat, name, text, picture: picture.filter(|_| !r.pictured), why });
                         let old = st.lost.len().saturating_sub(8);
                         st.lost.drain(..old);
+                        if let Ok(mut l) = LOST.lock() {
+                            l.clone_from(&st.lost);
+                        }
                     }
                     st.done += 1;
+                    send(st.clone());
                     GOING.fetch_sub(1, Relaxed);
                     if let Some(t) = threads(&api, &book) {
                         st.threads = t;
@@ -859,8 +867,10 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                     rename(&mut st);
                     let chat = of(&mut st.threads, &chat).map_or(chat, |t| t.thread.clone());
                     if let Some(m) = msg.as_ref() {
-                        if let Some(h) = message(m, &book).filter(|m| !m.outgoing) {
-                            let h = Heard { who: h.from, text: h.body, chat: chat.clone() };
+                        // (A heart on something is announced as well.)
+                        let text = if reaction(m) { written(m) } else { body(m) };
+                        if let Some(from) = m["handle"]["address"].as_str().filter(|_| !text.is_empty() && m["isFromMe"].as_bool() != Some(true)) {
+                            let h = Heard { who: book.who(from), text, chat: chat.clone() };
                             if st.heard.last() != Some(&h) {
                                 st.heard.push(h);
                                 let old = st.heard.len().saturating_sub(100);
@@ -1118,6 +1128,12 @@ pub mod tests {
         // (One that was there before is another.)
         let (api, t) = server(vec![(500, json!({ "status": 500 })), (200, there("look", "a"))]);
         assert_eq!(say(&api, "any;-;x", "look", None, &["a".into()]).error.unwrap(), "Not sent: the Mac said no");
+        t.join().unwrap();
+        // (And one that is there as failed did not go.)
+        let mut failed = there("look", "a");
+        failed["data"][0]["error"] = json!(22);
+        let (api, t) = server(vec![(500, json!({ "status": 500 })), (200, failed)]);
+        assert!(say(&api, "any;-;x", "look", None, &[]).error.is_some());
         t.join().unwrap();
         // It cannot be known: it says that.
         let (api, t) = server(vec![(500, json!({ "status": 500 })), (500, json!({}))]);

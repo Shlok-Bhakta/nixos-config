@@ -149,14 +149,16 @@ struct Page {
     /// Where something is on its way to, in turn; and why it did not get there.
     going: std::collections::VecDeque<String>,
     errors: HashMap<String, String>,
+    /// What came back that way, as it stands in the draft.
+    returned: HashMap<String, String>,
     /// So many are done with, and not sent, as far as has been seen to.
     done: u32,
     dealt: u32,
     /// One was asked for: no other is shown instead.
     asked: bool,
-    /// The clipboard is being read for this conversation; and Enter was
+    /// The clipboard is being read for these conversations; and Enter was
     /// pressed meanwhile.
-    pasting: Option<String>,
+    pasting: Vec<String>,
     after: bool,
     search: String,
     among: Among,
@@ -321,9 +323,10 @@ pub fn run(args: &[String]) -> i32 {
     let _ = std::fs::remove_file(pidfile());
     let _ = std::fs::remove_file(door());
     // Gone from the screen at once, but not before what was sent is.
+    let (dealt, left) = (m.dealt, m.left());
     drop(m);
     let _ = conn.flush();
-    imsg::leave();
+    imsg::leave(dealt, left);
     0
 }
 
@@ -377,9 +380,10 @@ impl Page {
             encl: HashMap::new(),
             going: Default::default(),
             errors: HashMap::new(),
+            returned: HashMap::new(),
             done: 0,
             dealt: 0,
-            pasting: None,
+            pasting: vec![],
             after: false,
             search: String::new(),
             among: Among::All,
@@ -393,11 +397,18 @@ impl Page {
 
     /// This conversation, from outside: as soon as it is known.
     fn want(&mut self, chat: String) {
-        self.wanted = Some(chat);
         if self.open.is_some() {
             self.click("shut");
         }
         self.search.clear();
+        self.focus = Focus::Draft;
+        self.drafts.remove("");
+        self.asked = true;
+        if chat == imsg::NONE {
+            // (Better than the one that happens to be open.)
+            self.go(String::new());
+        }
+        self.wanted = Some(chat);
         self.seek();
         self.dirty = true;
     }
@@ -408,7 +419,6 @@ impl Page {
         let to = self.known(&w).or_else(|| (w.starts_with(imsg::NEW) && self.st.up).then_some(w));
         if let Some(to) = to {
             self.wanted = None;
-            self.focus = Focus::Draft;
             // What was typed before it was there is for this one.
             if let Some(early) = self.drafts.remove("") {
                 self.drafts.entry(to.clone()).or_default().push_str(&early);
@@ -444,7 +454,8 @@ impl Page {
             if let Some(e) = self.errors.remove(&old) {
                 self.errors.insert(new.clone(), e);
             }
-            self.going.iter_mut().filter(|g| **g == old).for_each(|g| *g = new.clone());
+            self.returned.remove(&old);
+            self.going.iter_mut().chain(&mut self.pasting).filter(|g| **g == old).for_each(|g| *g = new.clone());
             if self.chat == old {
                 self.chat = new.clone();
                 if self.st.convo.as_ref().map_or(true, |c| c.thread != new) {
@@ -469,8 +480,13 @@ impl Page {
         for l in lost {
             self.dealt = l.n;
             let chat = self.known(&l.chat).unwrap_or(l.chat);
+            // Before what has been written since, after what came back before.
             let d = self.drafts.entry(chat.clone()).or_default();
-            *d = if d.is_empty() || l.text.is_empty() { format!("{}{d}", l.text) } else { format!("{}\n{d}", l.text) };
+            let was = self.returned.remove(&chat).filter(|r| self.errors.contains_key(&chat) && d.starts_with(r.as_str())).unwrap_or_default();
+            let since = d[was.len()..].trim_start_matches('\n').to_string();
+            let back = [was, l.text].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            *d = if back.is_empty() || since.is_empty() { format!("{back}{since}") } else { format!("{back}\n{since}") };
+            self.returned.insert(chat.clone(), back);
             if let Some(p) = l.picture.filter(|_| !self.encl.contains_key(&chat)) {
                 self.enclose(&chat, p);
             }
@@ -487,9 +503,16 @@ impl Page {
         self.dirty = true;
     }
 
+    /// What came back and is still waiting to be sent again: to whom, and it.
+    fn left(&self) -> Vec<(String, String)> {
+        let name = |c: &str| self.st.threads.iter().find(|t| t.thread == c).map_or_else(|| imsg::pretty(c.trim_start_matches(imsg::NEW)), |t| t.name.clone());
+        self.returned.iter().filter(|(c, _)| self.errors.contains_key(*c)).map(|(c, text)| (name(c), text.clone())).collect()
+    }
+
     /// Chosen by hand: and that is where one writes next.
     fn select(&mut self, chat: String) {
         self.wanted = None;
+        self.drafts.remove("");
         self.focus = Focus::Draft;
         self.go(chat);
     }
@@ -581,7 +604,7 @@ impl Page {
         if self.chat.is_empty() || self.thread().is_none() {
             return;
         }
-        if self.pasting.as_ref() == Some(&self.chat) {
+        if self.pasting.contains(&self.chat) {
             // (With what is being pasted.)
             self.after = true;
             return;
@@ -594,40 +617,47 @@ impl Page {
         self.draft().clear();
         self.back = 0.0;
         self.errors.remove(&self.chat);
+        self.returned.remove(&self.chat);
         self.going.push_back(self.chat.clone());
         imsg::say_to(Some(self.chat.clone()), body, picture);
     }
 
     /// To go with what is written here; if it is a picture at all.
-    fn enclose(&mut self, chat: &str, data: Arc<Vec<u8>>) {
-        if let Some(pm) = album::decode(&data, (240, 120)).filter(|_| !chat.is_empty()) {
-            self.encl.insert(chat.into(), (data, Pic::new(pm)));
-        }
+    fn enclose(&mut self, chat: &str, data: Arc<Vec<u8>>) -> bool {
         self.dirty = true;
+        let pm = album::decode(&data, (240, 120));
+        pm.map(|pm| self.encl.insert(chat.into(), (data, Pic::new(pm)))).is_some()
     }
 
     /// The clipboard, as it was for `chat`, or for the search line.
     fn pasted(&mut self, chat: Option<String>, got: Result<String, Vec<u8>>) {
-        self.pasting = None;
-        let after = std::mem::take(&mut self.after);
-        match (chat, got) {
-            (None, Ok(text)) if self.focus == Focus::Search => self.type_text(&text),
-            (None, _) => {}
-            (Some(chat), Ok(text)) => {
-                let text = plain(&text);
-                self.drafts.entry(chat.clone()).or_default().push_str(&text);
-                if after && chat == self.chat {
-                    self.send();
-                }
-            }
-            (Some(chat), Err(picture)) => {
-                self.enclose(&chat, Arc::new(picture));
-                if after && chat == self.chat {
-                    self.send();
-                }
-            }
-        }
         self.dirty = true;
+        let Some(chat) = chat else {
+            if let (Focus::Search, Ok(text)) = (self.focus, got) {
+                self.type_text(&text);
+            }
+            return;
+        };
+        let chat = self.known(&chat).unwrap_or(chat);
+        if let Some(i) = self.pasting.iter().position(|p| *p == chat) {
+            self.pasting.remove(i);
+        }
+        if chat.is_empty() {
+            return;
+        }
+        let after = std::mem::take(&mut self.after);
+        let there = match got {
+            Ok(text) => {
+                self.drafts.entry(chat.clone()).or_default().push_str(&plain(&text));
+                true
+            }
+            Err(picture) => self.enclose(&chat, Arc::new(picture)),
+        };
+        if !there {
+            self.errors.insert(chat, "This picture can't be sent".into());
+        } else if after && chat == self.chat {
+            self.send();
+        }
     }
 
     /// The conversation above or below in the list.
@@ -663,6 +693,8 @@ impl Page {
 
     fn key(&mut self, k: Key) {
         self.busy();
+        // (More is being written, or it is called off: Enter comes again.)
+        self.after = false;
         let is = |codes: &[u32]| codes.contains(&k.code);
         if let Some(open) = self.open.clone().filter(|_| !(k.ctrl && is(&[keys::Q, keys::W]))) {
             // (A picture is looked at: nothing is typed behind it.)
@@ -703,16 +735,18 @@ impl Page {
             } else if self.encl.remove(&self.chat).is_none() && !self.chat.is_empty() {
                 self.draft().clear();
                 self.errors.remove(&self.chat);
+                self.returned.remove(&self.chat);
+                self.pasting.clear();
             }
         } else if is(&[keys::ENTER, keys::KPENTER]) {
             match self.focus {
                 // The first match, and on to typing in it.
                 Focus::Search => {
+                    // (None: nor is it left for whoever is open, unlooked at.)
                     if let Some(g) = self.shown().first().map(|t| t.thread.clone()) {
                         self.select(g);
+                        self.search.clear();
                     }
-                    self.search.clear();
-                    self.focus = Focus::Draft;
                 }
                 Focus::Draft if k.shift => self.type_text("\n"),
                 Focus::Draft => self.send(),
@@ -854,7 +888,7 @@ impl Msgs {
         }
         let mut got: Vec<u8> = vec![];
         let chat = (self.focus == Focus::Draft).then(|| self.chat.clone());
-        self.pasting = chat.clone();
+        self.pasting.extend(chat.clone());
         let src = smithay_client_toolkit::reexports::calloop::generic::Generic::new(fd, smithay_client_toolkit::reexports::calloop::Interest::READ, smithay_client_toolkit::reexports::calloop::Mode::Level);
         let _ = self.lp.insert_source(src, move |_, fd, m: &mut Msgs| {
             let mut buf = [0u8; 65536];
@@ -1227,6 +1261,16 @@ mod tests {
         p.search = "sam".into();
         p.want("any;+;chat77".into());
         assert_eq!((p.chat.as_str(), p.search.as_str()), ("any;+;chat77", ""));
+        // Also from under a picture.
+        p.want("any;-;+15555550101".into());
+        p.look(Sent { guid: "wide".into(), mime: "image/png".into(), ..Default::default() });
+        p.want("any;+;chat77".into());
+        assert!(p.open.is_none() && p.chat == "any;+;chat77");
+        // Not to be told which: not the one that happens to be open.
+        p.want(imsg::NONE.into());
+        typed(&mut p, "hey\n");
+        p.update(p.st.clone());
+        assert!(p.chat.is_empty() && p.going.is_empty());
         p.want("new:+15555550140".into());
         assert_eq!((p.chat.as_str(), p.thread().unwrap().name.as_str()), ("new:+15555550140", "Samira Lund"));
         p.want("new:+15555550102".into());
@@ -1254,6 +1298,16 @@ mod tests {
         p.update(crate::imsg::tests::told());
         typed(&mut p, "bin");
         assert!(p.search == "robin" && p.drafts.values().all(|d| d.is_empty()));
+        // Nobody goes by that: and it is not said to whoever is open.
+        typed(&mut p, "x\nhey\n");
+        assert!(p.focus == Focus::Search && p.going.is_empty() && p.search == "robinxhey");
+        // Typed for one who is not there yet, and another chosen: for neither.
+        let mut p = Page::new(true, Some("any;-;+15555550177".into()), Album::new(|_| {}));
+        typed(&mut p, "hey ");
+        p.update(crate::imsg::tests::told());
+        p.select("any;+;chat77".into());
+        p.want("any;-;+15555550102".into());
+        assert!(p.drafts.values().all(|d| d.is_empty()));
         // Asked for one, and typed before it was there: for that one.
         let mut p = Page::new(true, Some("any;+;chat77".into()), Album::new(|_| {}));
         typed(&mut p, "hey ");
@@ -1284,7 +1338,7 @@ mod tests {
         }
         // Pasted for one, there after another was chosen.
         let mut p = page();
-        p.pasting = Some(p.chat.clone());
+        p.pasting = vec![p.chat.clone()];
         let a = p.chat.clone();
         p.select("any;+;chat77".into());
         p.pasted(Some(a.clone()), Ok("a link".into()));
@@ -1338,9 +1392,16 @@ mod tests {
         assert!(p.encl.is_empty());
         // Enter before the clipboard has been read is for the picture too.
         p.type_text("this one");
-        p.pasting = Some(here.clone());
+        p.pasting = vec![here.clone()];
         p.send();
         assert!(p.draft() == "this one" && p.after);
+        // (Called off, or none at all: not sent.)
+        p.type_text("");
+        p.key(Key { code: keys::LEFT, ..Default::default() });
+        p.pasted(Some(here.clone()), Err(b"no picture".to_vec()));
+        assert!(p.draft() == "this one" && p.going.is_empty() && p.errors.len() == 1);
+        p.pasting = vec![here.clone()];
+        p.send();
         p.pasted(Some(here.clone()), Err(png.to_vec()));
         assert!(p.draft().is_empty() && p.encl.is_empty() && p.going.len() == 1);
         p.going.clear();
@@ -1357,17 +1418,23 @@ mod tests {
         p.select("any;-;+15555550101".into());
         let mut st = p.st.clone();
         st.done += 1;
-        st.lost.push(imsg::Lost { n: 1, chat: here.clone(), text: "this one".into(), picture: Some(png), why: "Not sent: the Mac said no".into() });
+        st.lost.push(imsg::Lost { n: 1, chat: here.clone(), name: "them".into(), text: "this one".into(), picture: Some(png), why: "Not sent: the Mac said no".into() });
         p.update(st.clone());
         assert!(p.going.is_empty() && p.draft().is_empty() && !p.encl.contains_key(&p.chat));
         talk(&mut p, &here);
         assert!(p.encl.len() == 1 && p.draft() == "this one\nand this");
         look(&mut p, "unsent");
+        // Another one that did not go comes after the first.
+        let mut two = st.clone();
+        two.lost.push(imsg::Lost { n: 2, chat: here.clone(), name: "them".into(), text: "nor this".into(), picture: None, why: "Not sent: no".into() });
+        p.update(two);
+        assert_eq!(p.draft(), "this one\nnor this\nand this");
+        assert_eq!(p.left()[0].1, "this one\nnor this");
         // Once: thrown away, it stays away.
         p.key(Key { code: keys::ESC, ..Default::default() });
         p.key(Key { code: keys::ESC, ..Default::default() });
         p.update(st);
-        assert!(p.encl.is_empty() && p.draft().is_empty() && p.errors.is_empty());
+        assert!(p.encl.is_empty() && p.draft().is_empty() && p.errors.is_empty() && p.left().is_empty());
     }
 
     #[test]
