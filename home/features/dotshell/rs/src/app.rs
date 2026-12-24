@@ -52,6 +52,8 @@ pub enum Kind {
     /// The dropdown another one replaced, still on screen under it until
     /// that one's first frame has shown: no gap between the two.
     Gone,
+    /// The night light's moon beside the settings (night.rs).
+    Moon,
     /// A dropdown or a tip that was closed: its last picture, fading.
     Fading,
     Toasts,
@@ -130,7 +132,7 @@ pub struct Win {
     pub monitor: String,
     pub screen_w: f32,
     pub screen_h: f32,
-    spec: Spec,
+    pub spec: Spec,
     asked: (u32, u32),
     size: (u32, u32),
     configured: bool,
@@ -215,6 +217,7 @@ pub struct App {
     pub cut: crate::cut::Hold,
     /// The focus grab and the surface kind it closes when cleared.
     grab: Option<(grab::Grab, Kind)>,
+    pub lamp: crate::night::Lamp,
     pub wins: Vec<Win>,
     /// Those that were there after the last round of drawing.
     stood: Vec<ObjectId>,
@@ -295,6 +298,7 @@ impl App {
             _lock: globals.bind::<crate::lock_notify::Notifier, _, _>(&qh, 1..=1, ()).ok().map(|n| n.get_lock_notification(&qh, ())),
             cut: Default::default(),
             grab: None,
+            lamp: Default::default(),
             wins: vec![],
             stood: vec![],
             dialogs: Default::default(),
@@ -453,8 +457,8 @@ impl App {
             }
             self.dirty_all();
         }
-        if matches!(kind, Kind::Panel | Kind::Tip) {
-            self.fade_out(|w| w.kind == kind);
+        if matches!(kind, Kind::Panel | Kind::Tip | Kind::Moon) {
+            self.fade_out(|w| w.kind == kind || kind == Kind::Panel && w.kind == Kind::Moon);
         } else {
             self.wins.retain(|w| w.kind != kind);
         }
@@ -931,6 +935,7 @@ impl App {
                 Out::Unwrite => crate::bench::film::write::off(self),
                 Out::Changed => self.dirty_all(),
                 Out::Copy(text) => self.copy(text),
+                Out::Night => crate::night::set(self, None),
                 Out::Hush(pw) => self.copy_secret(pw),
                 Out::Wifi(ssid, pw) => crate::pocket::wifi(self, &ssid, &pw),
                 Out::Photo(p) => self.copy_picture(crate::contact::hand::photo(p)),
@@ -1002,6 +1007,7 @@ impl App {
             crate::phone::ask(crate::phone::Ask::Refresh);
         }
         self.open(Kind::Panel, output, view);
+        crate::night::hang(self);
         self.grab_for(Kind::Panel);
         self.dirty_all();
     }
@@ -1010,6 +1016,16 @@ impl App {
     pub fn grab_print(&mut self) {
         if let Some((g, _)) = self.grab.as_ref().filter(|g| g.1 == Kind::Panel) {
             for w in self.wins.iter().filter(|w| w.kind == Kind::Print) {
+                g.add_surface(w.layer.wl_surface());
+            }
+            g.commit();
+        }
+    }
+
+    /// Nor is one on the moon.
+    pub fn grab_moon(&mut self) {
+        if let Some((g, _)) = self.grab.as_ref().filter(|g| g.1 == Kind::Panel) {
+            for w in self.wins.iter().filter(|w| w.kind == Kind::Moon) {
                 g.add_surface(w.layer.wl_surface());
             }
             g.commit();
@@ -1025,7 +1041,7 @@ impl App {
         let Some(m) = &self.grabs else { return };
         let g = m.create_grab(&self.qh, ());
         for w in &self.wins {
-            if w.kind == Kind::Bar || w.kind == kind || (kind == Kind::Panel && w.kind == Kind::Print) {
+            if w.kind == Kind::Bar || w.kind == kind || (kind == Kind::Panel && matches!(w.kind, Kind::Print | Kind::Moon)) {
                 g.add_surface(w.layer.wl_surface());
             }
         }
@@ -1181,6 +1197,8 @@ impl App {
                 }
                 self.dirty_all();
             }
+            ["night"] => crate::night::set(self, None),
+            ["night", to @ ("on" | "off")] => crate::night::set(self, Some(*to == "on")),
             ["caffeinate", to @ ("on" | "off" | "super")] => {
                 use crate::dbus::{Ask, Awake};
                 if *to == "super" && !self.st.bar.plugged {
@@ -1440,6 +1458,7 @@ impl OutputHandler for App {
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let monitor = self.monitor_of(&output);
         self.open(Kind::Bar, output, Box::new(crate::bar::BarView::new(monitor)));
+        crate::night::tick(self);
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let name = self.monitor_of(&output);

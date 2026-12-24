@@ -10,6 +10,7 @@ pub struct State {
     pub sound: crate::audio::Sound,
     /// Wi-Fi networks, VPNs, traffic.
     pub net: crate::net::Net,
+    pub night: crate::night::Night,
     /// Bluetooth adapter and devices.
     pub bt: crate::bt::Bt,
     /// The media player.

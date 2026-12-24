@@ -93,6 +93,8 @@ pub enum Out {
     Close,
     /// Close the open dropdown, whoever asks.
     ClosePanel,
+    /// The night light, on or off.
+    Night,
     /// Open or close a dropdown under x on this monitor.
     Panel(String, f32),
     /// Run a program, detached.

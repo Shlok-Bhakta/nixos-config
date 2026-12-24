@@ -51,6 +51,7 @@ mod kbd;
 mod keybed;
 mod media;
 mod net;
+mod night;
 mod machine;
 mod notifs;
 mod notify;
@@ -487,6 +488,7 @@ fn main() {
         app.st.notifs.keep();
         // A running timer rides on this check rather than waking on its own.
         timer::tick(app);
+        night::tick(app);
         // A lock nobody told us of (no lock-notify): no print outlives it.
         if (contact::hand::any(app) || app.shot.is_some()) && idle::locked() {
             contact::purge(app);

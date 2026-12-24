@@ -247,7 +247,7 @@ fn weather(st: &State, n: i32) -> Option<Wx> {
 /// Sunrise and sunset in minutes: the forecast's, or worked out from the
 /// latitude (35°N when nobody has said) with noon at 12, an hour later
 /// under daylight saving.
-fn sun(st: &State, n: i32) -> (i32, i32) {
+pub fn sun(st: &State, n: i32) -> (i32, i32) {
     let (from, to) = (midnight(n), midnight(n + 1));
     if let Some(d) = st.weather.daily.iter().find(|d| d.sunrise >= from && d.sunrise < to) {
         return (minute(d.sunrise), minute(d.sunset));
