@@ -26,6 +26,7 @@ enum Of {
     Sound = 5,
     Note = 6,
     Gear = 7,
+    Unsent = 8,
     /// And up: one for each unit.
     Unit = 16,
 }
@@ -59,6 +60,14 @@ pub struct Warn {
     pub meddled: Option<Instant>,
     /// The network last told not to have let us in.
     shut: Option<Instant>,
+    /// The same of a VPN, and of something over Bluetooth.
+    vpn: Option<Instant>,
+    apart: Option<Instant>,
+    /// The last message told not to have gone, and to whom it was.
+    unsent: u32,
+    whom: String,
+    /// Asked for on a notification, so to be told what came of it.
+    pub saving: bool,
     /// The output that plays, by its own name.
     heard: String,
 }
@@ -313,6 +322,10 @@ pub fn link(app: &mut App) {
             crate::tip::say(app, &refused_says(&r));
         }
     }
+    if let Some((name, at)) = app.st.net.vpn_failed.clone().filter(|f| app.st.warn.vpn != Some(f.1)) {
+        app.st.warn.vpn = Some(at);
+        crate::tip::say(app, &format!("The VPN didn’t connect  ·  {name}"));
+    }
     let is = now(&app.st);
     if app.st.warn.link.as_ref() == Some(&is) || std::mem::replace(&mut app.st.warn.linking, true) {
         return;
@@ -330,6 +343,33 @@ pub fn link(app: &mut App) {
         }
         TimeoutAction::Drop
     });
+}
+
+/// Bluetooth did not do what was asked of it, and the page that says why is
+/// closed by now.
+pub fn apart(app: &mut App) {
+    let Some((at, what)) = apart_says(&app.st.bt).filter(|(at, _)| app.st.warn.apart.is_none_or(|t| t < *at)) else { return };
+    app.st.warn.apart = Some(at);
+    if !app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel) {
+        crate::tip::say(app, &what);
+    }
+}
+
+fn apart_says(bt: &crate::bt::Bt) -> Option<(Instant, String)> {
+    let gone = bt.devices.iter().filter_map(|d| d.failed.map(|(at, why)| (at, format!("{why}  ·  {}", d.name))));
+    gone.chain(bt.stuck.map(|at| (at, "Bluetooth didn’t come on".into()))).max_by_key(|f| f.0)
+}
+
+/// A message written on the phone's page did not go, and that is closed: it
+/// is to be found among the notifications, and a click on it goes there.
+pub fn unsent(st: &mut State, seen: bool) {
+    let Some(l) = st.imsg.lost.last().filter(|l| l.n > st.warn.unsent).cloned() else { return };
+    st.warn.unsent = l.n;
+    if !seen {
+        st.warn.whom = l.chat;
+        let text = if l.text.is_empty() { "A picture".into() } else { l.text };
+        say(st, BASE + Of::Unsent as u32, "Messages", format!("Not sent to {}", l.name), text, false, &[("default", "")]);
+    }
 }
 
 fn refused_says(r: &crate::join::Refused) -> String {
@@ -424,7 +464,13 @@ pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
         ("signin", _) | ("default", _) if id == BASE + Of::Wifi as u32 => return Some(vec![Out::Net(crate::net::Ask::SignIn), Out::Web(crate::net::SIGN_IN.into())]),
         ("open" | "default", _) if id == BASE + Of::Note as u32 => return Some(crate::launcher::to_note(&st.warn.note)),
         ("pair" | "no", _) => return Some(vec![Out::Bt(crate::bt::Ask::Answer(key == "pair"))]),
-        ("save", _) => crate::machine::set_profile(st, Profile::Saver),
+        ("default", _) if id == BASE + Of::Unsent as u32 => {
+            return Some(vec![Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), st.warn.whom.clone()])])
+        }
+        ("save", _) => {
+            crate::machine::set_profile(st, Profile::Saver);
+            st.warn.saving = st.machine.profile_want.is_some();
+        }
         ("big", _) => in_terminal("dust -d 3 ~ 2>/dev/null; echo; df -h /; read -r _"),
         ("again", Some(u)) => {
             // (The system's own ask for a finger or the password.)
@@ -527,6 +573,29 @@ mod tests {
         assert_eq!(at(0.05, false, true), ["Buds at 5%"]);
         assert!(at(0.8, false, true).is_empty());
         assert_eq!(at(0.15, false, true), ["Buds at 15%"]);
+    }
+
+    #[test]
+    fn what_bluetooth_would_not_do_is_told() {
+        let (t, dev) = (Instant::now(), |failed| crate::bt::Device { name: "Buds".into(), failed, ..Default::default() });
+        let bt = |devices, stuck| crate::bt::Bt { devices, stuck, ..Default::default() };
+        assert_eq!(apart_says(&bt(vec![dev(None)], None)), None);
+        assert_eq!(apart_says(&bt(vec![dev(None), dev(Some((t, "Not in range")))], None)), Some((t, "Not in range  ·  Buds".into())));
+        assert_eq!(apart_says(&bt(vec![], Some(t))).unwrap().1, "Bluetooth didn’t come on");
+    }
+
+    #[test]
+    fn a_message_that_did_not_go_is_told_once() {
+        let mut st = State::default();
+        let lost = |n, text: &str| crate::imsg::Lost { n, chat: "chat".into(), name: "Ada".into(), text: text.into(), picture: None, why: "no".into() };
+        st.imsg.lost.push(lost(1, "hello"));
+        unsent(&mut st, true);
+        unsent(&mut st, false);
+        assert!(said(&st).is_empty(), "seen where it was written");
+        st.imsg.lost.push(lost(2, ""));
+        unsent(&mut st, false);
+        assert_eq!(said(&st), [("Not sent to Ada".to_string(), false)]);
+        assert!(matches!(action(&mut st, BASE + Of::Unsent as u32, "default").as_deref(), Some([Out::Spawn(c)]) if c[1..] == ["messages", "chat"]));
     }
 
     #[test]

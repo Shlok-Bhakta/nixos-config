@@ -392,8 +392,11 @@ impl Panel for Phone {
             _ if pick("btpair").is_some() => r.bt_devices.get(pick("btpair").unwrap()).map(|d| Out::Phone(Ask::BtPair(d.address.clone()))),
             "answer" => Some(Out::Phone(Ask::Answer)),
             "hangup" => Some(Out::Phone(Ask::HangUp)),
-            "here" => Some(Out::Phone(Ask::Hear(true))),
-            "there" => Some(Out::Phone(Ask::Hear(false))),
+            "here" | "there" => {
+                let here = id == "here";
+                cx.out.push(Out::Say(if here { "Moving the call here" } else { "Moving the call to the phone" }.into()));
+                Some(Out::Phone(Ask::Hear(here)))
+            }
             "share" => {
                 cx.out.push(Out::Say("Sending the clipboard to the phone".into()));
                 Some(Out::Phone(Ask::ShareClipboard))

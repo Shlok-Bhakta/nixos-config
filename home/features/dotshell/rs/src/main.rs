@@ -334,6 +334,8 @@ fn main() {
                 app.st.imsg = f;
                 app.st.imsg_rev += 1;
                 imsg::twice::settle(app, false);
+                let seen = app.wins.iter().any(|w| w.kind == app::Kind::Panel) && app.st.phone.convo.is_some();
+                warn::unsent(&mut app.st, seen);
                 phone::merge(&mut app.st);
                 return app.dirty_all();
             }
@@ -387,6 +389,7 @@ fn main() {
                 app.st.bt = b;
                 warn::pairing(&mut app.st);
                 warn::gear(&mut app.st);
+                warn::apart(app);
             }
             Msg::Media(m) => {
                 d.media = m.has;

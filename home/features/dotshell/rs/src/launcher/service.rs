@@ -144,7 +144,12 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                     });
                 }
                 Ask::Delete(id) => {
-                    std::thread::spawn(move || delete(&id));
+                    let s = report.clone();
+                    std::thread::spawn(move || {
+                        if !delete(&id) {
+                            s(Fact::Told("That could not be deleted".into()));
+                        }
+                    });
                 }
                 Ask::CopyClip(id) => {
                     std::thread::spawn(move || {
@@ -374,20 +379,23 @@ const FEW: usize = 5;
 /// How far back a picture that was just taken is looked for.
 const RECENT: usize = 6;
 
-fn delete(id: &str) {
+/// Whether it is gone.
+fn delete(id: &str) -> bool {
     let out = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
     let what = out("cliphist", &["decode", id]);
+    let mut gone = false;
     if let Ok(mut c) = Command::new("cliphist").arg("delete").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         // (It goes by the number before the tab.)
         if let Some(mut to) = c.stdin.take() {
             let _ = to.write_all(format!("{id}\t\n").as_bytes());
         }
-        let _ = c.wait();
+        gone = c.wait().is_ok_and(|s| s.success());
     }
     let _ = std::fs::remove_file(thumb_dir().join(format!("{id}.img")));
     if what.is_some_and(|w| !w.is_empty() && out("wl-paste", &["--no-newline"]).is_some_and(|now| now == w)) {
         let _ = Command::new("wl-copy").arg("--clear").status();
     }
+    gone
 }
 
 /// Takes these pictures out of the history. Only what is the same to the last

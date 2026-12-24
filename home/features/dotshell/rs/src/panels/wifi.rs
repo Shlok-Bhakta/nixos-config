@@ -243,7 +243,7 @@ impl Panel for Wifi {
     fn ui(&mut self, ui: &mut Ui, st: &State) {
         let n = &st.net;
         for (i, v) in n.vpns.iter().enumerate() {
-            kit::row(ui, &Row { id: &format!("vpn{i}"), name: &v.name, sub: &v.kind, on: v.active, ..Default::default() });
+            kit::row(ui, &Row { id: &format!("vpn{i}"), name: &v.name, sub: if v.coming { "Connecting…" } else { &v.kind }, on: v.active, ..Default::default() });
         }
         if !n.vpns.is_empty() {
             kit::rule(ui);

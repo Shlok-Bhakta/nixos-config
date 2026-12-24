@@ -513,6 +513,9 @@ pub fn apply(app: &mut App, f: Fact) {
                 m.profile_failed = (got != set).then(|| (p, std::time::Instant::now()));
             }
             m.profile = got;
+            if set.is_some() && std::mem::take(&mut app.st.warn.saving) {
+                crate::tip::say(app, if got == set { "Saving power" } else { "Power saving didn’t come on" });
+            }
             if app.st.bar.profile != got {
                 app.st.bar.profile = got;
                 app.dirty_all();

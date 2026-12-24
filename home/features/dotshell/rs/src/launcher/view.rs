@@ -749,14 +749,15 @@ impl LauncherView {
                     Some(address) => cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))),
                     None => cx.out.push(Out::Opening("Browser".into())),
                 }
-                cx.out.push(Out::Hypr(apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))));
+                cx.out.push(Out::Hypr(apps::exec(&apps::opened(&format!("xdg-open {}", apps::sh_quote(&url)), "The page"))));
             }
             Act::Dir(p) => {
                 let q = apps::sh_quote(p);
                 // Picked here counts as a visit, as cd would.
                 let open = if self.alt { format!("ghostty --working-directory={q}") } else { format!("nautilus --new-window {q}") };
-                cx.out.push(Out::Hypr(apps::exec(&format!("zoxide add {q}; {open}"))));
-                cx.out.push(Out::Opening(p.rsplit('/').next().unwrap_or("it").into()));
+                let name = p.rsplit('/').next().unwrap_or("it");
+                cx.out.push(Out::Hypr(apps::exec(&apps::opened(&format!("zoxide add {q}; {open}"), name))));
+                cx.out.push(Out::Opening(name.into()));
             }
             Act::Chat(c) => cx.out.push(Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), c.clone()])),
             Act::Note(p) => {
@@ -769,12 +770,14 @@ impl LauncherView {
             // Ctrl+Enter shows where it is.
             Act::File(p, line) => {
                 let q = apps::sh_quote(p);
-                cx.out.push(Out::Hypr(apps::exec(&match line {
+                let name = p.rsplit('/').next().unwrap_or("it");
+                let open = match line {
                     _ if self.alt => format!("nautilus --select {q}"),
                     Some(n) => format!("edit +{n} {q}"),
                     None => format!("xdg-open {q}"),
-                })));
-                cx.out.push(Out::Opening(p.rsplit('/').next().unwrap_or("it").into()));
+                };
+                cx.out.push(Out::Hypr(apps::exec(&apps::opened(&open, name))));
+                cx.out.push(Out::Opening(name.into()));
             }
             Act::Do(what) => match *what {
                 What::List(m) => return self.pick(cx, m),

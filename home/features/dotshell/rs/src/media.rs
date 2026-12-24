@@ -24,6 +24,16 @@ pub struct Media {
     /// Seconds.
     pub length: f64,
     pub position: f64,
+    /// What it lets one do.
+    pub can: Can,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Can {
+    pub toggle: bool,
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +78,11 @@ const STEP: f64 = 5.0;
 const DOING: Duration = Duration::from_millis(1800);
 
 pub fn key(app: &mut App, k: Key) {
+    if app.st.media.has {
+        if let Some(no) = cannot(k, &app.st.media) {
+            return say(app, no);
+        }
+    }
     let _ = app.services.media.try_send(match k {
         Key::Toggle => Ask::Toggle,
         Key::Next => Ask::Next,
@@ -79,6 +94,17 @@ pub fn key(app: &mut App, k: Key) {
         return say(app, "Nothing is playing");
     }
     app.st.media_key = Some((k, Instant::now()));
+}
+
+/// Why a key can do nothing, if it can't.
+fn cannot(k: Key, m: &Media) -> Option<&'static str> {
+    match k {
+        Key::Toggle if !m.can.toggle => Some(if m.playing { "This can’t be paused" } else { "This can’t be played from here" }),
+        Key::Next if !m.can.next => Some("There is no next one"),
+        Key::Previous if !m.can.previous => Some("There is no previous one"),
+        Key::Forward | Key::Back if !m.can.seek => Some("This can’t be wound"),
+        _ => None,
+    }
 }
 
 /// Another picture of what plays.
@@ -137,10 +163,6 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 struct Player {
     bus: String,
     track: Option<OwnedObjectPath>,
-    can_toggle: bool,
-    can_next: bool,
-    can_prev: bool,
-    can_seek: bool,
 }
 
 fn micros(v: Option<&OwnedValue>) -> Option<f64> {
@@ -175,6 +197,7 @@ async fn read(c: &Connection, mem: &mut Memory) -> (Media, Player) {
     let meta: Props = prop(p, "Metadata").unwrap_or_default();
     let playing = prop::<String>(p, "PlaybackStatus").as_deref() == Some("Playing");
     let artist = prop::<Vec<String>>(&meta, "xesam:artist").map(|a| a.join(", ")).or_else(|| prop::<String>(&meta, "xesam:artist")).unwrap_or_default();
+    let can = |k: &str| prop::<bool>(p, k) == Some(true);
     out.0 = Media {
         has: true,
         playing,
@@ -184,16 +207,12 @@ async fn read(c: &Connection, mem: &mut Memory) -> (Media, Player) {
         app: get::<String>(c, bus, PATH, "org.mpris.MediaPlayer2", "Identity").await.unwrap_or_default(),
         length: micros(meta.get("mpris:length")).unwrap_or(0.0) / 1e6,
         position: micros(p.get("Position")).unwrap_or(0.0) / 1e6,
+        can: Can { toggle: can(if playing { "CanPause" } else { "CanPlay" }), next: can("CanGoNext"), previous: can("CanGoPrevious"), seek: can("CanSeek") },
     };
-    let can = |k: &str| prop::<bool>(p, k) == Some(true);
     out.1 = Player {
         bus: bus.clone(),
         track: prop::<OwnedObjectPath>(&meta, "mpris:trackid")
             .or_else(|| prop::<String>(&meta, "mpris:trackid").and_then(|s| OwnedObjectPath::try_from(s).ok())),
-        can_toggle: if playing { can("CanPause") } else { can("CanPlay") },
-        can_next: can("CanGoNext"),
-        can_prev: can("CanGoPrevious"),
-        can_seek: can("CanSeek"),
     };
     out
 }
@@ -266,10 +285,10 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
                                     (media, pl) = read(&c, &mut mem).await;
                                 }
                             }
-                            Ask::Toggle if pl.can_toggle => call("PlayPause").await,
-                            Ask::Next if pl.can_next => call("Next").await,
-                            Ask::Previous if pl.can_prev => call("Previous").await,
-                            Ask::Seek(f) if pl.can_seek && media.length > 0.0 => {
+                            Ask::Toggle if media.can.toggle => call("PlayPause").await,
+                            Ask::Next if media.can.next => call("Next").await,
+                            Ask::Previous if media.can.previous => call("Previous").await,
+                            Ask::Seek(f) if media.can.seek && media.length > 0.0 => {
                                 let to = (f.clamp(0.0, 1.0) * media.length * 1e6) as i64;
                                 let r = match &pl.track {
                                     Some(t) => c.call_method(Some(pl.bus.as_str()), PATH, Some(PLAYER), "SetPosition", &(ObjectPath::from(t), to)).await,
@@ -279,7 +298,7 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
                                     media.position = to as f64 / 1e6;
                                 }
                             }
-                            Ask::Step(by) if pl.can_seek => {
+                            Ask::Step(by) if media.can.seek => {
                                 let at = get::<i64>(&c, &pl.bus, PATH, PLAYER, "Position").await.unwrap_or((media.position * 1e6) as i64) as f64 / 1e6;
                                 // (Not over the end: that would be the next one.)
                                 let last = if media.length > 0.0 { (media.length - 2.0).max(at) } else { f64::MAX };
@@ -332,6 +351,8 @@ mod tests {
         let a = Media { has: true, playing: true, title: "One".into(), artist: "Them".into(), length: 200.0, position: 60.0, ..Default::default() };
         let b = Media { title: "Two".into(), ..a.clone() };
         assert_eq!(says(Key::Next, &a, &b).as_deref(), Some("Two  ·  Them"));
+        let lone = Media { can: Can { toggle: true, ..Default::default() }, ..a.clone() };
+        assert_eq!((cannot(Key::Toggle, &lone), cannot(Key::Next, &lone), cannot(Key::Back, &lone)), (None, Some("There is no next one"), Some("This can’t be wound")));
         assert_eq!(says(Key::Next, &a, &Media { playing: false, ..a.clone() }), None, "between two songs");
         assert_eq!(says(Key::Toggle, &a, &Media { playing: false, ..a.clone() }).as_deref(), Some("Paused"));
         assert_eq!(says(Key::Forward, &a, &Media { position: 65.0, ..a.clone() }).as_deref(), Some("1:05 of 3:20"));

@@ -211,7 +211,7 @@ pub fn launch_dispatch(e: &Entry) -> Option<String> {
     if !e.path.is_empty() {
         line = format!("cd {} && exec {}", sh_quote(&e.path), line);
     }
-    Some(exec(&line))
+    Some(exec(&opened(&line, &e.name)))
 }
 
 /// A line typed to be run: if it comes to nothing at once, that is said.
@@ -219,6 +219,11 @@ pub fn heard(line: &str) -> String {
     let name: String = line.split_whitespace().next().unwrap_or("").chars().take(40).collect();
     let say = |s: &str| format!("dotshell msg say {}", sh_quote(&format!("{name} {s}")));
     format!("sh -c {}; s=$?; if [ $SECONDS -lt 5 ]; then case $s in 0) ;; 127) {} ;; *) {} ;; esac; fi", sh_quote(line), say("was not found"), say("did not work"))
+}
+
+/// A line that opens something: if it ends badly at once, that is said.
+pub fn opened(line: &str, name: &str) -> String {
+    format!("sh -c {} || [ $SECONDS -ge 5 ] || dotshell msg unopened {}", sh_quote(line), sh_quote(name))
 }
 
 /// A shell line as a Hyprland dispatch: Hyprland runs it as its own child.
@@ -650,6 +655,8 @@ mod tests {
         assert_eq!(said("true"), "");
         assert_eq!(said("echo \"it's\"; exit 0"), "it's\n");
         assert_eq!(said("echo 'open"), "msg say echo did not work\n");
+        let said = |line: &str| String::from_utf8(std::process::Command::new("bash").args(["-c", &opened(line, "It's here.pdf")]).env("PATH", &path).stderr(std::process::Stdio::null()).output().unwrap().stdout).unwrap();
+        assert_eq!((said("cd /nowhere && exec true"), said("exec true")), ("msg unopened It's here.pdf\n".into(), String::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

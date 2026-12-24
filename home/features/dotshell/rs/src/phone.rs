@@ -465,8 +465,13 @@ fn set_headset(on: bool, addr: String) {
     } else {
         std::fs::remove_file(&f)
     };
+    let say = |what: &str| {
+        crate::ipc::send(&["say".into(), what.into()]);
+    };
     std::thread::spawn(move || {
-        let _ = std::process::Command::new("systemctl").args(["--user", "try-restart", "wireplumber"]).status();
+        if !std::process::Command::new("systemctl").args(["--user", "try-restart", "wireplumber"]).status().is_ok_and(|s| s.success()) {
+            return say("The sound could not be moved");
+        }
         if !on || addr.is_empty() {
             return;
         }
@@ -474,7 +479,9 @@ fn set_headset(on: bool, addr: String) {
         std::thread::sleep(Duration::from_secs(3));
         let Some(c) = crate::bus::system() else { return };
         let path = format!("/org/bluez/hci0/dev_{}", addr.replace(':', "_"));
-        let _ = futures_lite::future::block_on(c.call_method(Some("org.bluez"), path.as_str(), Some("org.bluez.Device1"), "ConnectProfile", &(HFP_AG,)));
+        if futures_lite::future::block_on(c.call_method(Some("org.bluez"), path.as_str(), Some("org.bluez.Device1"), "ConnectProfile", &(HFP_AG,))).is_err() {
+            say("The phone’s sound didn’t connect");
+        }
     });
 }
 

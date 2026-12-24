@@ -55,9 +55,13 @@ fn get(f: &mut File) -> Option<(u16, u16)> {
 
 /// Asks every monitor there is; what they say comes with the next frame.
 pub fn ask(app: &mut App) {
+    ask_then(app, |_| {})
+}
+
+fn ask_then(app: &mut App, then: impl Fn(&mut App) + 'static) {
     let names: Vec<String> = app.st.displays.others.iter().filter(|s| s.on).map(|s| s.name.clone()).collect();
     if names.is_empty() {
-        return;
+        return then(app);
     }
     let (tx, rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
     std::thread::spawn(move || {
@@ -67,11 +71,14 @@ pub fn ask(app: &mut App) {
             }
         }
     });
-    let _ = app.lp.insert_source(rx, |ev, _, app: &mut App| {
-        if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg((n, v)) = ev {
+    use smithay_client_toolkit::reexports::calloop::channel::Event;
+    let _ = app.lp.insert_source(rx, move |ev, _, app: &mut App| match ev {
+        Event::Msg((n, v)) => {
             app.st.displays.light.insert(n, v);
             app.dirty_all();
         }
+        // (They all had their say.)
+        Event::Closed => then(app),
     });
 }
 
@@ -107,7 +114,20 @@ pub fn set(app: &mut App, name: &str, to: f32) {
 /// A brightness key, for the monitor there is to see.
 pub fn by_key(app: &mut App, up: bool) {
     let Some(name) = app.st.displays.alone().map(|s| s.name.clone()) else { return };
-    let Some(now) = app.st.displays.light.get(&name).copied() else { return ask(app) };
+    let Some(now) = app.st.displays.light.get(&name).copied() else {
+        // It has not said yet: then the key counts once it has.
+        if !std::mem::replace(&mut app.st.displays.asking, true) {
+            ask_then(app, move |app| {
+                app.st.displays.asking = false;
+                if app.st.displays.light.contains_key(&name) {
+                    by_key(app, up);
+                } else {
+                    crate::tip::say(app, "This screen’s brightness can’t be set from here");
+                }
+            });
+        }
+        return;
+    };
     let to = (now + if up { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
     set(app, &name, to);
     crate::osd::show(app, crate::osd::What::Brightness, to, false);

@@ -2460,7 +2460,7 @@ mod tests {
         // It keeps its place while the page is up.
         d.st.phone.convo = None;
         for i in 0..20 {
-            d.st.net.vpns.push(crate::net::Vpn { name: format!("vpn {i}"), kind: "vpn".into(), active: false });
+            d.st.net.vpns.push(crate::net::Vpn { name: format!("vpn {i}"), kind: "vpn".into(), ..Default::default() });
         }
         d.press("tab:Wifi");
         d.settle();

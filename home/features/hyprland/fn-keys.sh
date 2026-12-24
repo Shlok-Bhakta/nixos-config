@@ -6,24 +6,38 @@ notify() {
   dotshell msg say "$1" 2>/dev/null || notify-send --app-name="ThinkPad" --expire-time=2000 --transient "$1"
 }
 
+# Says what came of it, not what was asked for.
 wifi() {
-  if [ "$(nmcli radio wifi)" = "enabled" ]; then
-    nmcli radio wifi off
-    notify "Wi-Fi off"
+  local to=on
+  [ "$(nmcli radio wifi 2>/dev/null)" = "enabled" ] && to=off
+  if nmcli radio wifi "$to" 2>/dev/null; then
+    notify "Wi-Fi $to"
   else
-    nmcli radio wifi on
-    notify "Wi-Fi on"
+    notify "Wi-Fi could not be switched $to"
   fi
 }
 
 bluetooth() {
-  if rfkill list bluetooth | grep -q "Soft blocked: yes"; then
-    rfkill unblock bluetooth
-    bluetoothctl power on >/dev/null || true
-    notify "Bluetooth on"
+  local all
+  all="$(rfkill list bluetooth 2>/dev/null || true)"
+  if [ -z "$all" ]; then
+    notify "No Bluetooth found"
+  elif ! grep -q "Soft blocked: yes" <<<"$all"; then
+    if rfkill block bluetooth; then notify "Bluetooth off"; else notify "Bluetooth could not be switched off"; fi
   else
-    rfkill block bluetooth
-    notify "Bluetooth off"
+    rfkill unblock bluetooth || true
+    # The radio takes a few seconds to come back.
+    for _ in 1 2 3 4 5 6 7 8; do
+      timeout 2 bluetoothctl power on >/dev/null 2>&1 || true
+      if timeout 2 bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; then
+        notify "Bluetooth on"
+        return
+      fi
+      sleep 0.5
+      # Switched off again meanwhile: that key has said so.
+      rfkill list bluetooth | grep -q "Soft blocked: yes" && return 0
+    done
+    notify "Bluetooth didn’t come on"
   fi
 }
 

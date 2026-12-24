@@ -121,6 +121,8 @@ pub struct Displays {
     pub plans: BTreeMap<String, Plan>,
     /// How bright each is that can say so, by name.
     pub light: BTreeMap<String, f32>,
+    /// A brightness key waits for one of them to say that.
+    pub asking: bool,
     /// Those there were the last time (none yet: the shell has just come).
     met: Option<Vec<String>>,
     /// A mode being tried out: whose, what it was before, until when.

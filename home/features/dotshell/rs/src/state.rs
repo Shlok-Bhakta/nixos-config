@@ -148,6 +148,7 @@ impl State {
             app: "Spotify".into(),
             length: 238.0,
             position: 102.0,
+            can: crate::media::Can { toggle: true, next: true, previous: true, seek: true },
         };
         // The moment the references were taken: Friday 4 December 2026, 4 pm.
         st.fixed_now = Some(crate::when::make(2026, 11, 4, 16) + 21 * 60);
@@ -165,7 +166,7 @@ impl State {
 fn demo_net() -> crate::net::Net {
     use crate::net::{Net, Network, Vpn};
     let n = |ssid: &str, signal, secure, active, known| Network { ssid: ssid.into(), signal, secure, enterprise: false, active, known };
-    let v = |name: &str, kind: &str, active| Vpn { name: name.into(), kind: kind.into(), active };
+    let v = |name: &str, kind: &str, active| Vpn { name: name.into(), kind: kind.into(), active, ..Default::default() };
     Net {
         wifi_on: true,
         networks: vec![
