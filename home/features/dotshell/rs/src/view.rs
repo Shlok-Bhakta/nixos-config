@@ -59,6 +59,12 @@ pub mod keys {
     pub const TAB: u32 = 15;
     pub const ENTER: u32 = 28;
     pub const Q: u32 = 16;
+    pub const A: u32 = 30;
+    pub const C: u32 = 46;
+    pub const X: u32 = 45;
+    pub const Y: u32 = 21;
+    pub const Z: u32 = 44;
+    pub const INSERT: u32 = 110;
     pub const W: u32 = 17;
     pub const F: u32 = 33;
     pub const SPACE: u32 = 57;

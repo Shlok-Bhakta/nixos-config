@@ -6,6 +6,7 @@ pub mod chip;
 pub mod dots;
 pub mod draw;
 pub mod flow;
+pub mod pen;
 pub mod text;
 
 use draw::Rgba;

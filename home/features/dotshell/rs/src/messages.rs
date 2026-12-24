@@ -9,6 +9,7 @@
 use crate::imsg::{self, Imsg};
 use crate::kbd::Kbd;
 use crate::phone::{Convo, Sent, Thread, Who};
+use crate::ui::pen::Did;
 use crate::ui::text::Text;
 use crate::ui::Hit;
 use crate::view::{keys, Key};
@@ -17,7 +18,7 @@ use smithay_client_toolkit::{
     data_device_manager::{
         data_device::{DataDevice, DataDeviceHandler},
         data_offer::{DataOfferHandler, DragOffer},
-        data_source::DataSourceHandler,
+        data_source::{CopyPasteSource, DataSourceHandler},
         DataDeviceManagerState, WritePipe,
     },
     delegate_compositor, delegate_data_device, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell,
@@ -54,11 +55,13 @@ use smithay_client_toolkit::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use crate::gfx::{Canvas, Pic};
 use tiny_skia::Pixmap;
 
 mod album;
+pub mod codes;
+pub mod line;
 /// A face, for a small round place.
 pub fn small_face(data: &[u8]) -> Option<Pixmap> {
     album::decode(data, (128, 64))
@@ -69,7 +72,7 @@ use album::{Album, Got, Shot};
 
 use draw::{LIST_TOP, ROW};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Focus {
     Search,
     Draft,
@@ -118,6 +121,11 @@ struct Msgs {
     repeat: Option<RegistrationToken>,
     configured: bool,
     enter_serial: u32,
+    /// Of the last key or button pressed: with it one may put something on the clipboard.
+    serial: u32,
+    qh: QueueHandle<Msgs>,
+    /// What was copied here, for as long as nothing else is.
+    copied: Option<(CopyPasteSource, Arc<String>)>,
     turned: f64,
     page: Page,
 }
@@ -130,6 +138,17 @@ struct Page {
     exit: bool,
     /// The clipboard is wanted where the caret is.
     paste: bool,
+    /// This is wanted on the clipboard.
+    copy: Option<String>,
+    /// What is being written, and which of the two lines, whose, it is.
+    line: line::Line,
+    whose: (Focus, String),
+    /// Where each line's text is.
+    boxes: Vec<(Focus, (f32, f32, f32, f32))>,
+    /// The button is down on the text; and where, when and how often it was
+    /// pressed last.
+    drag: bool,
+    pressed: Option<(f32, f32, Instant, u32)>,
 
     /// What was clickable last frame, and the list rows' chats in order.
     hits: Vec<Hit>,
@@ -311,6 +330,9 @@ pub fn run(args: &[String]) -> i32 {
         repeat: None,
         configured: false,
         enter_serial: 0,
+        serial: 0,
+        qh: qh.clone(),
+        copied: None,
         turned: 0.0,
         page: Page::new(imsg::on(), chat.cloned(), Album::new(fetched)),
     };
@@ -367,6 +389,12 @@ impl Page {
             dirty: true,
             exit: false,
             paste: false,
+            copy: None,
+            line: Default::default(),
+            whose: (Focus::Draft, String::new()),
+            boxes: vec![],
+            drag: false,
+            pressed: None,
             hits: vec![],
             rows: vec![],
             at: None,
@@ -456,6 +484,9 @@ impl Page {
             }
             self.returned.remove(&old);
             self.going.iter_mut().chain(&mut self.pasting).filter(|g| **g == old).for_each(|g| *g = new.clone());
+            if self.whose.1 == old {
+                self.whose.1 = new.clone();
+            }
             if self.chat == old {
                 self.chat = new.clone();
                 if self.st.convo.as_ref().map_or(true, |c| c.thread != new) {
@@ -647,6 +678,10 @@ impl Page {
         }
         let after = std::mem::take(&mut self.after);
         let there = match got {
+            Ok(text) if chat == self.chat && self.focus == Focus::Draft => {
+                self.type_text(&text);
+                true
+            }
             Ok(text) => {
                 self.drafts.entry(chat.clone()).or_default().push_str(&plain(&text));
                 true
@@ -679,16 +714,101 @@ impl Page {
 
     fn type_text(&mut self, s: &str) {
         let s = plain(s);
-        match self.focus {
-            Focus::Search => {
-                self.search.push_str(&s.replace('\n', " "));
-                self.skip = 0;
-            }
-            // (Also before the one asked for is there: it is for that one.)
-            Focus::Draft if !self.chat.is_empty() || self.wanted.as_deref().is_some_and(|w| w != imsg::NONE) => self.draft().push_str(&s),
-            Focus::Draft => {}
+        if self.hold() {
+            self.line.pen.insert(&if self.focus == Focus::Search { s.replace('\n', " ") } else { s });
+            self.keep();
         }
         self.dirty = true;
+    }
+
+    /// The pen, over the line one writes in. False: there is none.
+    fn hold(&mut self) -> bool {
+        let (whose, text) = match self.focus {
+            Focus::Search => (String::new(), self.search.clone()),
+            // (Also before the one asked for is there: it is for that one.)
+            Focus::Draft => (self.chat.clone(), self.drafts.get(&self.chat).cloned().unwrap_or_default()),
+        };
+        let whose = (self.focus, whose);
+        if self.whose != whose {
+            (self.whose, self.line, self.drag) = (whose, line::Line::at_end(&text), false);
+        }
+        self.line.pen.over(&text);
+        self.focus == Focus::Search || !self.chat.is_empty() || self.wanted.as_deref().is_some_and(|w| w != imsg::NONE)
+    }
+
+    /// What the pen has written is what is there.
+    fn keep(&mut self) {
+        let text = self.line.pen.text().to_string();
+        match self.focus {
+            Focus::Search if self.search != text => (self.search, self.skip) = (text, 0),
+            Focus::Search => {}
+            Focus::Draft if text.is_empty() && !self.drafts.contains_key(&self.chat) => {}
+            Focus::Draft => *self.draft() = text,
+        }
+    }
+
+    /// Its lines, as they are laid out in the box it is in.
+    fn laid(&mut self) -> Vec<crate::ui::text::Row> {
+        let w = self.boxes.iter().find(|b| b.0 == self.focus).map_or(400.0, |b| b.1 .2);
+        draw::rows(&mut self.text, self.line.pen.text(), self.focus, w)
+    }
+
+    /// Something done with the pen, or left to us.
+    fn did(&mut self, d: Did) -> bool {
+        match d {
+            Did::No => return false,
+            Did::Yes => {}
+            Did::Copy(s) => self.copy = Some(s),
+            Did::Go(way, extend) => {
+                let rows = self.laid();
+                self.line.pen.go(&rows, way, extend);
+            }
+        }
+        self.keep();
+        self.dirty = true;
+        true
+    }
+
+    /// The button goes down: on a line's text it is where one writes next,
+    /// twice it takes a word, three times a line of it.
+    fn press(&mut self, x: f32, y: f32, extend: bool) {
+        let Some(id) = self.hit_at(x, y) else { return };
+        self.click(&id);
+        if !matches!(id.as_str(), "search" | "draft") || !self.hold() {
+            self.pressed = None;
+            return;
+        }
+        let now = Instant::now();
+        let n = match self.pressed {
+            Some((px, py, t, n)) if (px - x).abs() < 5.0 && (py - y).abs() < 5.0 && now - t < Duration::from_millis(400) => n % 3 + 1,
+            _ => 1,
+        };
+        self.pressed = Some((x, y, now, n));
+        self.drag = n == 1;
+        let at = self.place(x, y);
+        match n {
+            1 => self.line.pen.put(at, extend),
+            2 => self.line.pen.word(at),
+            _ => self.line.pen.line(at),
+        }
+    }
+
+    /// Moved with the button down: what is between is selected.
+    fn pull(&mut self, x: f32, y: f32) {
+        if self.drag && self.hold() {
+            let at = self.place(x, y);
+            if at != self.line.pen.at() {
+                self.line.pen.put(at, true);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// The place in the text under this one in the window.
+    fn place(&mut self, x: f32, y: f32) -> usize {
+        let (bx, by) = self.boxes.iter().find(|b| b.0 == self.focus).map_or((0.0, 0.0), |b| (b.1 .0, b.1 .1));
+        let rows = self.laid();
+        self.line.pen.under(&rows, x - bx, y - by)
     }
 
     fn key(&mut self, k: Key) {
@@ -710,11 +830,21 @@ impl Page {
             self.dirty = true;
             return;
         }
+        let writes = self.hold();
+        if writes && self.focus == Focus::Draft && !self.line.offered().is_empty() && is(&[keys::UP, keys::DOWN, keys::ENTER, keys::KPENTER, keys::TAB, keys::ESC]) {
+            // (One of the emoji offered, or none.)
+            let did = self.line.key(&k);
+            if self.did(did) {
+                return;
+            }
+        }
         if k.ctrl && is(&[keys::Q, keys::W]) {
             self.exit = true;
         } else if k.ctrl && is(&[keys::F, keys::K]) {
             self.focus = Focus::Search;
-        } else if k.ctrl && is(&[keys::V]) {
+            self.hold();
+            self.line.pen.all();
+        } else if k.ctrl && is(&[keys::V]) || k.shift && is(&[keys::INSERT]) {
             self.paste = true;
         } else if (k.ctrl || k.alt) && is(&[keys::UP, keys::DOWN]) {
             self.step(if is(&[keys::UP]) { -1 } else { 1 });
@@ -733,7 +863,7 @@ impl Page {
                 self.search.clear();
                 self.focus = Focus::Draft;
             } else if self.encl.remove(&self.chat).is_none() && !self.chat.is_empty() {
-                self.draft().clear();
+                // (What is written stays: it is not lost to a key.)
                 self.errors.remove(&self.chat);
                 self.returned.remove(&self.chat);
                 self.pasting.clear();
@@ -751,31 +881,13 @@ impl Page {
                 Focus::Draft if k.shift => self.type_text("\n"),
                 Focus::Draft => self.send(),
             }
-        } else if is(&[keys::BACKSPACE]) {
-            if self.focus == Focus::Draft && self.drafts.get(&self.chat).map_or(true, |d| d.is_empty()) {
+        } else if writes {
+            if is(&[keys::BACKSPACE]) && self.focus == Focus::Draft && self.line.pen.text().is_empty() {
                 self.encl.remove(&self.chat);
             }
-            let s = match self.focus {
-                Focus::Search => &mut self.search,
-                Focus::Draft => {
-                    if self.chat.is_empty() {
-                        return;
-                    }
-                    self.drafts.entry(self.chat.clone()).or_default()
-                }
-            };
-            if k.ctrl {
-                // A word: trailing spaces, then up to the next.
-                let t = s.trim_end().len();
-                let keep = s[..t].char_indices().rev().find(|c| c.1.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
-                s.truncate(keep);
-            } else {
-                s.pop();
-            }
-        } else if let Some(c) = k.ch {
-            if !k.ctrl && !k.alt && !k.logo && !c.is_control() {
-                self.type_text(&c.to_string());
-            }
+            let did = if self.focus == Focus::Draft { self.line.key(&k) } else { self.line.pen.key(&k) };
+            // (Up and down in a line of one: its beginning and end, as ever.)
+            self.did(did);
         }
         self.dirty = true;
     }
@@ -819,6 +931,10 @@ impl Page {
                 }
             }
             _ => {
+                if let Some(i) = id.strip_prefix("code").and_then(|n| n.parse::<usize>().ok()).filter(|_| self.hold()) {
+                    self.line.pick(i);
+                    self.keep();
+                }
                 if let Some(a) = id.strip_prefix("among").and_then(|n| n.parse::<usize>().ok()).and_then(|i| Among::EACH.get(i)) {
                     self.search.clear();
                     (self.among, self.skip) = (a.0, 0);
@@ -842,6 +958,9 @@ impl Msgs {
     fn render(&mut self) {
         if std::mem::take(&mut self.paste) {
             self.paste();
+        }
+        if let Some(text) = self.copy.take() {
+            self.give(text);
         }
         if !self.configured || !self.dirty {
             return;
@@ -868,6 +987,14 @@ impl Msgs {
         if buffer.attach_to(surface).is_ok() {
             surface.commit();
         }
+    }
+
+    /// Puts this on the clipboard.
+    fn give(&mut self, text: String) {
+        let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
+        let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]);
+        source.set_selection(dd, self.serial);
+        self.copied = Some((source, Arc::new(text)));
     }
 
     /// Reads the clipboard's text through a pipe and types it where the caret is.
@@ -985,6 +1112,10 @@ impl PointerHandler for Msgs {
                 }
                 PointerEventKind::Motion { .. } => {
                     self.at = Some((x, y));
+                    if self.drag {
+                        self.pull(x, y);
+                        continue;
+                    }
                     // Redraw only when what's under the pointer changes.
                     let id = self.hit_at(x, y).unwrap_or_default();
                     if id != self.hover {
@@ -1000,11 +1131,12 @@ impl PointerHandler for Msgs {
                         self.dirty = true;
                     }
                 }
-                PointerEventKind::Press { button, .. } if button == crate::view::BTN_LEFT => {
-                    if let Some(id) = self.hit_at(x, y) {
-                        self.click(&id);
-                    }
+                PointerEventKind::Press { button, serial, .. } if button == crate::view::BTN_LEFT => {
+                    self.serial = serial;
+                    let shift = self.kbd.shift;
+                    self.press(x, y, shift);
                 }
+                PointerEventKind::Release { button, .. } if button == crate::view::BTN_LEFT => self.drag = false,
                 PointerEventKind::Axis { vertical, .. } => {
                     let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 12.0 };
                     if self.open.is_some() {
@@ -1084,9 +1216,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Msgs {
                 m.kbd.rate = rate;
                 m.kbd.delay = delay;
             }
-            E::Key { key, state, .. } => {
+            E::Key { key, state, serial, .. } => {
                 m.stop_repeat();
                 if state == WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                    m.serial = serial;
                     let k = m.kbd.key(key);
                     m.key(k.clone());
                     m.start_repeat(k);
@@ -1112,8 +1245,17 @@ impl DataOfferHandler for Msgs {
 
 impl DataSourceHandler for Msgs {
     fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_source::WlDataSource, _: Option<String>) {}
-    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_source::WlDataSource, _: String, _: WritePipe) {}
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_source::WlDataSource) {}
+    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &wl_data_source::WlDataSource, _: String, fd: WritePipe) {
+        let Some((_, text)) = self.copied.as_ref().filter(|c| c.0.inner() == source) else { return };
+        // (By itself: we may be the one who reads it.)
+        let text = text.clone();
+        std::thread::spawn(move || crate::contact::hand::pour(fd.into(), text.as_bytes()));
+    }
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &wl_data_source::WlDataSource) {
+        if self.copied.as_ref().is_some_and(|c| c.0.inner() == source) {
+            self.copied = None;
+        }
+    }
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_source::WlDataSource) {}
     fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_source::WlDataSource) {}
     fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_source::WlDataSource, _: wl_data_device_manager::DndAction) {}
@@ -1439,7 +1581,9 @@ mod tests {
         p.key(Key { code: keys::ESC, ..Default::default() });
         p.key(Key { code: keys::ESC, ..Default::default() });
         p.update(st);
-        assert!(p.encl.is_empty() && p.draft().is_empty() && p.errors.is_empty() && p.left().is_empty());
+        assert!(p.encl.is_empty() && p.errors.is_empty() && p.left().is_empty());
+        // (The words stay: a key does not lose them.)
+        assert_eq!(p.draft(), "this one\nnor this\nand this");
     }
 
     #[test]
@@ -1454,6 +1598,82 @@ mod tests {
             p.size = (w, 400);
             look(&mut p, "narrow");
         }
+    }
+
+    #[test]
+    fn it_is_written_in_as_in_any_box() {
+        let mut p = page();
+        talk(&mut p, "any;+;chat77");
+        let ctrl = |code: u32| Key { code, ctrl: true, ..Default::default() };
+        typed(&mut p, "see you at the station");
+        look(&mut p, "one line");
+        // Taken with the mouse, from where it is pressed to where it is let go.
+        let at = |p: &mut Page, i: usize| {
+            let b = p.boxes.iter().find(|b| b.0 == Focus::Draft).unwrap().1;
+            let r = p.laid();
+            let (n, x) = crate::ui::text::caret(&r, i);
+            (b.0 + x, b.1 + r[n].top + 8.0)
+        };
+        let (a, b) = (at(&mut p, 4), at(&mut p, 7));
+        p.press(a.0, a.1, false);
+        p.pull(b.0, b.1);
+        p.drag = false;
+        assert_eq!(p.line.pen.selected(), "you");
+        look(&mut p, "taken");
+        p.key(ctrl(keys::C));
+        assert_eq!(p.copy.take().as_deref(), Some("you"));
+        typed(&mut p, "me");
+        assert_eq!(p.draft(), "see me at the station");
+        // Twice for a word, three times for all of the line, Shift for up to here.
+        let c = at(&mut p, 16);
+        p.pressed = None;
+        p.press(c.0, c.1, false);
+        p.press(c.0, c.1, false);
+        assert_eq!(p.line.pen.selected(), "station");
+        p.press(c.0, c.1, false);
+        assert_eq!(p.line.pen.selected(), "see me at the station");
+        p.pressed = None;
+        p.press(a.0, a.1, false);
+        p.press(c.0, c.1, true);
+        assert_eq!(p.line.pen.selected(), "me at the st");
+        // Everything, gone, and back.
+        p.key(ctrl(keys::A));
+        p.key(Key { code: keys::BACKSPACE, ..Default::default() });
+        assert!(p.draft().is_empty());
+        p.key(ctrl(keys::Z));
+        assert_eq!(p.draft(), "see me at the station");
+        // It grows with what is in it, and Up is the line above.
+        p.key(ctrl(keys::END));
+        p.key(Key { code: keys::ENTER, shift: true, ..Default::default() });
+        typed(&mut p, "it is the one with the clock on its roof, right behind the market, where we had those noodles last year :sk");
+        look(&mut p, "several lines");
+        assert!(p.laid().len() >= 3 && !p.line.offered().is_empty());
+        p.key(Key { code: keys::ESC, ..Default::default() });
+        let was = p.line.pen.at();
+        p.key(Key { code: keys::UP, ..Default::default() });
+        assert!(p.line.pen.at() < was && p.line.pen.at() > 25);
+        // One offered is taken with the mouse as well.
+        p.key(ctrl(keys::END));
+        typed(&mut p, " :fire");
+        look(&mut p, "offered");
+        let h = p.hits.iter().find(|h| h.id == "code0").unwrap();
+        let (x, y) = (h.x + 9.0, h.y + 9.0);
+        p.press(x, y, false);
+        assert!(p.draft().ends_with(":sk 🔥 "), "{}", p.draft());
+        // The search line is one too.
+        p.key(ctrl(keys::F));
+        typed(&mut p, "robin");
+        p.key(ctrl(keys::A));
+        look(&mut p, "searched");
+        typed(&mut p, "sam");
+        assert_eq!(p.search, "sam");
+        // Many lines: it stops growing, and shows where one is.
+        p.key(Key { code: keys::ESC, ..Default::default() });
+        p.key(ctrl(keys::A));
+        p.type_text(&(1..30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
+        look(&mut p, "very many lines");
+        p.size = (640, 420);
+        look(&mut p, "small window");
     }
 
     #[test]

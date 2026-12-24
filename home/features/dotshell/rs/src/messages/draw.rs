@@ -8,7 +8,8 @@ use crate::imsg;
 use crate::phone::{Convo, Message, Sent, Thread};
 use crate::theme::*;
 use crate::ui::draw::Rgba;
-use crate::ui::text::Style;
+use crate::ui::pen::Pen;
+use crate::ui::text::{Row, Style, Text};
 use crate::ui::{dots, fill, rrect, rrect_border, Hit, Ui};
 
 /// The conversation list's width.
@@ -39,6 +40,22 @@ pub fn picture(s: &Sent) -> bool {
     s.mime.starts_with("image/")
 }
 
+/// A line's letters, and its lines when there are several.
+fn written(f: Focus) -> Style {
+    match f {
+        Focus::Search => Style::new(13.0, TEXT),
+        Focus::Draft => Style::new(14.0, TEXT).line(LINE).lines(2000),
+    }
+}
+const LINE: f32 = 18.0;
+/// So many of them at the most, then it scrolls.
+const LINES: usize = 8;
+
+/// Such a line laid out in a box this wide.
+pub fn rows(text: &mut Text, s: &str, f: Focus, w: f32) -> Vec<Row> {
+    text.rows(s, written(f), (f == Focus::Draft).then_some(w - crate::ui::pen::CARET))
+}
+
 /// One message, as it will stand: its parts from the top.
 struct Block {
     i: usize,
@@ -60,6 +77,8 @@ impl Page {
         fill(pm, 0.0, 0.0, SIDE, h, MANTLE);
         fill(pm, SIDE, 0.0, w - SIDE, h, BASE);
         fill(pm, SIDE, 0.0, 1.0, h, CRUST);
+        self.hold();
+        self.boxes.clear();
         let mut hits = self.side(pm, h);
         hits.extend(self.beside(pm, w, h));
         if let Some(s) = self.open.clone() {
@@ -102,15 +121,19 @@ impl Page {
             rrect(pm, sx, sy, sw, 34.0, 10.0, TEXT.a(0.05));
             rrect_border(pm, sx, sy, sw, 34.0, 10.0, if focus == Focus::Search { MAUVE.a(0.45) } else { TEXT.a(0.07) });
         });
-        let tw = if self.search.is_empty() {
+        if self.search.is_empty() {
             ui.label(sx + 14.0, sy + 8.0, "Search people and messages", Style::new(13.0, OVERLAY0), None);
-            0.0
-        } else {
-            ui.label(sx + 12.0, sy + 8.0, &self.search, Style::new(13.0, TEXT), Some(sw - 24.0)).0
-        };
-        if focus == Focus::Search {
-            ui.paint(|pm, _| fill(pm, sx + 13.0 + tw, sy + 9.0, 2.0, 16.0, MAUVE));
         }
+        let area = (sx + 12.0, sy + 8.0, sw - 24.0, 17.0);
+        self.boxes.push((Focus::Search, area));
+        let (on, line, search) = (focus == Focus::Search, &mut self.line, &self.search);
+        ui.paint(|pm, text| {
+            if on {
+                line.pen.draw(pm, text, area, written(Focus::Search), false, true, MAUVE);
+            } else {
+                text.draw(pm, area.0, area.1, search, written(Focus::Search), Some(area.2));
+            }
+        });
         ui.hit(sx, sy, sw, 34.0, "search");
         // (What is searched for is looked for among all of them.)
         let among = if self.search.is_empty() { self.among } else { Among::All };
@@ -177,7 +200,13 @@ impl Page {
         };
         let convo = self.convo().cloned();
         self.faces(pm, x0 + 22.0, 12.0, 40.0, &t, BASE);
-        let fy = h - 18.0 - FIELD;
+        // As high as what is written, to a point.
+        let (fx, fw) = (x0 + 22.0, mw - 44.0);
+        let draft = self.drafts.get(&self.chat).cloned().unwrap_or_default();
+        let most = (((h - 340.0) / LINE) as usize).clamp(1, LINES);
+        let tall = rows(&mut self.text, &draft, Focus::Draft, fw - 14.0 - FIELD).len().clamp(1, most) as f32 * LINE;
+        let field = tall + FIELD - LINE;
+        let fy = h - 18.0 - field;
         let (top, mut hits) = (HEAD + 1.0, vec![]);
         // Over the line: a picture to go with it, and why the last did not.
         let error = self.errors.get(&self.chat).cloned().unwrap_or_default();
@@ -211,8 +240,7 @@ impl Page {
         }
 
         // ---- the reply line ----
-        let (fx, fw, focus) = (x0 + 22.0, mw - 44.0, self.focus);
-        let draft = self.drafts.get(&self.chat).cloned().unwrap_or_default();
+        let focus = self.focus;
         let sending = self.going.contains(&self.chat);
         if !error.is_empty() {
             ui.label(fx + 4.0, fy - 23.0, &error, Style::new(12.0, RED), Some(fw - 8.0));
@@ -228,35 +256,35 @@ impl Page {
             ui.hit(fx + ew + 8.0, ey, 24.0, 24.0, "drop");
         }
         ui.paint(|pm, _| {
-            rrect(pm, fx, fy, fw, FIELD, 12.0, TEXT.a(0.05));
-            rrect_border(pm, fx, fy, fw, FIELD, 12.0, if !error.is_empty() { RED.a(0.5) } else if focus == Focus::Draft { MAUVE.a(0.45) } else { TEXT.a(0.07) });
+            rrect(pm, fx, fy, fw, field, 12.0, TEXT.a(0.05));
+            rrect_border(pm, fx, fy, fw, field, 12.0, if !error.is_empty() { RED.a(0.5) } else if focus == Focus::Draft { MAUVE.a(0.45) } else { TEXT.a(0.07) });
         });
-        let ty = fy + (FIELD - 19.0) / 2.0;
-        let tw = if sending && draft.is_empty() {
-            ui.label(fx + 14.0, ty, "Sending…", Style::new(14.0, OVERLAY1), None);
-            None
-        } else if draft.is_empty() {
-            ui.label(fx + 18.0, ty, if t.service == "iMessage" { "iMessage" } else { "Text message" }, Style::new(14.0, OVERLAY0), None);
-            Some(0.0)
-        } else {
-            // One line: the end of a long draft stays in view.
-            let flat = draft.replace('\n', " ⏎ ");
-            let mut from = flat.char_indices().rev().nth(160).map_or(0, |p| p.0);
-            while from < flat.len() && ui.measure(&flat[from..], Style::new(14.0, TEXT), None).0 > fw - 58.0 {
-                from += flat[from..].chars().next().map_or(1, char::len_utf8);
-            }
-            Some(ui.label(fx + 14.0, ty, &flat[from..], Style::new(14.0, TEXT), None).0)
-        };
-        if let (Some(tw), Focus::Draft) = (tw, focus) {
-            ui.paint(|pm, _| fill(pm, fx + 15.0 + tw, fy + 11.0, 2.0, FIELD - 22.0, MAUVE));
+        let area = (fx + 14.0, fy + (FIELD - LINE) / 2.0, fw - 14.0 - FIELD, tall);
+        self.boxes.push((Focus::Draft, area));
+        if draft.is_empty() {
+            let what = if sending { "Sending…" } else if t.service == "iMessage" { "iMessage" } else { "Text message" };
+            ui.label(fx + 18.0, area.1, what, Style::new(14.0, if sending { OVERLAY1 } else { OVERLAY0 }).line(LINE), None);
         }
-        ui.hit(fx, fy, fw - 36.0, FIELD, "draft");
+        let line = &mut self.line;
+        let mut colon = 0.0;
+        ui.paint(|pm, text| {
+            if focus == Focus::Draft {
+                line.pen.draw(pm, text, area, written(focus), true, true, MAUVE);
+                colon = crate::ui::text::caret(&rows(text, &draft, focus, area.2), line.colon()).1;
+            } else {
+                Pen::at_end(&draft).draw(pm, text, area, written(Focus::Draft), true, false, MAUVE);
+            }
+        });
+        ui.hit(fx, fy, fw, field, "draft");
         if !draft.trim().is_empty() || encl.is_some() {
             // A paper plane at the end of the line, for the mouse.
-            let cx = fx + fw - FIELD;
+            let (cx, fy) = (fx + fw - FIELD, fy + field - FIELD);
             let c = if ui.hovered(cx, fy, FIELD, FIELD) { TEXT } else { MAUVE };
             sign(&mut ui, cx, fy, FIELD, FIELD, &["#......", "###....", ".#####.", "..#####", ".#####.", "###....", "#......"], c);
             ui.hit(cx, fy, FIELD, FIELD, "send");
+        }
+        if focus == Focus::Draft {
+            self.line.offer(&mut ui, area.0 + colon - 14.0, fy - 6.0, (fx, fx + fw));
         }
         let hits = std::mem::take(&mut ui.hits);
         drop(ui);

@@ -154,6 +154,26 @@ impl Text {
         Some(before + run.glyphs.iter().map(|g| g.start).min().unwrap_or(0))
     }
 
+    /// The lines `s` is laid out in, with where in them each letter is.
+    /// (There is always one, if only for the caret.)
+    pub fn rows(&mut self, s: &str, st: Style, max_w: Option<f32>) -> Vec<Row> {
+        let key = self.layout(s, st, max_w);
+        let starts: Vec<usize> = std::iter::once(0).chain(s.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let line = if st.line > 0.0 { st.line } else { (st.size * 1.3).round() };
+        let mut rows: Vec<Row> = vec![];
+        for run in self.layouts[&key].layout_runs() {
+            let base = starts.get(run.line_i).copied().unwrap_or(s.len());
+            let mut stops: Vec<(usize, f32)> = run.glyphs.iter().map(|g| (base + g.start, g.x)).collect();
+            stops.dedup_by_key(|s| s.0);
+            stops.push(run.glyphs.last().map_or((base, 0.0), |g| (base + g.end, g.x + g.w)));
+            rows.push(Row { top: run.line_top, h: run.line_height, stops });
+        }
+        if rows.is_empty() || (s.ends_with('\n') && rows.last().is_some_and(|r| r.stops[0].0 != s.len())) {
+            rows.push(Row { top: rows.last().map_or(0.0, |r| r.top + r.h), h: line, stops: vec![(s.len(), 0.0)] });
+        }
+        rows
+    }
+
     /// Draws with its top-left at (x, y); returns the size drawn.
     pub fn draw(&mut self, pm: &mut Canvas, x: f32, y: f32, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
         if s.is_empty() {
@@ -170,6 +190,37 @@ impl Text {
         }
         (w.ceil(), h.ceil())
     }
+}
+
+/// A line as it is laid out: where the letters are, and where the last ends.
+pub struct Row {
+    pub top: f32,
+    pub h: f32,
+    /// (Its place in the text, how far in it is.) Never empty.
+    pub stops: Vec<(usize, f32)>,
+}
+
+impl Row {
+    pub fn x(&self, at: usize) -> f32 {
+        self.stops.iter().rev().find(|s| s.0 <= at).map_or(0.0, |s| s.1)
+    }
+}
+
+/// On which row the caret at `at` is, and how far in. (Where a line was
+/// wrapped, on the next.)
+pub fn caret(rows: &[Row], at: usize) -> (usize, f32) {
+    let r = rows.iter().rposition(|r| r.stops[0].0 <= at).unwrap_or(0);
+    (r, rows[r].x(at))
+}
+
+/// The place in the text nearest to a point.
+pub fn index(rows: &[Row], x: f32, y: f32) -> usize {
+    let r = rows.iter().position(|r| y < r.top + r.h).unwrap_or(rows.len() - 1);
+    // (The end of a wrapped line is already the beginning of the next.)
+    let n = rows[r].stops.len();
+    let wrapped = n > 1 && rows.get(r + 1).is_some_and(|next| next.stops[0].0 <= rows[r].stops[n - 1].0);
+    let stops = &rows[r].stops[..if wrapped { n - 1 } else { n }];
+    stops.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(0, |s| s.0)
 }
 
 /// A shaped buffer's glyphs onto the canvas, top-left at (x, y) rounded.
