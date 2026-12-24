@@ -1173,7 +1173,12 @@ mod tests {
         let sent = |g: &str| Sent { guid: g.into(), mime: "image/jpeg".into(), name: format!("{g}.jpg"), bytes: 1000 };
         let t0 = now() - 7200;
         let (robin, sam) = (who("5555550101", "Robin Vale"), who("5555550102", "Sam Okafor"));
-        let m = |from: Option<&Who>, body: &str, mins: i64, sent: Vec<Sent>| Message { handle: format!("{mins}"), body: body.into(), outgoing: from.is_none(), read: true, when: t0 + mins * 60, from: from.cloned().unwrap_or_default(), wordless: body.is_empty(), sent, failed: mins == 80 };
+        let m = |from: Option<&Who>, body: &str, mins: i64, sent: Vec<Sent>| Message { handle: format!("{mins}"), body: body.into(), outgoing: from.is_none(), read: true, when: t0 + mins * 60, from: from.cloned().unwrap_or_default(), wordless: body.is_empty(), sent, failed: mins == 80, marks: match mins {
+            0 => vec![("5555550102".into(), "👍".into())],
+            1 => vec![(String::new(), "❤️".into()), ("5555550102".into(), "❤️".into()), ("5555550103".into(), "😂".into())],
+            80 => vec![("5555550101".into(), "‼️".into())],
+            _ => vec![],
+        } };
         let messages = vec![
             m(Some(&robin), "who has the tickets?", 0, vec![]),
             m(Some(&robin), "", 1, vec![sent("wide")]),

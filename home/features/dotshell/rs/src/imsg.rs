@@ -525,6 +525,66 @@ fn reaction(m: &Value) -> bool {
     m["associatedMessageType"].as_i64().map_or(false, |t| t != 0) || m["associatedMessageGuid"].as_str().map_or(false, |s| !s.is_empty())
 }
 
+/// A heart on something: on which message, by whom, and which (none: taken back).
+fn mark(m: &Value, book: &Book) -> Option<(String, String, Option<String>)> {
+    let on = m["associatedMessageGuid"].as_str()?;
+    // ("p:0/GUID": on a part of it. "bp:GUID": on a link.)
+    let on = on.rsplit(['/', ':']).next().filter(|g| !g.is_empty())?;
+    let kind = &m["associatedMessageType"];
+    let kind = kind.as_str().map_or_else(|| kind.to_string(), String::from);
+    let (kind, off) = match kind.strip_prefix('-') {
+        Some(k) => (k.to_string(), true),
+        None if kind.len() == 4 && kind.starts_with('3') => (format!("2{}", &kind[1..]), true),
+        None => (kind, false),
+    };
+    let what = match kind.as_str() {
+        "love" | "2000" => "❤️".to_string(),
+        "like" | "2001" => "👍".into(),
+        "dislike" | "2002" => "👎".into(),
+        "laugh" | "2003" => "😂".into(),
+        "emphasize" | "2004" => "‼️".into(),
+        "question" | "2005" => "❓".into(),
+        // Any other: only its sentence says which ("Reacted 🎉 to …", or
+        // from an Android phone "🎉 to …").
+        "2006" if off => String::new(),
+        "2006" => {
+            let t = m["associatedMessageEmoji"].as_str().or(m["text"].as_str())?.replace('\u{200b}', "");
+            let t = t.trim();
+            let e = t.strip_prefix("Reacted ").unwrap_or(t).split_whitespace().next()?;
+            (!e.is_ascii() && !e.chars().any(char::is_alphabetic)).then(|| e.to_string())?
+        }
+        _ => return None,
+    };
+    let ours = m["isFromMe"].as_bool().unwrap_or(false);
+    let by = if ours { String::new() } else { book.who(m["handle"]["address"].as_str()?).key };
+    Some((on.to_string(), by, (!off).then_some(what)))
+}
+
+/// One each: a new one takes the place of the last.
+fn put(messages: &mut [Message], (on, by, what): (String, String, Option<String>)) {
+    let Some(m) = messages.iter_mut().find(|m| m.handle == on) else { return };
+    m.marks.retain(|(w, _)| *w != by);
+    m.marks.extend(what.map(|e| (by, e)));
+}
+
+/// What went on in a group when nobody said anything.
+fn happened(m: &Value, book: &Book) -> String {
+    let ours = m["isFromMe"].as_bool().unwrap_or(false);
+    let who = m["handle"]["address"].as_str().filter(|_| !ours).map(|a| book.who(a).name);
+    let who = who.as_deref().map_or(if ours { "You" } else { "Someone" }, first);
+    match (m["itemType"].as_i64(), m["groupActionType"].as_i64()) {
+        (Some(1), Some(0)) => "Someone was added".into(),
+        (Some(1), _) => "Someone was removed".into(),
+        (Some(2), _) => match m["groupTitle"].as_str().filter(|t| !t.is_empty()) {
+            Some(t) => format!("{who} named it “{t}”"),
+            None => format!("{who} took the name off"),
+        },
+        (Some(3), Some(0)) => format!("{who} left"),
+        (Some(3), Some(1)) => format!("{who} changed the photo"),
+        _ => String::new(),
+    }
+}
+
 fn chat_name(c: &Value, who: &[Who]) -> String {
     if let Some(n) = c["displayName"].as_str().filter(|s| !s.is_empty()) {
         return n.to_string();
@@ -561,7 +621,7 @@ fn list(data: &Value, book: &Book, seen: &HashMap<String, i64>) -> Vec<Thread> {
         let quiet = text.is_empty();
         let mut t = Thread {
             name: chat_name(c, &who),
-            preview: if from_me && !text.is_empty() { format!("You: {text}") } else { text },
+            preview: if quiet { happened(last, book) } else if from_me { format!("You: {text}") } else { text },
             // (Someone who left a group said nothing.)
             unread: !from_me && !quiet && last["dateRead"].as_i64().map_or(true, |d| d == 0) && !reaction(last),
             repliable: true,
@@ -624,16 +684,24 @@ fn message(m: &Value, book: &Book) -> Option<Message> {
         sent: sent(m),
         wordless: written(m).is_empty(),
         failed: outgoing && m["error"].as_i64().is_some_and(|e| e != 0),
+        marks: vec![],
     })
 }
 
 fn messages(api: &Api, book: &Book, chats: &[String]) -> Option<Vec<Message>> {
     let mut out: Vec<Message> = vec![];
+    let mut marks = vec![];
     for chat in chats {
         let data = api.get(&format!("chat/{}/message?limit=200&sort=DESC&with=attachment", enc(chat)))?;
-        out.extend(data.as_array()?.iter().rev().filter_map(|m| message(m, book)));
+        let data = data.as_array()?;
+        out.extend(data.iter().rev().filter_map(|m| message(m, book)));
+        marks.extend(data.iter().filter(|m| reaction(m)).filter_map(|m| Some((m["dateCreated"].as_i64(), mark(m, book)?))));
     }
     out.sort_by_key(|m| m.when);
+    // (In the order they were put there; the newest came first.)
+    marks.reverse();
+    marks.sort_by_key(|m| m.0);
+    marks.into_iter().for_each(|(_, m)| put(&mut out, m));
     Some(out)
 }
 
@@ -880,9 +948,13 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         if let Some(c) = st.convo.as_mut().filter(|c| c.thread == chat) {
                             // Open here: it's been seen.
                             mark_seen(&chat, m["dateCreated"].as_i64().unwrap_or(0) / 1000);
-                            if let Some(m) = message(m, &book) {
+                            if reaction(m) {
+                                if let Some(m) = mark(m, &book) {
+                                    put(&mut c.messages, m);
+                                }
+                            } else if let Some(m) = message(m, &book) {
                                 match c.messages.iter_mut().find(|x| x.handle == m.handle) {
-                                    Some(x) => *x = m,
+                                    Some(x) => *x = Message { marks: std::mem::take(&mut x.marks), ..m },
                                     None => c.messages.push(m),
                                 }
                             }
@@ -987,6 +1059,48 @@ pub mod tests {
         let mut book = Book::default();
         book.set(&contacts, phone);
         Imsg { up: true, threads: list(&chats, &book, &HashMap::new()), convo: None, people: book.people.clone(), faces: book.faces.clone(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_heart_goes_on_what_it_was_meant_for() {
+        let book = Book::default();
+        let sam = json!({ "address": "+15555550102" });
+        let on = |kind: Value, text: &str, ours: bool| mark(&json!({ "associatedMessageGuid": "p:0/A", "associatedMessageType": kind, "text": text, "isFromMe": ours, "handle": sam }), &book);
+        let mut all = vec![message(&json!({ "guid": "A", "text": "hi" }), &book).unwrap(), message(&json!({ "guid": "B", "text": "ho" }), &book).unwrap()];
+        let mut see = |m: Option<_>| {
+            put(&mut all, m.unwrap());
+            assert!(all[1].marks.is_empty());
+            all[0].marks.iter().map(|m| m.1.clone()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(see(on(json!("love"), "Loved “hi”", false)), "❤️");
+        assert_eq!(see(on(json!(2001), "", true)), "❤️ 👍");
+        // Another one of theirs instead, as an iPhone and as an Android phone say it.
+        assert_eq!(see(on(json!("2006"), "Reacted 🎉 to “hi”", false)), "👍 🎉");
+        assert_eq!(see(on(json!(2006), "\u{200b}👀\u{200b} to “hi”", false)), "👍 👀");
+        assert_eq!(see(on(json!("-like"), "", true)), "👀");
+        assert_eq!(see(on(json!(3006), "Removed a 👀 from “hi”", false)), "");
+        assert!(on(json!("2006"), "Reacted with a sticker", false).is_none());
+        assert!(on(json!("sticker"), "", false).is_none());
+        // Without the letters in front, too.
+        let plain = mark(&json!({ "associatedMessageGuid": "B", "associatedMessageType": "laugh", "isFromMe": true }), &book);
+        assert_eq!(plain, Some(("B".into(), String::new(), Some("😂".into()))));
+    }
+
+    #[test]
+    fn a_group_says_what_went_on_in_it() {
+        let mut book = Book::default();
+        book.names.insert(key("+15555550102"), "Sam Okafor".into());
+        let last = |m: Value| {
+            let c = json!([{ "guid": "any;+;g", "displayName": "", "participants": [{ "address": "+15555550102" }], "lastMessage": m }]);
+            let t = list(&c, &book, &HashMap::new()).remove(0);
+            assert!(!t.unread);
+            t.preview
+        };
+        let sam = json!({ "address": "+15555550102" });
+        assert_eq!(last(json!({ "itemType": 3, "groupActionType": 0, "handle": sam })), "Sam left");
+        assert_eq!(last(json!({ "itemType": 2, "groupTitle": "Lunch", "isFromMe": true })), "You named it “Lunch”");
+        assert_eq!(last(json!({ "itemType": 3, "groupActionType": 0 })), "Someone left");
+        assert_eq!(last(json!({ "itemType": 0 })), "");
     }
 
     #[test]

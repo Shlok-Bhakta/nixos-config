@@ -384,6 +384,15 @@ impl Page {
                 });
                 ui.label(x + 14.0, y + 8.0, &m.body, body(), Some(most - 28.0));
             }
+            if !m.marks.is_empty() {
+                // Beside it, where there is always room: nothing moves for one.
+                let bw = b.text.map_or(b.sent_w, |t| (t.0 + 28.0).min(most));
+                let s = marks(&m.marks);
+                let mw = ui.measure(&s, Style::new(12.0, SUBTEXT0), None).0.ceil() + 14.0;
+                let (x, y) = (if m.outgoing { (w - 24.0 - bw - 6.0 - mw).max(4.0) } else { (left + bw + 6.0).min(w - mw - 4.0) }, bottom - 29.0);
+                ui.paint(|pm, _| rrect(pm, x, y, mw, 23.0, 11.5, if m.marks.iter().any(|k| k.0.is_empty()) { MAUVE.a(0.22) } else { SURFACE0 }));
+                ui.label(x + 7.0, y + 3.0, &s, Style::new(12.0, SUBTEXT0), None);
+            }
         }
         let hits = std::mem::take(&mut ui.hits);
         drop(ui);
@@ -484,6 +493,19 @@ impl Page {
         self.text = text;
         hits
     }
+}
+
+/// What was put on a message: each once, at most three, and how many if more
+/// than are shown.
+fn marks(all: &[(String, String)]) -> String {
+    let mut each: Vec<&str> = vec![];
+    for (_, e) in all {
+        if !each.contains(&e.as_str()) && each.len() < 3 {
+            each.push(e);
+        }
+    }
+    let s = each.join(" ");
+    if all.len() > each.len() { format!("{s} {}", all.len()) } else { s }
 }
 
 fn body() -> Style {

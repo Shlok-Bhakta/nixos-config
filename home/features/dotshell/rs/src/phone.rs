@@ -82,6 +82,8 @@ pub struct Message {
     pub wordless: bool,
     /// Ours, and it did not get there.
     pub failed: bool,
+    /// What was put on it, and by whom (their key; empty: us).
+    pub marks: Vec<(String, String)>,
 }
 
 /// The conversation open in the dropdown.
