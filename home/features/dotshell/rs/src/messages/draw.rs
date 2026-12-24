@@ -1,6 +1,7 @@
 // How the Messages window looks: the conversations down the side, one of them
 // beside it, a line to type in; and a picture by itself over all of it.
 use super::album::Shot;
+use super::reach::{words, Said};
 use super::robot::{face, tint};
 use super::{now, short_when, Among, Focus, Page};
 use crate::gfx::Canvas;
@@ -76,11 +77,13 @@ impl Page {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         self.hold();
         self.boxes.clear();
+        self.said.clear();
         if self.slim {
             self.hits = match self.open.clone() {
                 Some(s) => self.alone(pm, w, h, &s),
                 None => self.beside(pm, w, h),
             };
+            self.draw_menu(pm, w, h);
             return;
         }
         fill(pm, 0.0, 0.0, SIDE, h, MANTLE);
@@ -92,6 +95,11 @@ impl Page {
             hits = self.alone(pm, w, h, &s);
         }
         self.hits = hits;
+        if self.over {
+            let x = self.from().0;
+            rrect_border(pm, x + 5.0, 5.0, w - x - 10.0, h - 10.0, 14.0, MAUVE.a(0.7));
+        }
+        self.draw_menu(pm, w, h);
     }
 
     /// Where the conversation begins, from the left and from the top; and
@@ -441,7 +449,12 @@ impl Page {
                     rrect(pm, x, y, bw, th, 14.0, bg);
                     rrect_border(pm, x, y, bw, th, 14.0, edge);
                 });
-                ui.label(x + 14.0, y + 8.0, &m.body, body(), Some(most - 28.0));
+                let mut s = Said::new(&m.handle, &m.body, most - 28.0);
+                let (ox, oy, _) = self.from();
+                s.at = (ox + x + 14.0, oy + 1.0 + y + 8.0);
+                let taken = self.taken.as_ref().filter(|t| t.handle == m.handle).map(|t| t.pen.range());
+                words(&mut ui, self.said.len(), &s, (x + 14.0, y + 8.0), (bw - 28.0, th - 16.0), taken);
+                self.said.push(s);
             }
             if !m.marks.is_empty() {
                 // Beside it, where there is always room: nothing moves for one.
@@ -574,7 +587,7 @@ fn sign(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, rows: &[&str], c: Rgba) {
     ui.paint(|pm, _| dots::icon_sized(pm, x + (w - sw) / 2.0, y + (h - sh) / 2.0, rows, 2.0, 1.0, c, 0.0));
 }
 
-fn body() -> Style {
+pub fn body() -> Style {
     Style::new(14.0, TEXT).lines(200)
 }
 

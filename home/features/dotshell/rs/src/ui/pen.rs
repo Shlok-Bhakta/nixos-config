@@ -113,6 +113,22 @@ fn word_right(s: &str, i: usize) -> usize {
     t.find(|c| kind(c) != k).map_or(s.len(), |n| at + n)
 }
 
+/// Lights what is selected, behind letters laid out in `rows` from (ox, oy).
+pub fn light(pm: &mut Canvas, rows: &[Row], (a, b): (usize, usize), ox: f32, oy: f32, tint: Rgba) {
+    for (i, r) in rows.iter().enumerate() {
+        let (s, e) = (r.stops[0].0, r.stops[r.stops.len() - 1].0);
+        if b < s || a > e || (a == e && a != b && i + 1 < rows.len() && rows[i + 1].stops[0].0 == a) {
+            continue;
+        }
+        let (x0, mut x1) = (r.x(a.max(s)), r.x(b.min(e)));
+        if b > e {
+            // The line's end is in it as well.
+            x1 += 4.0;
+        }
+        fill(pm, ox + x0, oy + r.top, x1 - x0, r.h, tint.a(0.35));
+    }
+}
+
 impl Pen {
     /// Held over this text. If it is not as the pen left it, someone else
     /// wrote there: on from its end, and what was is no longer known.
@@ -134,7 +150,7 @@ impl Pen {
         self.at
     }
 
-    fn range(&self) -> (usize, usize) {
+    pub fn range(&self) -> (usize, usize) {
         (self.at.min(self.from), self.at.max(self.from))
     }
 
@@ -318,18 +334,7 @@ impl Pen {
         let (ox, oy) = (LEFT - self.scroll.0, -self.scroll.1);
         let (a, b) = self.range();
         if on && a != b {
-            for (i, r) in rows.iter().enumerate() {
-                let (s, e) = (r.stops[0].0, r.stops[r.stops.len() - 1].0);
-                if b < s || a > e || (a == e && a != b && i + 1 < rows.len() && rows[i + 1].stops[0].0 == a) {
-                    continue;
-                }
-                let (x0, mut x1) = (r.x(a.max(s)), r.x(b.min(e)));
-                if b > e {
-                    // The line's end is in it as well.
-                    x1 += 4.0;
-                }
-                fill(&mut layer, ox + x0, oy + r.top, x1 - x0, r.h, tint.a(0.35));
-            }
+            light(&mut layer, &rows, (a, b), ox, oy, tint);
         }
         text.draw(&mut layer, ox, oy, &self.text, st, max);
         if on {

@@ -234,6 +234,14 @@ fn percent(q: &str) -> String {
     q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else if b == b' ' { "+".into() } else { format!("%{b:02X}") }).collect()
 }
 
+/// The browser's window comes forward, if it is open: Hyprland doesn't
+/// follow a tab opened from outside.
+pub fn to_browser() {
+    if let Some(address) = last_window(&["ardia", "helium"]) {
+        crate::sources::dispatch(&format!("hl.dsp.focus({{ window = \"address:{address}\" }})"));
+    }
+}
+
 /// The window used last of these classes. (A browser's main ones; web apps
 /// have classes of their own.)
 fn last_window(classes: &[&str]) -> Option<String> {

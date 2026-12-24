@@ -39,6 +39,7 @@ pub enum Pointer {
 }
 
 pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
 pub const BTN_MIDDLE: u32 = 0x112;
 
 /// A key press (and its repeats). `code` is the evdev code.

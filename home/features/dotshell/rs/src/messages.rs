@@ -68,7 +68,9 @@ pub fn small_face(data: &[u8]) -> Option<Pixmap> {
     album::decode(data, (128, 64))
 }
 mod draw;
+mod reach;
 pub mod robot;
+pub mod web;
 use album::{Album, Got, Shot};
 
 use draw::{LIST_TOP, ROW};
@@ -149,6 +151,14 @@ struct Page {
     /// The button is down on the text; and where, when and how often it was
     /// pressed last.
     drag: bool,
+    /// What was written by others, or sent: where it is, and what is taken of it.
+    said: Vec<reach::Said>,
+    taken: Option<reach::Taken>,
+    menu: Option<reach::Menu>,
+    /// To be opened in the browser.
+    url: Option<String>,
+    /// Something is dragged over it that can be sent.
+    over: bool,
     pressed: Option<(f32, f32, Instant, u32)>,
 
     /// In something else (inset.rs): no list beside it, and the edges of what it is in.
@@ -209,6 +219,10 @@ impl std::ops::DerefMut for Msgs {
         &mut self.page
     }
 }
+
+use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
+/// What can be dropped on the window.
+const DROPS: [&str; 3] = ["image/png", "image/jpeg", crate::contact::hand::URIS];
 
 fn pidfile() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("dotshell-messages.pid")
@@ -400,6 +414,11 @@ impl Page {
             whose: (Focus::Draft, String::new()),
             boxes: vec![],
             drag: false,
+            said: vec![],
+            taken: None,
+            menu: None,
+            url: None,
+            over: false,
             pressed: None,
             slim: false,
             seen: None,
@@ -703,6 +722,22 @@ impl Page {
         }
     }
 
+    /// Dropped for `chat`: a picture, or the list of a file that is one.
+    fn brought(&mut self, chat: String, mime: &str, got: Vec<u8>) {
+        let data = if mime == crate::contact::hand::URIS {
+            let file = crate::contact::hand::paths(&String::from_utf8_lossy(&got)).0.into_iter().next();
+            // (Not a film of many gigabytes, only to see that it is none.)
+            file.filter(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() < 64 << 20)).and_then(|f| std::fs::read(f).ok()).unwrap_or_default()
+        } else {
+            got
+        };
+        let chat = self.known(&chat).unwrap_or(chat);
+        self.errors.remove(&chat);
+        if !self.enclose(&chat, Arc::new(data)) {
+            self.errors.insert(chat, "Only pictures can be sent".into());
+        }
+    }
+
     /// The conversation above or below in the list.
     fn step(&mut self, by: i32) {
         let rows: Vec<String> = self.shown().iter().map(|t| t.thread.clone()).collect();
@@ -763,6 +798,9 @@ impl Page {
 
     /// Something done with the pen, or left to us.
     fn did(&mut self, d: Did) -> bool {
+        if d != Did::No {
+            self.taken = None;
+        }
         match d {
             Did::No => return false,
             Did::Yes => {}
@@ -786,17 +824,19 @@ impl Page {
     }
 
     fn press_on(&mut self, id: &str, x: f32, y: f32, extend: bool) {
+        if self.menu.is_some() {
+            return self.chosen(id);
+        }
+        if self.grasp(id, x, y, extend) {
+            return;
+        }
+        self.taken = None;
         self.click(id);
         if !matches!(id, "search" | "draft") || !self.hold() {
             self.pressed = None;
             return;
         }
-        let now = Instant::now();
-        let n = match self.pressed {
-            Some((px, py, t, n)) if (px - x).abs() < 5.0 && (py - y).abs() < 5.0 && now - t < Duration::from_millis(400) => n % 3 + 1,
-            _ => 1,
-        };
-        self.pressed = Some((x, y, now, n));
+        let n = self.times(x, y);
         self.drag = n == 1;
         let at = self.place(x, y);
         match n {
@@ -806,8 +846,22 @@ impl Page {
         }
     }
 
+    /// The how manieth press in a row this is, here.
+    fn times(&mut self, x: f32, y: f32) -> u32 {
+        let now = Instant::now();
+        let n = match self.pressed {
+            Some((px, py, t, n)) if (px - x).abs() < 5.0 && (py - y).abs() < 5.0 && now - t < Duration::from_millis(400) => n % 3 + 1,
+            _ => 1,
+        };
+        self.pressed = Some((x, y, now, n));
+        n
+    }
+
     /// Moved with the button down: what is between is selected.
     fn pull(&mut self, x: f32, y: f32) {
+        if self.taken.is_some() {
+            return self.stretch(x, y);
+        }
         if self.drag && self.hold() {
             let at = self.place(x, y);
             if at != self.line.pen.at() {
@@ -842,6 +896,21 @@ impl Page {
             }
             self.dirty = true;
             return;
+        }
+        if self.menu.is_some() && is(&[keys::ESC]) {
+            self.menu = None;
+            self.dirty = true;
+            return;
+        }
+        if let Some(some) = self.taken.as_ref().map(|t| t.pen.selected().to_string()).filter(|s| !s.is_empty()) {
+            if k.ctrl && is(&[keys::C, keys::INSERT]) {
+                self.copy = Some(some);
+                return;
+            } else if is(&[keys::ESC]) {
+                self.taken = None;
+                self.dirty = true;
+                return;
+            }
         }
         let writes = self.hold();
         if writes && self.focus == Focus::Draft && !self.line.offered().is_empty() && is(&[keys::UP, keys::DOWN, keys::ENTER, keys::KPENTER, keys::TAB, keys::ESC]) {
@@ -977,6 +1046,9 @@ impl Msgs {
         if let Some(text) = self.copy.take() {
             self.give(text);
         }
+        if let Some(url) = self.url.take() {
+            web::open(url);
+        }
         if !self.configured || !self.dirty {
             return;
         }
@@ -1024,20 +1096,27 @@ impl Msgs {
         let Some(mime) = words.or_else(|| find(&["image/png", "image/jpeg"])) else { return };
         let Ok(pipe) = offer.receive(mime) else { return };
         let fd: std::os::fd::OwnedFd = pipe.into();
+        let chat = (self.focus == Focus::Draft).then(|| self.chat.clone());
+        self.pasting.extend(chat.clone());
+        self.drain(fd, if picture { 64 << 20 } else { 64 << 10 }, move |m, got| {
+            m.pasted(chat, if picture { Err(got) } else { Ok(String::from_utf8_lossy(&got).into_owned()) });
+        });
+    }
+
+    /// All that comes out of another program's pipe, once it is all there.
+    fn drain(&mut self, fd: std::os::fd::OwnedFd, most: usize, then: impl FnOnce(&mut Msgs, Vec<u8>) + 'static) {
         unsafe {
             let flags = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_GETFL);
             libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
-        let mut got: Vec<u8> = vec![];
-        let chat = (self.focus == Focus::Draft).then(|| self.chat.clone());
-        self.pasting.extend(chat.clone());
+        let (mut got, mut then): (Vec<u8>, _) = (vec![], Some(then));
         let src = smithay_client_toolkit::reexports::calloop::generic::Generic::new(fd, smithay_client_toolkit::reexports::calloop::Interest::READ, smithay_client_toolkit::reexports::calloop::Mode::Level);
         let _ = self.lp.insert_source(src, move |_, fd, m: &mut Msgs| {
             let mut buf = [0u8; 65536];
             loop {
                 let n = unsafe { libc::read(std::os::fd::AsRawFd::as_raw_fd(&**fd), buf.as_mut_ptr() as *mut _, buf.len()) };
                 if n > 0 {
-                    if got.len() < if picture { 64 << 20 } else { 64 * 1024 } {
+                    if got.len() < most {
                         got.extend_from_slice(&buf[..n as usize]);
                     }
                     continue;
@@ -1047,11 +1126,51 @@ impl Msgs {
                 }
                 break;
             }
-            let got = std::mem::take(&mut got);
-            m.pasted(chat.clone(), if picture { Err(got) } else { Ok(String::from_utf8_lossy(&got).into_owned()) });
+            if let Some(then) = then.take() {
+                then(m, std::mem::take(&mut got));
+            }
             m.render();
             Ok(smithay_client_toolkit::reexports::calloop::PostAction::Remove)
         });
+    }
+
+    /// Something is dragged over the window: a picture, or a file, which may be one.
+    fn dragged(&mut self) {
+        let Some(o) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
+        let mime = o.with_mime_types(|m| DROPS.iter().find(|w| m.iter().any(|x| x == *w)).copied()).filter(|_| !self.chat.is_empty());
+        o.accept_mime_type(o.serial, mime.map(String::from));
+        let copy = if mime.is_some() { DndAction::Copy } else { DndAction::empty() };
+        o.set_actions(copy, copy);
+        self.dragging(mime.is_some());
+    }
+
+    fn dragging(&mut self, on: bool) {
+        if self.over != on {
+            self.over = on;
+            self.dirty = true;
+        }
+    }
+
+    /// It is let go of: it goes with what is written here.
+    fn dropped(&mut self) {
+        self.dragging(false);
+        let Some(o) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
+        let mime = o.with_mime_types(|m| DROPS.iter().find(|w| m.iter().any(|x| x == *w)).copied());
+        let Some(mime) = mime.filter(|_| !self.chat.is_empty()) else { return o.destroy() };
+        // (Asked to finish what it never let us have, a compositor ends us.)
+        let ends = o.selected_action == DndAction::Copy;
+        let chat = self.chat.clone();
+        self.focus = Focus::Draft;
+        match o.receive(mime.into()) {
+            Ok(pipe) => self.drain(pipe.into(), 64 << 20, move |m, got| {
+                if ends {
+                    o.finish();
+                }
+                o.destroy();
+                m.brought(chat, mime, got);
+            }),
+            Err(_) => o.destroy(),
+        }
     }
 
     fn stop_repeat(&mut self) {
@@ -1136,7 +1255,8 @@ impl PointerHandler for Msgs {
                     if id != self.hover {
                         let shape = match id.as_str() {
                             "search" | "draft" => Shape::Text,
-                            "" | "msgs" | "held" => Shape::Default,
+                            s if s.starts_with("say") => Shape::Text,
+                            "" | "msgs" | "held" | "nomenu" => Shape::Default,
                             _ => Shape::Pointer,
                         };
                         if let Some(s) = &self.shape {
@@ -1151,7 +1271,11 @@ impl PointerHandler for Msgs {
                     let shift = self.kbd.shift;
                     self.press(x, y, shift);
                 }
-                PointerEventKind::Release { button, .. } if button == crate::view::BTN_LEFT => self.drag = false,
+                PointerEventKind::Release { button, .. } if button == crate::view::BTN_LEFT => self.let_go(x, y),
+                PointerEventKind::Press { button, serial, .. } if button == crate::view::BTN_RIGHT => {
+                    self.serial = serial;
+                    self.ask(x, y);
+                }
                 PointerEventKind::Axis { vertical, .. } => {
                     let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 12.0 };
                     if self.open.is_some() {
@@ -1246,11 +1370,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Msgs {
 }
 
 impl DataDeviceHandler for Msgs {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, _: f64, _: f64, _: &wl_surface::WlSurface) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, _: f64, _: f64, _: &wl_surface::WlSurface) {
+        self.dragged();
+    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
+        self.dragging(false);
+    }
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, _: f64, _: f64) {}
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
+        self.dropped();
+    }
 }
 
 impl DataOfferHandler for Msgs {
@@ -1613,6 +1743,76 @@ mod tests {
             p.size = (w, 400);
             look(&mut p, "narrow");
         }
+    }
+
+    #[test]
+    fn what_was_said_can_be_taken_and_its_links_followed() {
+        let mut p = page();
+        talk(&mut p, "any;+;chat77");
+        let m = &mut p.st.convo.as_mut().unwrap().messages;
+        let n = m.len();
+        m[n - 1].body = "the tickets are at https://example.org/tickets/seventy-seven?day=thursday&seats=2 and more is on example.com.".into();
+        let mut mine = m[n - 1].clone();
+        (mine.outgoing, mine.body, mine.handle, mine.from) = (true, "https://example.net/dots".into(), "mine".into(), Who::default());
+        m.push(mine);
+        look(&mut p, "links");
+        let hit = |p: &Page, id: &str| p.hits.iter().filter(|h| h.id.starts_with(id)).map(|h| (h.x + 6.0, h.y + 6.0, h.id.clone())).collect::<Vec<_>>();
+        let urls = hit(&p, "url");
+        // (The long one goes over a line's end: a hit on each.)
+        assert!(urls.len() >= 4, "{urls:?}");
+        let click = |p: &mut Page, x: f32, y: f32| {
+            p.pressed = None;
+            p.press(x, y, false);
+            p.let_go(x, y);
+        };
+        let mut opened = vec![];
+        for (x, y, _) in &urls {
+            click(&mut p, *x, *y);
+            opened.extend(p.url.take());
+        }
+        for u in ["https://example.net/dots", "https://example.com", "https://example.org/tickets/seventy-seven?day=thursday&seats=2"] {
+            assert!(opened.iter().any(|o| o == u), "{u} {opened:?}");
+        }
+        // Pulled over, it is selected instead, and copied.
+        let (x, y, _) = urls.iter().find(|u| p.said_text(&u.2) == "https://example.net/dots").unwrap().clone();
+        p.pressed = None;
+        p.press(x - 5.5, y, false);
+        p.pull(x + 900.0, y);
+        look(&mut p, "words taken");
+        p.let_go(x + 900.0, y);
+        assert!(p.url.is_none());
+        p.key(Key { code: keys::C, ctrl: true, ..Default::default() });
+        assert_eq!(p.copy.take().as_deref(), Some("https://example.net/dots"));
+        // The other button: what can be done with it.
+        p.taken = None;
+        p.ask(x, y);
+        look(&mut p, "menu");
+        let (mx, my, _) = hit(&p, "menu1")[0].clone();
+        p.press(mx, my, false);
+        assert!(p.menu.is_none() && p.copy.take().as_deref() == Some("https://example.net/dots"));
+        // Beside it: gone, and nothing else happens.
+        look(&mut p, "no menu");
+        p.ask(x, y);
+        assert!(p.menu.is_some());
+        look(&mut p, "menu");
+        p.press(x - 200.0, y - 100.0, false);
+        assert!(p.menu.is_none() && p.url.is_none() && p.copy.is_none());
+        // Writing goes on with nothing taken.
+        typed(&mut p, "ok");
+        assert_eq!(p.draft(), "ok");
+        // A picture dropped goes along; what is none is said to be so.
+        let chat = p.chat.clone();
+        let png = Pixmap::new(30, 20).unwrap().encode_png().unwrap();
+        let at = std::env::temp_dir().join(format!("dotshell drop {}.png", std::process::id()));
+        std::fs::write(&at, &png).unwrap();
+        p.brought(chat.clone(), crate::contact::hand::URIS, format!("file://{}\r\n", at.to_string_lossy().replace(' ', "%20")).into_bytes());
+        let _ = std::fs::remove_file(&at);
+        assert!(p.encl.contains_key(&chat));
+        p.encl.clear();
+        p.brought(chat.clone(), "image/png", png);
+        assert!(p.encl.contains_key(&chat) && p.errors.is_empty());
+        p.brought(chat, crate::contact::hand::URIS, b"file:///etc/hostname\r\n".to_vec());
+        assert_eq!(p.errors.len(), 1);
     }
 
     #[test]

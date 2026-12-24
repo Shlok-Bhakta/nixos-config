@@ -7,7 +7,7 @@ use crate::phone::Ask;
 use crate::state::State;
 use crate::ui::text::Text;
 use crate::ui::Ui;
-use crate::view::{keys, Cx, Key, Out, Pointer, BTN_LEFT};
+use crate::view::{keys, Cx, Key, Out, Pointer, BTN_LEFT, BTN_RIGHT};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -81,8 +81,8 @@ pub fn draw(ui: &mut Ui, st: &State, h: f32) {
 /// The pointer, from the page's own corner. True: it was for the page.
 pub fn pointer(ev: &Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
     let own = id.is_some_and(|i| !matches!(i, "back" | "openapp"));
-    with(cx.st, cx.text, |p| match *ev {
-        Pointer::Press { x, y, button: BTN_LEFT } if own => {
+    let done = with(cx.st, cx.text, |p| match *ev {
+        Pointer::Press { x, y, button: BTN_LEFT } if own || p.menu.is_some() => {
             p.press_on(id.unwrap_or_default(), x, y, false);
             true
         }
@@ -90,7 +90,14 @@ pub fn pointer(ev: &Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
             p.pull(x, y);
             true
         }
-        Pointer::Release { button: BTN_LEFT, .. } => std::mem::take(&mut p.drag),
+        Pointer::Press { x, y, button: BTN_RIGHT } if own => {
+            p.ask(x, y);
+            true
+        }
+        Pointer::Release { x, y, button: BTN_LEFT } if p.drag => {
+            p.let_go(x, y);
+            true
+        }
         Pointer::Scroll { dir, .. } if own && p.open.is_none() => {
             p.back = (p.back + dir as f32 * 54.0).max(0.0);
             true
@@ -101,13 +108,20 @@ pub fn pointer(ev: &Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
         }
         _ => false,
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    let (copy, url) = with(cx.st, cx.text, |p| (p.copy.take(), p.url.take())).unwrap_or_default();
+    cx.out.extend(copy.map(Out::Copy));
+    if let Some(url) = url {
+        super::web::open(url);
+        cx.out.push(Out::ClosePanel);
+    }
+    done
 }
 
 pub fn key(k: &Key, cx: &mut Cx) {
     let done = with(cx.st, cx.text, |p| {
         // (Escape first shuts what is open over the conversation, then it.)
-        let over = p.open.is_some() || p.encl.contains_key(&p.chat) || p.errors.contains_key(&p.chat) || p.hold() && !p.line.offered().is_empty();
+        let over = p.open.is_some() || p.menu.is_some() || p.taken.is_some() || p.encl.contains_key(&p.chat) || p.errors.contains_key(&p.chat) || p.hold() && !p.line.offered().is_empty();
         if k.code == keys::ESC && !over {
             return None;
         }
