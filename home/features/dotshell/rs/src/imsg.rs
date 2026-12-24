@@ -425,10 +425,12 @@ fn list(data: &Value, book: &Book, seen: &HashMap<String, i64>) -> Vec<Thread> {
         let guid = c["guid"].as_str().unwrap_or("").to_string();
         let who: Vec<Who> = c["participants"].as_array().into_iter().flatten().filter_map(|p| p["address"].as_str()).map(|a| book.who(a)).collect();
         let text = body(last);
+        let quiet = text.is_empty();
         let mut t = Thread {
             name: chat_name(c, &who),
             preview: if from_me && !text.is_empty() { format!("You: {text}") } else { text },
-            unread: !from_me && last["dateRead"].as_i64().map_or(true, |d| d == 0) && !reaction(last),
+            // (Someone who left a group said nothing.)
+            unread: !from_me && !quiet && last["dateRead"].as_i64().map_or(true, |d| d == 0) && !reaction(last),
             repliable: true,
             when: last["dateCreated"].as_i64().unwrap_or(0) / 1000,
             service: c["participants"][0]["service"].as_str().unwrap_or("").into(),
