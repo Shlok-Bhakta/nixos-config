@@ -497,4 +497,22 @@ mod tests {
             }
         }
     }
+
+    /// How long a key takes with a big vault: cargo test … -- --ignored vault --nocapture
+    #[test]
+    #[ignore]
+    fn a_big_vault_is_no_burden() {
+        let mut st = there();
+        let page = "Some words of a lecture, with a formula or two and what was said about them. ".repeat(170);
+        st.launcher.notes = std::sync::Arc::new((0..608).map(|i| note(&format!("Lecture {i} on something"), &page)).collect());
+        let mut most = std::time::Duration::ZERO;
+        for q in ["h", "he", "hea", "heat", "heat t", "zzqx", "a formula or", "12*7+"] {
+            let mut f = Found::default();
+            let t = std::time::Instant::now();
+            f.look(&st.launcher, q);
+            eprintln!("{q:14} {:?}", t.elapsed());
+            most = most.max(t.elapsed());
+        }
+        assert!(most.as_millis() < 30);
+    }
 }
