@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 pub const FONT: &str = "CaskaydiaCove Nerd Font";
 
-pub struct Text {
+struct Set {
     fs: FontSystem,
     cache: SwashCache,
     /// Shaped layouts by text and style: shaping is most of a label's cost,
@@ -78,7 +78,40 @@ impl Style {
     }
 }
 
-impl Default for Text {
+/// The fonts, and what has been laid out in them. Read when first written
+/// with: one that is only a placeholder (`mem::take`) costs nothing.
+#[derive(Default)]
+pub struct Text(Option<Box<Set>>);
+
+impl Text {
+    fn set(&mut self) -> &mut Set {
+        self.0.get_or_insert_with(Default::default)
+    }
+    pub fn measure(&mut self, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
+        self.set().measure(s, st, max_w)
+    }
+    pub fn line_start(&mut self, s: &str, st: Style, max_w: Option<f32>, n: usize) -> Option<usize> {
+        self.set().line_start(s, st, max_w, n)
+    }
+    pub fn rows(&mut self, s: &str, st: Style, max_w: Option<f32>) -> Vec<Row> {
+        self.set().rows(s, st, max_w)
+    }
+    pub fn draw(&mut self, pm: &mut Canvas, x: f32, y: f32, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
+        self.set().draw(pm, x, y, s, st, max_w)
+    }
+    pub fn spans(&mut self, pm: Option<&mut Canvas>, x: f32, y: f32, spans: &[Span], size: f32, max_w: Option<f32>) -> (f32, f32) {
+        self.set().spans(pm, x, y, spans, size, max_w)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn block(&mut self, pm: Option<&mut Canvas>, x: f32, y: f32, s: &str, st: Style, w: f32, h: f32, leading: f32, lines: usize, center: bool, anywhere: bool) -> (f32, f32) {
+        self.set().block(pm, x, y, s, st, w, h, leading, lines, center, anywhere)
+    }
+    pub fn emoji(&mut self, pm: Option<&mut Canvas>, x: f32, y: f32, s: &str, size: f32) -> (f32, f32) {
+        self.set().emoji(pm, x, y, s, size)
+    }
+}
+
+impl Default for Set {
     fn default() -> Self {
         let mut fs = FontSystem::new();
         fs.db_mut().load_font_data(include_bytes!("../../assets/SpaceGrotesk-Medium.ttf").to_vec());
@@ -90,11 +123,11 @@ impl Default for Text {
                 fs.db_mut().load_fonts_dir(d);
             }
         }
-        Text { fs, cache: SwashCache::new(), layouts: Default::default() }
+        Set { fs, cache: SwashCache::new(), layouts: Default::default() }
     }
 }
 
-impl Text {
+impl Set {
     fn buffer(&mut self, s: &str, st: Style, max_w: Option<f32>) -> Buffer {
         let line = if st.line > 0.0 { st.line } else { (st.size * 1.3).round() };
         let mut b = Buffer::new(&mut self.fs, Metrics::new(st.size, line));
@@ -304,7 +337,7 @@ pub struct Span<'a> {
     pub bold: bool,
 }
 
-impl Text {
+impl Set {
     fn blend(&mut self, b: &mut Buffer, pm: &mut Canvas, x: f32, y: f32, color: Rgba) {
         lay_glyphs(&mut self.fs, &mut self.cache, b, pm, x, y, color);
     }
