@@ -33,7 +33,8 @@ pub use print::{shrink, FlightView, Print, PrintView, Saved};
 #[allow(unused_imports)] // (the tour's)
 pub use select::{lattice, Field, Rect, Scrim, Sel, SelectView, To, What};
 use std::collections::HashMap;
-use std::time::Instant;
+use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Contact {
@@ -192,6 +193,22 @@ fn open_flight(app: &mut App, monitor: &str) {
         let above = app.st.contact.print.as_ref().is_some_and(|p| p.above);
         app.open(Kind::Flight, out, Box::new(FlightView::new(above)));
     }
+}
+
+/// The key for the pencil: whether there is a print it could be meant for.
+pub fn mark(app: &mut App) -> bool {
+    let now = Instant::now();
+    let Some(p) = app.st.contact.print.as_ref().filter(|p| !p.leaving() && !crate::idle::locked()) else { return false };
+    if p.landed(now) {
+        handle(app, Ask::Mark);
+    } else {
+        // (Once it has got to its corner.)
+        let _ = app.lp.insert_source(Timer::from_duration(Duration::from_millis(500)), |_, _, app: &mut App| {
+            handle(app, Ask::Mark);
+            TimeoutAction::Drop
+        });
+    }
+    true
 }
 
 fn take(app: &mut App, monitor: &str, cut: [u32; 4]) {

@@ -70,6 +70,7 @@ mod sand;
 mod shot;
 mod sources;
 mod state;
+mod sticks;
 mod take;
 mod theme;
 mod timer;
@@ -376,7 +377,7 @@ fn main() {
             Msg::Media(m) => {
                 d.media = m.has;
                 d.playing = m.playing;
-                app.st.media = m;
+                media::told(app, m);
             }
             Msg::Notify(f) => match f {
                 notify::Fact::Notify(mut n) => {
@@ -404,6 +405,7 @@ fn main() {
     // Who is capturing what (privacy dots), and the keyboard light (OSD).
     privacy::start(&h);
     osd::start(&h);
+    sticks::start(&h);
 
     // `dotshell msg`.
     if let Some(listener) = ipc::listen() {
@@ -419,6 +421,16 @@ fn main() {
                     if line == "shot" {
                         cut::off(app);
                         contact::capture::ask(app, stream, contact::What::Picture);
+                        continue;
+                    }
+                    // The picture just taken, to be drawn on; or one for that.
+                    if line == "mark" {
+                        cut::off(app);
+                        if contact::mark(app) {
+                            ipc::reply(&stream, "ok");
+                        } else {
+                            contact::capture::ask(app, stream, contact::What::Marked);
+                        }
                         continue;
                     }
                     if line == "pick" {

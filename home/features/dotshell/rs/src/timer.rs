@@ -241,6 +241,8 @@ pub fn parse_command(text: &str) -> Option<Cmd> {
     if !matches!(first.as_str(), "t" | "timer") || rest.is_empty() {
         return None;
     }
+    // ("timer start 25m" is no timer called start.)
+    let rest = if rest.len() > 1 && rest[0].eq_ignore_ascii_case("start") { &rest[1..] } else { rest };
     if rest.len() == 1 {
         match rest[0].to_lowercase().as_str() {
             "stop" | "cancel" | "off" | "end" => return Some(Cmd::Stop),
@@ -682,6 +684,7 @@ mod tests {
     fn commands() {
         assert_eq!(parse_command("t 25m"), Some(Cmd::Start(1500, String::new())));
         assert_eq!(parse_command("timer 10m tea"), Some(Cmd::Start(600, "tea".into())));
+        assert_eq!(parse_command("timer start 10m tea"), Some(Cmd::Start(600, "tea".into())));
         assert_eq!(parse_command("timer green tea 3m"), Some(Cmd::Start(180, "green tea".into())));
         assert_eq!(parse_command("pomo"), Some(Cmd::Pomodoro));
         assert_eq!(parse_command("timer stop"), Some(Cmd::Stop));

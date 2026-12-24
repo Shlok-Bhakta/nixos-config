@@ -1,9 +1,11 @@
-// The media player over MPRIS (Media.qml): whatever is playing, else the
-// first player. Its own thread and session bus connection; reads again when a
+// The media player over MPRIS (Media.qml): whatever began to play last, also
+// once it is paused, else the first player. Its own thread and session bus connection; reads again when a
 // player comes, goes or changes. Players do not announce their position, so
 // while the Music dropdown is open and something plays it is asked once a
 // second, as MusicPanel.qml's timer did.
+use crate::app::App;
 use crate::dbus::{get, prop, Props};
+use crate::view::Out;
 use futures_lite::future::{or, pending};
 use futures_lite::StreamExt;
 use std::time::{Duration, Instant};
@@ -33,6 +35,106 @@ pub enum Ask {
     Previous,
     /// To this fraction of the track.
     Seek(f64),
+    /// So many seconds on, or back.
+    Step(f64),
+}
+
+/// What the keys for it do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Toggle,
+    Next,
+    Previous,
+    Forward,
+    Back,
+}
+
+impl Key {
+    pub fn of(s: &str) -> Option<Key> {
+        Some(match s {
+            "toggle" => Key::Toggle,
+            "next" => Key::Next,
+            "previous" => Key::Previous,
+            "forward" => Key::Forward,
+            "back" => Key::Back,
+            _ => return None,
+        })
+    }
+}
+
+/// A step while the key is held.
+const STEP: f64 = 5.0;
+/// So long after a key something that changes is its doing.
+const DOING: Duration = Duration::from_millis(1800);
+
+pub fn key(app: &mut App, k: Key) {
+    let _ = app.services.media.try_send(match k {
+        Key::Toggle => Ask::Toggle,
+        Key::Next => Ask::Next,
+        Key::Previous => Ask::Previous,
+        Key::Forward => Ask::Step(STEP),
+        Key::Back => Ask::Step(-STEP),
+    });
+    if !app.st.media.has {
+        return tip(app, "Nothing is playing".into());
+    }
+    app.st.media_key = Some((k, Instant::now()));
+}
+
+/// Under the bar's middle, for a moment. (The keys work under the lock too:
+/// what plays is not told there.)
+pub fn tip(app: &mut App, text: String) {
+    if !crate::idle::locked() {
+        let name = app.st.bar.focused.clone();
+        let w = app.wins.iter().find(|w| w.monitor == name).map_or(1920.0, |w| w.screen_w);
+        app.handle(vec![Out::Tip(Some((text, w / 2.0, Some(1600))))], None);
+    }
+}
+
+/// Another picture of what plays.
+pub fn told(app: &mut App, new: Media) {
+    let key = app.st.media_key.filter(|k| k.1.elapsed() < DOING).map(|k| k.0);
+    let says = key.and_then(|k| says(k, &app.st.media, &new));
+    app.st.media = new;
+    if let Some(s) = says {
+        tip(app, s);
+    }
+}
+
+/// What a key did, in words, if this is what it did.
+fn says(k: Key, was: &Media, now: &Media) -> Option<String> {
+    let clock = |s: f64| format!("{}:{:02}", s as i64 / 60, s as i64 % 60);
+    let short = |s: &str| if s.chars().count() > 44 { s.chars().take(43).collect::<String>().trim_end().to_string() + "…" } else { s.to_string() };
+    let name = || [&now.title, &now.artist].iter().filter(|s| !s.is_empty()).map(|s| short(s)).collect::<Vec<_>>().join("  ·  ");
+    match k {
+        Key::Toggle if was.playing != now.playing => Some(if now.playing { name() } else { "Paused".into() }),
+        Key::Next | Key::Previous if (&was.title, &was.artist) != (&now.title, &now.artist) => Some(name()),
+        Key::Forward | Key::Back if was.position != now.position => Some(if now.length > 0.0 { format!("{} of {}", clock(now.position), clock(now.length)) } else { clock(now.position) }),
+        _ => None,
+    }
+    .filter(|s| !s.is_empty())
+}
+
+/// Which of the players the keys and the dropdown mean: the one that began
+/// to play last, also after it was paused.
+#[derive(Default)]
+struct Memory {
+    last: String,
+    playing: Vec<String>,
+}
+
+impl Memory {
+    fn choose(&mut self, all: &[(&str, bool)]) -> Option<usize> {
+        let playing: Vec<String> = all.iter().filter(|p| p.1).map(|p| p.0.to_string()).collect();
+        if let Some(new) = playing.iter().find(|p| !self.playing.contains(p)) {
+            self.last = new.clone();
+        } else if !playing.is_empty() && !playing.contains(&self.last) {
+            // (Paused while another goes on: that one is heard.)
+            self.last = playing[0].clone();
+        }
+        self.playing = playing;
+        all.iter().position(|p| p.0 == self.last).or((!all.is_empty()).then_some(0))
+    }
 }
 
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -63,7 +165,7 @@ fn micros(v: Option<&OwnedValue>) -> Option<f64> {
     f64::try_from(v).ok()
 }
 
-async fn read(c: &Connection) -> (Media, Player) {
+async fn read(c: &Connection, mem: &mut Memory) -> (Media, Player) {
     let mut out = (Media::default(), Player::default());
     let Ok(m) = c.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ListNames", &()).await else { return out };
     let names: Vec<String> = m.body().deserialize().unwrap_or_default();
@@ -75,9 +177,8 @@ async fn read(c: &Connection) -> (Media, Player) {
         };
         players.push((n, p));
     }
-    let Some(i) = players.iter().position(|(_, p)| prop::<String>(p, "PlaybackStatus").as_deref() == Some("Playing")).or(if players.is_empty() { None } else { Some(0) }) else {
-        return out;
-    };
+    let all: Vec<(&str, bool)> = players.iter().map(|(n, p)| (n.as_str(), prop::<String>(p, "PlaybackStatus").as_deref() == Some("Playing"))).collect();
+    let Some(i) = mem.choose(&all) else { return out };
     let (bus, p) = &players[i];
     let meta: Props = prop(p, "Metadata").unwrap_or_default();
     let playing = prop::<String>(p, "PlaybackStatus").as_deref() == Some("Playing");
@@ -123,7 +224,8 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
             // Property changes and Seeked, from any player.
             let player = MatchRule::builder().msg_type(zbus::message::Type::Signal).path(PATH).unwrap().build();
             let (Ok(mut a), Ok(mut b)) = (MessageStream::for_match_rule(owners, &c, Some(64)).await, MessageStream::for_match_rule(player, &c, Some(256)).await) else { return };
-            let (mut media, mut pl) = read(&c).await;
+            let mut mem = Memory::default();
+            let (mut media, mut pl) = read(&c, &mut mem).await;
             send(media.clone());
             let mut watched = false;
             let mut tick: Option<Instant> = None;
@@ -151,7 +253,7 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
                         async_io::Timer::after(Duration::from_millis(150)).await;
                         while futures_lite::future::poll_once(a.next()).await.flatten().is_some() {}
                         while futures_lite::future::poll_once(b.next()).await.flatten().is_some() {}
-                        (media, pl) = read(&c).await;
+                        (media, pl) = read(&c, &mut mem).await;
                     }
                     Ev::Tick => {
                         if let Some(us) = get::<i64>(&c, &pl.bus, PATH, PLAYER, "Position").await {
@@ -169,7 +271,7 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
                             Ask::Watch(on) => {
                                 watched = on;
                                 if on && media.has {
-                                    (media, pl) = read(&c).await;
+                                    (media, pl) = read(&c, &mut mem).await;
                                 }
                             }
                             Ask::Toggle if pl.can_toggle => call("PlayPause").await,
@@ -183,6 +285,15 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
                                 };
                                 if r.is_ok() {
                                     media.position = to as f64 / 1e6;
+                                }
+                            }
+                            Ask::Step(by) if pl.can_seek => {
+                                let at = get::<i64>(&c, &pl.bus, PATH, PLAYER, "Position").await.unwrap_or((media.position * 1e6) as i64) as f64 / 1e6;
+                                // (Not over the end: that would be the next one.)
+                                let last = if media.length > 0.0 { (media.length - 2.0).max(at) } else { f64::MAX };
+                                let to = (at + by).clamp(0.0, last);
+                                if c.call_method(Some(pl.bus.as_str()), PATH, Some(PLAYER), "Seek", &(((to - at) * 1e6) as i64,)).await.is_ok() {
+                                    media.position = to;
                                 }
                             }
                             _ => {}
@@ -202,4 +313,36 @@ pub fn start(send: impl Fn(Media) + Send + 'static) -> async_channel::Sender<Ask
         });
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_one_that_played_last_is_meant() {
+        let mut m = Memory::default();
+        assert_eq!(m.choose(&[]), None);
+        assert_eq!(m.choose(&[("a", false), ("b", false)]), Some(0));
+        assert_eq!(m.choose(&[("a", false), ("b", true)]), Some(1));
+        // Paused, it still is; even if there are others.
+        assert_eq!(m.choose(&[("a", false), ("b", false), ("c", false)]), Some(1));
+        // Another begins beside it; that one pauses, and the first is heard.
+        assert_eq!(m.choose(&[("a", false), ("b", true)]), Some(1));
+        assert_eq!(m.choose(&[("a", true), ("b", true)]), Some(0));
+        assert_eq!(m.choose(&[("a", false), ("b", true)]), Some(1));
+        // It is closed.
+        assert_eq!(m.choose(&[("a", false)]), Some(0));
+    }
+
+    #[test]
+    fn a_key_says_what_it_did() {
+        let a = Media { has: true, playing: true, title: "One".into(), artist: "Them".into(), length: 200.0, position: 60.0, ..Default::default() };
+        let b = Media { title: "Two".into(), ..a.clone() };
+        assert_eq!(says(Key::Next, &a, &b).as_deref(), Some("Two  ·  Them"));
+        assert_eq!(says(Key::Next, &a, &Media { playing: false, ..a.clone() }), None, "between two songs");
+        assert_eq!(says(Key::Toggle, &a, &Media { playing: false, ..a.clone() }).as_deref(), Some("Paused"));
+        assert_eq!(says(Key::Forward, &a, &Media { position: 65.0, ..a.clone() }).as_deref(), Some("1:05 of 3:20"));
+        assert_eq!(says(Key::Toggle, &a, &a), None);
+    }
 }

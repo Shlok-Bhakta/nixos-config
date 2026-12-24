@@ -30,7 +30,7 @@ pub fn send(words: &[String]) -> i32 {
     let _ = writeln!(s, "{}", words.join(" "));
     // A bind has another tool for when this one cannot (hyprland.lua): it
     // must hear that, and soon.
-    let shot = [["shot"], ["take"], ["pick"]].iter().any(|w| words == *w);
+    let shot = [["shot"], ["take"], ["pick"], ["mark"]].iter().any(|w| words == *w);
     if shot {
         let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(1500)));
     }

@@ -6,6 +6,7 @@
     ../../system/profiles/shared.nix
     ../../system/profiles/thinkpad.nix
     ../../system/features/limine
+    ../../system/features/quick-boot
   ];
 
   networking.hostName = "shlokthinkpad";

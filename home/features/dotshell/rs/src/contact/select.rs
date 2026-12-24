@@ -157,6 +157,8 @@ impl To {
 pub enum What {
     #[default]
     Picture,
+    /// The same, to be marked at once.
+    Marked,
     Film,
     Colour,
 }
@@ -200,7 +202,7 @@ impl Sel {
     pub fn turn(&mut self, what: What) {
         self.film = what == What::Film;
         self.loupe = (what == What::Colour).then(Loupe::default);
-        self.to = To::Print;
+        self.to = if what == What::Marked { To::Mark } else { To::Print };
         self.drag = None;
     }
 

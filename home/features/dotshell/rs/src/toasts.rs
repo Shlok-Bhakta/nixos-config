@@ -295,7 +295,12 @@ pub fn tick(app: &mut App) -> Option<Duration> {
                 crate::timer::action(&mut app.st, &key);
                 app.dirty_all();
             }
-            Ask::Closed(id, _) if crate::timer::ours(id) || crate::warn::ours(id) || crate::displays::ours(id) => {}
+            Ask::Closed(id, _) if crate::timer::ours(id) || crate::warn::ours(id) || crate::displays::ours(id) || crate::sticks::ours(id) => {}
+            Ask::Action(id, key) if crate::sticks::ours(id) => {
+                let out = crate::sticks::action(&mut app.st, id, &key);
+                app.handle(out, None);
+                app.dirty_all();
+            }
             Ask::Action(id, key) if crate::displays::ours(id) => crate::displays::action(app, &key),
             Ask::Action(id, key) if crate::warn::ours(id) => {
                 if let Some(out) = crate::warn::action(&mut app.st, id, &key) {

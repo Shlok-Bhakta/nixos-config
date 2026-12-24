@@ -31,7 +31,7 @@ const EMOJI: usize = 2;
 const CLIPS: usize = 3;
 
 /// (Also a file.)
-pub(super) const NOTE: &[&str] = &["#####..", "#...##.", "#.#..##", "#.....#", "#.###.#", "#.....#", "#######"];
+pub(super) const NOTE: &[&str] = art::PAGE;
 const SUM: &[&str] = &[".......", ".......", "#######", ".......", "#######", ".......", "......."];
 
 /// A line of a page.

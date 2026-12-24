@@ -41,7 +41,7 @@ type Hint = (&'static [&'static str], &'static str);
 
 pub fn frozen(what: What) -> &'static [Hint] {
     match what {
-        What::Picture => &[(&["DRAG"], "Area"), (&["CLICK"], "Window"), (&["PRT SC"], "Whole screen"), (&["E"], "Draw on it"), (&["ESC"], "Cancel")],
+        What::Picture | What::Marked => &[(&["DRAG"], "Area"), (&["CLICK"], "Window"), (&["PRT SC"], "Whole screen"), (&["E"], "Draw on it"), (&["ESC"], "Cancel")],
         What::Film => &[(&["DRAG"], "Area"), (&["CLICK"], "Window"), (&["SHIFT", "PRT SC"], "Whole screen, again to stop"), (&["S"], "With sound"), (&["ESC"], "Cancel")],
         What::Colour => &[(&["CLICK"], "Copy color"), (&["←", "↑", "↓", "→"], "One pixel"), (&["SHIFT"], "Ten at a time"), (&["ESC"], "Cancel")],
     }

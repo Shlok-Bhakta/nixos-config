@@ -173,6 +173,8 @@ pub struct Data {
     /// A film is being written whose print is gone: how much of it there is,
     /// in hundredths (bench/film/write.rs).
     pub cuts: Option<u32>,
+    /// A USB stick is there (1), or is being written to its end (2).
+    pub stick: u8,
     /// An event starts within 15 minutes: its calendar's colour (calendar.rs).
     pub soon: Option<Rgba>,
     /// The neon breath (0-1) while on AC; None on battery (still).
@@ -221,6 +223,7 @@ impl Default for Data {
             film: None,
             hears: false,
             cuts: None,
+            stick: 0,
             soon: None,
             breath: None,
             lamps: vec![],
@@ -235,6 +238,7 @@ pub enum Act {
     Cup,
     Privacy,
     Cuts,
+    Stick,
     /// The timer running.
     Timer,
     /// Today's hours, while the clock's blind is down: drag to pull it,
@@ -555,6 +559,10 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     }
     if d.hears && d.film.is_some() {
         items.push((Item::Icon(art::bar::SPEAKER, RED, GLOW, vec![]), Act::Privacy));
+    }
+    if d.stick > 0 {
+        let c = if d.stick == 2 { PEACH } else { SUBTEXT1 };
+        items.push((Item::Icon(art::bar::STICK, c, if d.stick == 2 { GLOW } else { 3.6 }, vec![]), Act::Stick));
     }
     // Keep-awake only while it's on: the one setting easy to forget.
     if d.awake {
@@ -913,7 +921,7 @@ impl View for BarView {
                 // Over the cup: one of caffeinate's quips, under it. Over the
                 // privacy dots: who is capturing what. Over the battery: its
                 // percentage, which the bar no longer spells out.
-                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Panel("Power"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
+                let over = self.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1).filter(|h| matches!(h.act, Act::Cup | Act::Privacy | Act::Stick | Act::Panel("Power"))).map(|h| (h.act.clone(), self.screen_x((h.x0 + h.x1) / 2.0)));
                 // (Only the shell itself: the time says it.)
                 let over = over.filter(|o| o.0 != Act::Privacy || !cx.st.privacy.tip().is_empty());
                 match (over, self.tipping) {
@@ -922,6 +930,7 @@ impl View for BarView {
                         let b = &cx.st.bar;
                         let text = match a {
                             Act::Privacy => cx.st.privacy.tip(),
+                            Act::Stick => crate::sticks::tip(cx.st),
                             // The level; charging shows in the icon.
                             Act::Panel(_) => format!("{}%", js_round(b.battery * 100.0)),
                             _ if b.lid => "stays on with the lid shut".into(),
@@ -1016,6 +1025,13 @@ impl View for BarView {
                     // What the shell films itself ends there.
                     Act::Privacy if cx.st.bar.film.is_some() => cx.out.push(Out::Take),
                     Act::Cuts => cx.out.push(Out::Unwrite),
+                    Act::Stick => {
+                        if std::mem::take(&mut self.tipping) {
+                            cx.out.push(Out::Tip(None));
+                        }
+                        crate::sticks::click(cx.st);
+                        cx.out.push(Out::Changed);
+                    }
                     Act::Timer => cx.out.push(crate::sand::open()),
                     Act::Empty | Act::Privacy => cx.out.push(Out::ClosePanel),
                 }

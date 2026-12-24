@@ -239,7 +239,9 @@ end
 -- AeroSpace-style layout
 --
 --   SUPER + 1-9, 0, A-Z (not H J K L V) focus workspace (follows it to its monitor)
+--     again, once there                 the next window on it
 --   SUPER + SHIFT + same key            move window to that workspace
+--   SUPER + CTRL + Return               everything back in its place (`places`)
 --   SUPER held alone                    the keyboard, with what is on each key
 --   SUPER + H J K L / arrows            focus window in that direction
 --   SUPER + SHIFT + H J K L / arrows    move window in that direction
@@ -258,6 +260,7 @@ end
 --   SUPER + CTRL + R  calculator         SUPER + CTRL + Space  emoji
 --   CTRL + ALT + Delete  power menu (the launcher's last list)
 --   SUPER + CTRL + S  screenshot         SUPER + CTRL + C   color picker
+--   SUPER + CTRL + M  draw on it         SUPER + CTRL + D   save it
 --   SUPER + CTRL + SHIFT + S  record the screen; again, or a click on the bar's sign: end
 --   SUPER + CTRL + W  close window       SUPER + CTRL + F   fullscreen
 --   SUPER + CTRL + T  toggle floating    SUPER + CTRL + Q   lock (like macOS)
@@ -278,8 +281,99 @@ for workspace, key in ipairs(workspaceKeys) do
   if workspace > 10 then
     hl.workspace_rule({ workspace = tostring(workspace), default_name = key })
   end
-  bind(mod(key), hl.dsp.focus({ workspace = workspace }), "Workspaces: Go to workspace")
+  -- Once more, on the one that is there: the next window on it.
+  bind(mod(key), function()
+    local here = hl.get_active_workspace()
+    if here and here.id == workspace and not hl.get_active_special_workspace() then
+      hl.dispatch(hl.dsp.window.cycle_next({ next = true }))
+    else
+      hl.dispatch(hl.dsp.focus({ workspace = workspace }))
+    end
+  end, "Workspaces: Go to workspace")
   bind(mod("SHIFT + " .. key), hl.dsp.window.move({ workspace = workspace }), "Workspaces: Move window there")
+end
+
+-- What is open every day, and where: SUPER + CTRL + Return opens what is not
+-- there and puts back what is somewhere else, all without leaving this
+-- workspace. (`own`: there are many of them, and those elsewhere stay.)
+local places = {
+  { name = "Terminal", key = "1", class = "com.mitchellh.ghostty", run = "ghostty +new-window || ghostty", own = true },
+  { name = "Browser", key = "B", class = "ardia", run = "ardia" },
+  { name = "T3 Code", key = "P", class = "com.t3tools.T3Code", run = "t3code-desktop" },
+  { name = "Discord", key = "D", class = "discord", run = "discord" },
+}
+for _, place in ipairs(places) do
+  for workspace, key in ipairs(workspaceKeys) do
+    if key == place.key then
+      place.workspace = workspace
+    end
+  end
+  -- On only while it is waited for: any other of its windows opens where one is.
+  place.rule = hl.window_rule({
+    name = "place-" .. place.key:lower(),
+    match = { initial_class = "^" .. place.class:gsub("%.", "\\.") .. "$" },
+    workspace = place.workspace .. " silent",
+  })
+  place.rule:set_enabled(false)
+end
+
+local placesClock
+hl.on("window.open", function(w)
+  for _, place in ipairs(places) do
+    if place.waited and w.initial_class == place.class then
+      if place.own then
+        place.waited = false
+        place.rule:set_enabled(false)
+      end
+      -- (It opened silently, also if one is there already.)
+      local here = hl.get_active_workspace()
+      if here and here.id == place.workspace and not hl.get_active_window() then
+        hl.dispatch(hl.dsp.focus({ window = w }))
+      end
+    end
+  end
+end)
+
+local function allInPlace()
+  local opened, moved = {}, 0
+  for _, place in ipairs(places) do
+    local there, last = false, nil
+    for _, w in ipairs(hl.get_windows()) do
+      if w.initial_class == place.class and w.workspace then
+        there = there or w.workspace.id == place.workspace
+        if not last or w.focus_history_id < last.focus_history_id then
+          last = w
+        end
+      end
+    end
+    if not there and last and not place.own then
+      hl.dispatch(hl.dsp.window.move({ workspace = place.workspace, window = last, follow = false }))
+      moved = moved + 1
+    elseif not there and not place.waited then
+      place.waited = true
+      place.rule:set_enabled(true)
+      hl.exec_cmd(place.run)
+      table.insert(opened, place.name)
+    end
+  end
+  -- (An application may take its time, and open another window first.)
+  if placesClock then
+    placesClock:set_enabled(false)
+  end
+  placesClock = hl.timer(function()
+    for _, place in ipairs(places) do
+      place.waited = false
+      place.rule:set_enabled(false)
+    end
+  end, { timeout = 45000, type = "oneshot" })
+  local words = "Everything is in its place"
+  if #opened > 0 then
+    local final = table.remove(opened)
+    words = "Opening " .. (#opened > 0 and table.concat(opened, ", ") .. " and " or "") .. final
+  elseif moved > 0 then
+    words = "Everything is back in its place"
+  end
+  hl.exec_cmd("notify-send --app-name=Windows --expire-time=2500 --transient '" .. words .. "'")
 end
 
 -- SUPER held alone for 600 ms (input:repeat_delay's default): dotshell shows
@@ -643,6 +737,7 @@ end)
 bind(mod("Space"), hl.dsp.exec_cmd("dotshell msg launcher toggle"), "Launch: Launcher")
 bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode apps"), "Launch: Apps")
 bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"), "Launch: Terminal")
+bind(mod("CTRL + Return"), allInPlace, "Launch: Everything in its place")
 bind(mod("CTRL + B"), hl.dsp.exec_cmd("ardia"), "Launch: Browser")
 bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"), "Launch: Files")
 bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"), "Launch: VS Code")
@@ -657,6 +752,10 @@ bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"), "Launch: C
 local screenshot = "dotshell msg shot || hyprshot -m region --freeze --clipboard-only"
 bind(mod("CTRL + S"), hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 bind("Print", hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
+-- The one just taken, while it is in its corner: drawn on, or saved. (With
+-- none there the first takes one to be drawn on.)
+bind(mod("CTRL + M"), hl.dsp.exec_cmd("dotshell msg mark"), "Shell: Draw on a screenshot")
+bind(mod("CTRL + D"), hl.dsp.exec_cmd("dotshell msg keep"), "Shell: Save the screenshot")
 -- The same, with SHIFT, and it films (src/take); while it does, the keys end it.
 bind("SHIFT + Print", hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
 bind(mod("CTRL + SHIFT + S"), hl.dsp.exec_cmd("dotshell msg take"), "Shell: Record")
@@ -704,10 +803,41 @@ bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1.0 @DEFAULT_A
 bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), "Media: Volume", mediaRepeat)
 bind("XF86AudioMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), "Media: Mute", mediaOnce)
 bind("XF86AudioMicMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"), "Media: Mute mic", mediaOnce)
-bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), "Media: Play / pause", mediaOnce)
-bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), "Media: Play / pause", mediaOnce)
-bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), "Media: Previous / next", mediaOnce)
-bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), "Media: Previous / next", mediaOnce)
+-- What played last is what these mean, also once it is paused (dotshell's
+-- src/media.rs); playerctl does it when the shell is not there.
+bind("XF86AudioPlay", hl.dsp.exec_cmd("dotshell msg media toggle || playerctl play-pause"), "Media: Play / pause", mediaOnce)
+bind("XF86AudioPause", hl.dsp.exec_cmd("dotshell msg media toggle || playerctl play-pause"), "Media: Play / pause", mediaOnce)
+-- A tap is the next one or the one before. Held, it goes through this one,
+-- 5 s at a time, until it is let go.
+for key, does in pairs({ XF86AudioNext = { "next", "forward", "5+" }, XF86AudioPrev = { "previous", "back", "5-" } }) do
+  local clock, went, steps
+  bind(key, function()
+    went, steps = false, 0
+    if clock then
+      clock:set_enabled(false)
+    end
+    clock = hl.timer(function()
+      went = true
+      steps = steps + 1
+      -- (Half a minute of it: the key's going up was not heard.)
+      if steps > 100 then
+        return clock:set_enabled(false)
+      end
+      clock:set_timeout(300)
+      hl.exec_cmd("dotshell msg media " .. does[2] .. " || playerctl position " .. does[3])
+    end, { timeout = 450, type = "repeat" })
+  end, "Media: Previous / next, hold to go through", mediaOnce)
+  hl.bind(key, function()
+    if clock then
+      clock:set_enabled(false)
+      clock = nil
+    end
+    if went == false then
+      hl.exec_cmd("dotshell msg media " .. does[1] .. " || playerctl " .. does[1])
+    end
+    went = nil
+  end, { locked = true, release = true })
+end
 -- The laptop's own light, unless its screen is off and a monitor is all there
 -- is to look at. (With both on, the monitor's is on the display key's sheet.)
 local function brightness(way, by)

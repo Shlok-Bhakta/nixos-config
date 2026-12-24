@@ -1185,6 +1185,22 @@ impl App {
             ["cheats", "open"] => self.cheats(true),
             ["cheats", "close"] => self.cheats(false),
             ["pocket"] => crate::pocket::toggle(self),
+            // The stick that is there is put away, as by a click on its sign.
+            ["eject"] => {
+                if self.st.bar.stick == 0 {
+                    return "no stick is there".into();
+                }
+                crate::sticks::click(&mut self.st);
+                self.dirty_all();
+            }
+            // The picture just taken: a file of it, as a click on it makes.
+            ["keep"] => {
+                if self.st.contact.print.as_ref().is_some_and(|p| !p.leaving()) {
+                    crate::contact::handle(self, crate::contact::Ask::Save);
+                } else {
+                    crate::media::tip(self, "No screenshot to save".into());
+                }
+            }
             // (A path may have spaces in it.)
             ["mark", path @ ..] if !path.is_empty() => crate::contact::file::mark(self, &path.join(" "), &focused),
             // The display key; again, the next of its four.
@@ -1197,6 +1213,11 @@ impl App {
                 }
                 self.dirty_all();
             }
+            // The media keys: a tap, and while next or previous is held.
+            ["media", what] => match crate::media::Key::of(what) {
+                Some(k) => crate::media::key(self, k),
+                None => return "media toggle|next|previous|forward|back".into(),
+            },
             ["night"] => crate::night::set(self, None),
             ["night", to @ ("on" | "off")] => crate::night::set(self, Some(*to == "on")),
             ["caffeinate", to @ ("on" | "off" | "super")] => {

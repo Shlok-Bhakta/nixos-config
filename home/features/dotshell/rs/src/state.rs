@@ -15,6 +15,9 @@ pub struct State {
     pub bt: crate::bt::Bt,
     /// The media player.
     pub media: crate::media::Media,
+    /// A media key was just pressed: what comes of it is told.
+    pub media_key: Option<(crate::media::Key, std::time::Instant)>,
+    pub sticks: crate::sticks::Sticks,
     /// Notifications: held, toasts, quiet, the day's log.
     pub notifs: crate::notifs::Notifs,
     /// The bar's idle hop: which thing, since when.
