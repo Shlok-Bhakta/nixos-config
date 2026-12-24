@@ -87,7 +87,9 @@ impl Conn {
     fn open(name: &str) -> Option<Conn> {
         let path = pulseaudio::socket_path_from_env()?;
         let mut sock = BufReader::new(UnixStream::connect(path).ok()?);
-        let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        // (There is none on a new system. One of zeros is let in as well, one
+        // of no length is not.)
+        let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).filter(|c| c.len() == 256).unwrap_or_else(|| vec![0; 256]);
         let auth = pa::AuthParams { version: pa::MAX_VERSION, supports_shm: false, supports_memfd: false, cookie };
         pa::write_command_message(sock.get_mut(), 0, &Command::Auth(auth), pa::MAX_VERSION).ok()?;
         let (_, reply) = pa::read_reply_message::<pa::AuthReply>(&mut sock, pa::MAX_VERSION).ok()?;

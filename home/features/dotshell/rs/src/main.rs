@@ -211,7 +211,14 @@ fn main() {
         libc::mallopt(libc::M_ARENA_MAX, 1);
     }
 
-    let conn = Connection::connect_to_env().expect("no Wayland display");
+    let conn = match Connection::connect_to_env() {
+        Ok(conn) => conn,
+        // Nothing to draw on, as from a plain console: not a crash.
+        Err(e) => {
+            eprintln!("dotshell: no Wayland display to draw on ({e})");
+            std::process::exit(1);
+        }
+    };
     let (globals, queue) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = queue.handle();
     let mut lp: EventLoop<'static, App> = EventLoop::try_new().expect("event loop");
