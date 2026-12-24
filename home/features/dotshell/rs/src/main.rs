@@ -643,6 +643,9 @@ fn hypr_events(app: &mut App) -> bool {
             if matches!(ev, "workspacev2" | "activespecialv2") {
                 bench::back(app);
             }
+            if matches!(ev, "openwindow" | "activewindowv2") {
+                tip::event(app, ev, arg);
+            }
             match ev {
                 "custom" => {
                     keybed::event(app, ev, arg);

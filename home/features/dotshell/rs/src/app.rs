@@ -940,6 +940,8 @@ impl App {
                 Out::Wifi(ssid, pw) => crate::pocket::wifi(self, &ssid, &pw),
                 Out::Photo(p) => self.copy_picture(crate::contact::hand::photo(p)),
                 Out::Tip(what) => self.tip(what),
+                Out::Say(what) => crate::tip::say(self, &what),
+                Out::Opening(name) => crate::tip::opening(self, name),
                 Out::Wake(ms) => {
                     if let Some(k) = from {
                         self.wake(k, ms);
@@ -1079,7 +1081,7 @@ impl App {
     }
 
     /// Shows a note under the bar, or hides it. A timed note outlives hover.
-    fn tip(&mut self, what: Option<(String, f32, Option<u64>)>) {
+    pub fn tip(&mut self, what: Option<(String, f32, Option<u64>)>) {
         let Some((text, x, ms)) = what else {
             if self.tip_timer.is_none() {
                 self.close_kind(Kind::Tip);
@@ -1102,6 +1104,14 @@ impl App {
             });
             self.tip_timer = t.ok();
         }
+    }
+
+    /// Whatever it says, and however long it was to stay.
+    pub fn untip(&mut self) {
+        if let Some(t) = self.tip_timer.take() {
+            self.lp.remove(t);
+        }
+        self.close_kind(Kind::Tip);
     }
 
     /// A question from `dotshell dialog`: a toast with the two answers as
@@ -1198,7 +1208,7 @@ impl App {
                 if self.st.contact.print.as_ref().is_some_and(|p| !p.leaving()) {
                     crate::contact::handle(self, crate::contact::Ask::Save);
                 } else {
-                    crate::media::tip(self, "No screenshot to save".into());
+                    crate::tip::say(self, "No screenshot to save");
                 }
             }
             // (A path may have spaces in it.)
@@ -1218,8 +1228,17 @@ impl App {
                 Some(k) => crate::media::key(self, k),
                 None => return "media toggle|next|previous|forward|back".into(),
             },
-            ["night"] => crate::night::set(self, None),
-            ["night", to @ ("on" | "off")] => crate::night::set(self, Some(*to == "on")),
+            ["night", to @ ..] => {
+                let to = match to {
+                    [] => None,
+                    ["on"] => Some(true),
+                    ["off"] => Some(false),
+                    _ => return "night [on|off]".into(),
+                };
+                crate::night::set(self, to);
+                let on = self.st.night.on;
+                crate::tip::say(self, if on { "Night light on" } else { "Night light off" });
+            }
             ["caffeinate", to @ ("on" | "off" | "super")] => {
                 use crate::dbus::{Ask, Awake};
                 if *to == "super" && !self.st.bar.plugged {

@@ -5,7 +5,7 @@
 // second, as MusicPanel.qml's timer did.
 use crate::app::App;
 use crate::dbus::{get, prop, Props};
-use crate::view::Out;
+use crate::tip::say;
 use futures_lite::future::{or, pending};
 use futures_lite::StreamExt;
 use std::time::{Duration, Instant};
@@ -76,19 +76,9 @@ pub fn key(app: &mut App, k: Key) {
         Key::Back => Ask::Step(-STEP),
     });
     if !app.st.media.has {
-        return tip(app, "Nothing is playing".into());
+        return say(app, "Nothing is playing");
     }
     app.st.media_key = Some((k, Instant::now()));
-}
-
-/// Under the bar's middle, for a moment. (The keys work under the lock too:
-/// what plays is not told there.)
-pub fn tip(app: &mut App, text: String) {
-    if !crate::idle::locked() {
-        let name = app.st.bar.focused.clone();
-        let w = app.wins.iter().find(|w| w.monitor == name).map_or(1920.0, |w| w.screen_w);
-        app.handle(vec![Out::Tip(Some((text, w / 2.0, Some(1600))))], None);
-    }
 }
 
 /// Another picture of what plays.
@@ -97,7 +87,7 @@ pub fn told(app: &mut App, new: Media) {
     let says = key.and_then(|k| says(k, &app.st.media, &new));
     app.st.media = new;
     if let Some(s) = says {
-        tip(app, s);
+        say(app, &s);
     }
 }
 

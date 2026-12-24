@@ -6,7 +6,9 @@ use crate::ui::text::Style;
 use crate::ui::{rrect, rrect_border};
 use crate::view::{Cx, Spec, View};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
-use std::time::Instant;
+use crate::app::App;
+use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use std::time::{Duration, Instant};
 use crate::gfx::Canvas;
 use tiny_skia::{PathBuilder, PixmapPaint, Transform};
 
@@ -38,6 +40,58 @@ const QUIPS: &[&str] = &[
 pub fn quip() -> String {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize ^ d.as_secs() as usize);
     QUIPS[n % QUIPS.len()].to_string()
+}
+
+fn middle(app: &App) -> f32 {
+    let name = &app.st.bar.focused;
+    app.wins.iter().find(|w| w.monitor == *name).map_or(1920.0, |w| w.screen_w) / 2.0
+}
+
+/// Under the bar's middle, for a moment: what was just done, where nothing
+/// else shows it. (Not under the lock, where some of the keys work too.)
+pub fn say(app: &mut App, text: &str) {
+    if !crate::idle::locked() {
+        app.st.opening = None;
+        let x = middle(app);
+        app.tip(Some((text.into(), x, Some(1600))));
+    }
+}
+
+/// An application that takes longer than this to show something is said to be
+/// on its way; for so long at the most (it may have no window at all).
+const SLOW: Duration = Duration::from_millis(500);
+const MOST: u64 = 8000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    name: String,
+    said: bool,
+    /// Where one was: there is where the focus goes back to first.
+    from: String,
+}
+
+pub fn opening(app: &mut App, name: String) {
+    let it = Opening { name, said: false, from: app.st.front.clone() };
+    app.st.opening = Some(it.clone());
+    let _ = app.lp.insert_source(Timer::from_duration(SLOW), move |_, _, app: &mut App| {
+        if app.st.opening.as_ref() == Some(&it) && !crate::idle::locked() {
+            let x = middle(app);
+            app.tip(Some((format!("Opening {}", it.name), x, Some(MOST))));
+            app.st.opening = Some(Opening { said: true, ..it.clone() });
+        }
+        TimeoutAction::Drop
+    });
+}
+
+/// A window came, or another was gone to: one it had already.
+pub fn event(app: &mut App, ev: &str, arg: &str) {
+    let other = ev == "openwindow" || !arg.is_empty() && app.st.opening.as_ref().is_some_and(|o| o.from != arg);
+    if ev == "activewindowv2" && !arg.is_empty() {
+        app.st.front = arg.into();
+    }
+    if other && app.st.opening.take().is_some_and(|o| o.said) {
+        app.untip();
+    }
 }
 
 const NECK: f32 = 8.0;

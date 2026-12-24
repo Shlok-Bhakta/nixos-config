@@ -643,6 +643,7 @@ impl LauncherView {
             let d = &mut cx.st.launcher;
             d.sums.insert(0, calc::Sum { ask: self.input.trim().to_string(), got: a.text.clone(), approx: a.approx });
             d.sums.truncate(30);
+            cx.out.push(Out::Say(format!("Copied {}", a.text)));
             cx.out.push(Out::Copy(a.text));
             cx.out.push(Out::Close);
             return;
@@ -663,6 +664,7 @@ impl LauncherView {
                 super::save("launcher.json", &apps::write_history(&d.history));
                 if let Some(cmd) = apps::launch_dispatch(&e) {
                     cx.out.push(Out::Hypr(cmd));
+                    cx.out.push(Out::Opening(e.name.clone()));
                 }
             }
             Act::Copy(s) => {
@@ -671,6 +673,7 @@ impl LauncherView {
                     d.sums.truncate(30);
                 }
                 cx.out.push(Out::Copy(s.clone()));
+                cx.out.push(Out::Say(format!("Copied {s}")));
             }
             Act::Emoji(e) => {
                 let u = d.emoji.entry(e.to_string()).or_insert((0, 0));
@@ -679,6 +682,7 @@ impl LauncherView {
                 super::save("emoji.json", &emoji::write_uses(&d.emoji));
                 // Onto the clipboard only, never typed.
                 cx.out.push(Out::Copy(e.to_string()));
+                cx.out.push(Out::Say("Copied".into()));
             }
             Act::Power(i) => cx.out.push(match i {
                 0 => Out::Launcher(Ask::Lock),
@@ -688,7 +692,7 @@ impl LauncherView {
                 4 => Out::Launcher(Ask::Power("PowerOff")),
                 _ => Out::Launcher(Ask::Power("Hibernate")),
             }),
-            Act::Clip(id) => cx.out.push(Out::Launcher(Ask::CopyClip(id.clone()))),
+            Act::Clip(id) => cx.out.extend([Out::Launcher(Ask::CopyClip(id.clone())), Out::Say("Copied".into())]),
             Act::Focus(address) => cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))),
             // Ctrl+Enter runs a > command in Ghostty instead.
             Act::Shell(c) | Act::Term(c) => {
@@ -715,10 +719,14 @@ impl LauncherView {
                 // Picked here counts as a visit, as cd would.
                 let open = if self.alt { format!("ghostty --working-directory={q}") } else { format!("nautilus --new-window {q}") };
                 cx.out.push(Out::Hypr(apps::exec(&format!("zoxide add {q}; {open}"))));
+                cx.out.push(Out::Opening(p.rsplit('/').next().unwrap_or("it").into()));
             }
             Act::Chat(c) => cx.out.push(Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), c.clone()])),
             Act::Note(p) => {
-                cx.out.extend(open_note(p).into_iter().map(Out::Hypr));
+                let how = open_note(p);
+                // (It says so itself where it is open already.)
+                cx.out.extend((how.len() == 1).then(|| Out::Opening("Obsidian".into())));
+                cx.out.extend(how.into_iter().map(Out::Hypr));
             }
             Act::Jot(text) => cx.out.push(Out::Launcher(Ask::Jot(text.clone()))),
             Act::Write(title) => cx.out.push(Out::Launcher(Ask::Write(title.clone()))),
@@ -731,6 +739,7 @@ impl LauncherView {
                     Some(n) => format!("edit +{n} {q}"),
                     None => format!("xdg-open {q}"),
                 })));
+                cx.out.push(Out::Opening(p.rsplit('/').next().unwrap_or("it").into()));
             }
             Act::Do(what) => match *what {
                 What::List(m) => return self.pick(cx, m),
@@ -1510,7 +1519,7 @@ mod tests {
         v.step(Mode::Calc, had, 1);
         assert_eq!((v.sel, v.chose), (0, true));
         v.enter(&mut cx, false);
-        assert!(matches!(cx.out.first(), Some(Out::Copy(_))));
+        assert!(cx.out.iter().any(|o| matches!(o, Out::Copy(_))));
 
         cx.out.clear();
         let mut v = LauncherView::new();

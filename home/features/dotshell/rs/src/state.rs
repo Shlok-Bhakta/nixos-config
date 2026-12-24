@@ -18,6 +18,10 @@ pub struct State {
     /// A media key was just pressed: what comes of it is told.
     pub media_key: Option<(crate::media::Key, std::time::Instant)>,
     pub sticks: crate::sticks::Sticks,
+    /// An application was started and has no window yet.
+    pub opening: Option<crate::tip::Opening>,
+    /// The window that had the focus last, as Hyprland's events call it.
+    pub front: String,
     /// Notifications: held, toasts, quiet, the day's log.
     pub notifs: crate::notifs::Notifs,
     /// The bar's idle hop: which thing, since when.

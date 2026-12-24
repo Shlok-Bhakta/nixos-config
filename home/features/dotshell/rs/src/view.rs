@@ -126,6 +126,11 @@ pub enum Out {
     /// A little note under the bar at x: shown while asked (None hides),
     /// or for so many ms.
     Tip(Option<(String, f32, Option<u64>)>),
+    /// The same under the bar's middle: what was just done.
+    Say(String),
+    /// This application was started: said until it has a window, if that
+    /// takes a while.
+    Opening(String),
     /// Something changed in State that other surfaces show.
     Changed,
     /// Draw this surface once more in so many ms (a short look ends then:
