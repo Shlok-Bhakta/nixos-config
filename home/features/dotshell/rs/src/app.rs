@@ -1103,6 +1103,8 @@ impl App {
             transient: false,
             timeout: (q["timeout"].as_u64().unwrap_or(60) * 1000) as i32,
             tag: None,
+            phone: false,
+            chat: None,
             from: None,
         };
         // A toast's own timeout only hides it; the dialog keeps its own clock.

@@ -7,6 +7,8 @@
 // stays quiet. New messages arrive over socket.io's long-polling transport,
 // one request held open at a time (the server answers within 25 s with a
 // ping), so there's no polling loop.
+pub mod reading;
+pub mod twice;
 use crate::gfx::Pic;
 use crate::phone::{Convo, Message, Sent, Thread, Who};
 use serde_json::{json, Value};
@@ -40,6 +42,8 @@ pub struct Heard {
     pub who: Who,
     pub text: String,
     pub chat: String,
+    /// When it was written, in seconds.
+    pub at: i64,
 }
 
 /// What was written and did not go, for the line it was written in.
@@ -277,7 +281,7 @@ pub fn leave(dealt: u32, left: Vec<(String, String)>) {
     }
     let late: Vec<Lost> = LOST.lock().map(|l| l.iter().filter(|l| l.n > dealt).cloned().collect()).unwrap_or_default();
     for (name, text) in left.into_iter().chain(late.into_iter().map(|l| (l.name, l.text))) {
-        toast(&format!("Not sent to {name}"), if text.is_empty() { "A picture" } else { &text });
+        toast("", &format!("Not sent to {name}"), if text.is_empty() { "A picture" } else { &text });
     }
 }
 
@@ -733,23 +737,60 @@ pub fn fetch(guid: &str) -> Result<Vec<u8>, String> {
 
 const MOST: u64 = 256 << 20;
 
-/// A toast for a message that came in, when nothing else will announce it
-/// (with the phone link on, the iPhone's own notification comes over).
-fn announce(name: &str, text: &str) {
-    if ANNOUNCE.load(Relaxed) && crate::phone::switched_off() {
-        toast(name, text);
+/// A toast for a message that came in. (The iPhone's own about the same one
+/// is let go: twice.rs.)
+fn announce(chat: &str, name: &str, text: &str) {
+    if ANNOUNCE.load(Relaxed) && !reading::now(chat) {
+        toast(chat, name, text);
     }
 }
 
-fn toast(name: &str, text: &str) {
+/// The code in a message that is about one: "Your code is 123 456".
+pub fn code(text: &str) -> Option<String> {
+    let low = text.to_lowercase();
+    if !["code", "passcode", "otp", "verif", "pin", "one-time", "one time"].iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let all: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < all.len() {
+        if !all[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        // (A dash or a space in its middle is there to read it by.)
+        let from = i;
+        let mut digits = String::new();
+        while i < all.len() && (all[i].is_ascii_digit() || matches!(all[i], '-' | ' ') && digits.len() == 3 && all.get(i + 1).is_some_and(char::is_ascii_digit) && all[i - 1].is_ascii_digit()) {
+            if all[i].is_ascii_digit() {
+                digits.push(all[i]);
+            }
+            i += 1;
+        }
+        // Nor a sum of money, a time, a date, or part of a word or a number.
+        let before = from.checked_sub(1).map(|b| all[b]);
+        let after = (all.get(i), all.get(i + 1));
+        let part = matches!(before, Some(c) if c.is_alphanumeric() && c != 'G' || matches!(c, '$' | '€' | '£' | '.' | ':' | '/' | '+' | '(' | ')')) || matches!(after, (Some('.' | ':' | '/' | ',' | '-'), Some(c)) if c.is_ascii_digit()) || matches!(after.0, Some(c) if c.is_alphanumeric());
+        if (4..=8).contains(&digits.len()) && !part {
+            return Some(digits);
+        }
+    }
+    None
+}
+
+fn toast(chat: &str, name: &str, text: &str) {
     let Some(c) = crate::bus::session() else { return };
-    let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+    let hints: HashMap<&str, zbus::zvariant::Value> = Some((crate::notify::CHAT, chat.into())).filter(|_| !chat.is_empty()).into_iter().collect();
+    let mut actions = vec!["default", ""];
+    if code(text).is_some() {
+        actions.extend(["copy-code", "Copy code"]);
+    }
     let _ = futures_lite::future::block_on(c.call_method(
         Some("org.freedesktop.Notifications"),
         "/org/freedesktop/Notifications",
         Some("org.freedesktop.Notifications"),
         "Notify",
-        &("Messages", 0u32, "", name, text, Vec::<&str>::new(), hints, -1i32),
+        &("Messages", 0u32, "", name, text, actions, hints, -1i32),
     ));
 }
 
@@ -856,6 +897,22 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         if let Some(t) = threads(&api, &book) {
                             st.threads = t;
                         }
+                        // What was said in the open one while there was no line.
+                        let open = st.convo.as_ref().map(|c| c.thread.clone()).filter(|c| !c.starts_with(NEW));
+                        if let Some(chat) = open {
+                            let mut all = vec![chat.clone()];
+                            let last = of(&mut st.threads, &chat).map(|t| {
+                                all.extend(t.also.iter().cloned());
+                                t.when
+                            });
+                            if let (Some(got), Some(c)) = (messages(&api, &book, &all), st.convo.as_mut()) {
+                                (c.messages, c.missing) = (got, false);
+                                if let Some(when) = last {
+                                    mark_seen(&chat, when);
+                                }
+                                of(&mut st.threads, &chat).into_iter().for_each(|t| t.unread = false);
+                            }
+                        }
                     }
                     st.up = up;
                 }
@@ -865,9 +922,9 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                     } else {
                         let mut all = vec![chat.clone()];
                         st.convo = Some(Convo { thread: chat.clone(), ..Default::default() });
+                        let mut was = None;
                         if let Some(t) = of(&mut st.threads, &chat) {
-                            mark_seen(&chat, t.when);
-                            t.unread = false;
+                            was = Some((t.when, std::mem::take(&mut t.unread)));
                             all.extend(t.also.iter().cloned());
                         }
                         if chat.starts_with(NEW) {
@@ -880,6 +937,12 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         }
                         send(st.clone());
                         let got = messages(&api, &book, &all);
+                        // (Seen is what could be read.)
+                        match was {
+                            Some((when, _)) if got.is_some() => mark_seen(&chat, when),
+                            Some((_, unread)) => of(&mut st.threads, &chat).into_iter().for_each(|t| t.unread = unread),
+                            None => {}
+                        }
                         if let Some(c) = st.convo.as_mut() {
                             c.loading = false;
                             c.missing = got.is_none();
@@ -943,7 +1006,7 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         // (A heart on something is announced as well.)
                         let text = if reaction(m) { written(m) } else { body(m) };
                         if let Some(from) = m["handle"]["address"].as_str().filter(|_| !text.is_empty() && m["isFromMe"].as_bool() != Some(true)) {
-                            let h = Heard { who: book.who(from), text, chat: chat.clone() };
+                            let h = Heard { who: book.who(from), text, chat: chat.clone(), at: m["dateCreated"].as_i64().unwrap_or(0) / 1000 };
                             if st.heard.last() != Some(&h) {
                                 st.heard.push(h);
                                 let old = st.heard.len().saturating_sub(100);
@@ -965,7 +1028,11 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                             }
                         } else if !m["isFromMe"].as_bool().unwrap_or(true) && !reaction(m) {
                             let name = st.threads.iter().find(|t| t.thread == chat).map_or("Messages".to_string(), |t| t.name.clone());
-                            announce(&name, &body(m));
+                            // (In a group: also who.)
+                            let text = body(m);
+                            let who = m["handle"]["address"].as_str().filter(|_| group(&chat)).map(|a| book.who(a).name);
+                            let text = who.map_or(text.clone(), |w| format!("{}: {text}", w.split(' ').next().unwrap_or(&w)));
+                            announce(&chat, &name, &text);
                         }
                     }
                 }
@@ -1109,6 +1176,24 @@ pub mod tests {
     }
 
     #[test]
+    fn a_code_is_found_and_nothing_else_is_one() {
+        for (text, is) in [
+            ("Your verification code is 482913.", Some("482913")),
+            ("G-482913 is your Google verification code.", Some("482913")),
+            ("Use code 123 456 to sign in", Some("123456")),
+            ("123-456 is your code. It expires in 10 minutes", Some("123456")),
+            ("4821 is your Uber code", Some("4821")),
+            ("what's the door code again", None),
+            ("the code is on my desk, back at 10:30 on 12/24/2026", None),
+            ("Your code order is $1299.00", None),
+            ("call me at +15555550123 about the code", None),
+            ("see you in 2026", None),
+        ] {
+            assert_eq!(code(text).as_deref(), is, "{text}");
+        }
+    }
+
+    #[test]
     fn a_notification_leads_to_what_it_is_about() {
         let st = told();
         let is = |title: &str, body: &str| meant(&st, title, body);
@@ -1125,7 +1210,7 @@ pub mod tests {
         // Said in the group, and others have said more there since.
         let mut st = st.clone();
         let robin = Who { key: "5555550101".into(), name: "Robin Vale".into() };
-        st.heard.push(Heard { who: robin, text: "who drives?".into(), chat: "any;+;chat77".into() });
+        st.heard.push(Heard { who: robin, text: "who drives?".into(), chat: "any;+;chat77".into(), at: 0 });
         assert_eq!(meant(&st, "Robin Vale", "who drives?").unwrap(), "any;+;chat77");
         // Its start alone is not enough to take one for the other.
         assert_eq!(meant(&st, "Robin Vale", "who").unwrap(), "any;-;+15555550101");

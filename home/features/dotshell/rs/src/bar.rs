@@ -983,7 +983,7 @@ impl View for BarView {
                         None => focus_space(id, &name),
                     })),
                     Act::Panel("Notif") if button == BTN_MIDDLE => {
-                        cx.st.notifs.quiet = !cx.st.notifs.quiet;
+                        cx.st.notifs.hush();
                         cx.out.push(Out::Changed);
                     }
                     Act::Panel(p) => {

@@ -29,5 +29,13 @@
     };
   };
 
+  # Hibernation writes to the swap partition above (25.5 GB for 24 GB of RAM).
+  # systemd leaves a note in the firmware about where it is; this says it too,
+  # for when the firmware forgets.
+  boot.resumeDevice = "/dev/mapper/luks-8831e440-bd59-4465-b1fe-af738d91cab2";
+  # At 2 %: everything is kept and nothing more is used. (Hybrid sleep would
+  # go on using the last of it.)
+  services.upower.criticalPowerAction = "Hibernate";
+
   system.stateVersion = "26.05";
 }

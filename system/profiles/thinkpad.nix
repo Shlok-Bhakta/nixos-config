@@ -24,6 +24,7 @@ in
   imports = [
     ./laptop.nix
     ../features/caps-escape
+    ../features/disk-health
     ../features/fingerprint
     ../features/ios-devices
     ../features/tpm-unlock

@@ -81,6 +81,9 @@ struct Job {
     started: Instant,
     how: How,
     light: Option<Light>,
+    /// Its window is another tab's behind: not in sight, whatever its
+    /// workspace is.
+    behind: bool,
     /// Watches for the shell being killed.
     watch: Option<RegistrationToken>,
 }
@@ -125,7 +128,7 @@ impl Pilot {
             if self.homes.len() > HOMES {
                 self.homes.remove(0);
             }
-            self.jobs.push(Job { shell, window, space: None, started: now, how, light: None, watch: None });
+            self.jobs.push(Job { shell, window, space: None, started: now, how, light: None, behind: false, watch: None });
         }
         was
     }
@@ -140,7 +143,7 @@ impl Pilot {
     /// nobody was looking (`seen`: the workspaces on the screens).
     fn end(&mut self, shell: u32, code: i32, seen: &[i64], now: Instant) -> Option<RegistrationToken> {
         let j = self.jobs.iter_mut().find(|j| j.shell == shell && j.runs())?;
-        let away = matches!(j.space, Some(Some(s)) if !seen.contains(&s));
+        let away = matches!(j.space, Some(Some(s)) if j.behind || !seen.contains(&s));
         if !away || by_hand(code) || j.dots(now) == 0 {
             return self.drop_job(shell);
         }
@@ -159,7 +162,7 @@ impl Pilot {
     /// Waits for an answer (unless it is in sight).
     fn wait(&mut self, shell: u32, seen: &[i64]) {
         if let Some(j) = self.jobs.iter_mut().find(|j| j.shell == shell && j.runs()) {
-            if matches!(j.space, Some(Some(s)) if !seen.contains(&s)) {
+            if matches!(j.space, Some(Some(s)) if j.behind || !seen.contains(&s)) {
                 j.light = Some(Light::Waiting);
             }
         }
@@ -168,7 +171,7 @@ impl Pilot {
     /// These workspaces are on the screens: their lights go out.
     fn seen(&mut self, spaces: &[i64]) {
         self.jobs.retain_mut(|j| {
-            if !matches!(j.space, Some(Some(s)) if spaces.contains(&s)) {
+            if j.behind || !matches!(j.space, Some(Some(s)) if spaces.contains(&s)) {
                 return true;
             }
             if j.light == Some(Light::Waiting) {
@@ -182,6 +185,16 @@ impl Pilot {
         for j in self.jobs.iter_mut().filter(|j| j.window == window && j.space.is_some()) {
             j.space = Some(space);
         }
+    }
+
+    /// Whether this shell's window is another tab's behind now.
+    fn behind(&mut self, shell: u32, is: bool) {
+        self.jobs.iter_mut().filter(|j| j.shell == shell).for_each(|j| j.behind = is);
+    }
+
+    /// This window came forward; true if that is news.
+    fn front(&mut self, window: &str) -> bool {
+        self.jobs.iter_mut().filter(|j| j.window == window).fold(false, |was, j| std::mem::take(&mut j.behind) || was)
     }
 
     /// The window closed: what ran there has nowhere to be shown.
@@ -217,7 +230,7 @@ impl Pilot {
         for j in &self.jobs {
             let Some(Some(space)) = j.space else { continue };
             let dots = if j.light.is_some() { 0 } else { j.dots(now) };
-            if seen.contains(&space) || (dots == 0 && j.light.is_none()) {
+            if seen.contains(&space) && !(j.behind && j.light.is_some()) || (dots == 0 && j.light.is_none()) {
                 continue;
             }
             let i = out.iter().position(|l| l.space == space).unwrap_or_else(|| {
@@ -245,7 +258,7 @@ impl Pilot {
     pub fn demo(&mut self, shell: u32, space: i64, ago: u64, now: Instant) {
         self.jobs.retain(|j| j.shell != shell);
         let started = now.checked_sub(Duration::from_secs(ago)).unwrap_or(now);
-        self.jobs.push(Job { shell, window: format!("{shell:x}"), space: Some(Some(space)), started, how: How::default(), light: None, watch: None });
+        self.jobs.push(Job { shell, window: format!("{shell:x}"), space: Some(Some(space)), started, how: How::default(), light: None, behind: false, watch: None });
     }
     pub fn demo_end(&mut self, shell: u32, code: i32, seen: &[i64], now: Instant) {
         self.end(shell, code, seen, now);
@@ -281,12 +294,14 @@ pub fn command(app: &mut App, words: &[&str]) -> Result<(), String> {
             if app.st.pilot.unsure(now).contains(&shell) {
                 make_sure(app, &[shell]);
             }
+            look_behind(app, shell);
             let was = app.st.pilot.end(shell, code.parse().map_err(|_| usage())?, &on_screen(app), now);
             let_go(app, was);
         }
         ["waiting", shell] => {
             let shell = pid(shell)?;
             make_sure(app, &[shell]);
+            look_behind(app, shell);
             app.st.pilot.wait(shell, &on_screen(app));
         }
         _ => return Err(usage()),
@@ -310,7 +325,12 @@ pub fn begin(app: &mut App) {
 /// Hyprland's events about windows.
 pub fn event(app: &mut App, ev: &str, arg: &str) {
     match ev {
-        "activewindowv2" => app.st.pilot.focus = Some(arg.to_string()).filter(|a| !a.is_empty()),
+        "activewindowv2" => {
+            app.st.pilot.focus = Some(arg.to_string()).filter(|a| !a.is_empty());
+            if app.st.pilot.front(arg) {
+                refresh(app);
+            }
+        }
         "movewindowv2" => {
             let mut it = arg.splitn(3, ',');
             let (Some(window), Some(id), Some(name)) = (it.next(), it.next(), it.next()) else { return };
@@ -355,6 +375,17 @@ pub fn refresh(app: &mut App) {
         });
         app.st.pilot.timer = t.ok();
     }
+}
+
+/// Asks whether this shell's window is behind another tab, if its workspace
+/// is in sight and it matters.
+fn look_behind(app: &mut App, shell: u32) {
+    let (seen, now) = (on_screen(app), Instant::now());
+    let window = app.st.pilot.jobs.iter().find(|j| j.shell == shell && j.runs() && j.dots(now) > 0 && matches!(j.space, Some(Some(s)) if seen.contains(&s))).map(|j| j.window.clone());
+    let Some(window) = window else { return };
+    let list = crate::sources::hypr("j/clients").and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let is = list.as_ref().and_then(|l| l.as_array()).is_some_and(|l| l.iter().any(|c| c["hidden"].as_bool() == Some(true) && c["address"].as_str().is_some_and(|a| a.trim_start_matches("0x") == window)));
+    app.st.pilot.behind(shell, is);
 }
 
 /// Looks up where the windows of these shells' jobs are, and forgets the
@@ -879,5 +910,21 @@ mod tests {
             let _ = term.wait();
         }
         assert_eq!(got, [true, false, false, true]);
+    }
+
+    #[test]
+    fn a_tab_behind_is_not_in_sight() {
+        let t0 = Instant::now();
+        let mut p = Pilot::default();
+        known(&mut p, 10, "a", 3, T, t0);
+        p.behind(10, true);
+        p.end(10, 1, &[3], at(t0, 30));
+        assert!(matches!(lamp(&p, &[3], at(t0, 30))[..], [(3, 0, Some(_))]), "it says so though its workspace is the one in sight");
+        // Its workspace being looked at does not put it out; the tab does.
+        p.seen(&[3]);
+        assert_eq!(p.jobs.len(), 1);
+        assert!(p.front("a"));
+        p.seen(&[3]);
+        assert!(p.jobs.is_empty());
     }
 }

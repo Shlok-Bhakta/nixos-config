@@ -36,6 +36,8 @@ pub struct Unit {
     pub name: String,
     pub active: String,
     pub sub: String,
+    /// The user's own, not the system's.
+    pub user: bool,
 }
 
 pub struct Machine {
@@ -63,7 +65,7 @@ pub struct Machine {
     pub profile_failed: Option<(Profile, std::time::Instant)>,
     temp_file: Option<PathBuf>,
     recording: bool,
-    demo: bool,
+    pub demo: bool,
 }
 
 impl Default for Machine {
@@ -362,7 +364,7 @@ static ASK: OnceLock<async_channel::Sender<Ask>> = OnceLock::new();
 type Listed = Vec<(String, String, String, String, String, String, OwnedObjectPath, u32, String, OwnedObjectPath)>;
 
 /// One manager's services, in systemctl's order.
-async fn services(c: &Connection) -> Vec<Unit> {
+async fn services(c: &Connection, user: bool) -> Vec<Unit> {
     let Ok(m) = c.call_method(Some("org.freedesktop.systemd1"), "/org/freedesktop/systemd1", Some("org.freedesktop.systemd1.Manager"), "ListUnits", &()).await else {
         return vec![];
     };
@@ -370,10 +372,23 @@ async fn services(c: &Connection) -> Vec<Unit> {
     let mut out: Vec<Unit> = list
         .into_iter()
         .filter(|u| u.0.ends_with(".service"))
-        .map(|u| Unit { name: u.0, active: u.3, sub: u.4 })
+        .map(|u| Unit { name: u.0, active: u.3, sub: u.4, user })
         .collect();
     out.sort_by_key(|u| u.name.to_lowercase());
     out
+}
+
+async fn failures(c: &Option<Connection>) -> u32 {
+    let Some(c) = c else { return 0 };
+    let m = c.call_method(Some("org.freedesktop.systemd1"), "/org/freedesktop/systemd1", Some("org.freedesktop.DBus.Properties"), "Get", &("org.freedesktop.systemd1.Manager", "NFailedUnits")).await;
+    m.ok().and_then(|m| m.body().deserialize::<OwnedValue>().ok()).and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
+}
+
+/// Lists the services again.
+pub fn recheck() {
+    if let Some(tx) = ASK.get() {
+        let _ = tx.try_send(Ask::Units);
+    }
 }
 
 async fn battery_time(c: &Connection) -> f64 {
@@ -442,15 +457,33 @@ pub fn start(st: &mut State, send: impl Fn(Fact) + Send + Clone + 'static) {
                 })
                 .detach();
             }
+            // How many have failed is one number, asked for once a minute; what
+            // they are only when it is another one.
+            {
+                let (system, session) = (system.clone(), session.clone());
+                ex.spawn(async move {
+                    let mut last = [0u32; 2];
+                    async_io::Timer::after(std::time::Duration::from_secs(15)).await;
+                    loop {
+                        let now = [failures(&system).await, failures(&session).await];
+                        if now != last {
+                            last = now;
+                            recheck();
+                        }
+                        async_io::Timer::after(std::time::Duration::from_secs(60)).await;
+                    }
+                })
+                .detach();
+            }
             while let Ok(ask) = rx.recv().await {
                 match ask {
                     Ask::Units => {
                         let mut all = vec![];
                         if let Some(c) = &system {
-                            all.extend(services(c).await);
+                            all.extend(services(c, false).await);
                         }
                         if let Some(c) = &session {
-                            all.extend(services(c).await);
+                            all.extend(services(c, true).await);
                         }
                         send(Fact::Units(all));
                     }
@@ -467,7 +500,11 @@ pub fn start(st: &mut State, send: impl Fn(Fact) + Send + Clone + 'static) {
 
 pub fn apply(app: &mut App, f: Fact) {
     match f {
-        Fact::Units(u) => app.st.machine.units = u,
+        Fact::Units(u) => {
+            app.st.machine.units = u;
+            crate::warn::units(&mut app.st);
+            app.dirty_all();
+        }
         Fact::BatteryTime(t) => app.st.machine.battery_time = t,
         Fact::Profile(set, got) => {
             let m = &mut app.st.machine;
@@ -524,11 +561,12 @@ pub fn demo(st: &mut State) {
                 name: format!("unit{i}.service"),
                 active: if quiet { "inactive" } else { "active" }.into(),
                 sub: if quiet { "dead" } else { "running" }.into(),
+                user: false,
             }
         })
         .collect();
-    wall[57] = Unit { name: "fwupd-refresh.service".into(), active: "failed".into(), sub: "failed".into() };
-    wall[131] = Unit { name: "nix-gc.service".into(), active: "activating".into(), sub: "start".into() };
+    wall[57] = Unit { name: "fwupd-refresh.service".into(), active: "failed".into(), sub: "failed".into(), user: false };
+    wall[131] = Unit { name: "nix-gc.service".into(), active: "activating".into(), sub: "start".into(), user: false };
     m.units = wall;
 }
 

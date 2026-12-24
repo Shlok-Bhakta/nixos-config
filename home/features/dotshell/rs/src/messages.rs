@@ -139,6 +139,9 @@ struct Page {
     size: (u32, u32),
     dirty: bool,
     exit: bool,
+    /// It has the keyboard, and which conversation it said is being read.
+    front: bool,
+    read: Option<String>,
     /// The clipboard is wanted where the caret is.
     paste: bool,
     /// This is wanted on the clipboard.
@@ -391,7 +394,13 @@ pub fn run(args: &[String]) -> i32 {
             break;
         }
         m.render();
+        let read = Some(m.chat.clone()).filter(|c| m.front && !c.is_empty());
+        if read != m.read {
+            imsg::reading::is(read.as_deref());
+            m.read = read;
+        }
     }
+    imsg::reading::is(None);
     let _ = std::fs::remove_file(pidfile());
     let _ = std::fs::remove_file(door());
     // Gone from the screen at once, but not before what was sent is.
@@ -438,6 +447,8 @@ impl Page {
             size: (960, 640),
             dirty: true,
             exit: false,
+            front: false,
+            read: None,
             paste: false,
             copy: None,
             photo: None,
@@ -607,7 +618,7 @@ impl Page {
     }
 
     fn go(&mut self, chat: String) {
-        if chat == self.chat {
+        if chat == self.chat && !self.convo().is_some_and(|c| c.missing) {
             return;
         }
         self.chat = chat.clone();
@@ -1408,7 +1419,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Msgs {
         use wl_keyboard::Event as E;
         match event {
             E::Keymap { fd, size, .. } => m.kbd.keymap(fd, size),
-            E::Leave { .. } => m.stop_repeat(),
+            E::Enter { .. } => m.front = true,
+            E::Leave { .. } => {
+                m.front = false;
+                m.stop_repeat();
+            }
             E::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => m.kbd.modifiers(mods_depressed, mods_latched, mods_locked, group),
             E::RepeatInfo { rate, delay } => {
                 m.kbd.rate = rate;

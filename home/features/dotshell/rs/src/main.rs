@@ -32,6 +32,7 @@ mod cards;
 mod calendar;
 mod cheats;
 mod coffee;
+mod chime;
 mod contact;
 mod cut;
 mod body;
@@ -73,6 +74,7 @@ mod tip;
 mod toasts;
 mod ui;
 mod view;
+mod warn;
 mod weather;
 mod when;
 mod words;
@@ -231,7 +233,8 @@ fn main() {
         let _ = t.send(Msg::Media(m));
     });
     let t = tx.clone();
-    let notify = notify::start(move |f| {
+    let kept = notifs::Notifs::kept();
+    let notify = notify::start(kept.next(), move |f| {
         let _ = t.send(Msg::Notify(f));
     });
     let t = tx.clone();
@@ -244,6 +247,8 @@ fn main() {
     #[cfg(feature = "gpu")]
     app.start_gpu(&conn);
     app.st.launcher = launcher::Data::load();
+    app.st.notifs = kept;
+    warn::start(&mut app);
     timer::load(&mut app.st);
     contact::hand::wipe();
     take::child::leftovers();
@@ -311,6 +316,7 @@ fn main() {
             Msg::Imsg(f) => {
                 app.st.imsg = f;
                 app.st.imsg_rev += 1;
+                imsg::twice::settle(app, false);
                 phone::merge(&mut app.st);
                 return app.dirty_all();
             }
@@ -366,6 +372,9 @@ fn main() {
                 notify::Fact::Notify(mut n) => {
                     if n.app == "Messages" {
                         n.from = imsg::sender(&app.st.imsg, &n.summary);
+                        if n.phone {
+                            return imsg::twice::phone(app, n);
+                        }
                     }
                     app.st.notifs.incoming(n, std::time::Instant::now())
                 }
@@ -376,6 +385,7 @@ fn main() {
             _ => {}
         }
         machine::battery_seen(app);
+        warn::battery(&mut app.st);
         app.dirty_all();
     })
     .unwrap();
@@ -469,6 +479,7 @@ fn main() {
             app.st.notifs.minute();
             app.dirty_all();
         }
+        app.st.notifs.keep();
         // A running timer rides on this check rather than waking on its own.
         timer::tick(app);
         // A lock nobody told us of (no lock-notify): no print outlives it.

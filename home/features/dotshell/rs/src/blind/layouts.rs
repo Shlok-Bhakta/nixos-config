@@ -749,7 +749,13 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
         if x + 20.0 + d2w(&name) > right {
             break;
         }
-        lit(cv, g4(x), 16.0, 12.0, 12.0, c.color().a(0.95), 0.0);
+        // (One that stopped updating: hollow, in red.)
+        if c.stale(crate::when::now(st)) {
+            lit(cv, g4(x), 16.0, 12.0, 12.0, RED.a(0.35), 0.0);
+            lit(cv, g4(x) + 4.0, 20.0, 4.0, 4.0, RED, 0.0);
+        } else {
+            lit(cv, g4(x), 16.0, 12.0, 12.0, c.color().a(0.95), 0.0);
+        }
         x += 20.0 + d2(cv, g4(x) + 20.0, 14.0, &name, SUBTEXT0, 0.0) + 20.0;
     }
     let mut tb = Batch::default();

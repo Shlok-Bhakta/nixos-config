@@ -59,6 +59,8 @@ pub struct Notifs {
     /// The toast under the pointer.
     held: Option<u32>,
     pub outbox: Vec<Ask>,
+    /// What was last written down of them.
+    written: u64,
     /// --shot: "now" for the ribbon (seconds since the epoch).
     pub demo_now: Option<i64>,
 }
@@ -110,7 +112,7 @@ pub fn plain(s: &str) -> String {
             if let Some(end) = s[i..].find('>') {
                 let tag = &s[i + 1..i + end];
                 let name = tag.trim_start_matches('/');
-                if name.len() >= 2 && name[..2].eq_ignore_ascii_case("br") && name[2..].trim().trim_end_matches('/').trim().is_empty() {
+                if name.get(..2).is_some_and(|n| n.eq_ignore_ascii_case("br")) && name[2..].trim().trim_end_matches('/').trim().is_empty() {
                     out.push('\n');
                     i += end + 1;
                     continue;
@@ -397,6 +399,83 @@ impl Notifs {
         self.tracked.iter().any(|n| !n.transient && n.id < DIALOG)
     }
 
+    /// Quiet, or no more, by hand: that stays so.
+    pub fn hush(&mut self) {
+        self.quiet = !self.quiet;
+        if let Some(p) = crate::when::state_path("quiet").filter(|_| !cfg!(test)) {
+            let _ = if self.quiet { std::fs::write(p, "") } else { std::fs::remove_file(p) };
+        }
+    }
+
+    /// Where they wait for the next shell. In memory: what they say is
+    /// nobody's to find on the disk.
+    fn place() -> Option<std::path::PathBuf> {
+        std::env::var_os("XDG_RUNTIME_DIR").filter(|_| !cfg!(test)).map(|d| std::path::PathBuf::from(d).join("dotshell-notifs"))
+    }
+
+    /// Those the last shell had, and whether it was to be quiet.
+    pub fn kept() -> Notifs {
+        let text = Self::place().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let mut n = Self::read(&text);
+        n.quiet = !cfg!(test) && crate::when::state_path("quiet").is_some_and(|p| p.exists());
+        n
+    }
+
+    /// An id none of them has.
+    pub fn next(&self) -> u32 {
+        self.tracked.iter().map(|n| n.id).filter(|id| *id < 0x2000_0000).max().unwrap_or(0) + 1
+    }
+
+    fn read(text: &str) -> Notifs {
+        let mut out = Notifs::default();
+        let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        for n in v["all"].as_array().into_iter().flatten() {
+            let s = |k: &str| n[k].as_str().unwrap_or("").to_string();
+            let Some(id) = n["id"].as_u64().map(|i| i as u32) else { continue };
+            let actions = n["actions"].as_array().into_iter().flatten().filter_map(|a| Some((a[0].as_str()?.to_string(), a[1].as_str()?.to_string()))).collect();
+            out.tracked.push(Notif { id, app: s("app"), summary: s("summary"), body: s("body"), actions, critical: n["critical"] == true, timeout: -1, tag: n["tag"].as_str().map(String::from), chat: n["chat"].as_str().map(String::from), phone: n["phone"] == true, ..Default::default() });
+            out.arrived.insert(id, n["at"].as_u64().unwrap_or(0));
+            if n["unread"] == true {
+                out.unread.insert(id);
+            }
+        }
+        out.log = v["log"].as_array().into_iter().flatten().filter_map(|e| Some(Entry { t: e[0].as_i64()?, critical: e[1].as_bool()? })).collect();
+        out.written = out.mark();
+        out
+    }
+
+    fn text(&self) -> String {
+        // (A question's asker is gone with the shell, and so are our own
+        // warnings: those are said again if they still hold.)
+        let all: Vec<_> = self.tracked.iter().filter(|n| !n.transient && n.id < 0x2000_0000).map(|n| {
+            serde_json::json!({ "id": n.id, "app": n.app, "summary": n.summary, "body": n.body, "actions": n.actions, "critical": n.critical, "tag": n.tag, "chat": n.chat, "phone": n.phone, "at": self.arrived.get(&n.id), "unread": self.unread.contains(&n.id) })
+        }).collect();
+        serde_json::json!({ "all": all, "log": self.log.iter().map(|e| (e.t, e.critical)).collect::<Vec<_>>() }).to_string()
+    }
+
+    /// Tells one state of them from another.
+    fn mark(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for n in &self.tracked {
+            (n.id, self.arrived.get(&n.id), self.unread.contains(&n.id)).hash(&mut h);
+        }
+        self.log.len().hash(&mut h);
+        h.finish()
+    }
+
+    /// Now and then: writes them down if they are others.
+    pub fn keep(&mut self) {
+        let mark = self.mark();
+        let Some(path) = Self::place().filter(|_| mark != self.written) else { return };
+        self.written = mark;
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let tmp = path.with_extension("tmp");
+        let ok = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(self.text().as_bytes()));
+        let _ = ok.and_then(|_| std::fs::rename(&tmp, &path));
+    }
+
     /// Everything in the panel goes, but for a question still waiting for
     /// its answer (`dotshell dialog`): clearing is not answering.
     pub fn clear(&mut self) {
@@ -416,8 +495,13 @@ impl Notifs {
     pub fn act(&mut self, id: u32, key: &str) {
         let Some(n) = self.get(id) else { return };
         let stays = n.resident;
-        let answer = n.from.is_some() && matches!(key, "default" | "reply" | "inline-reply");
-        self.outbox.push(if answer { Ask::Chat(n.summary.clone(), n.body.clone()) } else { Ask::Action(id, key.to_string()) });
+        let answer = (n.from.is_some() || n.chat.is_some()) && matches!(key, "default" | "reply" | "inline-reply");
+        let code = Some(n).filter(|n| key == "copy-code" && n.chat.is_some()).and_then(|n| crate::imsg::code(&n.body));
+        self.outbox.push(match code {
+            Some(c) => Ask::Copy(c),
+            None if answer => Ask::Chat(n.clone()),
+            None => Ask::Action(id, key.to_string()),
+        });
         if !stays {
             self.close(id, DISMISSED);
         }
@@ -549,8 +633,29 @@ mod tests {
         nf.outbox.clear();
         let mut other = Notifs { tracked: nf.tracked.clone(), ..Default::default() };
         nf.press(9, "default", None);
-        assert_eq!(nf.outbox[0], Ask::Chat("Hello".into(), "hi".into()));
+        assert!(matches!(&nf.outbox[0], Ask::Chat(n) if n.body == "hi"));
         other.press(9, "copy-code", None);
         assert_eq!(other.outbox[0], Ask::Action(9, "copy-code".into()));
+    }
+
+    #[test]
+    fn a_letter_of_more_than_a_byte_is_no_tag() {
+        assert!(plain("<€> and <b>bold</b>").contains("bold"));
+    }
+
+    #[test]
+    fn they_are_there_after_a_restart() {
+        let (mut nf, t) = (Notifs::default(), Instant::now());
+        nf.incoming(Notif { body: "a \"b\"\n€".into(), actions: vec![("default".into(), "Open".into())], ..one(7, "Mail", 1000) }, t);
+        nf.incoming(Notif { transient: true, ..one(8, "Volume", 1000) }, t);
+        nf.incoming(one(0x2000_0001, "Battery", 0), t);
+        let mut back = Notifs::read(&nf.text());
+        assert_eq!(back.tracked.iter().map(|n| (n.id, n.body.as_str(), n.actions.len())).collect::<Vec<_>>(), [(7, "a \"b\"\n€", 1)]);
+        assert!(back.toasts.is_empty() && back.unread.contains(&7) && back.next() == 8);
+        assert_eq!(back.arrived.get(&7), nf.arrived.get(&7));
+        assert_eq!(back.mark(), back.written);
+        back.close(7, CLOSED);
+        assert_ne!(back.mark(), back.written);
+        assert!(Notifs::read("not json").tracked.is_empty());
     }
 }

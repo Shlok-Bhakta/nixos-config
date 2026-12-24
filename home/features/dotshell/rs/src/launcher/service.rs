@@ -25,6 +25,8 @@ pub enum Ask {
     /// A picture clip at the left pane's size.
     Look(String),
     CopyClip(String),
+    /// Out of the history; and off the clipboard, if that is what is on it.
+    Delete(String),
     /// Pause the players and lock.
     Lock,
     /// A logind Manager method: Suspend, Hibernate, Reboot, PowerOff.
@@ -118,6 +120,9 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                         }
                     });
                 }
+                Ask::Delete(id) => {
+                    std::thread::spawn(move || delete(&id));
+                }
                 Ask::CopyClip(id) => {
                     std::thread::spawn(move || {
                         let Ok(mut dec) = Command::new("cliphist").arg("decode").arg(&id).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
@@ -129,8 +134,12 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 }
                 Ask::Lock => {
                     std::thread::spawn(|| {
-                        async_io::block_on(pause_players());
-                        let _ = Command::new("dotshell-lock").stdout(Stdio::null()).stderr(Stdio::null()).status();
+                        // (The lock waits for nobody.)
+                        let lock = Command::new("dotshell-lock").stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                        async_io::block_on(futures_lite::future::or(pause_players(), async {
+                            async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+                        }));
+                        let _ = lock.map(|mut l| l.wait());
                     });
                 }
                 Ask::Power(method) => {
@@ -280,6 +289,22 @@ pub const PICTURES: usize = 80;
 const FEW: usize = 5;
 /// How far back a picture that was just taken is looked for.
 const RECENT: usize = 6;
+
+fn delete(id: &str) {
+    let out = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let what = out("cliphist", &["decode", id]);
+    if let Ok(mut c) = Command::new("cliphist").arg("delete").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        // (It goes by the number before the tab.)
+        if let Some(mut to) = c.stdin.take() {
+            let _ = to.write_all(format!("{id}\t\n").as_bytes());
+        }
+        let _ = c.wait();
+    }
+    let _ = std::fs::remove_file(thumb_dir().join(format!("{id}.img")));
+    if what.is_some_and(|w| !w.is_empty() && out("wl-paste", &["--no-newline"]).is_some_and(|now| now == w)) {
+        let _ = Command::new("wl-copy").arg("--clear").status();
+    }
+}
 
 /// Takes these pictures out of the history. Only what is the same to the last
 /// byte goes, and only if it is among the newest.

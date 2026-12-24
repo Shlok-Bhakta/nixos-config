@@ -391,11 +391,6 @@ fn is_off() -> bool {
     off_marker().map_or(false, |f| f.exists())
 }
 
-/// The phone link is switched off.
-pub fn switched_off() -> bool {
-    is_off()
-}
-
 /// iMessage from the Mac, when it's there, stands in for the phone's own
 /// message list and conversation (which need the phone near and MAP allowed).
 pub fn merge(st: &mut State) {

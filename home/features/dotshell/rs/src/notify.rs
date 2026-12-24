@@ -10,6 +10,9 @@ use zbus::zvariant::OwnedValue;
 const PATH: &str = "/org/freedesktop/Notifications";
 const IFACE: &str = "org.freedesktop.Notifications";
 
+/// The hint our own messages have.
+pub const CHAT: &str = "x-dotshell-chat";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notif {
     pub id: u32,
@@ -28,6 +31,10 @@ pub struct Notif {
     pub timeout: i32,
     /// x-canonical-private-synchronous: a newer one with the tag replaces it.
     pub tag: Option<String>,
+    /// An app's on the iPhone, not this machine's.
+    pub phone: bool,
+    /// The conversation it is about, if it is ours (imsg.rs).
+    pub chat: Option<String>,
     /// A message, and from someone we know of (main.rs).
     pub from: Option<crate::imsg::Sender>,
 }
@@ -54,7 +61,9 @@ pub enum Ask {
     /// ActionInvoked(id, key).
     Action(u32, String),
     /// A message to answer in Messages: what its notification said.
-    Chat(String, String),
+    Chat(Notif),
+    /// The code in one of them.
+    Copy(String),
 }
 
 struct Server {
@@ -87,9 +96,12 @@ impl Server {
             .or_else(|| hint::<i32>(&hints, "urgency").map(|u| u as i64))
             .or_else(|| hint::<u32>(&hints, "urgency").map(|u| u as i64))
             .unwrap_or(1);
+        // Tether brings the iPhone's: they are called what the app there is.
+        let phone = hint::<String>(&hints, "x-kde-origin-name").is_some_and(|o| o == "iPhone");
+        let app = hint::<String>(&hints, "x-kde-display-appname").filter(|a| phone && !a.is_empty()).unwrap_or(app_name);
         let n = Notif {
             id,
-            app: app_name,
+            app,
             summary,
             body: crate::notifs::plain(&body),
             actions: actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect(),
@@ -98,6 +110,8 @@ impl Server {
             transient: hint::<bool>(&hints, "transient").unwrap_or(false),
             timeout: expire_timeout,
             tag: hint::<String>(&hints, "x-canonical-private-synchronous").filter(|t| !t.is_empty()),
+            phone,
+            chat: hint::<String>(&hints, CHAT),
             from: None,
         };
         (self.send)(Fact::Notify(n));
@@ -125,11 +139,11 @@ impl Server {
 
 /// Starts the server thread. Notifications go to `send`; closes and actions
 /// to signal come back on the returned channel.
-pub fn start(send: impl Fn(Fact) + Send + Sync + 'static) -> async_channel::Sender<Ask> {
+pub fn start(next: u32, send: impl Fn(Fact) + Send + Sync + 'static) -> async_channel::Sender<Ask> {
     let (tx, rx) = async_channel::unbounded::<Ask>();
     std::thread::spawn(move || {
         futures_lite::future::block_on(async {
-            let server = Server { send: Box::new(send), next: AtomicU32::new(1) };
+            let server = Server { send: Box::new(send), next: AtomicU32::new(next) };
             let Some(conn) = crate::bus::session() else { return };
             let served = async {
                 conn.object_server().at(PATH, server).await?;
@@ -145,7 +159,7 @@ pub fn start(send: impl Fn(Fact) + Send + Sync + 'static) -> async_channel::Send
                     Ask::Closed(id, reason) => Server::notification_closed(&e, id, reason).await,
                     Ask::Action(id, key) => Server::action_invoked(&e, id, &key).await,
                     // (Ours.)
-                    Ask::Chat(..) => Ok(()),
+                    Ask::Chat(..) | Ask::Copy(..) => Ok(()),
                 };
                 if let Err(e) = r {
                     eprintln!("dotshell: notification signal: {e}");

@@ -64,9 +64,23 @@ pub struct Cal {
     pub label: String,
     /// Into PALETTE.
     pub tint: usize,
+    /// When it last brought anything; 0: never yet.
+    pub good: i64,
+    /// Rounds since that it was asked and brought nothing, while there was a
+    /// line to ask on.
+    pub misses: u32,
 }
 
+/// So long without anything new, and so many rounds, is more than bad luck.
+const SILENT: i64 = 12 * 3600;
+const MISSES: u32 = 4;
+
 impl Cal {
+    /// It stopped updating.
+    pub fn stale(&self, now: i64) -> bool {
+        self.misses >= MISSES && now - self.good > SILENT
+    }
+
     pub fn color(&self) -> Rgba {
         PALETTE[self.tint.min(PALETTE.len() - 1)].1
     }
@@ -292,27 +306,32 @@ pub fn apply(app: &mut App, f: Fetched) {
     let now = when::now(&app.st);
     let c = &mut app.st.calendar;
     c.fetching = false;
-    merge(c, f, now);
+    let online = app.st.net.wired || app.st.net.signal.is_some();
+    merge(c, f, online, now);
     save(c);
+    crate::warn::calendars(&mut app.st);
     tick(app);
     app.dirty_all();
 }
 
 /// Takes in a round: a calendar that failed keeps what it had.
-fn merge(c: &mut Calendars, f: Fetched, now: i64) {
+fn merge(c: &mut Calendars, f: Fetched, online: bool, now: i64) {
     let old_cals = std::mem::take(&mut c.cals);
     let old = std::mem::take(&mut c.events);
     let mut any = false;
+    // (One of them came: then there is a line.)
+    let line = online || f.results.iter().any(|r| r.is_some());
     for (i, ((label, tint), res)) in f.looks.into_iter().zip(f.results).enumerate() {
         let fallback = || format!("Calendar {}", i + 1);
         match res {
             Some(p) => {
                 any = true;
-                c.cals.push(Cal { label: label.or(p.name).unwrap_or_else(fallback), tint });
+                c.cals.push(Cal { label: label.or(p.name).unwrap_or_else(fallback), tint, good: now, misses: 0 });
                 c.events.extend(p.events.into_iter().map(|o| Event { cal: i, start: o.start, end: o.end, all_day: o.all_day, title: o.title, location: o.location }));
             }
             None => {
-                c.cals.push(Cal { label: label.or_else(|| old_cals.get(i).map(|c| c.label.clone())).unwrap_or_else(fallback), tint });
+                let (good, misses) = old_cals.get(i).map_or((0, 0), |c| (c.good, c.misses));
+                c.cals.push(Cal { label: label.or_else(|| old_cals.get(i).map(|c| c.label.clone())).unwrap_or_else(fallback), tint, good, misses: misses + line as u32 });
                 c.events.extend(old.iter().filter(|e| e.cal == i).cloned());
             }
         }
@@ -344,7 +363,7 @@ fn save(c: &Calendars) {
     let Some(path) = cache_path() else { return };
     let j = serde_json::json!({
         "fetched": c.fetched,
-        "cals": c.cals.iter().map(|k| serde_json::json!([k.label, PALETTE[k.tint].0])).collect::<Vec<_>>(),
+        "cals": c.cals.iter().map(|k| serde_json::json!([k.label, PALETTE[k.tint].0, k.good])).collect::<Vec<_>>(),
         "events": c.events.iter().map(|e| serde_json::json!([e.cal, e.start, e.end, e.all_day, e.title, e.location])).collect::<Vec<_>>(),
     });
     let tmp = path.with_extension("json.tmp");
@@ -371,7 +390,8 @@ fn load(c: &mut Calendars, looks: &[(Option<String>, usize)]) {
         .enumerate()
         .map(|(i, (label, tint))| {
             let name = cached.get(i).and_then(|k| k[0].as_str()).map(String::from);
-            Cal { label: label.clone().or(name).unwrap_or_else(|| format!("Calendar {}", i + 1)), tint: *tint }
+            let good = cached.get(i).and_then(|k| k[2].as_i64()).or(j["fetched"].as_i64()).unwrap_or(0);
+            Cal { label: label.clone().or(name).unwrap_or_else(|| format!("Calendar {}", i + 1)), tint: *tint, good, misses: 0 }
         })
         .collect();
     let n = c.cals.len();
@@ -440,7 +460,7 @@ pub fn demo(st: &mut State) {
     for (i, (label, body, tint)) in DEMO.iter().enumerate() {
         let text = format!("BEGIN:VCALENDAR\n{body}END:VCALENDAR\n");
         let p = ics::parse(&text, &local, now - BEHIND, now + AHEAD);
-        c.cals.push(Cal { label: label.to_string(), tint: *tint });
+        c.cals.push(Cal { label: label.to_string(), tint: *tint, good: 0, misses: 0 });
         c.events.extend(p.events.into_iter().map(|o| Event { cal: i, start: o.start, end: o.end, all_day: o.all_day, title: o.title, location: o.location }));
     }
     c.events.sort_by_key(|e| (e.start, !e.all_day));
@@ -477,16 +497,24 @@ mod tests {
     #[test]
     fn failed_calendar_keeps_its_events() {
         let ev = |cal, start| Event { cal, start, end: start + 60, all_day: false, title: "x".into(), location: String::new() };
-        let mut c = Calendars { cals: vec![Cal { label: "A".into(), tint: 0 }, Cal { label: "B".into(), tint: 1 }], events: vec![ev(0, 10), ev(1, 20)], ..Default::default() };
+        let mut c = Calendars { cals: vec![Cal { label: "A".into(), tint: 0, good: 900, misses: 0 }, Cal { label: "B".into(), tint: 1, good: 900, misses: 0 }], events: vec![ev(0, 10), ev(1, 20)], ..Default::default() };
         let fresh = ics::Parsed { name: Some("Named".into()), events: vec![ics::Occ { start: 30, end: 90, all_day: false, title: "new".into(), location: String::new() }] };
-        merge(&mut c, Fetched { looks: vec![(None, 0), (None, 1)], results: vec![Some(fresh), None] }, 1000);
+        merge(&mut c, Fetched { looks: vec![(None, 0), (None, 1)], results: vec![Some(fresh), None] }, false, 1000);
         assert_eq!(c.cals[0].label, "Named");
         assert_eq!(c.cals[1].label, "B");
         assert_eq!(c.events.iter().map(|e| (e.cal, e.start)).collect::<Vec<_>>(), vec![(1, 20), (0, 30)]);
         assert_eq!(c.fetched, 1000);
         // Everything failing keeps everything and retries soon.
-        merge(&mut c, Fetched { looks: vec![(None, 0), (None, 1)], results: vec![None, None] }, 2000);
+        merge(&mut c, Fetched { looks: vec![(None, 0), (None, 1)], results: vec![None, None] }, false, 2000);
         assert_eq!(c.events.len(), 2);
         assert_eq!((c.fetched, c.due), (1000, 2000 + RETRY));
+        // The one that failed while the other came missed a round; one with
+        // no line to ask on does not count.
+        assert_eq!(c.cals.iter().map(|c| (c.good, c.misses)).collect::<Vec<_>>(), [(1000, 0), (900, 1)]);
+        for n in 1..=4 {
+            merge(&mut c, Fetched { looks: vec![(None, 0), (None, 1)], results: vec![None, None] }, true, 3000 + n);
+        }
+        assert!(!c.cals[0].stale(3004), "it is not long yet");
+        assert!(c.cals[0].stale(1000 + SILENT + 1));
     }
 }

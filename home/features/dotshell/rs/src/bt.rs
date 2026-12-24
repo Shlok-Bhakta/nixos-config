@@ -127,6 +127,11 @@ pub fn start(send: impl Fn(Bt) + Send + 'static) -> async_channel::Sender<Ask> {
                             let _ = match a {
                                 Ask::TogglePower => {
                                     let on = bt_bool(&c, &ad, "Powered").await;
+                                    // (The key on the keyboard blocks the radio, and BlueZ cannot lift that.)
+                                    if !on {
+                                        let _ = std::process::Command::new("rfkill").args(["unblock", "bluetooth"]).status();
+                                        async_io::Timer::after(std::time::Duration::from_millis(400)).await;
+                                    }
                                     c.call_method(Some("org.bluez"), ad.as_str(), Some("org.freedesktop.DBus.Properties"), "Set", &(ADAPTER, "Powered", Value::from(!on))).await
                                 }
                                 Ask::ToggleScan => {

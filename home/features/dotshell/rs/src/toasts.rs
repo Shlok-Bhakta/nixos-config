@@ -295,12 +295,17 @@ pub fn tick(app: &mut App) -> Option<Duration> {
                 crate::timer::action(&mut app.st, &key);
                 app.dirty_all();
             }
-            Ask::Closed(id, _) if crate::timer::ours(id) => {}
+            Ask::Closed(id, _) if crate::timer::ours(id) || crate::warn::ours(id) => {}
+            Ask::Action(id, key) if crate::warn::ours(id) => {
+                crate::warn::action(&mut app.st, id, &key);
+                app.dirty_all();
+            }
+            Ask::Copy(code) => app.handle(vec![crate::view::Out::Copy(code)], None),
             // Our dialogs answer their asker, not the bus.
             Ask::Action(id, key) if id >= crate::notifs::DIALOG => app.answer(id, if key == "accept" { 0 } else { 1 }),
-            Ask::Chat(title, body) => {
+            Ask::Chat(n) => {
                 // (If it cannot be told where it belongs, Messages opens with none.)
-                let chat = crate::imsg::meant(&app.st.imsg, &title, &body).unwrap_or_else(|| crate::imsg::NONE.into());
+                let chat = n.chat.clone().or_else(|| crate::imsg::meant(&app.st.imsg, &n.summary, &n.body)).unwrap_or_else(|| crate::imsg::NONE.into());
                 app.handle(vec![crate::view::Out::ClosePanel], None);
                 crate::sources::spawn(&[&crate::words::me().to_string_lossy(), "messages", &chat]);
             }

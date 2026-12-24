@@ -455,7 +455,7 @@ impl Panel for NotifPanel {
     fn click(&mut self, id: &str, cx: &mut Cx) {
         let nf = &mut cx.st.notifs;
         match id {
-            "quiet" => nf.quiet = !nf.quiet,
+            "quiet" => nf.hush(),
             "clear" if nf.clearable() => {
                 let shown = self.off(cx.now);
                 self.deck.sweep(shown, LIST_MAX, cx.now, |n| n.id >= crate::notifs::DIALOG);

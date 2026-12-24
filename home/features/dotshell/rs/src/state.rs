@@ -46,6 +46,8 @@ pub struct State {
     pub launcher: crate::launcher::Data,
     /// The running timer, if any.
     pub timer: crate::timer::Timers,
+    pub warn: crate::warn::Warn,
+    pub twice: crate::imsg::twice::Twice,
     /// Who is capturing the microphone, a camera or the screen.
     pub privacy: crate::privacy::Privacy,
     /// The volume/brightness pill while it shows.

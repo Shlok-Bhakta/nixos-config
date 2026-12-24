@@ -381,6 +381,7 @@ fn finish(st: &mut State, t: &Timer) {
             (format!("Focus round {}", n + 1), format!("{} on", spoken(FOCUS)), false, vec![("stop".into(), "Stop".into())])
         }
     };
+    crate::chime::ring(if critical { 3 } else { 1 });
     st.timer.next_id = st.timer.next_id.wrapping_add(1);
     let n = crate::notify::Notif {
         id: ID_BASE | (st.timer.next_id & 0x3fff_ffff),
@@ -393,7 +394,7 @@ fn finish(st: &mut State, t: &Timer) {
         transient: false,
         timeout: if critical { 0 } else { 8000 },
         tag: Some("dotshell-timer".into()),
-        from: None,
+        ..Default::default()
     };
     st.notifs.incoming(n, Instant::now());
     st.timer.flash = Some(Instant::now());

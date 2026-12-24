@@ -150,6 +150,8 @@ pub struct LauncherView {
     /// The chosen app's own colour.
     tint: Rgba,
     answer: Option<Answer>,
+    /// One of the sums under it is chosen.
+    chose: bool,
     /// Where the sheet is on the surface, and its width.
     origin: (f32, f32),
     /// Top margin: the sheet sits 40% of the way down the screen.
@@ -268,6 +270,7 @@ fn hint(mode: Mode) -> &'static str {
         // The chip names the list; only the hidden key needs saying.
         Mode::Run => "ctrl ⏎ in Ghostty",
         Mode::Dirs => "ctrl ⏎ Ghostty here",
+        Mode::Clip => "del forgets one",
         _ => "",
     }
 }
@@ -289,6 +292,7 @@ impl LauncherView {
             seen: None,
             tint: MAUVE,
             answer: None,
+            chose: false,
             origin: (0.0, 0.0),
             top: 0.0,
             sheet_w: 1080.0,
@@ -377,9 +381,15 @@ impl LauncherView {
                 let typed = q.trim();
                 if typed.starts_with('/') || typed.starts_with('~') {
                     let home = std::env::var("HOME").unwrap_or_default();
-                    let full = if let Some(rest) = typed.strip_prefix('~') { format!("{home}{rest}") } else { typed.to_string() };
-                    if std::path::Path::new(&full).is_dir() && !d.dirs.contains(&full) {
-                        out.push(icon(Row::new(tilde(&full), "open".into(), Act::Dir(full)), FOLDER));
+                    // (The ~ that led here is gone from the line: /x may be ~/x.)
+                    let full = match typed.strip_prefix('~') {
+                        Some(rest) => vec![format!("{home}{rest}")],
+                        None => vec![format!("{home}{typed}"), typed.to_string()],
+                    };
+                    for full in full.into_iter().map(|f| f.trim_end_matches('/').to_string()).filter(|f| !f.is_empty()) {
+                        if std::path::Path::new(&full).is_dir() && !d.dirs.contains(&full) {
+                            out.push(icon(Row::new(tilde(&full), "open".into(), Act::Dir(full)), FOLDER));
+                        }
                     }
                 }
                 let mut hits: Vec<(u8, usize, Row)> = vec![];
@@ -468,6 +478,11 @@ impl LauncherView {
             return;
         }
         let at = self.at(n) as i64;
+        // (The first one down, from the line above them.)
+        if mode == Mode::Calc && !self.input.trim().is_empty() && !std::mem::replace(&mut self.chose, true) {
+            self.sel = if by > 0 { 0 } else { n as i64 - 1 };
+            return;
+        }
         self.sel = if mode == Mode::Emoji { (at + by).clamp(0, n as i64 - 1) } else { (at + by).rem_euclid(n as i64) };
     }
 
@@ -477,6 +492,7 @@ impl LauncherView {
         self.sel = 0;
         self.first = 0;
         self.answer = None;
+        self.chose = false;
     }
 
     fn pick(&mut self, cx: &mut Cx, mode: Mode) {
@@ -550,6 +566,7 @@ impl LauncherView {
     }
 
     fn typed(&mut self, cx: &mut Cx) {
+        self.chose = false;
         self.sel = 0;
         self.first = 0;
         // A prefix typed (or pasted) first into one of the first two lists
@@ -586,15 +603,15 @@ impl LauncherView {
     fn enter(&mut self, cx: &mut Cx, alt: bool) {
         self.alt = alt;
         let mode = cx.st.launcher.mode;
-        if mode == Mode::Calc {
-            if let Some(a) = self.answer.clone() {
-                let d = &mut cx.st.launcher;
-                d.sums.insert(0, calc::Sum { ask: self.input.trim().to_string(), got: a.text.clone(), approx: a.approx });
-                d.sums.truncate(30);
-                cx.out.push(Out::Copy(a.text));
-                cx.out.push(Out::Close);
-                return;
-            }
+        if mode == Mode::Calc && !self.input.trim().is_empty() && !self.chose {
+            // (Half a sum has none: nor is an old one meant.)
+            let Some(a) = self.answer.clone() else { return };
+            let d = &mut cx.st.launcher;
+            d.sums.insert(0, calc::Sum { ask: self.input.trim().to_string(), got: a.text.clone(), approx: a.approx });
+            d.sums.truncate(30);
+            cx.out.push(Out::Copy(a.text));
+            cx.out.push(Out::Close);
+            return;
         }
         let rows = self.list(cx.st);
         if let Some(r) = rows.get(self.at(rows.len())).cloned() {
@@ -789,6 +806,8 @@ impl LauncherView {
         if mode == Mode::Emoji {
             self.draw_grid(cx, pm, &rows, at, mx, mw, accent);
         } else {
+            // (Enter is for the sum until one of the others is chosen.)
+            let at = if mode == Mode::Calc && !self.input.trim().is_empty() && !self.chose { usize::MAX } else { at };
             self.draw_list(cx, pm, &rows, at, mx + 16.0, 88.0 + result_h, mw - 32.0, accent, mode);
         }
         // Typed, and nothing matches: a slashed lens where the first entry
@@ -1346,6 +1365,13 @@ impl View for LauncherView {
             keys::PAGEDOWN => self.step(mode, n, room),
             keys::PAGEUP => self.step(mode, n, -room),
             keys::TAB => self.turn(cx, if k.shift { -1 } else { 1 }),
+            // Nothing after the caret to delete: the clip that is chosen.
+            keys::DELETE if mode == Mode::Clip && (k.shift || self.pen.at() >= self.input.len() && self.pen.selected().is_empty()) => {
+                if let Some(Act::Clip(id)) = self.list(cx.st).get(self.at(n)).map(|r| r.act.clone()) {
+                    cx.st.launcher.clips.retain(|c| c.id != id);
+                    cx.out.push(Out::Launcher(Ask::Delete(id)));
+                }
+            }
             // The rest is the text field's.
             _ => {
                 self.pen.over(&self.input);
@@ -1412,6 +1438,47 @@ mod tests {
             let mut pm = Canvas::Cpu(Pixmap::new(w, h).unwrap());
             v.draw(&mut cx, &mut pm);
             pm.pixmap().unwrap().save_png(std::path::PathBuf::from(d).join("launcher.png")).unwrap();
+        }
+    }
+
+    #[test]
+    fn enter_means_the_sum_and_delete_the_clip() {
+        let mut st = crate::state::State { launcher: Data::demo(), ..Default::default() };
+        let (mut text, mut out) = (crate::ui::text::Text::default(), vec![]);
+        let mut cx = Cx { st: &mut st, text: &mut text, out: &mut out, now: Instant::now(), screen_w: 1920.0, screen_h: 1080.0 };
+        let mut v = LauncherView::new();
+        cx.st.launcher.mode = Mode::Calc;
+        cx.st.launcher.sums = vec![calc::Sum { ask: "2+2".into(), got: "4".into(), approx: false }, calc::Sum { ask: "3*3".into(), got: "9".into(), approx: false }];
+        let had = 2;
+        // Half a sum: nothing happens, no old answer is copied.
+        v.input = "12 *".into();
+        v.enter(&mut cx, false);
+        assert!(cx.out.is_empty() && cx.st.launcher.sums.len() == had);
+        // An old one that was gone down to is.
+        v.step(Mode::Calc, had, 1);
+        assert_eq!((v.sel, v.chose), (0, true));
+        v.enter(&mut cx, false);
+        assert!(matches!(cx.out.first(), Some(Out::Copy(_))));
+
+        cx.out.clear();
+        let mut v = LauncherView::new();
+        cx.st.launcher.mode = Mode::Clip;
+        let ids: Vec<_> = cx.st.launcher.clips.iter().map(|c| c.id.clone()).collect();
+        v.key(&mut cx, &Key { code: keys::DELETE, ..Default::default() });
+        assert!(matches!(cx.out.first(), Some(Out::Launcher(Ask::Delete(id))) if *id == ids[0]));
+        assert_eq!(cx.st.launcher.clips.len(), ids.len() - 1);
+    }
+
+    #[test]
+    fn a_path_from_home_is_found() {
+        let st = crate::state::State { launcher: Data { mode: Mode::Dirs, ..Default::default() }, ..Default::default() };
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let Some(sub) = std::fs::read_dir(&home).unwrap().flatten().find(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()) else { return };
+        let mut v = LauncherView::new();
+        // (What is left of "~/x" once the ~ has led here.)
+        for typed in [format!("/{sub}"), format!("~/{sub}/")] {
+            v.input = typed;
+            assert!(v.list(&st).iter().any(|r| matches!(&r.act, Act::Dir(d) if *d == home.join(&sub).to_string_lossy())), "{}", v.input);
         }
     }
 }

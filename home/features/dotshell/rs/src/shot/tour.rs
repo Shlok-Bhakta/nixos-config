@@ -1684,7 +1684,7 @@ fn news(st: &mut State, what: &str, n: f32, now: Instant) {
                 } else if u.active == "failed" {
                     left -= 1;
                 } else if left > 0 && i > 60 {
-                    *u = crate::machine::Unit { name: "nix-gc.service".into(), active: "failed".into(), sub: "failed".into() };
+                    *u = crate::machine::Unit { name: "nix-gc.service".into(), active: "failed".into(), sub: "failed".into(), user: false };
                     left -= 1;
                 }
             }
