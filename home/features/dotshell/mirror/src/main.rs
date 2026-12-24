@@ -118,6 +118,23 @@ fn dot_text(buf: &mut [u32], w: u32, h: u32, s: &str, color: u32) {
     }
 }
 
+/// Something is on its way: a light going round a ring of eight dots, over
+/// the words in the middle.
+fn ring(buf: &mut [u32], w: u32, h: u32, turn: f32) {
+    const PLACES: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
+    let mix = |c: u32, a: f32| [16, 8, 0].iter().fold(0, |p, s| p | (((CRUST >> s & 255) as f32 * (1.0 - a) + (c >> s & 255) as f32 * a) as u32) << s);
+    for (i, (dx, dy)) in PLACES.iter().enumerate() {
+        let behind = (turn * 8.0 - i as f32).rem_euclid(8.0) / 8.0;
+        let c = mix(SUBTEXT, 0.14 + 0.86 * (1.0 - behind).powf(1.8));
+        for (x, y) in (0..16).map(|k| (k % 4, k / 4)) {
+            let (x, y) = (w as i32 / 2 + dx * 7 - 2 + x, h as i32 / 2 - 80 + dy * 7 + y);
+            if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                buf[(y * w as i32 + x) as usize] = c;
+            }
+        }
+    }
+}
+
 /// What the window asks of the phone.
 enum Input {
     Touch(bool, f32, f32),
@@ -204,6 +221,18 @@ fn main() {
                     hang_up(&shared, &quit);
                 });
             }
+            // (Something moves for as long as there is nothing to see.)
+            {
+                let (shared, proxy) = (shared.clone(), proxy.clone());
+                rt.spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        if shared.lock().unwrap().frame.is_none() && proxy.send_event(Wake::Frame).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
             if let Err(e) = rt.block_on(phone(opts, shared.clone(), proxy.clone(), rx)) {
                 eprintln!("dotmirror: {e}");
                 shared.lock().unwrap().status = e;
@@ -212,7 +241,7 @@ fn main() {
         });
     }
 
-    let mut app = App { window: None, surface: None, shared, tx, pointer: (0.0, 0.0), down: false, size: (LONG * 6 / 13, LONG), landscape: None };
+    let mut app = App { window: None, surface: None, shared, tx, pointer: (0.0, 0.0), down: false, size: (LONG * 6 / 13, LONG), landscape: None, over: false, since: std::time::Instant::now() };
     let _ = event_loop.run_app(&mut app);
 }
 
@@ -446,6 +475,10 @@ async fn tunnel(provider: &dyn IdeviceProvider) -> Result<(idevice::tcp::handle:
     Ok((adapter, handshake))
 }
 
+/// The phone is found and answers, but what it films does not come through:
+/// that is how it goes from one network to another.
+const NO_PICTURE: &str = "No picture gets through here. Put the phone and the laptop on the same Wi-Fi.";
+
 /// The device side: tunnel, screen stream into ffmpeg, frames out, input in.
 async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake>, mut rx: mpsc::UnboundedReceiver<Input>) -> Result<(), String> {
     // A Wi-Fi tunnel is made while finding the phone; it's used as is.
@@ -608,7 +641,12 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
 
     // The first picture is the keyframe everything after builds on, and it
     // comes straight away: be reading before asking for the stream.
-    let mut session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
+    let over_wifi = matches!(route, Route::Wifi(..));
+    let no_picture = |e: String| {
+        eprintln!("dotmirror: {e}");
+        if over_wifi { NO_PICTURE.to_string() } else { e }
+    };
+    let mut session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await.map_err(no_picture)?;
     let mut reader = tokio::spawn(read_video(session.video_udp, vtx.clone()));
     // Input only lands while the stream runs (dtuhidd's gate).
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -638,6 +676,10 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
                     (s.frame.is_none(), b)
                 };
                 let stuck = blank && restarts < 3 && since.elapsed() > Duration::from_secs(4);
+                if blank && restarts >= 3 && since.elapsed() > Duration::from_secs(6) {
+                    let _ = session.client.stop_media_stream().await;
+                    return Err(no_picture("no picture after four tries".into()));
+                }
                 let lost = broken && !blank && since.elapsed() > Duration::from_secs(2);
                 if stuck || lost {
                     if stuck {
@@ -646,7 +688,7 @@ async fn phone(opts: Opts, shared: Arc<Mutex<Shared>>, wake: EventLoopProxy<Wake
                     eprintln!("dotmirror: {}; restarting the stream", if stuck { "no picture yet" } else { "lost a frame" });
                     reader.abort();
                     let _ = session.client.stop_media_stream().await;
-                    session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await?;
+                    session = stream::start_screen_media_stream(&mut adapter, &mut handshake, 1).await.map_err(no_picture)?;
                     reader = tokio::spawn(read_video(session.video_udp, vtx.clone()));
                     since = std::time::Instant::now();
                 }
@@ -724,6 +766,9 @@ struct App {
     size: (u32, u32),
     /// Which way the picture was last laid out.
     landscape: Option<bool>,
+    /// It did not work out, or is over: the window says why.
+    over: bool,
+    since: std::time::Instant,
 }
 
 impl App {
@@ -796,6 +841,9 @@ impl App {
             None => {
                 buf.fill(CRUST);
                 dot_text(&mut buf, w, h, &shared.status, SUBTEXT);
+                if !self.over {
+                    ring(&mut buf, w, h, self.since.elapsed().as_secs_f32() / 0.9);
+                }
             }
         }
         drop(shared);
@@ -835,17 +883,32 @@ impl ApplicationHandler<Wake> for App {
                     el.exit();
                     return;
                 }
-                // The window would just vanish; say why where it'll be seen.
-                let why = self.shared.lock().unwrap().status.clone();
-                eprintln!("dotmirror: {why}");
-                let _ = Command::new("notify-send").args(["-a", "Phone screen", "Phone screen", &why]).status();
-                el.exit();
+                // The window stays, says why, and is there for another try.
+                self.over = true;
+                let mut s = self.shared.lock().unwrap();
+                eprintln!("dotmirror: {}", s.status);
+                s.frame = None;
+                s.status = format!("{}. Click to try again", s.status.trim_end_matches('.'));
+                drop(s);
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
             }
         }
     }
 
-    fn window_event(&mut self, _el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         match ev {
+            // Nothing is left to hang up.
+            WindowEvent::CloseRequested if self.over => el.exit(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.over => {
+                // From the start, as it was started. (The lock goes with this one.)
+                use std::os::unix::process::CommandExt;
+                let mut args = std::env::args_os();
+                let e = Command::new(args.next().unwrap_or_else(|| "dotmirror".into())).args(args).exec();
+                eprintln!("dotmirror: {e}");
+                el.exit();
+            }
             WindowEvent::CloseRequested => {
                 if let Some(w) = &self.window {
                     w.set_visible(false);

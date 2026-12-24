@@ -162,9 +162,15 @@ pub enum Failure {
 impl Failure {
     pub fn message(&self) -> String {
         match self {
-            Failure::Unreachable(e) => format!("The phone didn't answer over the network ({e}). Keep it on the same Wi-Fi, or plug it in."),
+            Failure::Unreachable(e) => {
+                eprintln!("dotmirror: {e}");
+                "The phone didn't answer. Unlock it and keep it on the same Wi-Fi, or plug it in.".into()
+            }
             Failure::Untrusted => "The phone no longer trusts this laptop over Wi-Fi: plug it in once and open Phone screen again.".into(),
-            Failure::Other(e) => format!("Wi-Fi connection: {e}"),
+            Failure::Other(e) => {
+                eprintln!("dotmirror: {e}");
+                "The phone stopped answering. Unlock it and keep it on the same Wi-Fi.".into()
+            }
         }
     }
 }
