@@ -11,6 +11,7 @@ use crate::gfx::Pic;
 use crate::phone::{Convo, Message, Sent, Thread, Who};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -26,12 +27,35 @@ pub struct Imsg {
     pub people: Arc<Vec<(String, String)>>,
     /// Their pictures, as files, by `key`.
     pub faces: Arc<HashMap<String, Vec<u8>>>,
+    /// What came in since this began, the last of it.
+    pub heard: Vec<Heard>,
+    /// So many replies are dealt with; and those that were not sent.
+    pub done: u32,
+    pub lost: Vec<Lost>,
+}
+
+/// A message that came in: who from, and where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    pub who: Who,
+    pub text: String,
+    pub chat: String,
+}
+
+/// What was written and did not go, for the line it was written in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lost {
+    pub n: u32,
+    pub chat: String,
+    pub text: String,
+    pub picture: Option<Arc<Vec<u8>>>,
+    pub why: String,
 }
 
 /// What starts the name of a conversation that is yet to be: an address follows.
 pub const NEW: &str = "new:";
-/// The conversation with someone, whatever it is called: their `key` follows.
-pub const WITH: &str = "with:";
+/// Wanted of the Messages app when it is not known which it is: none.
+pub const NONE: &str = "-";
 
 /// Who a notification is from.
 #[derive(Clone)]
@@ -54,10 +78,14 @@ impl std::fmt::Debug for Sender {
 
 /// The one a message's notification is titled with, as the phone does it: by
 /// name, or number, or a group's name.
-fn titled(st: &Imsg, title: &str) -> Option<String> {
+fn named(title: &str) -> impl Fn(&Who) -> bool + '_ {
     let digits: String = title.chars().filter(char::is_ascii_digit).collect();
     let number = Some(digits[digits.len().saturating_sub(10)..].to_string()).filter(|k| k.len() >= 5 && !title.chars().any(char::is_alphabetic));
-    let is = |w: &Who| w.name == title || number.as_ref() == Some(&w.key);
+    move |w| w.name == title || number.as_ref() == Some(&w.key)
+}
+
+fn titled(st: &Imsg, title: &str) -> Option<String> {
+    let is = named(title);
     let named = st.threads.iter().flat_map(|t| &t.who).find(|w| is(w)).map(|w| w.key.clone());
     let named = named.or_else(|| st.people.iter().find(|p| p.1 == title).map(|p| key(&p.0)));
     named.or_else(|| st.threads.iter().find(|t| t.name == title).map(|t| t.thread.clone()))
@@ -84,6 +112,8 @@ pub struct Found {
     pub lit: Vec<usize>,
     /// What to open Messages with.
     pub chat: String,
+    /// Their number, if another one here has that name too.
+    pub number: Option<String>,
 }
 
 /// Whoever has a name, or a group a word, that starts with `q`: who was
@@ -103,36 +133,62 @@ pub fn find(st: &Imsg, q: &str, most: usize) -> Vec<Found> {
     let (groups, ones): (Vec<&Thread>, Vec<&Thread>) = st.threads.iter().partition(|t| group(&t.thread));
     for t in ones.into_iter().chain(groups) {
         if let Some(lit) = begins(&t.name) {
-            out.push(Found { name: t.name.clone(), lit, chat: t.thread.clone() });
+            let twin = out.iter().any(|f| f.name == t.name);
+            let number = t.who.first().filter(|_| twin && !group(&t.thread)).map(|w| pretty(&w.key));
+            out.push(Found { name: t.name.clone(), lit, chat: t.thread.clone(), number });
         }
     }
     for (addr, name) in st.people.iter().filter(|p| !p.0.contains('@')) {
-        if !out.iter().any(|f| f.name == *name) {
-            if let Some(lit) = begins(name) {
-                out.push(Found { name: name.clone(), lit, chat: format!("{NEW}{addr}") });
-            }
+        let k = key(addr);
+        let has = |t: &Thread| !group(&t.thread) && t.who.first().is_some_and(|w| w.key == k);
+        if let Some(lit) = begins(name).filter(|_| !st.threads.iter().any(has)) {
+            let twin = out.iter().any(|f| f.name == *name);
+            out.push(Found { name: name.clone(), lit, chat: format!("{NEW}{addr}"), number: twin.then(|| pretty(addr)) });
         }
     }
     out.truncate(most);
     out
 }
 
-/// The conversation a notification is about. (One in a group is titled with
-/// who wrote it, as any other of theirs: what it says tells which it is.)
+/// The phone's words for a message, and the Mac's.
+fn same(ours: &str, theirs: &str) -> bool {
+    let (a, b) = (ours.trim(), theirs.trim().trim_end_matches('…'));
+    // (A long one comes cut short; what was sent along has another name.)
+    let wordless = ["Attachment", "Photo", "Video", "Audio message"].contains(&a) || a.ends_with(" photos") || a.ends_with(" attachments");
+    !b.is_empty() && (a == b || b.chars().count() >= 20 && a.starts_with(b) || wordless && b.starts_with("Attachment"))
+}
+
+/// The conversation a notification is about. It is titled with who wrote it,
+/// also when that was in a group: what it says tells which it is. None if
+/// that cannot be told, which is better than the wrong one.
 pub fn meant(st: &Imsg, title: &str, body: &str) -> Option<String> {
-    let who = titled(st, title)?;
-    let start = |s: &str| s.trim().chars().take(40).collect::<String>();
-    let says = |t: &Thread| !t.preview.is_empty() && !body.trim().is_empty() && (body.trim().starts_with(&start(&t.preview)) || t.preview.starts_with(&start(body)));
-    let theirs = || st.threads.iter().filter(|t| t.thread == who || t.who.iter().any(|w| w.key == who));
-    let one = |t: &&Thread| !group(&t.thread) || t.thread == who;
-    let found = theirs().find(|t| says(t)).or_else(|| theirs().find(one));
-    Some(found.map_or_else(|| format!("{WITH}{who}"), |t| t.thread.clone()))
+    let who = named(title);
+    let real = |chat: &str| st.threads.iter().find(|t| t.thread == chat || t.also.iter().any(|a| a == chat)).map(|t| t.thread.clone());
+    if let Some(h) = st.heard.iter().rev().find(|h| who(&h.who) && same(&h.text, body)) {
+        return real(&h.chat).or_else(|| Some(h.chat.clone()));
+    }
+    let one = |t: &&Thread| !group(&t.thread) && t.who.first().is_some_and(&who);
+    let theirs: Vec<&Thread> = st.threads.iter().filter(|t| t.name == title || t.who.iter().any(&who)).collect();
+    if let Some(t) = theirs.iter().find(|t| same(&t.preview, body)) {
+        return Some(t.thread.clone());
+    }
+    // (Of two people with one name it is neither.)
+    let only = |of: Vec<String>| if of.len() == 1 { of.into_iter().next() } else { None };
+    let ones: Vec<String> = theirs.iter().filter(|t| one(t)).map(|t| t.thread.clone()).collect();
+    if !ones.is_empty() {
+        return only(ones);
+    }
+    if !theirs.is_empty() {
+        return only(theirs.iter().map(|t| t.thread.clone()).collect());
+    }
+    only(st.people.iter().filter(|p| p.1 == title && !p.0.contains('@')).map(|p| format!("{NEW}{}", p.0)).collect())
 }
 
 enum Ev {
     Open(String),
-    /// Words, and a picture (a PNG or a JPEG) before them.
-    Reply(String, Option<Arc<Vec<u8>>>),
+    /// To whom (the one open, if not said), words, and a picture (a PNG or a
+    /// JPEG) before them.
+    Reply(Option<String>, String, Option<Arc<Vec<u8>>>),
     /// Something changed on the Mac (a message in `chat`, or "" for any).
     Changed(String, Option<Value>),
     Up(bool),
@@ -145,7 +201,7 @@ static ANNOUNCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 /// No toasts from this process: the Messages app is where they are read.
 pub fn quiet() {
-    ANNOUNCE.store(false, std::sync::atomic::Ordering::Relaxed);
+    ANNOUNCE.store(false, Relaxed);
 }
 
 /// Conversations opened here, by when their last message was: the Mac can
@@ -194,12 +250,28 @@ pub fn open(chat: String) {
 }
 
 pub fn reply(body: String) {
-    reply_with(body, None);
+    say_to(None, body, None);
 }
 
-pub fn reply_with(body: String, picture: Option<Arc<Vec<u8>>>) {
+pub fn say_to(chat: Option<String>, body: String, picture: Option<Arc<Vec<u8>>>) {
     if let Some(tx) = TX.get() {
-        let _ = tx.send(Ev::Reply(body, picture));
+        GOING.fetch_add(1, Relaxed);
+        if tx.send(Ev::Reply(chat, body, picture)).is_err() {
+            GOING.fetch_sub(1, Relaxed);
+        }
+    }
+}
+
+static GOING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The window is closed: waits for what is still on its way, and lets it be
+/// said some other way if it did not go.
+pub fn leave() {
+    LEFT.store(true, Relaxed);
+    let t = Instant::now();
+    while GOING.load(Relaxed) > 0 && t.elapsed() < Duration::from_secs(200) {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -210,6 +282,13 @@ fn enc(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// Why something did not work; `sure` if it certainly did not.
+#[derive(Debug)]
+struct No {
+    why: String,
+    sure: bool,
 }
 
 struct Api {
@@ -229,27 +308,38 @@ impl Api {
         (v["status"].as_i64() == Some(200)).then(|| v["data"].clone())
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+    fn post(&self, path: &str, body: &Value) -> Result<Value, No> {
         self.put(path, "application/json", body.to_string().as_bytes())
     }
 
     /// A picture, into a conversation there is.
-    fn picture(&self, chat: &str, temp: &str, data: &[u8]) -> Result<Value, String> {
+    fn picture(&self, chat: &str, temp: &str, data: &[u8]) -> Result<Value, No> {
         let (name, mime) = if data.starts_with(&[0xff, 0xd8]) { ("picture.jpg", "image/jpeg") } else { ("picture.png", "image/png") };
         let mark = format!("----{temp}----");
         let body = form(&[("chatGuid", chat), ("tempGuid", temp), ("name", name), ("method", "apple-script")], (name, mime, data), &mark);
         self.put("message/attachment", &format!("multipart/form-data; boundary={mark}"), &body)
     }
 
-    fn put(&self, path: &str, kind: &str, body: &[u8]) -> Result<Value, String> {
-        let mut r = self.agent.post(&self.url(path)).header("Content-Type", kind).send(body).map_err(|e| e.to_string())?;
-        let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    fn put(&self, path: &str, kind: &str, body: &[u8]) -> Result<Value, No> {
+        let silent = || No { why: "the Mac did not answer".into(), sure: false };
+        let mut r = self.agent.post(&self.url(path)).header("Content-Type", kind).send(body).map_err(|e| {
+            use ureq::{Error::*, Timeout as T};
+            // (It never got there; or it did, and who knows what became of it.)
+            let sure = match &e {
+                HostNotFound | ConnectionFailed | BadUri(_) | Timeout(T::Resolve | T::Connect) => true,
+                Io(e) => matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::HostUnreachable | std::io::ErrorKind::NetworkUnreachable),
+                _ => false,
+            };
+            if sure { No { why: "can't reach the Mac".into(), sure } } else { silent() }
+        })?;
+        let code = r.status().as_u16();
+        let text = r.body_mut().read_to_string().map_err(|_| silent())?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if v["status"].as_i64() == Some(200) {
-            Ok(v["data"].clone())
-        } else {
-            Err(v["error"]["message"].as_str().or(v["message"].as_str()).unwrap_or("The Mac said no").to_string())
+            return Ok(v["data"].clone());
         }
+        let why = v["error"]["message"].as_str().or(v["message"].as_str()).unwrap_or("the Mac said no").to_string();
+        Err(No { why, sure: (400..500).contains(&code) })
     }
 }
 
@@ -527,6 +617,7 @@ fn message(m: &Value, book: &Book) -> Option<Message> {
         from: m["handle"]["address"].as_str().filter(|_| !outgoing).map(|a| book.who(a)).unwrap_or_default(),
         sent: sent(m),
         wordless: written(m).is_empty(),
+        failed: outgoing && m["error"].as_i64().is_some_and(|e| e != 0),
     })
 }
 
@@ -566,9 +657,12 @@ const MOST: u64 = 256 << 20;
 /// A toast for a message that came in, when nothing else will announce it
 /// (with the phone link on, the iPhone's own notification comes over).
 fn announce(name: &str, text: &str) {
-    if !ANNOUNCE.load(std::sync::atomic::Ordering::Relaxed) || !crate::phone::switched_off() {
-        return;
+    if ANNOUNCE.load(Relaxed) && crate::phone::switched_off() {
+        toast(name, text);
     }
+}
+
+fn toast(name: &str, text: &str) {
     let Some(c) = crate::bus::session() else { return };
     let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
     let _ = futures_lite::future::block_on(c.call_method(
@@ -589,13 +683,41 @@ struct Said {
     error: Option<String>,
 }
 
-fn say(api: &Api, chat: &str, text: &str, picture: Option<&Vec<u8>>) -> Said {
-    let temp = |what: &str| format!("dotshell-{what}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
+/// Whether it went after all: a message of ours that says so, and was not
+/// there before. Err if that cannot be known either.
+fn went(api: &Api, chat: &str, text: Option<&str>, since: i64, known: &[String]) -> Result<Option<Value>, ()> {
+    if chat.starts_with(NEW) {
+        return Err(());
+    }
+    // (Messages takes its time.)
+    std::thread::sleep(Duration::from_millis(if cfg!(test) { 1 } else { 3000 }));
+    let all = api.get(&format!("chat/{}/message?limit=15&sort=DESC&with=attachment,handle", enc(chat))).ok_or(())?;
+    let is = |m: &&Value| {
+        let old = known.iter().any(|k| m["guid"].as_str() == Some(k)) || m["dateCreated"].as_i64().unwrap_or(0) < since - 120_000;
+        m["isFromMe"].as_bool() == Some(true) && !old && text.map_or_else(|| !sent(m).is_empty(), |t| written(m) == t.trim())
+    };
+    Ok(all.as_array().into_iter().flatten().find(is).cloned())
+}
+
+/// `known`: the messages there were before.
+fn say(api: &Api, chat: &str, text: &str, picture: Option<&Vec<u8>>, known: &[String]) -> Said {
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()) as i64;
+    let temp = |what: &str| format!("dotshell-{what}-{start}");
     let mut out = Said::default();
     let new = chat.strip_prefix(NEW);
+    // It says it did not: is that so? (Said twice is worse than asked twice.)
+    let judge = |r: Result<Value, No>, text: Option<&str>| match r {
+        Ok(m) => Ok(m),
+        Err(no) if no.sure => Err(format!("Not sent: {}", no.why)),
+        Err(no) => match went(api, chat, text, start, known) {
+            Ok(Some(m)) => Ok(m),
+            Ok(None) => Err(format!("Not sent: {}", no.why)),
+            Err(()) => Err("The Mac stopped answering: this may have gone out".into()),
+        },
+    };
     if let Some(data) = picture {
-        let r = if new.is_some() { Err("write something first, then the picture".into()) } else { api.picture(chat, &temp("p"), data) };
-        match r {
+        let r = if new.is_some() { Err(No { why: "write something first, then the picture".into(), sure: true }) } else { api.picture(chat, &temp("p"), data) };
+        match judge(r, None) {
             Ok(m) => (out.pictured, out.sent) = (true, vec![m]),
             Err(e) => {
                 out.error = Some(e);
@@ -611,11 +733,21 @@ fn say(api: &Api, chat: &str, text: &str, picture: Option<&Vec<u8>>) -> Said {
         Some(addr) => api.post("chat/new", &json!({ "addresses": [addr], "tempGuid": temp("t"), "message": text, "method": "apple-script", "service": "SMS" })).map(|c| c["messages"][0].clone()),
         None => api.post("message/text", &json!({ "chatGuid": chat, "tempGuid": temp("t"), "message": text, "method": "apple-script" })),
     };
-    match r {
+    match judge(r, Some(text)) {
         Ok(m) => out.sent.push(m),
         Err(e) => out.error = Some(e),
     }
     out
+}
+
+/// The one open may have been taken into another with the same person: it is
+/// known by that one's name now.
+fn rename(st: &mut Imsg) {
+    if let Some(c) = st.convo.as_mut() {
+        if let Some(t) = st.threads.iter().find(|t| t.also.contains(&c.thread)) {
+            c.thread = t.thread.clone();
+        }
+    }
 }
 
 /// Starts the threads; summaries go to `send`. Does nothing without the
@@ -628,7 +760,7 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
     std::thread::spawn(move || listen(events, tx));
 
     std::thread::spawn(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(90))).build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(90))).http_status_as_error(false).build().into();
         let api = Api { cfg, agent };
         let mut st = Imsg::default();
         let mut book = Book::default();
@@ -675,13 +807,21 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                         }
                     }
                 }
-                Ev::Reply(text, picture) => {
-                    let Some(c) = st.convo.as_mut() else { continue };
-                    c.sending = true;
-                    c.error.clear();
-                    let chat = c.thread.clone();
-                    send(st.clone());
-                    let r = say(&api, &chat, &text, picture.as_deref());
+                Ev::Reply(chat, text, picture) => {
+                    let Some(chat) = chat.or_else(|| Some(st.convo.as_ref()?.thread.clone())) else {
+                        GOING.fetch_sub(1, Relaxed);
+                        continue;
+                    };
+                    // (The conversation may go by another name by now.)
+                    let chat = of(&mut st.threads, &chat).map_or(chat, |t| t.thread.clone());
+                    let mut known = vec![];
+                    if let Some(c) = st.convo.as_mut().filter(|c| c.thread == chat) {
+                        c.sending = true;
+                        c.error.clear();
+                        known.extend(c.messages.iter().map(|m| m.handle.clone()));
+                        send(st.clone());
+                    }
+                    let r = say(&api, &chat, &text, picture.as_deref(), &known);
                     if let Some(c) = st.convo.as_mut().filter(|c| c.thread == chat) {
                         c.sending = false;
                         for m in r.sent.iter().filter_map(|m| message(m, &book)) {
@@ -689,15 +829,24 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                                 c.messages.push(m);
                             }
                         }
-                        if let Some(e) = r.error {
-                            c.error = format!("Not sent: {e}");
-                            c.failures += 1;
-                            c.unsent = (text, picture.filter(|_| !r.pictured));
-                        }
+                        c.error = r.error.clone().unwrap_or_default();
                     }
+                    if let Some(why) = r.error {
+                        if LEFT.load(Relaxed) {
+                            let name = st.threads.iter().find(|t| t.thread == chat).map_or("a message", |t| t.name.as_str());
+                            toast(&format!("Not sent to {name}"), &format!("{why}\n{text}"));
+                        }
+                        let n = st.lost.last().map_or(0, |l| l.n) + 1;
+                        st.lost.push(Lost { n, chat, text, picture: picture.filter(|_| !r.pictured), why });
+                        let old = st.lost.len().saturating_sub(8);
+                        st.lost.drain(..old);
+                    }
+                    st.done += 1;
+                    GOING.fetch_sub(1, Relaxed);
                     if let Some(t) = threads(&api, &book) {
                         st.threads = t;
                     }
+                    rename(&mut st);
                 }
                 Ev::Changed(chat, msg) => {
                     if book.retry() {
@@ -707,8 +856,17 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                     if let Some(t) = threads(&api, &book) {
                         st.threads = t;
                     }
+                    rename(&mut st);
                     let chat = of(&mut st.threads, &chat).map_or(chat, |t| t.thread.clone());
                     if let Some(m) = msg.as_ref() {
+                        if let Some(h) = message(m, &book).filter(|m| !m.outgoing) {
+                            let h = Heard { who: h.from, text: h.body, chat: chat.clone() };
+                            if st.heard.last() != Some(&h) {
+                                st.heard.push(h);
+                                let old = st.heard.len().saturating_sub(100);
+                                st.heard.drain(..old);
+                            }
+                        }
                         if let Some(c) = st.convo.as_mut().filter(|c| c.thread == chat) {
                             // Open here: it's been seen.
                             mark_seen(&chat, m["dateCreated"].as_i64().unwrap_or(0) / 1000);
@@ -772,7 +930,7 @@ fn listen(cfg: Cfg, tx: mpsc::Sender<Ev>) {
                     Some(b'4') if packet.starts_with("42") => {
                         let Ok(Value::Array(ev)) = serde_json::from_str::<Value>(&packet[2..]) else { continue };
                         let name = ev.first().and_then(|v| v.as_str()).unwrap_or("");
-                        if matches!(name, "new-message" | "updated-message" | "chat-read-status-changed" | "group-name-change") {
+                        if matches!(name, "new-message" | "updated-message" | "chat-read-status-changed" | "group-name-change" | "message-send-error") {
                             let data = ev.get(1).cloned().unwrap_or(Value::Null);
                             let chat = data["chats"][0]["guid"].as_str().or(data["chatGuid"].as_str()).unwrap_or("").to_string();
                             let msg = data.get("guid").is_some().then_some(data);
@@ -818,7 +976,7 @@ pub mod tests {
         let (chats, contacts, phone) = mac();
         let mut book = Book::default();
         book.set(&contacts, phone);
-        Imsg { up: true, threads: list(&chats, &book, &HashMap::new()), convo: None, people: book.people.clone(), faces: book.faces.clone() }
+        Imsg { up: true, threads: list(&chats, &book, &HashMap::new()), convo: None, people: book.people.clone(), faces: book.faces.clone(), ..Default::default() }
     }
 
     #[test]
@@ -826,15 +984,31 @@ pub mod tests {
         let st = told();
         let is = |title: &str, body: &str| meant(&st, title, body);
         assert_eq!(is("Robin Vale", "see you at six then").unwrap(), "any;-;+15555550101");
-        // Something else of theirs: still theirs, and not the group's.
+        // Something else of theirs, and no telling: still theirs.
         assert_eq!(is("Robin Vale", "hello?").unwrap(), "any;-;+15555550101");
         // Titled with who wrote it, but said in the group.
         assert_eq!(is("Robin Vale", "Attachment: 1 Image").unwrap(), "any;+;chat77");
         assert_eq!(is("(555) 555-0101", "").unwrap(), "any;-;+15555550101");
         // In the contacts, not among the conversations here.
-        assert_eq!(is("Samira Lund", "hi").unwrap(), "with:5555550140");
+        assert_eq!(is("Samira Lund", "hi").unwrap(), "new:+15555550140");
         assert_eq!(is("Somebody Else", "see you at six then"), None);
         assert_eq!(sender(&st, "Sam Okafor").unwrap().key, "5555550102");
+        // Said in the group, and others have said more there since.
+        let mut st = st.clone();
+        let robin = Who { key: "5555550101".into(), name: "Robin Vale".into() };
+        st.heard.push(Heard { who: robin, text: "who drives?".into(), chat: "any;+;chat77".into() });
+        assert_eq!(meant(&st, "Robin Vale", "who drives?").unwrap(), "any;+;chat77");
+        // Its start alone is not enough to take one for the other.
+        assert_eq!(meant(&st, "Robin Vale", "who").unwrap(), "any;-;+15555550101");
+        // Two of one name: neither, unless what it says tells them apart.
+        let mut twin = st.threads[0].clone();
+        (twin.thread, twin.preview, twin.who[0].key) = ("any;-;+15555550177".into(), "call me".into(), "5555550177".into());
+        st.threads.push(twin);
+        assert_eq!(meant(&st, "Robin Vale", "hello?"), None);
+        assert_eq!(meant(&st, "Robin Vale", "call me").unwrap(), "any;-;+15555550177");
+        // And in the launcher the second one has a number to it.
+        let f = find(&st, "robin v", 3);
+        assert!(f[0].number.is_none() && f[1].number.as_deref() == Some("(555) 555-0177"), "{:?}", f[1].number);
     }
 
     #[test]
@@ -903,7 +1077,7 @@ pub mod tests {
             }
             got
         });
-        (Api { cfg: Cfg { url, password: "p w".into() }, agent: ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build().into() }, t)
+        (Api { cfg: Cfg { url, password: "p w".into() }, agent: ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).http_status_as_error(false).build().into() }, t)
     }
 
     #[test]
@@ -911,7 +1085,7 @@ pub mod tests {
         let ok = |g: &str| (200, json!({ "status": 200, "data": { "guid": g } }));
         let (api, t) = server(vec![ok("a"), ok("b")]);
         let data = b"\x89PNG\r\n--not a mark--\r\n".to_vec();
-        let r = say(&api, "any;+;chat77", "look", Some(&data));
+        let r = say(&api, "any;+;chat77", "look", Some(&data), &[]);
         assert!(r.error.is_none() && r.pictured && r.sent.len() == 2);
         let got = t.join().unwrap();
         assert!(got[0].0.starts_with("POST /api/v1/message/attachment?password=p%20w ") && got[1].0.starts_with("POST /api/v1/message/text?"));
@@ -927,17 +1101,35 @@ pub mod tests {
     fn what_was_not_sent_is_said_to_be_so() {
         // The picture did not go: nor do the words.
         let (api, t) = server(vec![(500, json!({ "status": 500, "error": { "message": "no" } }))]);
-        let r = say(&api, "any;-;x", "look", Some(&vec![1]));
+        let r = say(&api, "any;-;x", "look", Some(&vec![1]), &[]);
         assert!(r.error.is_some() && !r.pictured && r.sent.is_empty());
         t.join().unwrap();
         // The picture did.
         let (api, t) = server(vec![(200, json!({ "status": 200, "data": {} })), (500, json!({ "status": 500 }))]);
-        let r = say(&api, "any;-;x", "look", Some(&vec![1]));
+        let r = say(&api, "any;-;x", "look", Some(&vec![1]), &[]);
         assert!(r.error.is_some() && r.pictured && r.sent.len() == 1);
         t.join().unwrap();
+        // It says it did not, but there it is: not said again.
+        let there = |text: &str, guid: &str| json!({ "status": 200, "data": [{ "guid": guid, "text": text, "isFromMe": true, "dateCreated": 9_999_999_999_999i64 }] });
+        let (api, t) = server(vec![(500, json!({ "status": 500 })), (200, there("look", "a"))]);
+        let r = say(&api, "any;-;x", "look", None, &[]);
+        assert!(r.error.is_none() && r.sent[0]["guid"] == "a");
+        t.join().unwrap();
+        // (One that was there before is another.)
+        let (api, t) = server(vec![(500, json!({ "status": 500 })), (200, there("look", "a"))]);
+        assert_eq!(say(&api, "any;-;x", "look", None, &["a".into()]).error.unwrap(), "Not sent: the Mac said no");
+        t.join().unwrap();
+        // It cannot be known: it says that.
+        let (api, t) = server(vec![(500, json!({ "status": 500 })), (500, json!({}))]);
+        assert!(say(&api, "any;-;x", "look", None, &[]).error.unwrap().contains("may have gone"));
+        t.join().unwrap();
+        // Nobody there at all: certainly not.
+        let (mut api, _t) = server(vec![]);
+        api.cfg.url = "http://127.0.0.1:1".into();
+        assert_eq!(say(&api, "any;-;x", "look", None, &[]).error.unwrap(), "Not sent: can't reach the Mac");
         // To someone new, a picture has nowhere to go yet.
         let (api, _t) = server(vec![]);
-        assert!(say(&api, "new:+15555550140", "", Some(&vec![1])).error.is_some());
+        assert!(say(&api, "new:+15555550140", "", Some(&vec![1]), &[]).error.is_some());
     }
 
     #[test]

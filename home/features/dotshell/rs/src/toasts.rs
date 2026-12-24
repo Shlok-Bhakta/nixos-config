@@ -299,10 +299,10 @@ pub fn tick(app: &mut App) -> Option<Duration> {
             // Our dialogs answer their asker, not the bus.
             Ask::Action(id, key) if id >= crate::notifs::DIALOG => app.answer(id, if key == "accept" { 0 } else { 1 }),
             Ask::Chat(title, body) => {
-                if let Some(chat) = crate::imsg::meant(&app.st.imsg, &title, &body) {
-                    app.handle(vec![crate::view::Out::ClosePanel], None);
-                    crate::sources::spawn(&[&crate::words::me().to_string_lossy(), "messages", &chat]);
-                }
+                // (If it cannot be told where it belongs, Messages opens with none.)
+                let chat = crate::imsg::meant(&app.st.imsg, &title, &body).unwrap_or_else(|| crate::imsg::NONE.into());
+                app.handle(vec![crate::view::Out::ClosePanel], None);
+                crate::sources::spawn(&[&crate::words::me().to_string_lossy(), "messages", &chat]);
             }
             Ask::Closed(id, why) if id >= crate::notifs::DIALOG => app.answer(id, if why == crate::notifs::EXPIRED { 2 } else { 3 }),
             a => {

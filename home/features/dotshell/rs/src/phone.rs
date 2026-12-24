@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -80,6 +80,8 @@ pub struct Message {
     pub sent: Vec<Sent>,
     /// Nothing was written: `body` says what was sent instead.
     pub wordless: bool,
+    /// Ours, and it did not get there.
+    pub failed: bool,
 }
 
 /// The conversation open in the dropdown.
@@ -94,9 +96,6 @@ pub struct Convo {
     /// A send on its way, or why the last one failed.
     pub sending: bool,
     pub error: String,
-    /// What was not sent after all, and how often that has happened here.
-    pub unsent: (String, Option<Arc<Vec<u8>>>),
-    pub failures: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

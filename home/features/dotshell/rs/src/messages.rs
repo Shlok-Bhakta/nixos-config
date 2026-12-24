@@ -146,8 +146,18 @@ struct Page {
     drafts: HashMap<String, String>,
     /// A picture pasted, to go with what is written; as shown until then.
     encl: HashMap<String, (Arc<Vec<u8>>, Pic)>,
-    /// So often it was not sent, as far as has been seen to.
-    failures: u32,
+    /// Where something is on its way to, in turn; and why it did not get there.
+    going: std::collections::VecDeque<String>,
+    errors: HashMap<String, String>,
+    /// So many are done with, and not sent, as far as has been seen to.
+    done: u32,
+    dealt: u32,
+    /// One was asked for: no other is shown instead.
+    asked: bool,
+    /// The clipboard is being read for this conversation; and Enter was
+    /// pressed meanwhile.
+    pasting: Option<String>,
+    after: bool,
     search: String,
     among: Among,
     focus: Focus,
@@ -310,7 +320,15 @@ pub fn run(args: &[String]) -> i32 {
     }
     let _ = std::fs::remove_file(pidfile());
     let _ = std::fs::remove_file(door());
+    // Gone from the screen at once, but not before what was sent is.
+    drop(m);
+    let _ = conn.flush();
+    imsg::leave();
     0
+}
+
+fn plain(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() || *c == '\n').collect()
 }
 
 /// "3:04 PM" today, "Yesterday", the weekday within a week, else the date:
@@ -353,10 +371,16 @@ impl Page {
             st: Imsg::default(),
             set,
             chat: String::new(),
+            asked: wanted.is_some(),
             wanted,
             drafts: HashMap::new(),
             encl: HashMap::new(),
-            failures: 0,
+            going: Default::default(),
+            errors: HashMap::new(),
+            done: 0,
+            dealt: 0,
+            pasting: None,
+            after: false,
             search: String::new(),
             among: Among::All,
             focus: Focus::Draft,
@@ -380,23 +404,53 @@ impl Page {
 
     fn seek(&mut self) {
         let Some(w) = self.wanted.clone() else { return };
-        if let Some(addr) = w.strip_prefix(imsg::NEW) {
-            // (By the time it is asked for they may have written.)
-            let k = imsg::key(addr);
-            if self.st.up && self.st.people.iter().any(|p| imsg::key(&p.0) == k) {
-                let has = self.st.threads.iter().find(|t| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == k)).map(|t| t.thread.clone());
-                self.wanted = None;
-                self.focus = Focus::Draft;
-                self.select(has.unwrap_or(w));
-            }
-            return;
-        }
-        let with = w.strip_prefix(imsg::WITH);
-        let is = |t: &&Thread| t.thread == w || t.also.contains(&w) || with.is_some_and(|k| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == k));
-        if let Some(g) = self.st.threads.iter().find(is).map(|t| t.thread.clone()) {
+        // (Who is yet to be written to may have written by now.)
+        let to = self.known(&w).or_else(|| (w.starts_with(imsg::NEW) && self.st.up).then_some(w));
+        if let Some(to) = to {
             self.wanted = None;
             self.focus = Focus::Draft;
-            self.select(g);
+            // What was typed before it was there is for this one.
+            if let Some(early) = self.drafts.remove("") {
+                self.drafts.entry(to.clone()).or_default().push_str(&early);
+            }
+            self.go(to);
+        }
+    }
+
+    /// What a conversation is called now: one begun here has a name of its
+    /// own once it is there, and one may be taken into another with the same
+    /// person. None if there is no such conversation.
+    fn known(&self, chat: &str) -> Option<String> {
+        let is = |t: &&Thread| match chat.strip_prefix(imsg::NEW) {
+            Some(addr) => !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == imsg::key(addr)),
+            None => t.thread == chat || t.also.iter().any(|a| a == chat),
+        };
+        self.st.threads.iter().find(is).map(|t| t.thread.clone())
+    }
+
+    /// Nobody is taken anywhere here: what is typed goes on in the same place.
+    fn rename(&mut self) {
+        let mut all: Vec<String> = self.drafts.keys().chain(self.encl.keys()).chain(self.errors.keys()).chain(&self.going).filter(|c| !c.is_empty()).cloned().collect();
+        all.push(self.chat.clone());
+        for old in all {
+            let Some(new) = self.known(&old).filter(|n| *n != old) else { continue };
+            if let Some(d) = self.drafts.remove(&old).filter(|d| !d.is_empty()) {
+                let there = self.drafts.entry(new.clone()).or_default();
+                *there = if there.is_empty() { d } else { format!("{there}\n{d}") };
+            }
+            if let Some(e) = self.encl.remove(&old) {
+                self.encl.entry(new.clone()).or_insert(e);
+            }
+            if let Some(e) = self.errors.remove(&old) {
+                self.errors.insert(new.clone(), e);
+            }
+            self.going.iter_mut().filter(|g| **g == old).for_each(|g| *g = new.clone());
+            if self.chat == old {
+                self.chat = new.clone();
+                if self.st.convo.as_ref().map_or(true, |c| c.thread != new) {
+                    imsg::open(new);
+                }
+            }
         }
     }
 
@@ -404,43 +458,48 @@ impl Page {
         self.st = f;
         self.album.meet(&self.st.faces);
         self.seek();
-        // What was just begun is a conversation like any other now.
-        if let Some(addr) = self.chat.strip_prefix(imsg::NEW) {
-            let k = imsg::key(addr);
-            if let Some(t) = self.st.threads.iter().find(|t| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == k)) {
-                let g = t.thread.clone();
-                self.select(g);
-            }
+        self.rename();
+        while self.done < self.st.done {
+            self.done += 1;
+            self.going.pop_front();
         }
-        // It was not sent: what was written is there again.
-        if let Some(c) = self.convo().filter(|c| c.failures > self.failures) {
-            let (n, (text, picture)) = (c.failures, c.unsent.clone());
-            self.failures = n;
-            if self.draft().is_empty() {
-                *self.draft() = text;
+        // It was not sent: what was written is there again, wherever one is
+        // by now.
+        let lost: Vec<imsg::Lost> = self.st.lost.iter().filter(|l| l.n > self.dealt).cloned().collect();
+        for l in lost {
+            self.dealt = l.n;
+            let chat = self.known(&l.chat).unwrap_or(l.chat);
+            let d = self.drafts.entry(chat.clone()).or_default();
+            *d = if d.is_empty() || l.text.is_empty() { format!("{}{d}", l.text) } else { format!("{}\n{d}", l.text) };
+            if let Some(p) = l.picture.filter(|_| !self.encl.contains_key(&chat)) {
+                self.enclose(&chat, p);
             }
-            if let Some(p) = picture {
-                self.enclose(p);
-            }
+            self.errors.insert(chat, l.why);
         }
         // Nothing chosen yet: the newest conversation, as Messages opens.
-        if self.chat.is_empty() && self.wanted.is_none() {
+        // (Not if another was asked for: that one, or none.)
+        if self.chat.is_empty() && !self.asked {
             if let Some(t) = self.st.threads.first() {
                 let g = t.thread.clone();
-                self.select(g);
+                self.go(g);
             }
         }
         self.dirty = true;
     }
 
+    /// Chosen by hand: and that is where one writes next.
     fn select(&mut self, chat: String) {
+        self.wanted = None;
+        self.focus = Focus::Draft;
+        self.go(chat);
+    }
+
+    fn go(&mut self, chat: String) {
         if chat == self.chat {
             return;
         }
         self.chat = chat.clone();
-        self.failures = 0;
         self.back = 0.0;
-        self.focus = Focus::Draft;
         imsg::open(chat);
         self.dirty = true;
     }
@@ -519,7 +578,12 @@ impl Page {
     }
 
     fn send(&mut self) {
-        if self.chat.is_empty() || self.convo().map_or(false, |c| c.sending) {
+        if self.chat.is_empty() || self.thread().is_none() {
+            return;
+        }
+        if self.pasting.as_ref() == Some(&self.chat) {
+            // (With what is being pasted.)
+            self.after = true;
             return;
         }
         let body = self.draft().trim().to_string();
@@ -529,18 +593,39 @@ impl Page {
         }
         self.draft().clear();
         self.back = 0.0;
-        imsg::reply_with(body, picture);
+        self.errors.remove(&self.chat);
+        self.going.push_back(self.chat.clone());
+        imsg::say_to(Some(self.chat.clone()), body, picture);
     }
 
     /// To go with what is written here; if it is a picture at all.
-    fn enclose(&mut self, data: Arc<Vec<u8>>) {
-        if self.chat.is_empty() {
-            return;
+    fn enclose(&mut self, chat: &str, data: Arc<Vec<u8>>) {
+        if let Some(pm) = album::decode(&data, (240, 120)).filter(|_| !chat.is_empty()) {
+            self.encl.insert(chat.into(), (data, Pic::new(pm)));
         }
-        if let Some(pm) = album::decode(&data, (240, 120)) {
-            self.encl.insert(self.chat.clone(), (data, Pic::new(pm)));
-            self.focus = Focus::Draft;
-            self.back = 0.0;
+        self.dirty = true;
+    }
+
+    /// The clipboard, as it was for `chat`, or for the search line.
+    fn pasted(&mut self, chat: Option<String>, got: Result<String, Vec<u8>>) {
+        self.pasting = None;
+        let after = std::mem::take(&mut self.after);
+        match (chat, got) {
+            (None, Ok(text)) if self.focus == Focus::Search => self.type_text(&text),
+            (None, _) => {}
+            (Some(chat), Ok(text)) => {
+                let text = plain(&text);
+                self.drafts.entry(chat.clone()).or_default().push_str(&text);
+                if after && chat == self.chat {
+                    self.send();
+                }
+            }
+            (Some(chat), Err(picture)) => {
+                self.enclose(&chat, Arc::new(picture));
+                if after && chat == self.chat {
+                    self.send();
+                }
+            }
         }
         self.dirty = true;
     }
@@ -563,19 +648,21 @@ impl Page {
     }
 
     fn type_text(&mut self, s: &str) {
-        let s: String = s.chars().filter(|c| !c.is_control() || *c == '\n').collect();
+        let s = plain(s);
         match self.focus {
             Focus::Search => {
                 self.search.push_str(&s.replace('\n', " "));
                 self.skip = 0;
             }
-            Focus::Draft if !self.chat.is_empty() => self.draft().push_str(&s),
+            // (Also before the one asked for is there: it is for that one.)
+            Focus::Draft if !self.chat.is_empty() || self.wanted.as_deref().is_some_and(|w| w != imsg::NONE) => self.draft().push_str(&s),
             Focus::Draft => {}
         }
         self.dirty = true;
     }
 
     fn key(&mut self, k: Key) {
+        self.busy();
         let is = |codes: &[u32]| codes.contains(&k.code);
         if let Some(open) = self.open.clone().filter(|_| !(k.ctrl && is(&[keys::Q, keys::W]))) {
             // (A picture is looked at: nothing is typed behind it.)
@@ -615,6 +702,7 @@ impl Page {
                 self.focus = Focus::Draft;
             } else if self.encl.remove(&self.chat).is_none() && !self.chat.is_empty() {
                 self.draft().clear();
+                self.errors.remove(&self.chat);
             }
         } else if is(&[keys::ENTER, keys::KPENTER]) {
             match self.focus {
@@ -645,7 +733,7 @@ impl Page {
             if k.ctrl {
                 // A word: trailing spaces, then up to the next.
                 let t = s.trim_end().len();
-                let keep = s[..t].rfind(char::is_whitespace).map_or(0, |i| i + 1);
+                let keep = s[..t].char_indices().rev().find(|c| c.1.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
                 s.truncate(keep);
             } else {
                 s.pop();
@@ -658,7 +746,16 @@ impl Page {
         self.dirty = true;
     }
 
+    /// Someone is at it: what was wanted of the window earlier, and was not
+    /// to be had, does not come over them now.
+    fn busy(&mut self) {
+        if !self.chat.is_empty() {
+            self.wanted = None;
+        }
+    }
+
     fn click(&mut self, id: &str) {
+        self.busy();
         match id {
             "search" => self.focus = Focus::Search,
             "draft" => self.focus = Focus::Draft,
@@ -756,6 +853,8 @@ impl Msgs {
             libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&fd), libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
         let mut got: Vec<u8> = vec![];
+        let chat = (self.focus == Focus::Draft).then(|| self.chat.clone());
+        self.pasting = chat.clone();
         let src = smithay_client_toolkit::reexports::calloop::generic::Generic::new(fd, smithay_client_toolkit::reexports::calloop::Interest::READ, smithay_client_toolkit::reexports::calloop::Mode::Level);
         let _ = self.lp.insert_source(src, move |_, fd, m: &mut Msgs| {
             let mut buf = [0u8; 65536];
@@ -772,12 +871,8 @@ impl Msgs {
                 }
                 break;
             }
-            if picture {
-                m.enclose(Arc::new(std::mem::take(&mut got)));
-            } else {
-                let text = String::from_utf8_lossy(&got).into_owned();
-                m.type_text(&text);
-            }
+            let got = std::mem::take(&mut got);
+            m.pasted(chat.clone(), if picture { Err(got) } else { Ok(String::from_utf8_lossy(&got).into_owned()) });
             m.render();
             Ok(smithay_client_toolkit::reexports::calloop::PostAction::Remove)
         });
@@ -1044,7 +1139,7 @@ mod tests {
         let sent = |g: &str| Sent { guid: g.into(), mime: "image/jpeg".into(), name: format!("{g}.jpg"), bytes: 1000 };
         let t0 = now() - 7200;
         let (robin, sam) = (who("5555550101", "Robin Vale"), who("5555550102", "Sam Okafor"));
-        let m = |from: Option<&Who>, body: &str, mins: i64, sent: Vec<Sent>| Message { handle: format!("{mins}"), body: body.into(), outgoing: from.is_none(), read: true, when: t0 + mins * 60, from: from.cloned().unwrap_or_default(), wordless: body.is_empty(), sent };
+        let m = |from: Option<&Who>, body: &str, mins: i64, sent: Vec<Sent>| Message { handle: format!("{mins}"), body: body.into(), outgoing: from.is_none(), read: true, when: t0 + mins * 60, from: from.cloned().unwrap_or_default(), wordless: body.is_empty(), sent, failed: mins == 80 };
         let messages = vec![
             m(Some(&robin), "who has the tickets?", 0, vec![]),
             m(Some(&robin), "", 1, vec![sent("wide")]),
@@ -1113,6 +1208,18 @@ mod tests {
         assert!((0..3).all(|i| p.hits.iter().any(|h| h.id == format!("among{i}"))));
     }
 
+    fn typed(p: &mut Page, s: &str) {
+        for c in s.chars() {
+            p.key(Key { code: if c == '\n' { keys::ENTER } else { 30 }, ch: Some(c), ..Default::default() });
+        }
+    }
+
+    fn with(p: &Page, key: &str, guid: &str) -> Imsg {
+        let mut st = p.st.clone();
+        st.threads.insert(0, Thread { thread: guid.into(), name: "Lee".into(), who: vec![who(key, "Lee")], ..Default::default() });
+        st
+    }
+
     #[test]
     fn it_goes_to_the_one_asked_for() {
         let mut p = page();
@@ -1120,19 +1227,68 @@ mod tests {
         p.search = "sam".into();
         p.want("any;+;chat77".into());
         assert_eq!((p.chat.as_str(), p.search.as_str()), ("any;+;chat77", ""));
-        p.want("with:5555550102".into());
-        assert_eq!(p.chat, "any;-;+15555550102");
         p.want("new:+15555550140".into());
         assert_eq!((p.chat.as_str(), p.thread().unwrap().name.as_str()), ("new:+15555550140", "Samira Lund"));
         p.want("new:+15555550102".into());
         assert_eq!(p.chat, "any;-;+15555550102");
-        // Not here yet: as soon as it is.
-        p.want("with:5555550177".into());
+        // Not here yet: as soon as it is, but not once one has gone on.
+        let later = with(&p, "5555550177", "any;-;+15555550177");
+        p.want("any;-;+15555550177".into());
         assert_eq!(p.chat, "any;-;+15555550102");
-        let mut st = p.st.clone();
-        st.threads.push(Thread { thread: "any;-;+15555550177".into(), who: vec![who("5555550177", "Lee")], ..Default::default() });
-        p.update(st);
-        assert_eq!(p.chat, "any;-;+15555550177");
+        let mut q = page();
+        q.want("any;-;+15555550177".into());
+        q.update(later.clone());
+        assert_eq!(q.chat, "any;-;+15555550177");
+        typed(&mut p, "on my w");
+        p.update(later);
+        typed(&mut p, "ay");
+        assert!(p.chat == "any;-;+15555550102" && p.draft() == "on my way");
+    }
+
+    #[test]
+    fn what_is_typed_stays_where_it_was_typed() {
+        // Searched for before the list was there: it goes on being searched for.
+        let mut p = Page::new(true, None, Album::new(|_| {}));
+        p.key(Key { code: keys::F, ctrl: true, ..Default::default() });
+        typed(&mut p, "ro");
+        p.update(crate::imsg::tests::told());
+        typed(&mut p, "bin");
+        assert!(p.search == "robin" && p.drafts.values().all(|d| d.is_empty()));
+        // Asked for one, and typed before it was there: for that one.
+        let mut p = Page::new(true, Some("any;+;chat77".into()), Album::new(|_| {}));
+        typed(&mut p, "hey ");
+        p.update(crate::imsg::tests::told());
+        typed(&mut p, "all");
+        assert!(p.chat == "any;+;chat77" && p.draft() == "hey all");
+        // It was not to be told which one: none, and nothing to send to.
+        let mut p = Page::new(true, Some(imsg::NONE.into()), Album::new(|_| {}));
+        p.update(crate::imsg::tests::told());
+        typed(&mut p, "hey\n");
+        assert!(p.chat.is_empty() && p.going.is_empty() && p.drafts.is_empty());
+        // The same person's other conversation becomes the main one, or one
+        // begun here is there: nothing is lost, and one types on.
+        for (from, to) in [("any;-;+15555550177(smsft)", "any;-;+15555550177"), ("new:+15555550177", "any;-;+15555550177")] {
+            let mut p = page();
+            let mut st = with(&p, "5555550177", from);
+            if from.starts_with("new") {
+                st.threads.remove(0);
+            }
+            p.update(st);
+            p.select(from.into());
+            typed(&mut p, "one ");
+            let mut st = with(&page(), "5555550177", to);
+            st.threads[0].also.push(from.into());
+            p.update(st);
+            typed(&mut p, "two");
+            assert!(p.chat == to && p.draft() == "one two" && p.thread().is_some(), "{} {:?}", p.chat, p.drafts);
+        }
+        // Pasted for one, there after another was chosen.
+        let mut p = page();
+        p.pasting = Some(p.chat.clone());
+        let a = p.chat.clone();
+        p.select("any;+;chat77".into());
+        p.pasted(Some(a.clone()), Ok("a link".into()));
+        assert!(p.drafts[&a] == "a link" && p.draft().is_empty());
     }
 
     #[test]
@@ -1177,26 +1333,55 @@ mod tests {
         let img = image::RgbaImage::from_fn(320, 200, |x, y| image::Rgba([80 + (x / 3) as u8, 120, 60 + (y / 2) as u8, 255]));
         image::DynamicImage::from(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         let png = Arc::new(png);
-        p.enclose(Arc::new(b"no picture".to_vec()));
+        let here = p.chat.clone();
+        p.enclose(&here, Arc::new(b"no picture".to_vec()));
         assert!(p.encl.is_empty());
-        p.enclose(png.clone());
+        // Enter before the clipboard has been read is for the picture too.
+        p.type_text("this one");
+        p.pasting = Some(here.clone());
+        p.send();
+        assert!(p.draft() == "this one" && p.after);
+        p.pasted(Some(here.clone()), Err(png.to_vec()));
+        assert!(p.draft().is_empty() && p.encl.is_empty() && p.going.len() == 1);
+        p.going.clear();
+        p.enclose(&here, png.clone());
         p.type_text("this one");
         look(&mut p, "paste");
         assert!(p.hits.iter().any(|h| h.id == "send") && p.hits.iter().any(|h| h.id == "drop"));
-        // (It belongs to this conversation.)
-        let other = p.st.convo.clone();
         p.send();
-        assert!(p.encl.is_empty() && p.draft().is_empty());
+        assert!(p.encl.is_empty() && p.draft().is_empty() && p.going.len() == 1);
+        look(&mut p, "sending");
+        // Elsewhere by the time it is known: it waits where it was written,
+        // before what has been written there since.
+        p.type_text("and this");
+        p.select("any;-;+15555550101".into());
         let mut st = p.st.clone();
-        st.convo = other.map(|c| Convo { error: "Not sent: the Mac said no".into(), failures: 1, unsent: ("this one".into(), Some(png)), ..c });
+        st.done += 1;
+        st.lost.push(imsg::Lost { n: 1, chat: here.clone(), text: "this one".into(), picture: Some(png), why: "Not sent: the Mac said no".into() });
         p.update(st.clone());
-        assert!(p.encl.len() == 1 && p.draft() == "this one");
+        assert!(p.going.is_empty() && p.draft().is_empty() && !p.encl.contains_key(&p.chat));
+        talk(&mut p, &here);
+        assert!(p.encl.len() == 1 && p.draft() == "this one\nand this");
         look(&mut p, "unsent");
         // Once: thrown away, it stays away.
         p.key(Key { code: keys::ESC, ..Default::default() });
         p.key(Key { code: keys::ESC, ..Default::default() });
         p.update(st);
-        assert!(p.encl.is_empty() && p.draft().is_empty());
+        assert!(p.encl.is_empty() && p.draft().is_empty() && p.errors.is_empty());
+    }
+
+    #[test]
+    fn a_word_goes_whatever_is_before_it() {
+        let mut p = page();
+        p.type_text("foo\u{a0}bär");
+        p.key(Key { code: keys::BACKSPACE, ctrl: true, ..Default::default() });
+        assert_eq!(p.draft(), "foo\u{a0}");
+        // However narrow it is made.
+        talk(&mut p, "any;+;chat77");
+        for w in [320, 360, 480, 560] {
+            p.size = (w, 400);
+            look(&mut p, "narrow");
+        }
     }
 
     #[test]

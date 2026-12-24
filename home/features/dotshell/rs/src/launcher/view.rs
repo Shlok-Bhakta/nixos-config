@@ -263,7 +263,7 @@ impl LauncherView {
             };
             let at = out.iter().position(|r| !starts(r)).unwrap_or(out.len());
             let people = who.into_iter().map(|f| {
-                let mut r = Row::new(f.name.clone(), "message".into(), Act::Chat(f.chat));
+                let mut r = Row::new(f.name.clone(), f.number.unwrap_or_else(|| "message".into()), Act::Chat(f.chat));
                 r.lit = f.lit;
                 r.face = imsg::sender(&st.imsg, &f.name);
                 r

@@ -26,6 +26,8 @@ const TURN: f32 = 11.0;
 const STAMP: f32 = 28.0;
 const NAME: f32 = 19.0;
 const FACE: f32 = 28.0;
+/// Under one that did not get there.
+const FAILED: f32 = 18.0;
 /// A picture's height is known before it is there, so that nothing moves
 /// when it comes.
 const SHOT: f32 = 220.0;
@@ -177,7 +179,7 @@ impl Page {
         let fy = h - 18.0 - FIELD;
         let (top, mut hits) = (HEAD + 1.0, vec![]);
         // Over the line: a picture to go with it, and why the last did not.
-        let error = convo.as_ref().map(|c| c.error.clone()).unwrap_or_default();
+        let error = self.errors.get(&self.chat).cloned().unwrap_or_default();
         let encl = self.encl.get(&self.chat).map(|e| (e.1.width() as f32, e.1.height() as f32)).map(|(w, h)| ((ENCL * w / h).round().clamp(30.0, 220.0), ENCL));
         let over = encl.map_or(0.0, |e| e.1 + 10.0) + if error.is_empty() { 0.0 } else { 20.0 };
         let room = fy - 14.0 - over - top;
@@ -210,7 +212,7 @@ impl Page {
         // ---- the reply line ----
         let (fx, fw, focus) = (x0 + 22.0, mw - 44.0, self.focus);
         let draft = self.drafts.get(&self.chat).cloned().unwrap_or_default();
-        let sending = convo.as_ref().is_some_and(|c| c.sending);
+        let sending = self.going.contains(&self.chat);
         if !error.is_empty() {
             ui.label(fx + 4.0, fy - 23.0, &error, Style::new(12.0, RED), Some(fw - 8.0));
         }
@@ -229,7 +231,7 @@ impl Page {
             rrect_border(pm, fx, fy, fw, FIELD, 12.0, if !error.is_empty() { RED.a(0.5) } else if focus == Focus::Draft { MAUVE.a(0.45) } else { TEXT.a(0.07) });
         });
         let ty = fy + (FIELD - 19.0) / 2.0;
-        let tw = if sending {
+        let tw = if sending && draft.is_empty() {
             ui.label(fx + 14.0, ty, "Sending…", Style::new(14.0, OVERLAY1), None);
             None
         } else if draft.is_empty() {
@@ -248,7 +250,7 @@ impl Page {
             ui.paint(|pm, _| fill(pm, fx + 15.0 + tw, fy + 11.0, 2.0, FIELD - 22.0, MAUVE));
         }
         ui.hit(fx, fy, fw - 36.0, FIELD, "draft");
-        if (!draft.trim().is_empty() || encl.is_some()) && !sending {
+        if !draft.trim().is_empty() || encl.is_some() {
             // A send dot at the end of the line, for the mouse.
             let (cx, cy) = (fx + fw - 30.0, fy + (FIELD - 22.0) / 2.0);
             ui.paint(|pm, _| rrect(pm, cx, cy, 22.0, 22.0, 11.0, MAUVE));
@@ -278,7 +280,7 @@ impl Page {
                 (0.0, FILE.0, FILE.1)
             } else if pictures == 1 {
                 let w = match self.album.shot(s) {
-                    Shot::Here(p, _) => (SHOT * p.width() as f32 / p.height() as f32).round().clamp(110.0, most),
+                    Shot::Here(p, _) => (SHOT * p.width() as f32 / p.height() as f32).round().clamp(110f32.min(most), most),
                     _ => SHOT,
                 };
                 (0.0, w, SHOT)
@@ -303,7 +305,7 @@ impl Page {
         } else {
             y -= 4.0;
         }
-        b.h = y + if b.name { NAME } else { 0.0 } + if b.stamp { STAMP } else if i > 0 { if begins { TURN } else { GAP } } else { 0.0 };
+        b.h = y + if m.failed { FAILED } else { 0.0 } + if b.name { NAME } else { 0.0 } + if b.stamp { STAMP } else if i > 0 { if begins { TURN } else { GAP } } else { 0.0 };
         b
     }
 
@@ -316,7 +318,7 @@ impl Page {
         let mut ui = Ui::new(Some(pm), &mut text, 0.0, 0.0, w, at);
         let group = imsg::group(&t.thread);
         let left = if group { 24.0 + FACE + 8.0 } else { 24.0 };
-        let most = (w * 0.62).clamp(240.0, 560.0).min(w - left - 24.0);
+        let most = (w * 0.62).clamp(240.0, 560.0).min(w - left - 24.0).max(40.0);
         const FOOT: f32 = 8.0;
         let mut y = room - FOOT;
         let mut blocks = vec![];
@@ -340,11 +342,17 @@ impl Page {
         }
         for (y, b) in &blocks {
             let m = &c.messages[b.i];
-            let bottom = (y + b.h + self.back).round();
+            let mut bottom = (y + b.h + self.back).round();
             if bottom < 0.0 || bottom - b.h > room {
                 continue;
             }
             let mut y = (y + self.back).round();
+            if m.failed {
+                bottom -= FAILED;
+                let s = Style::new(11.0, RED);
+                let sw = ui.measure("Not delivered", s, None).0;
+                ui.label(w - 28.0 - sw, bottom + 3.0, "Not delivered", s, None);
+            }
             if b.stamp {
                 let s = crate::panels::phone::stamp(m.when, now);
                 let sw = ui.measure(&s, Style::new(11.0, OVERLAY0), None).0;
