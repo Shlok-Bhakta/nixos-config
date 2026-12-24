@@ -635,6 +635,37 @@ mod tests {
         assert_eq!(f.over, None);
     }
 
+    /// (See ape.rs.)
+    #[test]
+    fn whatever_is_pressed_it_goes_on() {
+        use crate::ape::{key, many, Dice};
+        for seed in many() {
+            let mut dice = Dice::new(seed);
+            let mut now = Instant::now();
+            let some = |dice: &mut Dice| kept((dice.of(3) > 0).then(|| timer(if dice.of(2) == 0 { Kind::Plain } else { Kind::Focus(1) }, "tea", dice.of(4000) as i64 - 200, 1 + dice.of(3600) as i64)));
+            let mut f = Face::new(some(&mut dice), dice.of(3) == 0);
+            let mut text = Text::default();
+            for _ in 0..80 {
+                now += Duration::from_millis(dice.of(900) as u64);
+                let id = f.hits.get(dice.of(f.hits.len().max(1))).map(|h| h.id.clone()).unwrap_or_default();
+                match dice.of(8) {
+                    0..=1 => f.click(&id),
+                    2 => f.turn(&id, dice.of(9) as i64 - 4),
+                    3 => {
+                        let k = some(&mut dice);
+                        f.changed(k, NOW as f64 + dice.of(9000) as f64, now);
+                    }
+                    4 => f.small = !f.small,
+                    5 => f.at = (dice.of(2) == 0).then(|| (dice.part() * 460.0, dice.part() * 720.0)),
+                    _ => f.key(&key(&mut dice)),
+                }
+                let (w, h) = *dice.one(&[(460, 720), (260, 300), (200, 90), (1900, 1000), (1, 1)]);
+                f.draw(&mut Canvas::Cpu(tiny_skia::Pixmap::new(w, h).unwrap()), &mut text, NOW as f64 + dice.of(9000) as f64, now);
+                f.next(NOW as f64, now, true);
+            }
+        }
+    }
+
     /// Everything that can be clicked lies in the window, at any size.
     #[test]
     fn it_fits_the_window_it_gets() {

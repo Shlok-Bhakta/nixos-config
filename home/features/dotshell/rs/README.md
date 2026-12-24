@@ -33,6 +33,19 @@ pointer rests on it, and so does the frozen screen once nothing has been done
 for a moment (src/hints.rs). Super+/ on the launcher, a dropdown or the
 clock's blind has the keys of that; again, and it is all of them.
 
+Two parts of it are windows of their own: `dotshell messages`, the Mac's
+conversations (src/messages, through BlueBubbles: src/imsg), and `dotshell
+timer`, an hourglass for one length or for rounds of work and rest, which can
+be a small one that floats (src/sand; what runs is the shell's, src/timer.rs).
+
+The launcher finds what is in files too (`/`, with ripgrep), Obsidian's notes
+(`note` adds a line to today's), and the browser's tabs, once Ardia was asked
+for them there (src/launcher/seek.rs). Monitors are laid out by the display
+key and remembered one by one (src/displays); the night light has its moon
+beside the settings (src/night.rs); a stick shows in the bar until it can be
+pulled out (src/sticks.rs). What is done and shows nowhere else is said under
+the clock for a moment (src/tip.rs).
+
 What the shell has to say is in the journal (`journalctl --user -t dotshell`;
 dotshell-keep puts it there). A crash is told by where it was, never with
 words that may be a clip's or a notification's, and leaves no core dump.
@@ -56,6 +69,13 @@ and libvulkan at run time (the Nix package sets the RUNPATH); without it
     dotshell msg take             the same, but it films (src/take); again, and it ends. Runs wl-screenrec, or wf-recorder, and ffmpeg
     dotshell msg pick             the loupe: one pixel, and its colour copied; without a dotshell, hyprpicker
     dotshell msg pocket           the text that was copied, as a QR code for a phone (src/pocket.rs)
+    dotshell msg mark | keep      the last screenshot: draw on it, or save it as it is
+    dotshell msg displays         the map of the monitors
+    dotshell msg night [on|off]   the night light; alone, the other way
+    dotshell msg media toggle|next|previous|forward|back   the player used last
+    dotshell msg eject            the stick that was plugged in
+    dotshell msg say <words>      a note under the clock, for a moment
+    dotshell messages | timer [small]   the two windows
     dotshell lock                 the lock screen (dotshell-lock wraps it)
     dotshell --capture            print who captures the mic, a camera, the screen
     dotshell --shot panel:Notif out.png   draw a surface offscreen from demo data
@@ -74,6 +94,10 @@ While working on it, in this folder:
     cargo test --profile fast cut::     the tests of what you are at (src/cut)
     cargo test --profile fast           all of them
     cargo build --profile fast --no-default-features --target x86_64-unknown-linux-musl   (CPU only, static)
+
+Some of them press whatever there is, in no order, on every surface, while
+things change under it (src/ape.rs). `DOTSHELL_APES=1-200` has more of that,
+after a new surface or a change to what several share.
 
 A changed line takes 7 seconds to the program and 5 to the tests; all the
 tests run in 50, one module's in a few (8 cores, `-j4`). The first build takes

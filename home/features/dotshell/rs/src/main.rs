@@ -20,6 +20,8 @@ macro_rules! eprintln {
     }};
 }
 
+#[cfg(test)]
+mod ape;
 mod app;
 mod art;
 mod audio;

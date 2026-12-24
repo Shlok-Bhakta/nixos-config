@@ -31,6 +31,13 @@ pub struct Menu {
     items: Vec<(&'static str, Do)>,
 }
 
+#[cfg(test)]
+impl Menu {
+    pub fn saves(&self) -> bool {
+        self.items.iter().any(|i| matches!(i.1, Do::Keep(_)))
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 enum Do {
     Copy(String),
