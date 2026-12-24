@@ -8,11 +8,9 @@
 // draws when something changes and otherwise sleeps.
 use crate::imsg::{self, Imsg};
 use crate::kbd::Kbd;
-use crate::phone::{Convo, Thread};
-use crate::theme::*;
-use crate::ui::dots;
-use crate::ui::text::{Style, Text};
-use crate::ui::{fill, rrect, rrect_border, Hit, Ui};
+use crate::phone::{Convo, Sent, Thread, Who};
+use crate::ui::text::Text;
+use crate::ui::Hit;
 use crate::view::{keys, Key};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -59,13 +57,12 @@ use std::time::Duration;
 use crate::gfx::Canvas;
 use tiny_skia::Pixmap;
 
-/// The conversation list's width.
-const SIDE: f32 = 300.0;
-const ROW: f32 = 62.0;
-const FIELD: f32 = 40.0;
-const PAD: f32 = 16.0;
-/// Where the list starts (under the title and the search line).
-const LIST_TOP: f32 = 108.0;
+mod album;
+mod draw;
+pub mod robot;
+use album::{Album, Got, Shot};
+
+use draw::{LIST_TOP, ROW};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
@@ -90,19 +87,26 @@ struct Msgs {
     data_device: Option<DataDevice>,
     kbd: Kbd,
     repeat: Option<RegistrationToken>,
+    configured: bool,
+    enter_serial: u32,
+    turned: f64,
+    page: Page,
+}
+
+/// What the window shows and does, apart from being one.
+struct Page {
     text: Text,
     size: (u32, u32),
-    configured: bool,
     dirty: bool,
     exit: bool,
+    /// The clipboard is wanted where the caret is.
+    paste: bool,
 
     /// What was clickable last frame, and the list rows' chats in order.
     hits: Vec<Hit>,
     rows: Vec<String>,
     at: Option<(f32, f32)>,
     hover: String,
-    enter_serial: u32,
-    turned: f64,
 
     /// The Mac's conversations; `set` says whether iMessage is set up at all.
     st: Imsg,
@@ -113,9 +117,26 @@ struct Msgs {
     drafts: HashMap<String, String>,
     search: String,
     focus: Focus,
-    /// List scrolled this many rows; conversation scrolled back past this many messages.
+    /// List scrolled this many rows; conversation scrolled back this far.
     skip: usize,
-    back: usize,
+    back: f32,
+    /// What was sent along with messages, and people's pictures.
+    album: Album,
+    /// The one looked at by itself, over the conversation.
+    open: Option<Sent>,
+}
+
+impl std::ops::Deref for Msgs {
+    type Target = Page;
+    fn deref(&self) -> &Page {
+        &self.page
+    }
+}
+
+impl std::ops::DerefMut for Msgs {
+    fn deref_mut(&mut self) -> &mut Page {
+        &mut self.page
+    }
 }
 
 fn pidfile() -> std::path::PathBuf {
@@ -184,6 +205,17 @@ pub fn run(args: &[String]) -> i32 {
     })
     .ok();
 
+    let (tx, rx) = channel::channel::<Got>();
+    h.insert_source(rx, |ev, _, m: &mut Msgs| {
+        let ChanEvent::Msg(g) = ev else { return };
+        m.album.got(g);
+        m.dirty = true;
+    })
+    .ok();
+    let fetched = move |g| {
+        let _ = tx.send(g);
+    };
+
     let mut m = Msgs {
         registry: RegistryState::new(&globals),
         seat: SeatState::new(&globals, &qh),
@@ -201,26 +233,10 @@ pub fn run(args: &[String]) -> i32 {
         data_device: None,
         kbd: Kbd::default(),
         repeat: None,
-        text: Text::default(),
-        size: (960, 640),
         configured: false,
-        dirty: true,
-        exit: false,
-        hits: vec![],
-        rows: vec![],
-        at: None,
-        hover: String::new(),
         enter_serial: 0,
         turned: 0.0,
-        st: Imsg::default(),
-        set: imsg::on(),
-        chat: String::new(),
-        wanted: args.first().cloned().filter(|s| !s.is_empty()),
-        drafts: HashMap::new(),
-        search: String::new(),
-        focus: Focus::Draft,
-        skip: 0,
-        back: 0,
+        page: Page::new(imsg::on(), args.first().cloned().filter(|s| !s.is_empty()), Album::new(fetched)),
     };
     while !m.exit {
         if lp.dispatch(None, &mut m).is_err() {
@@ -257,13 +273,48 @@ fn now() -> i64 {
     unsafe { libc::time(std::ptr::null_mut()) as i64 }
 }
 
-impl Msgs {
+impl Page {
+    fn new(set: bool, wanted: Option<String>, album: Album) -> Page {
+        Page {
+            text: Text::default(),
+            size: (960, 640),
+            dirty: true,
+            exit: false,
+            paste: false,
+            hits: vec![],
+            rows: vec![],
+            at: None,
+            hover: String::new(),
+            st: Imsg::default(),
+            set,
+            chat: String::new(),
+            wanted,
+            drafts: HashMap::new(),
+            search: String::new(),
+            focus: Focus::Draft,
+            skip: 0,
+            back: 0.0,
+            album,
+            open: None,
+        }
+    }
+
     fn update(&mut self, f: Imsg) {
         self.st = f;
+        self.album.meet(&self.st.faces);
         if let Some(w) = self.wanted.clone() {
-            if self.st.threads.iter().any(|t| t.thread == w) {
+            if let Some(t) = self.st.threads.iter().find(|t| t.thread == w || t.also.contains(&w)) {
+                let g = t.thread.clone();
                 self.wanted = None;
-                self.select(w);
+                self.select(g);
+            }
+        }
+        // What was just begun is a conversation like any other now.
+        if let Some(addr) = self.chat.strip_prefix(imsg::NEW) {
+            let k = imsg::key(addr);
+            if let Some(t) = self.st.threads.iter().find(|t| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == k)) {
+                let g = t.thread.clone();
+                self.select(g);
             }
         }
         // Nothing chosen yet: the newest conversation, as Messages opens.
@@ -281,7 +332,7 @@ impl Msgs {
             return;
         }
         self.chat = chat.clone();
-        self.back = 0;
+        self.back = 0.0;
         self.focus = Focus::Draft;
         imsg::open(chat);
         self.dirty = true;
@@ -291,10 +342,69 @@ impl Msgs {
         self.st.convo.as_ref().filter(|c| c.thread == self.chat)
     }
 
-    /// The list as filtered by the search line.
-    fn shown(&self) -> Vec<&Thread> {
-        let q = self.search.to_lowercase();
-        self.st.threads.iter().filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q) || t.preview.to_lowercase().contains(&q)).collect()
+    /// The list as filtered by the search line: by name first, then by who is
+    /// in it, their numbers and what was last said; then everyone else in the
+    /// contacts, to write to.
+    fn shown(&self) -> Vec<Thread> {
+        let q = self.search.trim().to_lowercase();
+        if q.is_empty() {
+            return self.st.threads.clone();
+        }
+        let digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
+        let number = |k: &str| digits.len() >= 3 && q.chars().all(|c| !c.is_alphabetic()) && k.contains(&digits);
+        // (The start of any word in it, or any part of it.)
+        let named = |n: &str| {
+            let n = n.to_lowercase();
+            if n.starts_with(&q) { Some(0) } else if n.contains(&format!(" {q}")) { Some(1) } else if n.contains(&q) { Some(2) } else { None }
+        };
+        let mut found: Vec<(u8, Thread)> = vec![];
+        for t in &self.st.threads {
+            let in_it = || t.who.iter().any(|w| named(&w.name).is_some_and(|n| n < 2) || number(&w.key));
+            let rank = named(&t.name).or_else(|| in_it().then_some(3)).or_else(|| t.preview.to_lowercase().contains(&q).then_some(5));
+            found.extend(rank.map(|r| (r, t.clone())));
+        }
+        for (addr, name) in self.st.people.iter() {
+            let Some(rank) = named(name).or_else(|| number(&imsg::key(addr)).then_some(3)) else { continue };
+            // (An address to write to is a phone's: mail is for those who have no other.)
+            let key = imsg::key(addr);
+            let has = |t: &Thread| !imsg::group(&t.thread) && t.who.first().is_some_and(|w| w.key == key);
+            if addr.contains('@') || self.st.threads.iter().any(has) {
+                continue;
+            }
+            found.push((rank.max(4), Thread { thread: format!("{}{addr}", imsg::NEW), name: name.clone(), preview: imsg::pretty(addr), repliable: true, who: vec![Who { key, name: name.clone() }], ..Default::default() }));
+        }
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|f| f.1).collect()
+    }
+
+    /// The conversation shown, also if it is yet to be one.
+    fn thread(&self) -> Option<Thread> {
+        if let Some(addr) = self.chat.strip_prefix(imsg::NEW) {
+            let key = imsg::key(addr);
+            let name = self.st.people.iter().find(|p| imsg::key(&p.0) == key).map_or_else(|| imsg::pretty(addr), |p| p.1.clone());
+            return Some(Thread { thread: self.chat.clone(), name: name.clone(), repliable: true, who: vec![Who { key, name }], ..Default::default() });
+        }
+        self.st.threads.iter().find(|t| t.thread == self.chat).cloned()
+    }
+
+    /// The pictures of the conversation, oldest first.
+    fn pictures(&self) -> Vec<Sent> {
+        self.convo().into_iter().flat_map(|c| &c.messages).flat_map(|m| &m.sent).filter(|s| draw::picture(s)).cloned().collect()
+    }
+
+    /// The one before or after the one looked at.
+    fn leaf(&mut self, by: i32) {
+        let all = self.pictures();
+        let Some(i) = self.open.as_ref().and_then(|o| all.iter().position(|s| s.guid == o.guid)) else { return };
+        let i = (i as i32 + by).clamp(0, all.len() as i32 - 1) as usize;
+        self.look(all[i].clone());
+    }
+
+    fn look(&mut self, s: Sent) {
+        self.album.shut();
+        self.album.shot(&s);
+        self.album.enlarge(&s.guid);
+        self.open = Some(s);
     }
 
     fn draft(&mut self) -> &mut String {
@@ -310,7 +420,7 @@ impl Msgs {
             return;
         }
         self.draft().clear();
-        self.back = 0;
+        self.back = 0.0;
         imsg::reply(body);
     }
 
@@ -346,20 +456,34 @@ impl Msgs {
 
     fn key(&mut self, k: Key) {
         let is = |codes: &[u32]| codes.contains(&k.code);
+        if let Some(open) = self.open.clone().filter(|_| !(k.ctrl && is(&[keys::Q, keys::W]))) {
+            // (A picture is looked at: nothing is typed behind it.)
+            match k.code {
+                keys::LEFT | keys::UP => self.leaf(-1),
+                keys::RIGHT | keys::DOWN => self.leaf(1),
+                _ if k.ctrl && k.ch.is_some_and(|c| matches!(c, 's' | '\u{13}')) => {
+                    self.album.keep(&open);
+                }
+                keys::ESC | keys::ENTER | keys::KPENTER => self.click("shut"),
+                _ => {}
+            }
+            self.dirty = true;
+            return;
+        }
         if k.ctrl && is(&[keys::Q, keys::W]) {
             self.exit = true;
         } else if k.ctrl && is(&[keys::F, keys::K]) {
             self.focus = Focus::Search;
         } else if k.ctrl && is(&[keys::V]) {
-            self.paste();
+            self.paste = true;
         } else if (k.ctrl || k.alt) && is(&[keys::UP, keys::DOWN]) {
             self.step(if is(&[keys::UP]) { -1 } else { 1 });
         } else if is(&[keys::TAB]) {
             self.focus = if self.focus == Focus::Search { Focus::Draft } else { Focus::Search };
         } else if is(&[keys::PAGEUP]) {
-            self.back += 5;
+            self.back += (self.size.1 as f32 - 220.0).max(120.0);
         } else if is(&[keys::PAGEDOWN]) {
-            self.back = self.back.saturating_sub(5);
+            self.back = (self.back - (self.size.1 as f32 - 220.0).max(120.0)).max(0.0);
         } else if is(&[keys::ESC]) {
             if self.focus == Focus::Search {
                 self.search.clear();
@@ -410,8 +534,28 @@ impl Msgs {
         match id {
             "search" => self.focus = Focus::Search,
             "draft" => self.focus = Focus::Draft,
-            "newest" => self.back = 0,
+            "newest" => self.back = 0.0,
             "send" => self.send(),
+            "shut" => {
+                self.open = None;
+                self.album.shut();
+            }
+            "keep" => {
+                if let Some(o) = self.open.clone() {
+                    self.album.keep(&o);
+                }
+            }
+            "held" => {}
+            _ if id.starts_with("sent:") => {
+                let guid = &id[5..];
+                let Some(s) = self.convo().into_iter().flat_map(|c| &c.messages).flat_map(|m| &m.sent).find(|s| s.guid == guid).cloned() else { return };
+                match self.album.shots.get(guid) {
+                    Some(Shot::Here(..)) => self.look(s),
+                    Some(Shot::Asked) => {}
+                    Some(Shot::Gone(_)) => self.album.again(guid),
+                    None => self.album.open(&s),
+                }
+            }
             _ => {
                 if let Some(i) = id.strip_prefix("chat").and_then(|n| n.parse::<usize>().ok()) {
                     if let Some(g) = self.rows.get(i).cloned() {
@@ -426,8 +570,13 @@ impl Msgs {
     fn hit_at(&self, x: f32, y: f32) -> Option<String> {
         self.hits.iter().rev().find(|h| h.contains(x, y)).map(|h| h.id.clone())
     }
+}
 
+impl Msgs {
     fn render(&mut self) {
+        if std::mem::take(&mut self.paste) {
+            self.paste();
+        }
         if !self.configured || !self.dirty {
             return;
         }
@@ -453,211 +602,6 @@ impl Msgs {
         if buffer.attach_to(surface).is_ok() {
             surface.commit();
         }
-    }
-
-    fn draw(&mut self, pm: &mut Canvas) {
-        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let now = now();
-        let shown: Vec<Thread> = self.shown().into_iter().cloned().collect();
-        self.rows = shown.iter().map(|t| t.thread.clone()).collect();
-        let visible = ((h - LIST_TOP) / ROW).floor().max(1.0) as usize;
-        self.skip = self.skip.min(shown.len().saturating_sub(visible));
-        let convo = self.convo().cloned();
-        let thread = self.st.threads.iter().find(|t| t.thread == self.chat).cloned();
-        let draft = self.drafts.get(&self.chat).cloned().unwrap_or_default();
-        let (up, set, focus, skip, search, chat) = (self.st.up, self.set, self.focus, self.skip, self.search.clone(), self.chat.clone());
-
-        let mut ui = Ui::new(Some(pm), &mut self.text, 0.0, 0.0, w, self.at);
-        ui.paint(|pm, _| {
-            fill(pm, 0.0, 0.0, SIDE, h, MANTLE);
-            fill(pm, SIDE, 0.0, w - SIDE, h, BASE);
-            fill(pm, SIDE, 0.0, 1.0, h, CRUST);
-        });
-
-        // ---- the list ----
-        ui.paint(|pm, _| dots::text(pm, PAD + 2.0, 24.0, "MESSAGES", TEXT, GLOW, 1));
-        // Reachable: a green bead; the Mac away: a hollow one.
-        let (bx, by) = (SIDE - PAD - 8.0, 30.0);
-        ui.paint(|pm, _| {
-            if up {
-                rrect(pm, bx, by, 8.0, 8.0, 4.0, GREEN);
-            } else {
-                rrect_border(pm, bx, by, 8.0, 8.0, 4.0, OVERLAY1);
-            }
-        });
-        let (sx, sy, sw) = (PAD, 62.0, SIDE - 2.0 * PAD);
-        ui.paint(|pm, _| {
-            rrect(pm, sx, sy, sw, 34.0, 10.0, TEXT.a(0.05));
-            rrect_border(pm, sx, sy, sw, 34.0, 10.0, if focus == Focus::Search { MAUVE.a(0.45) } else { TEXT.a(0.07) });
-        });
-        if search.is_empty() {
-            ui.label(sx + 14.0, sy + 8.0, "Search", Style::new(13.0, OVERLAY0), None);
-        } else {
-            ui.label(sx + 12.0, sy + 8.0, &search, Style::new(13.0, TEXT), Some(sw - 24.0));
-        }
-        if focus == Focus::Search {
-            let tw = if search.is_empty() { 0.0 } else { ui.measure(&search, Style::new(13.0, TEXT), Some(sw - 24.0)).0 };
-            let cx = sx + 12.0 + tw + if search.is_empty() { 1.0 } else { 1.0 };
-            ui.paint(|pm, _| fill(pm, cx, sy + 9.0, 2.0, 16.0, MAUVE));
-        }
-        ui.hit(sx, sy, sw, 34.0, "search");
-
-        if !set {
-            ui.label(PAD, LIST_TOP + 8.0, "iMessage isn't set up on this machine (~/.local/state/dotshell/bluebubbles.json).", Style::new(12.0, OVERLAY1).lines(4), Some(SIDE - 2.0 * PAD));
-        } else if shown.is_empty() {
-            let msg = if !up && self.st.threads.is_empty() { "Can't reach the Mac" } else if !search.is_empty() { "Nothing matches" } else { "No conversations" };
-            ui.label(PAD + 2.0, LIST_TOP + 8.0, msg, Style::new(13.0, OVERLAY1), None);
-        }
-        for (i, t) in shown.iter().enumerate().skip(skip).take(visible + 1) {
-            let y = LIST_TOP + (i - skip) as f32 * ROW;
-            let (rx, rw) = (8.0, SIDE - 16.0);
-            let sel = t.thread == chat;
-            let hov = ui.hovered(rx, y, rw, ROW - 4.0);
-            if sel || hov {
-                ui.paint(|pm, _| rrect(pm, rx, y, rw, ROW - 4.0, 12.0, if sel { SURFACE0.a(0.75) } else { TEXT.a(0.04) }));
-            }
-            let when = short_when(t.when, now);
-            let ww = if when.is_empty() { 0.0 } else { ui.measure(&when, Style::new(11.0, OVERLAY1), None).0 };
-            let nx = rx + 14.0;
-            let name_w = rw - 28.0 - ww - 8.0;
-            let mut ns = Style::new(14.0, TEXT);
-            ns.bold = t.unread;
-            ui.label(nx, y + 10.0, &t.name, ns, Some(name_w));
-            ui.label(rx + rw - 14.0 - ww, y + 12.0, &when, Style::new(11.0, if t.unread { BLUE } else { OVERLAY1 }), None);
-            let pw = rw - 28.0 - if t.unread { 16.0 } else { 0.0 };
-            ui.label(nx, y + 31.0, &t.preview, Style::new(12.5, if t.unread { SUBTEXT1 } else { SUBTEXT0 }), Some(pw));
-            if t.unread {
-                let (ux, uy) = (rx + rw - 14.0 - 8.0, y + 35.0);
-                ui.paint(|pm, _| rrect(pm, ux, uy, 8.0, 8.0, 4.0, BLUE));
-            }
-            ui.hit(rx, y, rw, ROW - 4.0, format!("chat{i}"));
-        }
-        if shown.len() > skip + visible {
-            // More below: a short rule at the foot of the list.
-            ui.paint(|pm, _| fill(pm, SIDE / 2.0 - 16.0, h - 6.0, 32.0, 2.0, OVERLAY0.a(0.5)));
-        }
-
-        // ---- the conversation ----
-        let (x0, mw) = (SIDE + 1.0, w - SIDE - 1.0);
-        let Some(t) = thread else {
-            let msg = if set { "PICK A CONVERSATION" } else { "MESSAGES" };
-            let tw = dots::text_w(msg);
-            ui.paint(|pm, _| dots::text(pm, x0 + ((mw - tw) / 2.0).round(), (h / 2.0 - 12.0).round(), msg, OVERLAY0, 0.0, 1));
-            drop(ui);
-            return;
-        };
-        ui.label(x0 + 26.0, 22.0, &t.name, Style::new(18.0, TEXT), Some(mw - 52.0));
-        ui.paint(|pm, _| fill(pm, x0, 64.0, mw, 1.0, SURFACE0.a(0.6)));
-
-        let fy = h - 18.0 - FIELD;
-        let (fx, fw) = (x0 + 22.0, mw - 44.0);
-        let top = 76.0;
-        let room = fy - 14.0 - top;
-        let bubble = (mw * 0.62).clamp(240.0, 560.0);
-        let body = Style::new(14.0, TEXT).lines(60);
-        const GAP: f32 = 6.0;
-        const STAMP: f32 = 26.0;
-        ui.hit(x0, top, mw, room, "msgs");
-        match &convo {
-            None => {
-                let tw = ui.measure("…", Style::new(16.0, OVERLAY1), None).0;
-                ui.label(x0 + (mw - tw) / 2.0, top + room / 2.0, "…", Style::new(16.0, OVERLAY1), None);
-            }
-            Some(c) => {
-                let n = c.messages.len();
-                self.back = self.back.min(n.saturating_sub(1));
-                let last = n - self.back.min(n);
-                let stamped = |i: usize| c.messages[i].when > 0 && (i == 0 || c.messages[i].when - c.messages[i - 1].when > 3600);
-                let mut shown_m = vec![];
-                let mut used = 0.0;
-                for i in (0..last).rev() {
-                    let m = &c.messages[i];
-                    let (tw, th) = ui.measure(&m.body, body, Some(bubble - 28.0));
-                    let bh = th + 16.0;
-                    let extra = if stamped(i) { STAMP } else { 0.0 };
-                    if used + bh + GAP + extra > room && !shown_m.is_empty() {
-                        break;
-                    }
-                    used += bh + GAP + extra;
-                    shown_m.push((i, tw, bh));
-                }
-                shown_m.reverse();
-                if n == 0 {
-                    let msg = "No messages yet";
-                    let tw = ui.measure(msg, Style::new(13.0, OVERLAY1), None).0;
-                    ui.label(x0 + (mw - tw) / 2.0, top + room / 2.0, msg, Style::new(13.0, OVERLAY1), None);
-                }
-                let mut by = top + room - used;
-                for (i, tw, bh) in shown_m.iter().copied() {
-                    let m = &c.messages[i];
-                    if stamped(i) {
-                        let s = crate::panels::phone::stamp(m.when, now);
-                        let sw = ui.measure(&s, Style::new(11.0, OVERLAY0), None).0;
-                        ui.label(x0 + ((mw - sw) / 2.0).round(), by + 5.0, &s, Style::new(11.0, OVERLAY0), None);
-                        by += STAMP;
-                    }
-                    let bw = (tw + 28.0).min(bubble);
-                    let bx = if m.outgoing { x0 + mw - 24.0 - bw } else { x0 + 24.0 };
-                    let (bg, edge) = if m.outgoing { (MAUVE.a(0.22), MAUVE.a(0.32)) } else { (TEXT.a(0.06), TEXT.a(0.10)) };
-                    ui.paint(|pm, _| {
-                        rrect(pm, bx, by, bw, bh, 14.0, bg);
-                        rrect_border(pm, bx, by, bw, bh, 14.0, edge);
-                    });
-                    ui.label(bx + 14.0, by + 8.0, &m.body, body, Some(bubble - 28.0));
-                    by += bh + GAP;
-                }
-                if shown_m.first().map_or(false, |s| s.0 > 0) {
-                    ui.paint(|pm, _| fill(pm, x0 + mw / 2.0 - 16.0, top, 32.0, 2.0, OVERLAY0.a(0.5)));
-                }
-                if self.back > 0 {
-                    let (dw, dh) = (32.0, 24.0);
-                    let (dx, dy) = (x0 + mw - 24.0 - dw, top + room - dh);
-                    ui.paint(|pm, _| rrect(pm, dx, dy, dw, dh, 12.0, SURFACE0));
-                    ui.label(dx + 11.0, dy + 3.0, "↓", Style::new(14.0, TEXT), None);
-                    ui.hit(dx, dy, dw, dh, "newest");
-                }
-            }
-        }
-
-        // ---- the reply line ----
-        let sending = convo.as_ref().map_or(false, |c| c.sending);
-        let error = convo.as_ref().map(|c| c.error.clone()).unwrap_or_default();
-        ui.paint(|pm, _| {
-            rrect(pm, fx, fy, fw, FIELD, 12.0, TEXT.a(0.05));
-            rrect_border(pm, fx, fy, fw, FIELD, 12.0, if !error.is_empty() { RED.a(0.5) } else if focus == Focus::Draft { MAUVE.a(0.45) } else { TEXT.a(0.07) });
-        });
-        let ty = fy + (FIELD - 19.0) / 2.0;
-        let tw = if sending {
-            ui.label(fx + 14.0, ty, "Sending…", Style::new(14.0, OVERLAY1), None);
-            None
-        } else if draft.is_empty() && !error.is_empty() {
-            ui.label(fx + 14.0, ty, &error, Style::new(13.0, RED), Some(fw - 28.0));
-            None
-        } else if draft.is_empty() {
-            ui.label(fx + 18.0, ty, "iMessage", Style::new(14.0, OVERLAY0), None);
-            Some(0.0)
-        } else {
-            // One line: the end of a long draft stays in view.
-            let flat = draft.replace('\n', " ⏎ ");
-            let n = flat.chars().count();
-            let tail: String = flat.chars().skip(n.saturating_sub(120)).collect();
-            Some(ui.label(fx + 14.0, ty, &tail, Style::new(14.0, TEXT), Some(fw - 28.0 - 30.0)).0)
-        };
-        if let (Some(tw), Focus::Draft) = (tw, focus) {
-            let cx = fx + 14.0 + tw + 1.0;
-            ui.paint(|pm, _| fill(pm, cx, fy + 11.0, 2.0, FIELD - 22.0, MAUVE));
-        }
-        if !draft.trim().is_empty() && !sending {
-            // A send dot at the end of the line, for the mouse.
-            let (cx, cy) = (fx + fw - 30.0, fy + (FIELD - 22.0) / 2.0);
-            ui.paint(|pm, _| rrect(pm, cx, cy, 22.0, 22.0, 11.0, MAUVE));
-            ui.label(cx + 6.0, cy + 1.0, "↑", Style::new(14.0, CRUST), None);
-            ui.hit(cx, cy, 22.0, 22.0, "send");
-        }
-        ui.hit(fx, fy, fw - 36.0, FIELD, "draft");
-        let hits = std::mem::take(&mut ui.hits);
-        drop(ui);
-        self.hits = hits;
     }
 
     /// Reads the clipboard's text through a pipe and types it where the caret is.
@@ -773,7 +717,7 @@ impl PointerHandler for Msgs {
                     if id != self.hover {
                         let shape = match id.as_str() {
                             "search" | "draft" => Shape::Text,
-                            "" | "msgs" => Shape::Default,
+                            "" | "msgs" | "held" => Shape::Default,
                             _ => Shape::Pointer,
                         };
                         if let Some(s) = &self.shape {
@@ -790,15 +734,20 @@ impl PointerHandler for Msgs {
                 }
                 PointerEventKind::Axis { vertical, .. } => {
                     let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 12.0 };
+                    if self.open.is_some() {
+                        continue;
+                    }
+                    if x >= draw::SIDE {
+                        // By the pixel: a message can be taller than the window.
+                        self.back = (self.back - v as f32 * 0.6).max(0.0);
+                        self.dirty = true;
+                        continue;
+                    }
                     self.turned -= v;
                     while self.turned.abs() >= 120.0 {
                         let up = self.turned > 0.0;
                         self.turned -= if up { 120.0 } else { -120.0 };
-                        if x < SIDE {
-                            self.skip = if up { self.skip.saturating_sub(1) } else { self.skip + 1 };
-                        } else {
-                            self.back = if up { self.back + 1 } else { self.back.saturating_sub(1) };
-                        }
+                        self.skip = if up { self.skip.saturating_sub(1) } else { self.skip + 1 };
                         self.dirty = true;
                     }
                 }
@@ -919,3 +868,136 @@ delegate_xdg_shell!(Msgs);
 delegate_xdg_window!(Msgs);
 delegate_registry!(Msgs);
 delegate_data_device!(Msgs);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phone::Message;
+
+    fn who(key: &str, name: &str) -> Who {
+        Who { key: key.into(), name: name.into() }
+    }
+
+    /// A window with made up people in it, and pictures that are just there.
+    fn page() -> Page {
+        let mut p = Page::new(true, None, Album::new(|_| {}));
+        p.update(crate::imsg::tests::told());
+        for (guid, w, h) in [("wide", 400, 240), ("tall", 180, 320), ("square", 300, 300)] {
+            let mut pm = Pixmap::new(w, h).unwrap();
+            for (i, px) in pm.pixels_mut().iter_mut().enumerate() {
+                let (x, y) = (i as u32 % w * 255 / w, i as u32 / w * 255 / h);
+                *px = tiny_skia::ColorU8::from_rgba(90 + (x / 3) as u8, 60 + (y / 2) as u8, 170, 255).premultiply();
+            }
+            p.album.shots.insert(guid.into(), Shot::Here(crate::gfx::Pic::new(pm), Default::default()));
+        }
+        p.album.shots.insert("coming".into(), Shot::Asked);
+        p.album.shots.insert("gone".into(), Shot::Gone("Not on the Mac".into()));
+        p
+    }
+
+    fn talk(p: &mut Page, chat: &str) {
+        p.select(chat.into());
+        let sent = |g: &str| Sent { guid: g.into(), mime: "image/jpeg".into(), name: format!("{g}.jpg"), bytes: 1000 };
+        let t0 = now() - 7200;
+        let (robin, sam) = (who("5555550101", "Robin Vale"), who("5555550102", "Sam Okafor"));
+        let m = |from: Option<&Who>, body: &str, mins: i64, sent: Vec<Sent>| Message { handle: format!("{mins}"), body: body.into(), outgoing: from.is_none(), read: true, when: t0 + mins * 60, from: from.cloned().unwrap_or_default(), wordless: body.is_empty(), sent };
+        let messages = vec![
+            m(Some(&robin), "who has the tickets?", 0, vec![]),
+            m(Some(&robin), "", 1, vec![sent("wide")]),
+            m(Some(&sam), "me", 2, vec![]),
+            m(Some(&sam), "look at this place", 3, vec![sent("tall"), sent("square"), sent("coming")]),
+            m(None, "that is a very long way up, and I have not slept. Can we do the short one first and see?", 80, vec![]),
+            m(None, "", 81, vec![Sent { guid: "film".into(), mime: "video/mp4".into(), name: "a.mp4".into(), bytes: 5_400_000 }]),
+            m(Some(&robin), "", 82, vec![sent("gone")]),
+            m(Some(&robin), "fine by me", 83, vec![]),
+        ];
+        p.st.convo = Some(Convo { thread: chat.into(), messages, ..Default::default() });
+    }
+
+    fn look(p: &mut Page, name: &str) -> Pixmap {
+        let mut cv = Canvas::Cpu(Pixmap::new(p.size.0, p.size.1).unwrap());
+        p.draw(&mut cv);
+        #[allow(irrefutable_let_patterns)]
+        let Canvas::Cpu(pm) = cv else { unreachable!() };
+        if let Some(d) = std::env::var_os("DOTSHELL_LOOK") {
+            pm.save_png(std::path::PathBuf::from(d).join(format!("{name}.png"))).unwrap();
+        }
+        pm
+    }
+
+    #[test]
+    fn people_are_found_by_name_also_those_never_written_to() {
+        let mut p = page();
+        let names = |p: &mut Page, q: &str| {
+            p.search = q.into();
+            p.shown().iter().map(|t| (t.name.clone(), t.thread.starts_with(imsg::NEW))).collect::<Vec<_>>()
+        };
+        // Sam's own, then the group with Sam in it, then who else is called that.
+        assert_eq!(names(&mut p, "sam"), [("Sam Okafor".into(), false), ("Robin, Sam, Only".into(), false), ("Samira Lund".into(), true)]);
+        assert_eq!(names(&mut p, "okafor")[0].0, "Sam Okafor");
+        assert_eq!(names(&mut p, "0140"), [("Samira Lund".to_string(), true)]);
+        assert_eq!(names(&mut p, "new year").len(), 1);
+        p.search = "samira".into();
+        look(&mut p, "search");
+        p.focus = Focus::Search;
+        p.key(Key { code: keys::ENTER, ..Default::default() });
+        assert_eq!((p.chat.as_str(), p.search.as_str()), ("new:+15555550140", ""));
+        assert_eq!(p.thread().unwrap().name, "Samira Lund");
+        look(&mut p, "begun");
+        // The first message is on its way: from then on it is one like any other.
+        let mut st = p.st.clone();
+        st.threads.push(Thread { thread: "any;-;+15555550140".into(), who: vec![who("5555550140", "Samira Lund")], ..Default::default() });
+        p.update(st);
+        assert_eq!(p.chat, "any;-;+15555550140");
+    }
+
+    #[test]
+    fn nothing_moves_when_a_picture_comes() {
+        let mut p = page();
+        talk(&mut p, "any;+;chat77");
+        look(&mut p, "group");
+        let place = |p: &Page, id: &str| p.hits.iter().find(|h| h.id == id).map(|h| (h.x, h.y, h.h));
+        let before = ["sent:coming", "sent:film", "sent:gone"].map(|id| place(&p, id));
+        assert!(before[1].is_some() && before[2].is_some());
+        let pm = || Pixmap::new(90, 400).unwrap();
+        for g in ["coming", "gone"] {
+            p.album.got(Got::Small(g.into(), Ok((pm(), Default::default()))));
+        }
+        look(&mut p, "come");
+        assert_eq!(before, ["sent:coming", "sent:film", "sent:gone"].map(|id| place(&p, id)));
+    }
+
+    #[test]
+    fn a_picture_is_looked_at_and_the_next_one() {
+        let mut p = page();
+        talk(&mut p, "any;+;chat77");
+        p.size = (960, 1100);
+        look(&mut p, "all");
+        p.click("sent:tall");
+        look(&mut p, "alone");
+        assert!(p.hits.iter().all(|h| ["shut", "held", "keep"].contains(&h.id.as_str())));
+        p.key(Key { code: keys::RIGHT, ..Default::default() });
+        assert_eq!(p.open.as_ref().unwrap().guid, "square");
+        // Typed at it, nothing goes into the message behind.
+        p.key(Key { code: 30, ch: Some('a'), ..Default::default() });
+        assert!(p.draft().is_empty());
+        p.key(Key { code: keys::ESC, ..Default::default() });
+        assert!(p.open.is_none());
+    }
+
+    #[test]
+    fn it_scrolls_as_far_as_there_is_something() {
+        let mut p = page();
+        talk(&mut p, "any;+;chat77");
+        p.back = 1e6;
+        look(&mut p, "top");
+        let far = p.back;
+        assert!(far > 100.0 && far < 1500.0, "{far}");
+        p.back = far + 50.0;
+        look(&mut p, "top");
+        assert!((p.back - far).abs() < 1.0);
+        talk(&mut p, "any;-;+15555550101");
+        p.back = 0.0;
+        look(&mut p, "one");
+    }
+}

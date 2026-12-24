@@ -42,7 +42,7 @@ pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_MIDDLE: u32 = 0x112;
 
 /// A key press (and its repeats). `code` is the evdev code.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Key {
     pub code: u32,
     pub ch: Option<char>,

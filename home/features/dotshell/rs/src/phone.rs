@@ -42,6 +42,28 @@ pub struct Thread {
     pub why: String,
     /// When the last message was, seconds since the epoch (0 if unknown).
     pub when: i64,
+    /// Everyone in it but us.
+    pub who: Vec<Who>,
+    /// Other conversations with the same person, shown as one with this.
+    pub also: Vec<String>,
+    /// "iMessage", "SMS" or "RCS", if known.
+    pub service: String,
+}
+
+/// Someone: how they are matched (imsg::key), and what they are called.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Who {
+    pub key: String,
+    pub name: String,
+}
+
+/// A picture or a file sent along with a message.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Sent {
+    pub guid: String,
+    pub mime: String,
+    pub name: String,
+    pub bytes: u64,
 }
 
 /// One message in the open conversation.
@@ -53,6 +75,11 @@ pub struct Message {
     pub read: bool,
     /// Seconds since the epoch (0 if the phone didn't say).
     pub when: i64,
+    /// Whose it is, if not ours.
+    pub from: Who,
+    pub sent: Vec<Sent>,
+    /// Nothing was written: `body` says what was sent instead.
+    pub wordless: bool,
 }
 
 /// The conversation open in the dropdown.
@@ -61,6 +88,9 @@ pub struct Convo {
     pub thread: String,
     /// Oldest first.
     pub messages: Vec<Message>,
+    /// Being asked for; or it could not be had.
+    pub loading: bool,
+    pub missing: bool,
     /// A send on its way, or why the last one failed.
     pub sending: bool,
     pub error: String,
@@ -233,6 +263,41 @@ pub fn ask(a: Ask) {
 fn path() -> String {
     let run = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/run/user/1000".into());
     format!("{run}/tether/tetherd.sock")
+}
+
+/// The phone's own contacts as (address, name), from the copy Tether keeps
+/// (so the phone need not be near). None if it does not say.
+pub fn contacts() -> Option<Vec<(String, String)>> {
+    let mut s = UnixStream::connect(path()).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(4))).ok()?;
+    s.write_all(b"{\"command\":\"bt_list_contacts\",\"limit\":10000}\n").ok()?;
+    let until = Instant::now() + Duration::from_secs(6);
+    for line in BufReader::new(s).lines() {
+        // (It tells everyone everything: ours is among what else goes on.)
+        let Ok(m) = serde_json::from_str::<Value>(&line.ok()?) else { continue };
+        if m["command"].as_str() == Some("bt_contacts") {
+            return Some(addresses(&m));
+        }
+        if Instant::now() > until {
+            break;
+        }
+    }
+    None
+}
+
+fn addresses(m: &Value) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for c in list(&m["contacts"]) {
+        let name = text(&c["name"]).trim().to_string();
+        for a in list(&c["addresses"]) {
+            let a = text(&a);
+            let addr = a.strip_prefix("tel:").or(a.strip_prefix("email:")).unwrap_or(&a);
+            if !name.is_empty() && !addr.is_empty() {
+                out.push((addr.to_string(), name.clone()));
+            }
+        }
+    }
+    out
 }
 
 fn truthy(v: &Value) -> bool {
@@ -674,7 +739,7 @@ impl Link {
                         unread: truthy(&t["unread"]),
                         repliable: t["repliable"].as_bool().unwrap_or(true),
                         why: text(&t["reply_reason"]),
-                        when: 0,
+                        ..Default::default()
                     })
                     .collect();
             }
@@ -688,7 +753,7 @@ impl Link {
                             // Seconds or milliseconds, depending on who wrote it down.
                             let t = x["timestamp"].as_i64().unwrap_or(0);
                             let when = if t > 100_000_000_000 { t / 1000 } else { t };
-                            Message { handle: text(&x["handle"]), body: text(&x["body"]), outgoing: truthy(&x["outgoing"]), read: truthy(&x["read"]), when }
+                            Message { handle: text(&x["handle"]), body: text(&x["body"]), outgoing: truthy(&x["outgoing"]), read: truthy(&x["read"]), when, ..Default::default() }
                         })
                         .collect();
                     // Oldest first, whatever order they came in.
@@ -922,7 +987,7 @@ pub fn demo(st: &mut State) {
         alert(2, "Chase", "Chase", "You made a $12.48 purchase at H-E-B."),
         alert(3, "Calendar", "Dentist", "Tomorrow at 9:30 AM"),
     ];
-    let thread = |t: &str, name: &str, preview: &str, unread: bool| Thread { thread: t.into(), name: name.into(), preview: preview.into(), unread, repliable: true, why: String::new(), when: 0 };
+    let thread = |t: &str, name: &str, preview: &str, unread: bool| Thread { thread: t.into(), name: name.into(), preview: preview.into(), unread, repliable: true, ..Default::default() };
     p.threads = vec![
         thread("a", "Mom", "Call me when you land", true),
         thread("b", "Arjun", "bro the build finally passed", true),
@@ -938,7 +1003,7 @@ pub fn demo(st: &mut State) {
 /// The conversation of the demo.
 pub fn demo_convo(now: Option<i64>) -> Convo {
     let t0 = now.unwrap_or(1_796_500_000) - 26 * 3600;
-    let m = |body: &str, outgoing: bool, mins: i64| Message { handle: String::new(), body: body.into(), outgoing, read: true, when: t0 + mins * 60 };
+    let m = |body: &str, outgoing: bool, mins: i64| Message { handle: String::new(), body: body.into(), outgoing, read: true, when: t0 + mins * 60, ..Default::default() };
     Convo {
         thread: "b".into(),
         messages: vec![
@@ -951,5 +1016,6 @@ pub fn demo_convo(now: Option<i64>) -> Convo {
         ],
         sending: false,
         error: String::new(),
+        ..Default::default()
     }
 }

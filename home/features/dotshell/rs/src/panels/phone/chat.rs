@@ -15,6 +15,7 @@ const HEAD: f32 = 39.;
 const FIELD: f32 = 42.;
 const GAP: f32 = 10.;
 const STAMP: f32 = 25.;
+const NAME: f32 = 18.;
 
 impl Phone {
     pub(super) fn convo(&mut self, ui: &mut Ui, st: &State) {
@@ -81,6 +82,7 @@ impl Phone {
 
     fn history(&mut self, ui: &mut Ui, c: &Convo, st: &State, room: f32) {
         let w = ui.w;
+        let group = crate::imsg::group(&c.thread);
         let body = Style::new(14., FG).phase(false).line(19.).lines(512);
         let limit = (w * 0.83).floor() - 24.;
         let mut bottom = room - 2.;
@@ -92,7 +94,13 @@ impl Phone {
             let height = th.max(19.) + 16.;
             let stamp = m.when > 0 && (i == 0 || m.when - c.messages[i - 1].when > 3600);
             bottom -= height;
-            shown.push((m, bottom, tw.min(limit) + 24., height, stamp));
+            // In a group, whose it is: over the first of several.
+            let before = i.checked_sub(1).map(|i| &c.messages[i]);
+            let named = group && !m.outgoing && (stamp || before.is_none_or(|b| b.outgoing || b.from.key != m.from.key));
+            shown.push((m, bottom, tw.min(limit) + 24., height, stamp, named));
+            if named {
+                bottom -= NAME
+            }
             if stamp {
                 bottom -= STAMP
             }
@@ -105,7 +113,9 @@ impl Phone {
         }
         self.back = self.back.min((2. - bottom).max(0.));
         if shown.is_empty() {
-            let msg = if !c.error.is_empty() {
+            let msg = if c.loading {
+                ""
+            } else if c.missing || !c.error.is_empty() {
                 "Couldn’t load messages"
             } else {
                 "No messages yet"
@@ -114,16 +124,20 @@ impl Phone {
             let width = ui.measure(msg, style, None).0;
             ui.label((w - width) / 2., room / 2. - 10., msg, style, None);
         }
-        for (m, y, bw, bh, dated) in shown {
+        for (m, y, bw, bh, dated, named) in shown {
             let y = y + self.back;
-            if y + bh < 0. || y - STAMP > room {
+            if y + bh < 0. || y - STAMP - NAME > room {
                 continue;
+            }
+            let over = if named { NAME } else { 0. };
+            if named {
+                label(ui, 4., y - NAME, limit, &m.from.name, 12., crate::messages::robot::tint(&m.from.key), false);
             }
             if dated {
                 let s = stamp(m.when, crate::when::now(st));
                 let style = Style::new(12., MUT).phase(false);
                 let tw = ui.measure(&s, style, None).0;
-                ui.label((w - tw) / 2., y - STAMP + 3., &s, style, None);
+                ui.label((w - tw) / 2., y - over - STAMP + 3., &s, style, None);
             }
             let x = if m.outgoing { w - bw } else { 0. };
             let tint = if m.outgoing {
