@@ -122,6 +122,8 @@ pub struct Data {
     pub dirs: Vec<String>,
     /// The browser's tabs, read with the windows.
     pub tabs: Vec<seek::Tab>,
+    /// The browser has not been asked whether they may be seen here.
+    pub tabs_shut: bool,
     /// What files are asked for, those last found, and one of them from
     /// inside (its path, the line, what is there).
     pub files_want: String,
@@ -182,7 +184,11 @@ impl Data {
             }
             Fact::Windows(list) => self.windows = list,
             Fact::Dirs(list) => self.dirs = list,
-            Fact::Tabs(list) => self.tabs = list,
+            Fact::Tabs(list) => {
+                self.tabs_shut = list.is_none();
+                self.tabs = list.unwrap_or_default();
+            }
+            Fact::Told(_) => {}
             // (Those of before stand until these are there.)
             Fact::Files(q, list) => {
                 if q == self.files_want {

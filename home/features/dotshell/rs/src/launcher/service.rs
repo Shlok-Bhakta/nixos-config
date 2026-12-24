@@ -38,7 +38,9 @@ pub enum Ask {
     Dirs,
     /// The browser's tabs; and this one, to the front.
     Tabs,
-    Show(String),
+    Show(seek::Tab),
+    /// Has the browser ask whether they may be seen here.
+    Allow,
     /// Files by name and by what they say; `true` looks first which there are.
     Files(String, bool),
     /// A file, from a little before this line.
@@ -77,7 +79,10 @@ pub enum Fact {
     Windows(Vec<super::Window>),
     Dirs(Vec<String>),
     Notes(Arc<Vec<Note>>),
-    Tabs(Vec<seek::Tab>),
+    /// (None: they are not to be seen.)
+    Tabs(Option<Vec<seek::Tab>>),
+    /// How something went.
+    Told(String),
     Files(String, Vec<seek::Hit>),
     Inside(String, usize, String),
     /// What was written, and where; or None, it could not be.
@@ -178,6 +183,9 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 Ask::Windows => report(Fact::Windows(windows())),
                 Ask::Tabs => {
                     std::thread::spawn(move || report(Fact::Tabs(seek::tabs())));
+                }
+                Ask::Allow => {
+                    std::thread::spawn(move || report(Fact::Told(seek::allow().into())));
                 }
                 Ask::Show(tab) => {
                     std::thread::spawn(move || seek::show(&tab));

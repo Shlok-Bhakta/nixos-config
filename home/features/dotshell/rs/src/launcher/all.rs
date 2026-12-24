@@ -30,6 +30,8 @@ const DIRS: usize = 2;
 const EMOJI: usize = 2;
 const CLIPS: usize = 3;
 
+const ASK_TABS: &str = "Show Ardia’s tabs here";
+
 /// (Also a file.)
 pub(super) const NOTE: &[&str] = art::PAGE;
 const SUM: &[&str] = &[".......", ".......", "#######", ".......", "#######", ".......", "......."];
@@ -390,7 +392,7 @@ impl LauncherView {
             .filter(|t| !d.windows.iter().any(|w| w.class == "ardia" && w.title.starts_with(&t.title)))
             .filter_map(|t| {
                 let (kind, lit) = if q.is_empty() { (0, vec![]) } else { fit(&t.title, q).or_else(|| fit(t.host(), q).map(|m| (m.0, vec![]))).filter(|m| m.0 < 3)? };
-                let mut r = Row::new(t.title.clone(), t.host().into(), Act::Tab(t.id.clone()));
+                let mut r = Row::new(t.title.clone(), t.host().into(), Act::Tab(t.clone()));
                 (r.lit, r.app, r.value) = (lit, browser, "tab".into());
                 if browser.is_none() {
                     r.icon = GLOBE;
@@ -399,6 +401,12 @@ impl LauncherView {
             })
             .collect();
         list.sort_by_key(|t| t.0);
+        // (Ardia is there, but was never asked for them.)
+        if let Some((kind, lit)) = (d.tabs_shut && d.windows.iter().any(|w| w.class == "ardia")).then(|| if q.is_empty() { Some((9, vec![])) } else { fit(ASK_TABS, q).filter(|m| m.0 < 3 && q.len() > 2) }).flatten() {
+            let mut r = Row::new(ASK_TABS.into(), "Ardia will ask you first".into(), Act::Allow);
+            (r.lit, r.app) = (lit, browser);
+            list.push((kind, r));
+        }
         list.into_iter()
     }
 
@@ -537,11 +545,17 @@ mod tests {
         let tab = |id: &str, title: &str, url: &str| super::super::seek::Tab { id: id.into(), title: title.into(), url: url.into() };
         st.launcher.tabs = vec![tab("tab-1", "Heat pumps, compared", "https://www.example.com/a"), tab("tab-2", "Inbox", "https://mail.example.org/"), tab("tab-3", "On show", "https://example.com/")];
         st.launcher.windows = vec![super::super::Window { address: "0x1".into(), class: "ardia".into(), title: "On show - Ardia".into(), workspace: "B".into(), focus: 1 }];
-        let tabs = |q: &str| typed(&st, q).into_iter().filter_map(|r| if let Act::Tab(t) = r.act { Some(t) } else { None }).collect::<Vec<_>>();
+        let tabs = |q: &str| typed(&st, q).into_iter().filter_map(|r| if let Act::Tab(t) = r.act { Some(t.id) } else { None }).collect::<Vec<_>>();
         assert_eq!(tabs("heat"), ["tab-1"]);
         assert_eq!(tabs("mail"), ["tab-2"], "by whose page it is");
         assert_eq!(tabs("on show"), [""; 0], "the window is it");
         assert!(matches!(typed(&st, "on show")[0].act, Act::Focus(_)));
+        let asks = |st: &State, q: &str| typed(st, q).iter().any(|r| matches!(r.act, Act::Allow));
+        assert!(!asks(&st, "tabs"), "they are there");
+        (st.launcher.tabs, st.launcher.tabs_shut) = (vec![], true);
+        assert!(asks(&st, "tabs") && !asks(&st, "s"));
+        st.launcher.windows.clear();
+        assert!(!asks(&st, "tabs"), "no browser to ask");
     }
 
     #[test]

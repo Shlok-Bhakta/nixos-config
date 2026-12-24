@@ -72,7 +72,9 @@ pub(super) enum Act {
     Jot(String),
     Write(String),
     /// A tab of the browser's.
-    Tab(String),
+    Tab(super::seek::Tab),
+    /// Has the browser asked for them.
+    Allow,
     /// A file, at this line.
     File(String, Option<usize>),
     /// What the shell itself does.
@@ -212,7 +214,7 @@ fn colour_of(act: &Act) -> Rgba {
             Act::Web(_) => Mode::Web,
             Act::Dir(_) => Mode::Dirs,
             Act::Note(_) | Act::Jot(_) | Act::Write(_) | Act::Chat(_) => Mode::Term,
-            Act::Tab(_) => Mode::Windows,
+            Act::Tab(_) | Act::Allow => Mode::Windows,
             Act::File(..) => Mode::Files,
             _ => Mode::All,
         },
@@ -254,23 +256,36 @@ fn percent(q: &str) -> String {
 /// The browser's window comes forward, if it is open: Hyprland doesn't
 /// follow a tab opened from outside.
 pub fn to_browser() {
-    if let Some(address) = last_window(&["ardia", "helium"]) {
+    to_window(&["ardia", "helium"]);
+}
+
+pub fn to_window(classes: &[&str]) {
+    if let Some(address) = last_window(classes, "") {
         crate::sources::dispatch(&format!("hl.dsp.focus({{ window = \"address:{address}\" }})"));
     }
 }
 
-/// The window used last of these classes. (A browser's main ones; web apps
+/// The browser's window with this on show, false if there is none.
+pub fn to_page(title: &str) -> bool {
+    let there = last_window(&["ardia"], title);
+    if let Some(address) = &there {
+        crate::sources::dispatch(&format!("hl.dsp.focus({{ window = \"address:{address}\" }})"));
+    }
+    there.is_some()
+}
+
+/// The window used last of these classes, its title beginning so. (A browser's main ones; web apps
 /// have classes of their own.)
-fn last_window(classes: &[&str]) -> Option<String> {
+fn last_window(classes: &[&str], title: &str) -> Option<String> {
     let list: serde_json::Value = serde_json::from_str(&crate::sources::hypr("j/clients")?).ok()?;
-    let c = list.as_array()?.iter().filter(|c| c["class"].as_str().is_some_and(|n| classes.contains(&n))).min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX))?;
+    let c = list.as_array()?.iter().filter(|c| c["class"].as_str().is_some_and(|n| classes.contains(&n)) && c["title"].as_str().is_some_and(|t| t.starts_with(title))).min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX))?;
     c["address"].as_str().map(String::from)
 }
 
 /// What opens a note in Obsidian: its window comes first, if there is one.
 pub fn open_note(path: &str) -> Vec<String> {
     let url = format!("obsidian://open?path={}", percent(path).replace('+', "%20"));
-    let window = last_window(&["obsidian", "md.obsidian.Obsidian"]).map(|a| format!("hl.dsp.focus({{ window = \"address:{a}\" }})"));
+    let window = last_window(&["obsidian", "md.obsidian.Obsidian"], "").map(|a| format!("hl.dsp.focus({{ window = \"address:{a}\" }})"));
     window.into_iter().chain([apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))]).collect()
 }
 
@@ -719,7 +734,7 @@ impl LauncherView {
                 // The page opens in the browser's last window, so go there
                 // first: Hyprland doesn't follow a tab opened from outside.
                 // With no browser open, xdg-open starts one here.
-                if let Some(address) = last_window(&["ardia", "helium"]) {
+                if let Some(address) = last_window(&["ardia", "helium"], "") {
                     cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})")));
                 }
                 cx.out.push(Out::Hypr(apps::exec(&format!("xdg-open {}", apps::sh_quote(&url)))));
@@ -740,7 +755,8 @@ impl LauncherView {
             }
             Act::Jot(text) => cx.out.push(Out::Launcher(Ask::Jot(text.clone()))),
             Act::Write(title) => cx.out.push(Out::Launcher(Ask::Write(title.clone()))),
-            Act::Tab(id) => cx.out.push(Out::Launcher(Ask::Show(id.clone()))),
+            Act::Allow => cx.out.push(Out::Launcher(Ask::Allow)),
+            Act::Tab(t) => cx.out.push(Out::Launcher(Ask::Show(t.clone()))),
             // Ctrl+Enter shows where it is.
             Act::File(p, line) => {
                 let q = apps::sh_quote(p);

@@ -395,6 +395,7 @@ fn main() {
                 }
             },
             Msg::Launcher(launcher::Fact::Noted(text, at)) => warn::noted(&mut app.st, text, at),
+            Msg::Launcher(launcher::Fact::Told(what)) => tip::say(app, &what),
             Msg::Launcher(f) => app.st.launcher.apply(f),
             // Handled above.
             _ => {}

@@ -188,13 +188,77 @@ pub fn inside(path: &str, line: usize) -> String {
 
 // ---- tabs -----------------------------------------------------------------------
 
-/// The browser's tabs; none if it is not running.
-pub fn tabs() -> Vec<Tab> {
-    let Ok(o) = quietly("ardia").args(["tabs", "--json"]).output() else { return vec![] };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else { return vec![] };
+// Ardia asks, in a window of its own, before a program may see its tabs: it
+// would be able to read and change the pages too. So it is not asked by itself
+// but once that was chosen here (`allow`); and not after it did not answer at
+// once (allowed for that time only), or became another version, which it asks
+// about anew.
+
+/// Which Ardia this is.
+fn ardia() -> Option<String> {
+    let found = std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("ardia")).find(|p| p.is_file())?;
+    Some(found.canonicalize().ok()?.to_string_lossy().into_owned())
+}
+
+fn allowed() -> Option<PathBuf> {
+    crate::when::state_path("ardia-tabs")
+}
+
+/// How it ended (0 done, 1 refused, 2 it is not running), and what it said.
+/// None if that took longer than it may.
+fn ask(args: &[&str], most: Duration) -> Option<(i32, Vec<u8>)> {
+    let mut c = quietly("ardia").args(args).stdout(Stdio::piped()).spawn().ok()?;
+    let mut pipe = c.stdout.take()?;
+    let read = std::thread::spawn(move || {
+        let mut said = vec![];
+        let _ = pipe.read_to_end(&mut said);
+        said
+    });
+    let since = Instant::now();
+    let done = loop {
+        match c.try_wait() {
+            Ok(Some(s)) => break s.code().unwrap_or(2),
+            Ok(None) if since.elapsed() < most => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return None;
+            }
+        }
+    };
+    Some((done, read.join().ok()?))
+}
+
+fn listed(said: &[u8]) -> Vec<Tab> {
     let mut out = vec![];
-    gather(&v, &mut out);
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(said) {
+        gather(&v, &mut out);
+    }
     out
+}
+
+/// The browser's tabs; None if they are not for the launcher to see.
+pub fn tabs() -> Option<Vec<Tab>> {
+    let to = std::fs::read_to_string(allowed()?).ok()?;
+    if ardia()? != to {
+        return None;
+    }
+    match ask(&["tabs", "--json"], Duration::from_millis(1500)) {
+        None | Some((1, _)) => {
+            let _ = std::fs::remove_file(allowed()?);
+            None
+        }
+        Some((_, said)) => Some(listed(&said)),
+    }
+}
+
+/// Has Ardia ask whether they are, and says how that went.
+pub fn allow() -> &'static str {
+    super::view::to_window(&["ardia"]);
+    match ask(&["tabs", "--json"], Duration::from_secs(65)).filter(|a| a.0 == 0).and_then(|_| std::fs::write(allowed()?, ardia()?).ok()) {
+        Some(()) => "Ardia’s tabs are in the launcher now",
+        None => "Ardia keeps its tabs to itself",
+    }
 }
 
 /// They lie in groups, in sections, in profiles, in windows: whatever is a
@@ -205,8 +269,10 @@ fn gather(v: &serde_json::Value, out: &mut Vec<Tab>) {
         serde_json::Value::Object(o) => {
             let s = |k: &str| o.get(k).and_then(|v| v.as_str());
             if let (Some(id), Some(url)) = (s("id").filter(|i| i.starts_with("tab-")), s("url")) {
-                if !out.iter().any(|t: &Tab| t.id == id) {
-                    out.push(Tab { id: id.into(), title: s("title").filter(|t| !t.is_empty()).unwrap_or(url).into(), url: url.into() });
+                let title = ["customTitle", "title"].iter().filter_map(|k| s(k)).find(|t| !t.is_empty()).unwrap_or(url);
+                // (An empty one is nothing to go to.)
+                if !title.is_empty() && !out.iter().any(|t: &Tab| t.id == id) {
+                    out.push(Tab { id: id.into(), title: title.into(), url: url.into() });
                 }
                 return;
             }
@@ -217,9 +283,16 @@ fn gather(v: &serde_json::Value, out: &mut Vec<Tab>) {
 }
 
 /// Shows that tab, and the window it is in.
-pub fn show(tab: &str) {
-    let _ = quietly("ardia").args(["tabs", "activate", tab]).stdout(Stdio::null()).status();
-    super::view::to_browser();
+pub fn show(tab: &Tab) {
+    let done = ask(&["tabs", "activate", &tab.id], Duration::from_millis(1500));
+    // (Its window soon goes by its title.)
+    for _ in 0..if done.is_some_and(|a| a.0 == 0) && !tab.title.is_empty() { 10 } else { 0 } {
+        if super::view::to_page(&tab.title) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    super::view::to_window(&["ardia"]);
 }
 
 // ---- a quick note ---------------------------------------------------------------
@@ -347,11 +420,11 @@ mod tests {
     #[test]
     fn tabs_are_found_wherever_they_lie() {
         let v = serde_json::json!({"windows": [{"id": "w-1", "title": "A window", "url": "x", "pinned": [{"id": "tab-1", "title": "Mail", "url": "https://www.mail.example/inbox"}],
-            "tabs": [{"id": "g-1", "name": "Work", "tabs": [{"id": "tab-2", "title": "", "url": "https://a.example/b?c"}]}, {"id": "tab-1", "title": "Mail", "url": "https://www.mail.example/inbox"}]}]});
+            "tabs": [{"id": "g-1", "name": "Work", "tabs": [{"id": "tab-2", "title": "", "url": "https://a.example/b?c"}, {"id": "tab-3", "title": "", "url": ""}, {"id": "tab-4", "title": "Long and dull", "customTitle": "Short", "url": "https://b.example/"}]}, {"id": "tab-1", "title": "Mail", "url": "https://www.mail.example/inbox"}]}]});
         let mut t = vec![];
         gather(&v, &mut t);
         t.sort_by(|a, b| a.id.cmp(&b.id));
-        assert_eq!(t.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.host())).collect::<Vec<_>>(), [("tab-1", "Mail", "mail.example"), ("tab-2", "https://a.example/b?c", "a.example")]);
+        assert_eq!(t.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.host())).collect::<Vec<_>>(), [("tab-1", "Mail", "mail.example"), ("tab-2", "https://a.example/b?c", "a.example"), ("tab-4", "Short", "b.example")]);
     }
 
     #[test]
