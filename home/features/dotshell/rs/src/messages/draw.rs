@@ -2,7 +2,7 @@
 // beside it, a line to type in; and a picture by itself over all of it.
 use super::album::Shot;
 use super::robot::{face, tint};
-use super::{now, short_when, Focus, Page};
+use super::{now, short_when, Among, Focus, Page};
 use crate::gfx::Canvas;
 use crate::imsg;
 use crate::phone::{Convo, Message, Sent, Thread};
@@ -15,7 +15,7 @@ use crate::ui::{dots, fill, rrect, rrect_border, Hit, Ui};
 pub const SIDE: f32 = 320.0;
 pub const ROW: f32 = 62.0;
 /// Where the list starts (under the title and the search line).
-pub const LIST_TOP: f32 = 108.0;
+pub const LIST_TOP: f32 = 142.0;
 const FIELD: f32 = 40.0;
 const PAD: f32 = 16.0;
 const HEAD: f32 = 64.0;
@@ -110,11 +110,23 @@ impl Page {
             ui.paint(|pm, _| fill(pm, sx + 13.0 + tw, sy + 9.0, 2.0, 16.0, MAUVE));
         }
         ui.hit(sx, sy, sw, 34.0, "search");
+        // (What is searched for is looked for among all of them.)
+        let among = if self.search.is_empty() { self.among } else { Among::All };
+        let mut ax = sx;
+        for (i, (a, name)) in Among::EACH.iter().enumerate() {
+            let on = *a == among;
+            let aw = ui.measure(name, Style::new(12.5, TEXT), None).0.ceil() + 24.0;
+            let hov = ui.hovered(ax, 104.0, aw, 26.0);
+            ui.paint(|pm, _| rrect(pm, ax, 104.0, aw, 26.0, 13.0, if on { MAUVE.a(0.2) } else { TEXT.a(if hov { 0.06 } else { 0.0 }) }));
+            ui.label(ax + 12.0, 108.5, name, Style::new(12.5, if on { MAUVE } else { SUBTEXT0 }), None);
+            ui.hit(ax, 104.0, aw, 26.0, format!("among{i}"));
+            ax += aw + 4.0;
+        }
 
         if !self.set {
             ui.label(PAD, LIST_TOP + 8.0, "iMessage isn't set up on this machine (~/.local/state/dotshell/bluebubbles.json).", Style::new(12.0, OVERLAY1).lines(4), Some(SIDE - 2.0 * PAD));
         } else if shown.is_empty() {
-            let msg = if !up && self.st.threads.is_empty() { "Can't reach the Mac" } else if !self.search.is_empty() { "Nothing matches" } else { "No conversations" };
+            let msg = if !up && self.st.threads.is_empty() { "Can't reach the Mac" } else if !self.search.is_empty() { "Nothing matches" } else if among == Among::Groups { "No groups" } else { "No conversations" };
             ui.label(PAD + 2.0, LIST_TOP + 8.0, msg, Style::new(13.0, OVERLAY1), None);
         }
         for (i, t) in shown.iter().enumerate().skip(skip).take(visible + 1) {

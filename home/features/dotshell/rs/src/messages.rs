@@ -71,6 +71,30 @@ enum Focus {
     Draft,
 }
 
+/// Whose conversations the list holds. Most senders are shops and codes:
+/// among those, friends and groups are hard to find.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Among {
+    All,
+    People,
+    Groups,
+}
+
+impl Among {
+    const EACH: [(Among, &'static str); 3] = [(Among::All, "All"), (Among::People, "People"), (Among::Groups, "Groups")];
+
+    fn has(self, t: &Thread) -> bool {
+        let group = imsg::group(&t.thread);
+        // (Without a name it is a number, or an address; but somebody, if answered.)
+        let known = |w: &Who| w.name.chars().any(char::is_alphabetic) && !w.name.contains('@');
+        match self {
+            Among::All => true,
+            Among::People => !group && (t.who.iter().any(known) || t.preview.starts_with("You: ")),
+            Among::Groups => group,
+        }
+    }
+}
+
 struct Msgs {
     registry: RegistryState,
     seat: SeatState,
@@ -121,6 +145,7 @@ struct Page {
     /// So often it was not sent, as far as has been seen to.
     failures: u32,
     search: String,
+    among: Among,
     focus: Focus,
     /// List scrolled this many rows; conversation scrolled back this far.
     skip: usize,
@@ -298,6 +323,7 @@ impl Page {
             encl: HashMap::new(),
             failures: 0,
             search: String::new(),
+            among: Among::All,
             focus: Focus::Draft,
             skip: 0,
             back: 0.0,
@@ -367,7 +393,7 @@ impl Page {
     fn shown(&self) -> Vec<Thread> {
         let q = self.search.trim().to_lowercase();
         if q.is_empty() {
-            return self.st.threads.clone();
+            return self.st.threads.iter().filter(|t| self.among.has(t)).cloned().collect();
         }
         let digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
         let number = |k: &str| digits.len() >= 3 && q.chars().all(|c| !c.is_alphabetic()) && k.contains(&digits);
@@ -513,6 +539,10 @@ impl Page {
             self.step(if is(&[keys::UP]) { -1 } else { 1 });
         } else if is(&[keys::TAB]) {
             self.focus = if self.focus == Focus::Search { Focus::Draft } else { Focus::Search };
+        } else if is(&[keys::LEFT, keys::RIGHT]) && self.focus == Focus::Search && self.search.is_empty() {
+            let i = Among::EACH.iter().position(|a| a.0 == self.among).unwrap_or(0);
+            let i = if is(&[keys::LEFT]) { i.saturating_sub(1) } else { (i + 1).min(2) };
+            self.click(&format!("among{i}"));
         } else if is(&[keys::PAGEUP]) {
             self.back += (self.size.1 as f32 - 220.0).max(120.0);
         } else if is(&[keys::PAGEDOWN]) {
@@ -596,6 +626,10 @@ impl Page {
                 }
             }
             _ => {
+                if let Some(a) = id.strip_prefix("among").and_then(|n| n.parse::<usize>().ok()).and_then(|i| Among::EACH.get(i)) {
+                    self.search.clear();
+                    (self.among, self.skip) = (a.0, 0);
+                }
                 if let Some(i) = id.strip_prefix("chat").and_then(|n| n.parse::<usize>().ok()) {
                     if let Some(g) = self.rows.get(i).cloned() {
                         self.select(g);
@@ -997,6 +1031,24 @@ mod tests {
         st.threads.push(Thread { thread: "any;-;+15555550140".into(), who: vec![who("5555550140", "Samira Lund")], ..Default::default() });
         p.update(st);
         assert_eq!(p.chat, "any;-;+15555550140");
+    }
+
+    #[test]
+    fn friends_and_groups_are_found_among_the_codes() {
+        let mut p = page();
+        let names = |p: &Page| p.shown().iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&p).len(), 5);
+        p.click("among1");
+        assert_eq!(names(&p), ["Robin Vale", "Sam Okafor"]);
+        p.focus = Focus::Search;
+        p.key(Key { code: keys::RIGHT, ..Default::default() });
+        assert!(p.among == Among::Groups && names(&p).len() == 2);
+        look(&mut p, "groups");
+        // Searched, it is among all of them.
+        p.search = "vale".into();
+        assert_eq!(names(&p)[0], "Robin Vale");
+        look(&mut p, "among");
+        assert!((0..3).all(|i| p.hits.iter().any(|h| h.id == format!("among{i}"))));
     }
 
     #[test]
