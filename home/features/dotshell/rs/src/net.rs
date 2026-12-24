@@ -146,6 +146,8 @@ struct Svc {
     wifi_devices: Vec<OwnedObjectPath>,
     last: Option<(Instant, u64, u64)>,
     joins: Joins,
+    /// One coming up by itself, or at someone else's word.
+    coming: Option<String>,
 }
 
 async fn call<B: zbus::export::serde::ser::Serialize + zbus::zvariant::DynamicType>(c: &Connection, path: &str, iface: &str, method: &str, body: &B) -> Option<zbus::Message> {
@@ -163,6 +165,7 @@ impl Svc {
         n.wifi_on = get::<bool>(c, NM, NM_PATH, NM, "WirelessEnabled").await.unwrap_or(false);
         let active: Vec<OwnedObjectPath> = get(c, NM, NM_PATH, NM, "ActiveConnections").await.unwrap_or_default();
         let (mut signal, mut wired, mut vpn_on) = (None, false, false);
+        let mut coming = None;
         // Saved connection path -> active connection path, for VPN rows.
         let mut up: HashMap<OwnedObjectPath, OwnedObjectPath> = HashMap::new();
         for a in active {
@@ -175,6 +178,11 @@ impl Svc {
                 Some("vpn" | "wireguard") => vpn_on = true,
                 Some("802-11-wireless") => {
                     if let Some(ap) = prop::<OwnedObjectPath>(&p, "SpecificObject") {
+                        // On its way up (activating), whoever asked for it.
+                        if prop::<u32>(&p, "State") == Some(1) {
+                            let ssid: Option<Vec<u8>> = get(c, NM, ap.as_str(), "org.freedesktop.NetworkManager.AccessPoint", "Ssid").await;
+                            coming = ssid.map(|s| ssid_of(&s)).filter(|s| !s.is_empty());
+                        }
                         let s: Option<u8> = get(c, NM, ap.as_str(), "org.freedesktop.NetworkManager.AccessPoint", "Strength").await;
                         signal = Some(s.unwrap_or(0) as i32);
                     }
@@ -183,6 +191,7 @@ impl Svc {
             }
         }
         n.signal = signal;
+        self.coming = coming;
         n.wired = wired;
         if self.watched {
             self.read_saved(c, &up).await;
@@ -277,7 +286,7 @@ impl Svc {
 
     /// What is being joined, for the page.
     fn told(&mut self) {
-        self.net.joining = self.joins.joining().map(String::from);
+        self.net.joining = self.joins.joining().map(String::from).or(self.coming.clone());
         self.net.refused = self.joins.refused().cloned();
         if let Some(n) = self.net.networks.iter_mut().find(|n| Some(&n.ssid) == self.net.joining.as_ref()) {
             n.active = false;
@@ -403,6 +412,7 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
             let Ok(mut signals) = MessageStream::for_match_rule(rule, &c, Some(256)).await else { return };
             let mut svc = Svc::default();
             svc.read(&c).await;
+            svc.told();
             send(svc.net.clone());
             let mut tick: Option<Instant> = None;
             // A read owed to strength changes, done at most every 30 s.

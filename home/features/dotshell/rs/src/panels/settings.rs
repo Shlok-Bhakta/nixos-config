@@ -213,6 +213,7 @@ pub struct Settings {
     counted: Option<Instant>,
     /// A profile that did not take is still showing it.
     failing: bool,
+    joining: bool,
 }
 
 impl Settings {
@@ -244,6 +245,7 @@ impl Settings {
             tick: None,
             counted: None,
             failing: false,
+            joining: false,
         };
         s.ensure(page, st);
         s
@@ -496,8 +498,10 @@ fn rack(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
             "Wi-Fi",
             WIFI,
             2.9,
-            wifi.map(|n| n.ssid.clone()).unwrap_or_else(|| {
-                if !s.net.wifi_on {
+            wifi.map(|n| n.ssid.clone()).filter(|_| s.net.joining.is_none()).unwrap_or_else(|| {
+                if s.net.joining.is_some() {
+                    "Connecting…"
+                } else if !s.net.wifi_on {
                     "Off"
                 } else {
                     "Not connected"
@@ -622,7 +626,9 @@ fn rack(ui: &mut Ui, s: &State, cur: &str, x: f32, y: f32) {
                 )
             }
             if page == "Wifi" {
-                if let Some(net) = wifi {
+                if s.net.joining.is_some() {
+                    super::kit::ring(ui, x + 225., cy, GOLD, 1.);
+                } else if let Some(net) = wifi {
                     for k in 0..5 {
                         let lit = k * 20 < net.signal;
                         ui.paint(|pm, _| {
@@ -1405,6 +1411,7 @@ impl Panel for Settings {
             fill(pm, 0., y + H, W, 17., Rgba::hex(0x191724));
             fill(pm, 0., y + H, W, 1., TEXT.a(0.12));
         });
+        self.joining = st.net.joining.is_some();
         self.failing = cur == "Power" && st.machine.profile_failed.is_some_and(|f| crate::ui::anim::t(f.1, now, kit::FAIL_MS) < 1.);
         // Opening, the page list comes in top to bottom too.
         let rb = ms(boot, now) / REVEAL_MS;
@@ -1768,6 +1775,7 @@ impl Panel for Settings {
             || [&self.inside, &self.words, &self.down].iter().any(|g| g.busy(now))
             || self.said != (self.page_now, self.inside.end() > 0.)
             || self.failing
+            || self.joining
             || self.pages.iter().any(|p| p.name == self.shown && (p.list.push.busy(now) || p.inside.push.busy(now) || p.there.is_some_and(|g| g.busy(now))))
             // (The phone rings only behind its page.)
             || self.pages.iter().find(|p| p.name == self.shown && (self.details || p.name != "Phone")).and_then(|p| p.part.as_ref()).is_some_and(|p| p.1.animating(now))
@@ -2252,8 +2260,13 @@ mod tests {
         let whole = row(&d);
         d.changed(|st| st.net.joining = Some("Lanternhouse".into()));
         d.settle();
-        assert!(row(&d) < 0.7 * whole, "{whole} {}", row(&d));
-        // No frames for it beyond the toy's: a click there does nothing.
+        // It can be read as well as before, and a light goes round until it is over.
+        assert!(row(&d) > 0.8 * whole, "{whole} {}", row(&d));
+        let ring = |d: &Desk| (0..18).flat_map(|i| (0..18).map(move |j| (i, j))).map(|(i, j)| d.pm.pixmap().unwrap().pixel(x as u32 + 6 + i, y as u32 + 10 + j).unwrap().red() as u32 * (i + 18 * j)).sum::<u32>();
+        let before = ring(&d);
+        d.run(12);
+        assert_ne!(before, ring(&d));
+        // A click there does nothing.
         d.asked();
         d.press("w/net:Lanternhouse");
         assert!(d.asked().is_empty());

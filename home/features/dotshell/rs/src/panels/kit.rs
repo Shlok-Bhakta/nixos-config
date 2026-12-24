@@ -217,6 +217,20 @@ fn words(ui: &mut Ui, x: f32, y: f32, w: f32, r: &Row) {
     }
 }
 
+/// Something is on its way: a light going round a ring of eight dots.
+pub fn ring(ui: &mut Ui, cx: f32, cy: f32, c: Rgba, k: f32) {
+    static FROM: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let at = ui.now.saturating_duration_since(*FROM.get_or_init(|| ui.now)).as_secs_f32() / 0.9 * 8.0;
+    const PLACES: [(f32, f32); 8] = [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)];
+    ui.paint(|pm, _| {
+        for (i, (dx, dy)) in PLACES.iter().enumerate() {
+            let behind = (at - i as f32).rem_euclid(8.0) / 8.0;
+            let a = 0.14 + 0.86 * (1.0 - behind).powf(1.8);
+            super::phase::draw(pm, 0.0, 0.0, &[super::phase::pt(cx + dx * 4.0, cy + dy * 4.0, 1.5, c.a(c.3 * a * k))]);
+        }
+    });
+}
+
 /// The next row of a column. Returns where it is.
 pub fn row(ui: &mut Ui, r: &Row) -> (f32, f32, f32, f32) {
     let (x, y, w) = (ui.x, ui.next(0.0), ui.w);

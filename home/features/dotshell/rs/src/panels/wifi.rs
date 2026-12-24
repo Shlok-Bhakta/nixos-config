@@ -27,6 +27,8 @@ pub struct Wifi {
     /// The networks as shown, and whether someone is on them.
     order: Vec<String>,
     held: bool,
+    /// One is being joined.
+    joining: bool,
     /// When the last one that would not be joined said so.
     failed: Option<Instant>,
 }
@@ -59,6 +61,7 @@ fn password(ui: &mut Ui, x: f32, y: f32, w: f32, typed: usize) {
 impl Part for Wifi {
     fn list(&mut self, ui: &mut Ui, st: &State) {
         let now = ui.now;
+        self.joining = st.net.joining.is_some();
         // One that would not have us: its password again, and it says so in
         // red. (Only as it happens, and not over another being typed.)
         let refused = st.net.refused.as_ref().filter(|r| now < r.at + Duration::from_millis(kit::FAIL_MS));
@@ -83,12 +86,15 @@ impl Part for Wifi {
         let held = self.held || self.asking.is_some();
         for i in order(&mut self.order, st.net.networks.iter().map(|n| n.ssid.as_str()), held) {
             let n = &st.net.networks[i];
+            // Being joined: a light goes round where its mark was.
+            let joining = st.net.joining.as_ref() == Some(&n.ssid);
+            let k = ui.ease(&format!("join:{}", n.ssid), if joining { 1.0 } else { 0.0 }, kit::HOVER_MS).clamp(0.0, 1.0);
             let mark = if n.active { GOLD } else if n.known { FG } else { LILAC };
-            let (x, y, w, h) = kit::row(ui, &Row { id: &format!("net:{}", n.ssid), mark: Some((mark, n.active)), name: &n.ssid, sub: if n.secure { "" } else { "Open" }, value: &format!("{}%", n.signal), on: n.active, ..Default::default() });
-            // Dim while it is being joined.
-            let dim = ui.ease(&format!("join:{}", n.ssid), if st.net.joining.as_ref() == Some(&n.ssid) { 1.0 } else { 0.0 }, kit::HOVER_MS).clamp(0.0, 1.0);
-            if dim > 0.0 {
-                ui.paint(|pm, _| rrect(pm, x, y, w, h, kit::ROW_R, kit::GLASS.a(0.5 * dim)));
+            let signal = format!("{}%", n.signal);
+            let row = Row { id: &format!("net:{}", n.ssid), mark: Some((mark.a(1.0 - k), n.active && k == 0.0)), name: &n.ssid, sub: if n.secure || joining { "" } else { "Open" }, value: if joining { "Connecting…" } else { &signal }, on: n.active, ..Default::default() };
+            let (x, y, w, h) = kit::row(ui, &row);
+            if k > 0.0 {
+                kit::ring(ui, x + kit::INSET + 4.0, y + kit::ROW / 2.0, GOLD, k);
             }
             if let Some(r) = refused.filter(|r| r.ssid == n.ssid) {
                 kit::failed(ui, x, y, w, h, r.at);
@@ -173,7 +179,7 @@ impl Panel for Wifi {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.lines.iter().any(|l| l.2.busy(now)) || self.failed.is_some_and(|at| now < at + Duration::from_millis(kit::FAIL_MS))
+        self.joining || self.lines.iter().any(|l| l.2.busy(now)) || self.failed.is_some_and(|at| now < at + Duration::from_millis(kit::FAIL_MS))
     }
 
     fn paste(&mut self, text: &str, cx: &mut Cx) {
