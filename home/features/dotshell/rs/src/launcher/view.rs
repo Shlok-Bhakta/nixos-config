@@ -708,7 +708,7 @@ impl LauncherView {
             Act::Shell(c) | Act::Term(c) => {
                 d.ran(c);
                 let term = matches!(r.act, Act::Term(_)) || self.alt;
-                cx.out.push(Out::Hypr(apps::exec(&if term { in_ghostty(c) } else { c.clone() })));
+                cx.out.push(Out::Hypr(apps::exec(&if term { in_ghostty(c) } else { apps::heard(c) })));
             }
             Act::Web(q) => {
                 let url = match q.strip_prefix('?') {

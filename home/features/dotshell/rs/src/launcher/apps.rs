@@ -214,6 +214,13 @@ pub fn launch_dispatch(e: &Entry) -> Option<String> {
     Some(exec(&line))
 }
 
+/// A line typed to be run: if it comes to nothing at once, that is said.
+pub fn heard(line: &str) -> String {
+    let name: String = line.split_whitespace().next().unwrap_or("").chars().take(40).collect();
+    let say = |s: &str| format!("dotshell msg say {}", sh_quote(&format!("{name} {s}")));
+    format!("sh -c {}; s=$?; if [ $SECONDS -lt 5 ]; then case $s in 0) ;; 127) {} ;; *) {} ;; esac; fi", sh_quote(line), say("was not found"), say("did not work"))
+}
+
 /// A shell line as a Hyprland dispatch: Hyprland runs it as its own child.
 pub fn exec(line: &str) -> String {
     let lua = line.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
@@ -630,6 +637,22 @@ mod tests {
     fn m(n: &str, q: &str) -> Option<(u8, Vec<usize>)> {
         matches(&n.chars().collect::<Vec<_>>(), &q.chars().collect::<Vec<_>>())
     }
+    #[test]
+    fn a_line_that_comes_to_nothing_is_told_of() {
+        let dir = std::env::temp_dir().join(format!("dotshell-heard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dotshell"), "#!/bin/sh\necho \"$@\"\n").unwrap();
+        std::fs::set_permissions(dir.join("dotshell"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let said = |line: &str| String::from_utf8(std::process::Command::new("bash").args(["-c", &heard(line)]).env("PATH", &path).stderr(std::process::Stdio::null()).output().unwrap().stdout).unwrap();
+        assert_eq!(said("fierfox 'a b' # what"), "msg say fierfox was not found\n");
+        assert_eq!(said("ls /nowhere"), "msg say ls did not work\n");
+        assert_eq!(said("true"), "");
+        assert_eq!(said("echo \"it's\"; exit 0"), "it's\n");
+        assert_eq!(said("echo 'open"), "msg say echo did not work\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn ranking() {
         assert_eq!(m("firefox", "fire"), Some((0, vec![0, 1, 2, 3])));
