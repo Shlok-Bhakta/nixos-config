@@ -255,14 +255,17 @@ fn percent(q: &str) -> String {
 
 /// The browser's window comes forward, if it is open: Hyprland doesn't
 /// follow a tab opened from outside.
-pub fn to_browser() {
-    to_window(&["ardia", "helium"]);
+pub fn to_browser() -> bool {
+    to_window(&["ardia", "helium"])
 }
 
-pub fn to_window(classes: &[&str]) {
-    if let Some(address) = last_window(classes, "") {
+/// False if there is none.
+pub fn to_window(classes: &[&str]) -> bool {
+    let there = last_window(classes, "");
+    if let Some(address) = &there {
         crate::sources::dispatch(&format!("hl.dsp.focus({{ window = \"address:{address}\" }})"));
     }
+    there.is_some()
 }
 
 /// The browser's window with this on show, false if there is none.

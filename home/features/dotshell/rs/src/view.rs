@@ -131,6 +131,8 @@ pub enum Out {
     /// This application was started: said until it has a window, if that
     /// takes a while.
     Opening(String),
+    /// A page, in the browser, which comes forward.
+    Web(String),
     /// Something changed in State that other surfaces show.
     Changed,
     /// Draw this surface once more in so many ms (a short look ends then:

@@ -152,7 +152,9 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                         if let Some(out) = dec.stdout.take() {
                             let _ = Command::new("wl-copy").stdin(Stdio::from(out)).stdout(Stdio::null()).stderr(Stdio::null()).status();
                         }
-                        let _ = dec.wait();
+                        if !dec.wait().is_ok_and(|s| s.success()) {
+                            report(Fact::Told("That is no longer in the clipboard’s history".into()));
+                        }
                     });
                 }
                 Ask::Lock => {
@@ -166,7 +168,17 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                     });
                 }
                 Ask::Power(method) => {
-                    std::thread::spawn(move || async_io::block_on(logind(method)));
+                    std::thread::spawn(move || {
+                        if !async_io::block_on(logind(method)) {
+                            let what = match method {
+                                "Suspend" => "go to sleep",
+                                "Reboot" => "restart",
+                                "PowerOff" => "shut down",
+                                _ => "hibernate",
+                            };
+                            report(Fact::Told(format!("The laptop could not {what}")));
+                        }
+                    });
                 }
                 Ask::Notes(had) => {
                     std::thread::spawn(move || {
@@ -306,10 +318,10 @@ fn windows() -> Vec<super::Window> {
         .collect()
 }
 
-async fn logind(method: &str) {
-    let Some(c) = crate::bus::system() else { return };
+async fn logind(method: &str) -> bool {
+    let Some(c) = crate::bus::system() else { return false };
     // Interactive, as systemctl is: polkit may ask.
-    let _ = c.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), method, &(true,)).await;
+    c.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some("org.freedesktop.login1.Manager"), method, &(true,)).await.is_ok()
 }
 
 async fn pause_players() {

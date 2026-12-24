@@ -367,7 +367,7 @@ impl Panel for Phone {
                 if let Some(t) = r.tailnet.iter().find(|t| t.online && t.label == r.chosen) {
                     cmd.extend(["--host".into(), t.ip.clone()]);
                 }
-                cx.out.push(Out::ClosePanel);
+                cx.out.extend([Out::ClosePanel, Out::Opening("the phone’s screen".into())]);
                 Some(Out::Spawn(cmd))
             }
             "send" => self.reply(cx.st).map(Out::Phone),
@@ -394,7 +394,10 @@ impl Panel for Phone {
             "hangup" => Some(Out::Phone(Ask::HangUp)),
             "here" => Some(Out::Phone(Ask::Hear(true))),
             "there" => Some(Out::Phone(Ask::Hear(false))),
-            "share" => Some(Out::Phone(Ask::ShareClipboard)),
+            "share" => {
+                cx.out.push(Out::Say("Sending the clipboard to the phone".into()));
+                Some(Out::Phone(Ask::ShareClipboard))
+            }
             _ => {
                 if let Some(a) = id.strip_prefix("dismiss").and_then(|i| i.parse::<usize>().ok()).and_then(|i| p.alerts.get(i)) {
                     Some(Out::Phone(Ask::Dismiss(a.uid.clone())))

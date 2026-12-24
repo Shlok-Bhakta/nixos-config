@@ -284,7 +284,7 @@ impl Panel for Wifi {
                         return cx.out.push(Out::Changed);
                     }
                     "signin" => {
-                        cx.out.extend([Out::Net(Ask::SignIn), Out::Spawn(vec!["xdg-open".into(), crate::net::SIGN_IN.into()]), Out::ClosePanel]);
+                        cx.out.extend([Out::Net(Ask::SignIn), Out::Web(crate::net::SIGN_IN.into()), Out::ClosePanel]);
                     }
                     "forget" => cx.out.push(Out::Net(Ask::Forget(ssid))),
                     "off" => cx.out.push(Out::Net(Ask::Disconnect(ssid))),

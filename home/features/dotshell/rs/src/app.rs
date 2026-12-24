@@ -943,6 +943,7 @@ impl App {
                 Out::Tip(what) => self.tip(what),
                 Out::Say(what) => crate::tip::say(self, &what),
                 Out::Opening(name) => crate::tip::opening(self, name),
+                Out::Web(url) => crate::messages::web::open(url),
                 Out::Wake(ms) => {
                     if let Some(k) = from {
                         self.wake(k, ms);

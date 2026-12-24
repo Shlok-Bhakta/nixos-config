@@ -278,7 +278,7 @@ fn in_terminal(cmd: &str) {
 pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
     let unit = st.warn.about.iter().find(|a| a.0 == id).map(|a| a.1.clone());
     match (key, unit) {
-        ("signin", _) | ("default", _) if id == BASE + Of::Wifi as u32 => return Some(vec![Out::Net(crate::net::Ask::SignIn), Out::Spawn(vec!["xdg-open".into(), crate::net::SIGN_IN.into()])]),
+        ("signin", _) | ("default", _) if id == BASE + Of::Wifi as u32 => return Some(vec![Out::Net(crate::net::Ask::SignIn), Out::Web(crate::net::SIGN_IN.into())]),
         ("open" | "default", _) if id == BASE + Of::Note as u32 => return Some(crate::launcher::to_note(&st.warn.note)),
         ("pair" | "no", _) => return Some(vec![Out::Bt(crate::bt::Ask::Answer(key == "pair"))]),
         ("save", _) => crate::machine::set_profile(st, Profile::Saver),
@@ -292,14 +292,25 @@ pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
             st.warn.down.iter_mut().for_each(|d| {
                 d.remove(&u.name);
             });
+            let name = called(&u.name);
+            let says = Out::Say(format!("Restarting {}", name.strip_prefix("The ").map_or_else(|| name.clone(), |n| format!("the {n}"))));
             let cmd: Vec<String> = cmd.into_iter().map(String::from).collect();
             std::thread::spawn(move || {
-                let _ = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).status();
-                for s in [1, 10] {
-                    std::thread::sleep(std::time::Duration::from_secs(s));
-                    crate::machine::recheck();
+                let run = |verb: &str| {
+                    let mut c = std::process::Command::new(&cmd[0]);
+                    c.args(cmd[1..].iter().map(|w| if w == "restart" { verb } else { w }));
+                    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+                };
+                let done = run("restart");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                crate::machine::recheck();
+                if done && run("is-active") {
+                    crate::ipc::send(&["say".into(), format!("{name} is running again")]);
                 }
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                crate::machine::recheck();
             });
+            return Some(vec![says]);
         }
         ("log", Some(u)) => in_terminal(&format!("journalctl {}-b -e -n 200 -u '{}'", if u.user { "--user " } else { "" }, u.name.replace('\'', ""))),
         ("log", None) => in_terminal("journalctl -b -e -n 200 -u disk-health.service -u 'btrfs-scrub@*'"),
@@ -340,7 +351,7 @@ mod tests {
         net(&mut st);
         assert_eq!(said(&st), [("Airport needs you to sign in".to_string(), false)]);
         let out = action(&mut st, BASE + Of::Wifi as u32, "signin").unwrap();
-        assert!(matches!(&out[..], [Out::Net(crate::net::Ask::SignIn), Out::Spawn(_)]));
+        assert!(matches!(&out[..], [Out::Net(crate::net::Ask::SignIn), Out::Web(_)]));
         st.net.online = Online::Yes;
         net(&mut st);
         assert!(said(&st).is_empty());
