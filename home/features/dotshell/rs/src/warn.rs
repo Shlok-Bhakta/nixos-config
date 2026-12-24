@@ -48,6 +48,16 @@ pub struct Warn {
     /// On the charger, as was last told; and that it is about to be told.
     plugged: Option<bool>,
     settling: bool,
+    /// What it is connected by, as was last told (None: the shell just came);
+    /// that a change of it is being waited out; and when someone last saw to
+    /// that here, who needs no telling.
+    link: Option<Option<String>>,
+    linking: bool,
+    pub meddled: Option<Instant>,
+    /// The network last told not to have let us in.
+    shut: Option<Instant>,
+    /// The output that plays, by its own name.
+    heard: String,
 }
 
 pub fn ours(id: u32) -> bool {
@@ -265,6 +275,52 @@ pub fn net(st: &mut State) {
     }
 }
 
+const CABLE: &str = "the cable";
+
+/// The Wi-Fi dropped, or it is another one now: a word on it, if that lasts.
+pub fn link(app: &mut App) {
+    use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+    let now = |st: &State| if st.net.wired { Some(CABLE.to_string()) } else { st.net.using.clone() };
+    // Asked for on the page, and that is closed by now.
+    if let Some(r) = app.st.net.refused.clone().filter(|r| app.st.warn.shut != Some(r.at)) {
+        app.st.warn.shut = Some(r.at);
+        if !app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel) {
+            crate::tip::say(app, &refused_says(&r));
+        }
+    }
+    let is = now(&app.st);
+    if app.st.warn.link.as_ref() == Some(&is) || std::mem::replace(&mut app.st.warn.linking, true) {
+        return;
+    }
+    // (It mostly is back at once by itself.)
+    let wait = std::time::Duration::from_millis(if is.is_some() { 800 } else { 6000 });
+    let _ = app.lp.insert_source(Timer::from_duration(wait), move |_, _, app: &mut App| {
+        let is = now(&app.st);
+        app.st.warn.linking = false;
+        let was = app.st.warn.link.replace(is.clone());
+        let own = !app.st.net.wifi_on || app.st.warn.meddled.is_some_and(|m| m.elapsed().as_secs() < 20);
+        let seen = app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel);
+        if let Some(what) = was.filter(|_| !seen).and_then(|was| link_says(was.as_deref(), is.as_deref(), own)) {
+            crate::tip::say(app, &what);
+        }
+        TimeoutAction::Drop
+    });
+}
+
+fn refused_says(r: &crate::join::Refused) -> String {
+    format!("{}  ·  {}", if r.ask { "Wrong password" } else { "Didn’t connect" }, r.ssid)
+}
+
+fn link_says(was: Option<&str>, is: Option<&str>, own: bool) -> Option<String> {
+    match (was, is) {
+        (a, b) if a == b => None,
+        (_, Some(b)) => Some(format!("Connected  ·  {b}")),
+        (Some(CABLE), None) => Some("The cable is out".into()),
+        (Some(a), None) if !own => Some(format!("Wi-Fi dropped  ·  {a}")),
+        _ => None,
+    }
+}
+
 /// Headphones came, and are heard through now: said for a moment.
 pub fn sound(st: &mut State) {
     let id = BASE + Of::Sound as u32;
@@ -274,9 +330,34 @@ pub fn sound(st: &mut State) {
     }
     st.warn.came = n;
     if let Some((_, name)) = st.sound.came.clone() {
-        let n = Notif { id, app: "Sound".into(), summary: format!("Playing through {name}"), transient: true, timeout: 3000, ..Default::default() };
-        st.notifs.incoming(n, Instant::now());
+        through(st, id, &name);
     }
+}
+
+fn through(st: &mut State, id: u32, name: &str) {
+    let n = Notif { id, app: "Sound".into(), summary: format!("Playing through {name}"), transient: true, timeout: 3000, ..Default::default() };
+    st.notifs.incoming(n, Instant::now());
+}
+
+/// They went, out of reach or empty, and something else plays now: that is
+/// said too. (A headset that changes how it is connected is gone for a moment.)
+pub fn unheard(app: &mut App) {
+    use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+    let st = &mut app.st;
+    let Some(is) = st.sound.sinks.iter().find(|d| d.active).map(|d| d.name.clone()) else { return };
+    let was = std::mem::replace(&mut st.warn.heard, is);
+    let gone = |st: &State, name: &str| !st.sound.sinks.iter().any(|d| d.name == name);
+    if !crate::audio::worn(&was) || !gone(st, &was) {
+        return;
+    }
+    let _ = app.lp.insert_source(Timer::from_duration(std::time::Duration::from_millis(1500)), move |_, _, app: &mut App| {
+        let now = app.st.sound.sinks.iter().find(|d| d.active && d.name != "auto_null").map(|d| d.label.clone());
+        if let Some(name) = now.filter(|_| gone(&app.st, &was)) {
+            through(&mut app.st, BASE + Of::Sound as u32, &name);
+            app.dirty_all();
+        }
+        TimeoutAction::Drop
+    });
 }
 
 /// Something was put on today's note, from the launcher; or could not be.
@@ -404,6 +485,17 @@ mod tests {
         st.bt.pairing = None;
         pairing(&mut st);
         assert!(said(&st).is_empty());
+    }
+
+    #[test]
+    fn a_link_that_is_lost_is_told_unless_it_was_let_go() {
+        let says = |a, b, own| link_says(a, b, own);
+        let r = |ask| crate::join::Refused { ssid: "Inn".into(), at: Instant::now(), ask };
+        assert_eq!((refused_says(&r(true)).as_str(), refused_says(&r(false)).as_str()), ("Wrong password  ·  Inn", "Didn’t connect  ·  Inn"));
+        assert_eq!(says(Some("Inn"), None, false).as_deref(), Some("Wi-Fi dropped  ·  Inn"));
+        assert_eq!((says(Some("Inn"), None, true), says(Some("Inn"), Some("Inn"), false), says(None, None, false)), (None, None, None));
+        assert_eq!(says(None, Some("Inn"), true).as_deref(), Some("Connected  ·  Inn"));
+        assert_eq!((says(Some("Inn"), Some(CABLE), false).as_deref(), says(Some(CABLE), None, false).as_deref()), (Some("Connected  ·  the cable"), Some("The cable is out")));
     }
 
     #[test]

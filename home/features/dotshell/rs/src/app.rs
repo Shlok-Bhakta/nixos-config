@@ -916,6 +916,9 @@ impl App {
                     let _ = self.services.audio.send(a);
                 }
                 Out::Net(a) => {
+                    if matches!(a, crate::net::Ask::Connect(..) | crate::net::Ask::Disconnect(_) | crate::net::Ask::Forget(_) | crate::net::Ask::ToggleWifi) {
+                        self.st.warn.meddled = Some(Instant::now());
+                    }
                     let _ = self.services.net.try_send(a);
                 }
                 Out::Bt(a) => {

@@ -256,7 +256,12 @@ fn apps(all: &[pa::SinkInputInfo]) -> Vec<App> {
 /// Of the outputs there are now, one that was not there and that someone has
 /// just put on or plugged in to be heard through.
 fn came<'a>(was: &[String], now: &'a [Device]) -> Option<&'a Device> {
-    now.iter().find(|d| !was.contains(&d.name) && (d.name.starts_with("bluez_output") || d.name.contains(".usb-")))
+    now.iter().find(|d| !was.contains(&d.name) && worn(&d.name))
+}
+
+/// Headphones by Bluetooth, or something on USB: it comes and goes.
+pub fn worn(name: &str) -> bool {
+    name.starts_with("bluez_output") || name.contains(".usb-")
 }
 
 /// The name of an output's monitor: only if there is that source, it is this
