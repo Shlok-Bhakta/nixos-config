@@ -1,5 +1,4 @@
 {
-  config,
   lib,
   pkgs,
   ...
@@ -11,10 +10,7 @@ let
     runtimeInputs = [
       pkgs.cliphist
       pkgs.wl-clipboard
-      pkgs.libnotify
-      pkgs.gnugrep
       pkgs.systemd
-      config.programs.rofi.package
     ];
     text = builtins.readFile ./clipboard.sh;
   };

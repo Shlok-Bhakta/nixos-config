@@ -12,7 +12,6 @@
       bat.enable = false;
       hyprlock.enable = false;
       tmux.enable = false;
-      rofi.enable = false;
       starship.enable = false;
       gitui.enable = false;
       opencode.enable = false;

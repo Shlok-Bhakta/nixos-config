@@ -14,7 +14,7 @@
   xdg.configFile."ghostty/config".source = ./config;
 
   # Terminal=true desktop entries (btop, nvim, ...) launched from GTK apps go
-  # through xdg-terminal-exec; rofi has its own `terminal` setting.
+  # through xdg-terminal-exec.
   xdg.terminal-exec = {
     enable = true;
     settings.default = [ "com.mitchellh.ghostty.desktop" ];

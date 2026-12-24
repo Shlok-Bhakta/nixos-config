@@ -1395,7 +1395,7 @@ impl App {
     /// list (a second press of the same key closes).
     fn launcher(&mut self, want: Option<&str>) {
         // (Asked for by a key let go of after the screen locked. "ok" all the
-        // same: clipboard.sh would bring rofi otherwise.)
+        // same: it is dealt with.)
         if crate::idle::locked() {
             return;
         }

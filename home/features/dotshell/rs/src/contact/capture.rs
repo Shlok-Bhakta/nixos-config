@@ -98,7 +98,7 @@ fn stacks_down() -> bool {
 
 /// `dotshell msg shot`, `take` for a film (take/), or `pick`. Answers "ok" once the
 /// screens are frozen (or there is nothing to do); anything else, or nothing,
-/// and the screenshot's bind runs hyprshot.
+/// and the screenshot's bind takes the whole screen with grim.
 pub fn ask(app: &mut App, asker: UnixStream, what: What) {
     let since = Instant::now();
     // Given up on us already (and taken the other tool).
@@ -175,7 +175,7 @@ fn hushes(app: &App) -> Duration {
 }
 
 /// Whoever asked is told that it is dealt with, whatever became of it: any
-/// other answer, or none, and the bind runs hyprshot, on the lock.
+/// other answer, or none, and the bind runs grim, on the lock.
 pub fn call_off(app: &mut App) {
     let waits = app.asked.take().map(|a| a.1);
     let taken = app.shot.take().and_then(|mut s| s.asker.take());

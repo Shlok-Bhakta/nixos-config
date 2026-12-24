@@ -65,7 +65,7 @@ and libvulkan at run time (the Nix package sets the RUNPATH); without it
     dotshell msg panel toggle Sound | panel toggle Settings | launcher mode emoji | phone answer ...
     dotshell msg idle warn 5 | idle cancel   the pre-lock countdown (hypridle)
     dotshell msg panel toggle Clock | calendar 2026-12-24   the clock's blind, or its calendar on a day
-    dotshell msg shot             a screenshot you can pick up (src/contact); fails when it cannot, and the bind runs hyprshot
+    dotshell msg shot             a screenshot you can pick up (src/contact); fails when it cannot, and the bind copies the whole screen with grim
     dotshell msg take             the same, but it films (src/take); again, and it ends. Runs wl-screenrec, or wf-recorder, and ffmpeg
     dotshell msg pick             the loupe: one pixel, and its colour copied; without a dotshell, hyprpicker
     dotshell msg pocket           the text that was copied, as a QR code for a phone (src/pocket.rs)

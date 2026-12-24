@@ -44,7 +44,6 @@ in
     ../features/obs-studio
     ../features/ripgrep
     ../features/ssh
-    ../features/rofi
     ../features/starship
     ../features/stylix
     ../features/syncthing
@@ -85,7 +84,7 @@ in
 
     # Wayland / Hyprland session tools.
     unstable.awww
-    unstable.hyprshot
+    grim
     hyprpicker
     wl-clipboard
     wl-clicker
@@ -93,7 +92,6 @@ in
     brightnessctl
     libnotify
     xdg-utils
-    bemoji
     candy-icons
     gnome-themes-extra
 
@@ -130,7 +128,6 @@ in
     unstable.pnpm
     unstable.bun
     unstable.go
-    jdk25_headless
     cargo
     rustc
     rustfmt

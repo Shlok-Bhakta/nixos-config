@@ -764,9 +764,9 @@ bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "
 bind(mod("V"), hl.dsp.exec_cmd(home .. "/.config/hypr/clipboard.sh"), "Launch: Clipboard")
 -- A screenshot you can pick up (dotshell's src/contact). `dotshell msg shot`
 -- answers once the screens are frozen; when the shell is not there or cannot
--- take the picture it fails, and hyprshot does it. (It takes the keyboard map
--- and what is fading off the screen first.)
-local screenshot = "dotshell msg shot || hyprshot -m region --freeze --clipboard-only"
+-- take the picture it fails, and the whole screen is copied instead. (It takes
+-- the keyboard map and what is fading off the screen first.)
+local screenshot = "dotshell msg shot || grim - | wl-copy"
 bind(mod("CTRL + S"), hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 bind("Print", hl.dsp.exec_cmd(screenshot), "Shell: Screenshot")
 -- The one just taken, while it is in its corner: drawn on, or saved. (With

@@ -169,12 +169,12 @@ pub fn name(ext: &str) -> String {
     format!("{:04}-{:02}-{:02}-{:02}{:02}{:02}_dotshell.{ext}", t.year, t.month + 1, t.day, t.hour, t.min, now.rem_euclid(60))
 }
 
-/// Where today's tool saves (hyprshot): HYPRSHOT_DIR, XDG_PICTURES_DIR, the
-/// pictures folder of user-dirs.dirs, the home folder.
+/// Where screenshots are saved: XDG_PICTURES_DIR, the pictures folder of
+/// user-dirs.dirs, the home folder.
 fn folder(var: impl Fn(&str) -> Option<String>, dirs: Option<String>) -> Option<PathBuf> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     let home = var("HOME")?;
-    if let Some(d) = var("HYPRSHOT_DIR").or_else(|| var("XDG_PICTURES_DIR")) {
+    if let Some(d) = var("XDG_PICTURES_DIR") {
         return Some(d.into());
     }
     Some(user_dir("XDG_PICTURES_DIR", &home, &dirs.unwrap_or_default()).unwrap_or(home).into())
@@ -603,15 +603,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saved_where_the_other_tool_does() {
+    fn saved_in_the_pictures_folder() {
         let at = |vars: &[(&str, &str)], dirs: Option<&str>| {
             let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             folder(move |k| vars.iter().find(|v| v.0 == k).map(|v| v.1.clone()), dirs.map(String::from)).map(|p| p.display().to_string())
         };
         let home = ("HOME", "/h");
         let dirs = "# made by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/My Pictures\"\n";
-        assert_eq!(at(&[home, ("HYPRSHOT_DIR", "/a"), ("XDG_PICTURES_DIR", "/b")], Some(dirs)).unwrap(), "/a");
-        assert_eq!(at(&[home, ("HYPRSHOT_DIR", ""), ("XDG_PICTURES_DIR", "/b")], Some(dirs)).unwrap(), "/b");
+        assert_eq!(at(&[home, ("XDG_PICTURES_DIR", "/b")], Some(dirs)).unwrap(), "/b");
+        assert_eq!(at(&[home, ("XDG_PICTURES_DIR", "")], Some(dirs)).unwrap(), "/h/My Pictures");
         assert_eq!(at(&[home], Some(dirs)).unwrap(), "/h/My Pictures");
         assert_eq!(at(&[home], Some("XDG_PICTURES_DIR=\"/mnt/p\"")).unwrap(), "/mnt/p");
         assert_eq!(at(&[home], None).unwrap(), "/h");
