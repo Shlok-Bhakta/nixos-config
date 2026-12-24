@@ -1138,7 +1138,7 @@ impl App {
         let id = crate::notifs::DIALOG | self.next_dialog;
         let n = crate::notify::Notif {
             id,
-            app: "Tether".into(),
+            app: crate::notify::IPHONE.into(),
             summary: s("title"),
             body: s("body"),
             actions: vec![("accept".into(), s("accept")), ("reject".into(), s("reject"))],
@@ -1195,6 +1195,11 @@ impl App {
             }
             ["phone", "answer"] => crate::phone::ask(crate::phone::Ask::Answer),
             ["phone", "hangUp"] => crate::phone::ask(crate::phone::Ask::HangUp),
+            ["phone", "mute"] => {
+                let s = self.st.notifs.mute_phone();
+                self.dirty_all();
+                return self.command(&["say".into(), s.into()]);
+            }
             ["launcher", "toggle"] => self.launcher(None),
             ["launcher", "mode", m] => self.launcher(Some(m)),
             ["launcher", "close"] => self.close_kind(Kind::Launcher),
@@ -1224,6 +1229,7 @@ impl App {
             ["say", what @ ..] => crate::tip::say(self, &what.join(" ")),
             ["opening", name @ ..] => crate::tip::opening(self, name.join(" ")),
             ["unopened", name @ ..] => crate::tip::unopened(self, &name.join(" ")),
+            ["ended", code, secs, name @ ..] => crate::tip::ended(self, code, secs, &name.join(" ")),
             ["mode", keys @ ..] => crate::tip::mode(self, Some(keys.join(" "))),
             // The picture just taken: a file of it, as a click on it makes.
             ["keep"] => {

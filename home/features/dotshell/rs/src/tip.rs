@@ -132,10 +132,38 @@ pub fn unopened(app: &mut App, name: &str) {
     }
 }
 
+/// How a command typed in the launcher ended, if that took a while: under the
+/// bar, or (longer than anyone looks there) as a notification. Not one that
+/// was stopped by hand, nor one with a window: that is seen to be gone.
+pub fn ended(app: &mut App, code: &str, secs: &str, name: &str) {
+    let (Ok(code), Ok(secs)) = (code.parse::<i32>(), secs.parse::<u64>()) else { return };
+    let ages: Vec<u64> = app.st.windows.iter().map(|t| t.elapsed().as_secs()).collect();
+    let Some(what) = outcome(code, secs, name, &ages) else { return };
+    if secs < 20 {
+        return say(app, &what);
+    }
+    let took = crate::timer::spoken(secs as i64);
+    let note = ["notify-send", "-a", "Commands", "--", &what, &if code == 0 { format!("It took {took}") } else { format!("After {took}") }].map(String::from);
+    app.handle(vec![crate::view::Out::Spawn(note.into())], None);
+}
+
+/// In words, if there is something to say. `windows`: how long ago each came.
+fn outcome(code: i32, secs: u64, name: &str, windows: &[u64]) -> Option<String> {
+    let own = windows.iter().any(|ago| *ago <= secs && secs - ago <= 5);
+    match code {
+        _ if own => None,
+        129 | 130 | 137 | 143 => None,
+        0 => Some(format!("{name} is done")),
+        _ => Some(format!("{name} did not work")),
+    }
+}
+
 /// A window came, or another was gone to: one it had already.
 pub fn event(app: &mut App, ev: &str, arg: &str) {
     if ev == "openwindow" {
         app.st.came = Some(Instant::now());
+        app.st.windows.truncate(31);
+        app.st.windows.push_front(Instant::now());
     }
     let other = ev == "openwindow" || !arg.is_empty() && app.st.opening.as_ref().is_some_and(|o| o.from != arg);
     if ev == "activewindowv2" && !arg.is_empty() {
@@ -275,6 +303,14 @@ impl View for TipView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_took_a_while_says_how_it_ended() {
+        assert_eq!(outcome(0, 90, "make", &[2, 200]).as_deref(), Some("make is done"));
+        assert_eq!(outcome(2, 90, "make", &[]).as_deref(), Some("make did not work"));
+        // Its own window came as it began; it was stopped.
+        assert_eq!((outcome(1, 90, "mpv", &[88]), outcome(143, 90, "make", &[])), (None, None));
+    }
 
     #[test]
     fn there_is_time_to_read_it() {

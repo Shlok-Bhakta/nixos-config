@@ -36,6 +36,8 @@ pub struct Notifs {
     /// says only whose it is (`veiled`).
     pub quiet: bool,
     pub veiled: bool,
+    /// The iPhone's apps say nothing here: they stay on the phone.
+    pub phoneless: bool,
     /// Nor does anything while others see the screen (privacy.rs).
     seen: bool,
     /// Nor does anything while a round of focus lasts (timer.rs), and so many
@@ -205,6 +207,12 @@ impl Notifs {
 
     /// Something from the server: new, or an update in place (same id).
     pub fn incoming(&mut self, n: Notif, now: Instant) {
+        // (Gone here only: the phone keeps what was not dismissed by hand.)
+        if self.phoneless && n.from_phone() {
+            self.forget(n.id);
+            self.outbox.push(Ask::Closed(n.id, EXPIRED));
+            return;
+        }
         if let Some(i) = self.tracked.iter().position(|o| o.id == n.id) {
             // An update: only what Notifs.qml watched counts as a change.
             let o = &self.tracked[i];
@@ -467,6 +475,15 @@ impl Notifs {
         }
     }
 
+    /// The iPhone's apps are heard here, or not any more; and that in words.
+    pub fn mute_phone(&mut self) -> &'static str {
+        self.phoneless = !self.phoneless;
+        if let Some(p) = crate::when::state_path("iphone-muted").filter(|_| !cfg!(test)) {
+            let _ = if self.phoneless { std::fs::write(p, "") } else { std::fs::remove_file(p) };
+        }
+        if self.phoneless { "iPhone notifications stay on the phone" } else { "iPhone notifications show here" }
+    }
+
     /// Where they wait for the next shell. In memory: what they say is
     /// nobody's to find on the disk.
     fn place() -> Option<std::path::PathBuf> {
@@ -479,6 +496,7 @@ impl Notifs {
         let mut n = Self::read(&text);
         let how = crate::when::state_path("quiet").filter(|_| !cfg!(test)).and_then(|p| std::fs::read_to_string(p).ok());
         (n.quiet, n.veiled) = how.map_or((false, false), |h| (h.trim() != "private", h.trim() == "private"));
+        n.phoneless = !cfg!(test) && crate::when::state_path("iphone-muted").is_some_and(|p| p.exists());
         n
     }
 
@@ -612,7 +630,7 @@ impl Notifs {
             ..Default::default()
         };
         self.incoming(mk(1, "Firefox", "Download finished", "report-final-v3.pdf is ready to open", false), now);
-        self.incoming(mk(2, "Discord", "Mia", "are you coming tonight? we are leaving at 8", true), now);
+        self.incoming(Notif { phone: true, ..mk(2, "Discord", "Mia", "are you coming tonight? we are leaving at 8", true) }, now);
     }
 }
 
@@ -671,6 +689,24 @@ mod tests {
         nf.hush();
         nf.watched(false);
         assert_eq!((nf.still(), nf.quiet), (2, true));
+    }
+
+    #[test]
+    fn the_phone_alone_can_be_mute() {
+        let (mut nf, t) = (Notifs::default(), Instant::now());
+        let phone = |id, app| Notif { phone: true, ..one(id, app, 1000) };
+        nf.mute_phone();
+        nf.incoming(phone(1, "WhatsApp"), t);
+        assert!(nf.tracked.is_empty() && nf.toasts.is_empty() && nf.log.is_empty());
+        // (Not as if dismissed: that would clear it on the phone.)
+        assert!(matches!(nf.outbox[..], [Ask::Closed(1, EXPIRED)]));
+        // This machine's own, and a file that came from the phone.
+        nf.incoming(one(2, "WhatsApp", 1000), t);
+        nf.incoming(phone(3, crate::notify::IPHONE), t);
+        assert_eq!(nf.toasts, vec![3, 2]);
+        nf.mute_phone();
+        nf.incoming(phone(4, "WhatsApp"), t);
+        assert_eq!(nf.toasts, vec![4, 3, 2]);
     }
 
     #[test]

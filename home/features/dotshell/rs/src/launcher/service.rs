@@ -155,14 +155,14 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                     std::thread::spawn(move || {
                         // (All of it first: what is on the clipboard now stays if there is nothing.)
                         let got = Command::new("cliphist").arg("decode").arg(&id).stdin(Stdio::null()).stderr(Stdio::null()).output();
-                        if let Some(o) = got.ok().filter(|o| o.status.success() && !o.stdout.is_empty()) {
-                            if let Ok(mut c) = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                                let _ = c.stdin.take().map(|mut to| to.write_all(&o.stdout));
-                                let _ = c.wait();
-                            }
-                        } else {
-                            report(Fact::Told("That is no longer in the clipboard’s history".into()));
-                        }
+                        let Some(o) = got.ok().filter(|o| o.status.success() && !o.stdout.is_empty()) else {
+                            return report(Fact::Told("That is no longer in the clipboard’s history".into()));
+                        };
+                        let there = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().and_then(|mut c| {
+                            let gave = c.stdin.take().map_or(Ok(()), |mut to| to.write_all(&o.stdout));
+                            c.wait().map(|s| s.success() && gave.is_ok())
+                        });
+                        report(Fact::Told(if there.unwrap_or(false) { "Copied" } else { "That could not be copied" }.into()));
                     });
                 }
                 Ask::Lock => {

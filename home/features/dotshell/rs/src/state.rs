@@ -22,6 +22,8 @@ pub struct State {
     pub opening: Option<crate::tip::Opening>,
     /// When the last window came.
     pub came: Option<std::time::Instant>,
+    /// When each of the last ones did.
+    pub windows: std::collections::VecDeque<std::time::Instant>,
     /// What the keys do for now, if not what they always do.
     pub mode: Option<String>,
     pub submap: bool,

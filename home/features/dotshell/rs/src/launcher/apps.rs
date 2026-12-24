@@ -214,11 +214,13 @@ pub fn launch_dispatch(e: &Entry) -> Option<String> {
     Some(exec(&opened(&line, &e.name)))
 }
 
-/// A line typed to be run: if it comes to nothing at once, that is said.
+/// A line typed to be run: if it comes to nothing at once, that is said; and
+/// how it ended if it took its time (tip::ended).
 pub fn heard(line: &str) -> String {
     let name: String = line.split_whitespace().next().unwrap_or("").chars().take(40).collect();
     let say = |s: &str| format!("dotshell msg say {}", sh_quote(&format!("{name} {s}")));
-    format!("sh -c {}; s=$?; if [ $SECONDS -lt 5 ]; then case $s in 0) ;; 127) {} ;; *) {} ;; esac; fi", sh_quote(line), say("was not found"), say("did not work"))
+    let ended = format!("dotshell msg ended $s $SECONDS {}", sh_quote(&name));
+    format!("sh -c {}; s=$?; if [ $SECONDS -ge 5 ]; then {ended}; else case $s in 0) ;; 127) {} ;; *) {} ;; esac; fi", sh_quote(line), say("was not found"), say("did not work"))
 }
 
 /// A line that opens something: if it ends badly at once, that is said.
@@ -649,13 +651,17 @@ mod tests {
         std::fs::write(dir.join("dotshell"), "#!/bin/sh\necho \"$@\"\n").unwrap();
         std::fs::set_permissions(dir.join("dotshell"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
-        let said = |line: &str| String::from_utf8(std::process::Command::new("bash").args(["-c", &heard(line)]).env("PATH", &path).stderr(std::process::Stdio::null()).output().unwrap().stdout).unwrap();
+        let said_by = |line: &str, path: &str| String::from_utf8(std::process::Command::new("bash").args(["-c", line]).env("PATH", path).stderr(std::process::Stdio::null()).output().unwrap().stdout).unwrap();
+        let said = |line: &str| said_by(&heard(line), &path);
         assert_eq!(said("fierfox 'a b' # what"), "msg say fierfox was not found\n");
         assert_eq!(said("ls /nowhere"), "msg say ls did not work\n");
         assert_eq!(said("true"), "");
         assert_eq!(said("echo \"it's\"; exit 0"), "it's\n");
         assert_eq!(said("echo 'open"), "msg say echo did not work\n");
-        let said = |line: &str| String::from_utf8(std::process::Command::new("bash").args(["-c", &opened(line, "It's here.pdf")]).env("PATH", &path).stderr(std::process::Stdio::null()).output().unwrap().stdout).unwrap();
+        // (As if five seconds had gone by.)
+        let late = |line: &str| said_by(&format!("SECONDS=7; {}", heard(line)), &path);
+        assert_eq!((late("true"), late("exit 3")), ("msg ended 0 7 true\n".into(), "msg ended 3 7 exit\n".into()));
+        let said = |line: &str| said_by(&opened(line, "It's here.pdf"), &path);
         assert_eq!((said("cd /nowhere && exec true"), said("exec true")), ("msg unopened It's here.pdf\n".into(), String::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }

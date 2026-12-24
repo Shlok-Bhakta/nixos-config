@@ -257,14 +257,17 @@ struct Look {
     over: Vec<(Part, f32)>,
 }
 
+/// After the name of an app on the phone.
+const ON_PHONE: &str = " · iPhone";
+
 fn glyph(app: &str) -> &'static [&'static str] {
     match app.to_lowercase().as_str() {
         "discord" | "messages" | "telegram" | "bluebubbles" | "signal" => art::BUBBLE,
-        "phone" | "kde connect" => art::PHONE,
+        "phone" | "iphone" | "kde connect" => art::PHONE,
         "firefox" | "chromium" => art::INBOX,
         "displays" => art::LAPTOP,
         "drives" => art::bar::STICK,
-        "notes" => art::PAGE,
+        "notes" | "commands" => art::PAGE,
         "windows" => art::APPS,
         "battery" => art::BATTERY,
         "wi-fi" => art::WIFI,
@@ -329,7 +332,13 @@ fn card(text: &mut Text, f: &Face, w: f32, l: &Look) -> (Option<Canvas>, Vec<Hit
     let aw = if f.c.age.is_empty() { 0.0 } else { text.measure(&f.c.age, ast, None).0 };
     let count = if f.stack > 1 { f.stack.min(5) } else { 0 };
     let tag = if count > 0 { 8.0 + count as f32 * 7.0 + 18.0 } else { 0.0 };
-    let (nw, _) = text.draw(&mut pm, SIDE, PAD, app, Style::new(13.0, tint).phase(false), Some(w - SIDE - TAIL - aw - 8.0 - tag));
+    // (And that it is the phone's, for what is on both.)
+    let on = if n.from_phone() { text.measure(ON_PHONE, ast, None).0 } else { 0.0 };
+    let (mut nw, _) = text.draw(&mut pm, SIDE, PAD, app, Style::new(13.0, tint).phase(false), Some(w - SIDE - TAIL - aw - 8.0 - tag - on));
+    if on > 0.0 {
+        text.draw(&mut pm, SIDE + nw, PAD, ON_PHONE, ast, None);
+        nw += on;
+    }
     let chevron = |pm: &mut Canvas, x: f32, y: f32, up: bool, k: f32| {
         let g = if up { art::UNFOLDED } else { art::FOLDED };
         icon_sized(pm, (x - 7.0).round(), (y - 4.0).round(), g, 2.0, 1.0, kit::mix(MUT, FG, k), 0.0);

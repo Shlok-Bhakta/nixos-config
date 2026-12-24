@@ -728,7 +728,7 @@ impl LauncherView {
                 4 => Out::Launcher(Ask::Power("PowerOff")),
                 _ => Out::Launcher(Ask::Power("Hibernate")),
             }),
-            Act::Clip(id) => cx.out.extend([Out::Launcher(Ask::CopyClip(id.clone())), Out::Say("Copied".into())]),
+            Act::Clip(id) => cx.out.push(Out::Launcher(Ask::CopyClip(id.clone()))),
             Act::Focus(address) => cx.out.push(Out::Hypr(format!("hl.dsp.focus({{ window = \"address:{address}\" }})"))),
             // Ctrl+Enter runs a > command in Ghostty instead.
             Act::Shell(c) | Act::Term(c) => {

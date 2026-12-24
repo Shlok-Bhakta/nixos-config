@@ -81,6 +81,7 @@ pub const DEEDS: &[Deed] = &[
     deed("System", "cpu memory ram temperature", art::GEAR, What::Msg("panel open sys")),
     deed("Phone", "iphone", art::PHONE, What::Msg("panel open phone")),
     deed("Notifications", "alerts", art::BELL, What::Msg("panel open notif")),
+    deed("iPhone notifications", "mute silence phone on off", art::PHONE, What::Msg("phone mute")),
     deed("Calendar", "date month week events", CAL, What::Msg("panel open clock")),
     deed("Screenshot", "capture ocr text qr", FRAME, What::After("shot")),
     deed("Record screen", "video film capture", REC, What::After("take")),

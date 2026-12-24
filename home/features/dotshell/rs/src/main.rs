@@ -400,7 +400,7 @@ fn main() {
                 notify::Fact::Notify(mut n) => {
                     if n.app == "Messages" {
                         n.from = imsg::sender(&app.st.imsg, &n.summary);
-                        if n.phone {
+                        if n.phone && !app.st.notifs.phoneless {
                             return imsg::twice::phone(app, n);
                         }
                     }

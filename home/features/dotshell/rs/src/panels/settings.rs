@@ -2387,6 +2387,11 @@ mod tests {
         d.press("details");
         d.settle();
         save(&d, "sound");
+        let mut d = Desk::new("Phone");
+        d.changed(|st| st.notifs.phoneless = true);
+        d.press("details");
+        d.settle();
+        save(&d, "phone");
     }
 
     /// One that knows people by name asks for that too.

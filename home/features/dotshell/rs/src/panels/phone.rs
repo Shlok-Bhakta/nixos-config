@@ -250,6 +250,8 @@ impl Phone {
             ui.advance(h);
         }
 
+        kit::switch(ui, "mute", "iPhone notifications here", !st.notifs.phoneless);
+
         if !p.alerts.is_empty() {
             kit::rule(ui);
             for (i, a) in p.alerts.iter().enumerate() {
@@ -359,6 +361,10 @@ impl Panel for Phone {
                 Some(Out::Spawn(cmd))
             }
             "draft" => None,
+            "mute" => {
+                cx.out.push(Out::Say(cx.st.notifs.mute_phone().into()));
+                None
+            }
             "mirror" => {
                 // dotmirror takes the cable if there is one, else finds the
                 // phone on Wi-Fi; the tailnet address is where to try when

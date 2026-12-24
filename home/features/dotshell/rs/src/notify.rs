@@ -41,7 +41,16 @@ pub struct Notif {
     pub from: Option<crate::imsg::Sender>,
 }
 
+/// What the phone link itself is called where it has something to say.
+pub const IPHONE: &str = "iPhone";
+
 impl Notif {
+    /// One of the phone's own apps has it to say, not the link to the phone (a
+    /// file that came, a network to trust).
+    pub fn from_phone(&self) -> bool {
+        self.phone && self.app != IPHONE
+    }
+
     /// "default" is what a click on the card means, not a button.
     pub fn buttons(&self) -> impl Iterator<Item = &(String, String)> {
         self.actions.iter().filter(|a| a.0 != "default")
@@ -101,6 +110,7 @@ impl Server {
         // Tether brings the iPhone's: they are called what the app there is.
         let phone = hint::<String>(&hints, "x-kde-origin-name").is_some_and(|o| o == "iPhone");
         let app = hint::<String>(&hints, "x-kde-display-appname").filter(|a| phone && !a.is_empty()).unwrap_or(app_name);
+        let app = if app == "Tether" { IPHONE.into() } else { app };
         let n = Notif {
             id,
             app,
