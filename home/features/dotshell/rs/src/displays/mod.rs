@@ -125,6 +125,8 @@ pub struct Displays {
     met: Option<Vec<String>>,
     /// A mode being tried out: whose, what it was before, until when.
     pub trial: Option<(String, Plan, Instant)>,
+    /// Changed in the sheet, and not told to the monitor yet: what it was.
+    pub step: Option<(String, Plan)>,
     /// What the display key has come to, and how often it was pressed.
     pub pick: Option<How>,
     pub taps: u32,
@@ -310,8 +312,13 @@ pub fn ours(id: u32) -> bool {
 pub fn look(app: &mut App) {
     let Some((laptop, others)) = crate::sources::hypr("j/monitors all").map(|t| parse(&t)) else { return };
     let d = &mut app.st.displays;
+    let mut broke = BTreeMap::new();
     if d.met.is_none() {
-        d.plans = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Default::default, |t| read_plans(&t));
+        let read = |f: Option<std::path::PathBuf>| f.and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Default::default, |t| read_plans(&t));
+        d.plans = read(file());
+        // (One was being tried when the last shell ended.)
+        broke = read(tried());
+        d.plans.extend(broke.clone());
     }
     let now: Vec<String> = others.iter().map(|s| s.key.clone()).collect();
     let was = d.met.replace(now.clone());
@@ -325,6 +332,10 @@ pub fn look(app: &mut App) {
         let new: Vec<Screen> = app.st.displays.others.iter().filter(|s| !was.contains(&s.key)).cloned().collect();
         new.iter().for_each(|s| came(&mut app.st, s));
         gone.iter().for_each(|s| went(&mut app.st, s));
+    }
+    if !broke.is_empty() {
+        settled();
+        commit(app);
     }
     crate::privacy::apply(app);
     // (The sheet is another size with one there.)
@@ -410,6 +421,10 @@ pub const TRIAL: Duration = Duration::from_secs(12);
 /// can see to say so.
 pub fn try_out(app: &mut App, key: String, was: Plan) {
     let until = Instant::now() + TRIAL;
+    // (Whoever sees nothing may switch it all off: then it is as it was too.)
+    if let Some(f) = tried() {
+        let _ = std::fs::write(f, write_plans(&BTreeMap::from([(key.clone(), was)])));
+    }
     app.st.displays.trial = Some((key, was, until));
     commit(app);
     let _ = app.lp.insert_source(Timer::from_duration(TRIAL + Duration::from_millis(20)), move |_, _, app: &mut App| {
@@ -420,9 +435,25 @@ pub fn try_out(app: &mut App, key: String, was: Plan) {
     });
 }
 
+fn tried() -> Option<std::path::PathBuf> {
+    file().map(|f| f.with_extension("trial"))
+}
+
+fn settled() {
+    let _ = tried().map(std::fs::remove_file);
+}
+
+/// The sheet went with a step not taken yet: it is not taken.
+pub fn left(app: &mut App) {
+    if let Some((key, was)) = app.st.displays.step.take() {
+        app.st.displays.plans.insert(key, was);
+    }
+}
+
 /// The mode is no good.
 pub fn back(app: &mut App) {
     if let Some((key, was, _)) = app.st.displays.trial.take() {
+        settled();
         app.st.displays.plans.insert(key, was);
         commit(app);
         app.dirty_all();
@@ -440,6 +471,12 @@ fn open(app: &mut App) {
 /// done once the key has been left alone for a moment.
 pub fn key(app: &mut App) {
     if crate::idle::locked() {
+        // (All that is lit may be a television that is off: then there is no
+        // other way to see where the password goes.)
+        if app.st.displays.alone().is_some() {
+            app.st.displays.all_are(How::Extend);
+            commit(app);
+        }
         return;
     }
     if !app.sheet_is(sheet::NAME) {
@@ -486,6 +523,7 @@ pub fn handle(app: &mut App, a: Ask) {
         Ask::Try(key, was) => try_out(app, key, was),
         Ask::Keep => {
             app.st.displays.trial = None;
+            settled();
             app.dirty_all();
         }
         Ask::Back => back(app),

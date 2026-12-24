@@ -75,6 +75,7 @@ struct Sand {
     front: bool,
     /// The compositor has not shown the last frame yet.
     waiting: bool,
+    drew: Instant,
     /// Two fingers' way that is no whole notch yet.
     turned: f64,
     pressed: Option<String>,
@@ -185,6 +186,7 @@ fn window(conn: &Connection, ear: UnixDatagram, small: bool) -> Option<()> {
         exit: false,
         front: false,
         waiting: false,
+        drew: Instant::now(),
         turned: 0.0,
         pressed: None,
         hover: String::new(),
@@ -261,6 +263,7 @@ impl Sand {
         #[allow(irrefutable_let_patterns)]
         let crate::gfx::Canvas::Cpu(pm) = cv else { return };
         self.dirty = false;
+        self.drew = Instant::now();
         let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else { return };
         // Premultiplied RGBA into ARGB8888 (BGRA in memory).
         for (d, s) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
@@ -338,9 +341,10 @@ impl CompositorHandler for Sand {
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, s: &wl_surface::WlSurface, _: u32) {
         if s == self.window.wl_surface() {
-            // (Hidden for a while: what is left is another time by now.)
+            // (Drawn again when what it shows changes; at once if it was out
+            // of sight for a while and is behind.)
             self.waiting = false;
-            self.dirty = true;
+            self.dirty |= self.drew.elapsed() > Duration::from_millis(1100) && self.face.next(wall(), Instant::now(), self.front).is_some();
         }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}

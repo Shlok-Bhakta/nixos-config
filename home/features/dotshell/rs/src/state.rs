@@ -22,6 +22,7 @@ pub struct State {
     pub opening: Option<crate::tip::Opening>,
     /// What the keys do for now, if not what they always do.
     pub mode: Option<String>,
+    pub submap: bool,
     /// The window that had the focus last, as Hyprland's events call it.
     pub front: String,
     /// Notifications: held, toasts, quiet, the day's log.

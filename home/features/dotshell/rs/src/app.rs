@@ -464,6 +464,7 @@ impl App {
         }
         if kind == Kind::Sheet {
             self.back = None;
+            crate::displays::left(self);
         }
         if had && matches!(kind, Kind::Launcher | Kind::Sheet | Kind::Idle) {
             self.hushed = Some(Instant::now());
@@ -1109,7 +1110,7 @@ impl App {
         if let Some(m) = ms {
             let t = self.lp.insert_source(Timer::from_duration(Duration::from_millis(m)), |_, _, app: &mut App| {
                 app.tip_timer = None;
-                if app.st.mode.is_some() { crate::tip::remind(app) } else { app.close_kind(Kind::Tip) }
+                if app.st.submap && app.st.mode.is_some() { crate::tip::remind(app) } else { app.close_kind(Kind::Tip) }
                 TimeoutAction::Drop
             });
             self.tip_timer = t.ok();
@@ -1140,6 +1141,7 @@ impl App {
             critical: false,
             resident: false,
             transient: false,
+            asked: false,
             timeout: (q["timeout"].as_u64().unwrap_or(60) * 1000) as i32,
             tag: None,
             phone: false,
@@ -1231,8 +1233,6 @@ impl App {
                     crate::tip::say(self, "No screenshot to save");
                 }
             }
-            // (A path may have spaces in it.)
-            ["mark", path @ ..] if !path.is_empty() => crate::contact::file::mark(self, &path.join(" "), &focused),
             // The display key; again, the next of its four.
             ["displays"] => crate::displays::key(self),
             // The brightness keys while the laptop's own screen is dark.

@@ -613,6 +613,9 @@ fn finish(st: &mut State, t: &Timer) {
         critical,
         resident: false,
         transient: false,
+        // (A round's own beginning is not held back by it; what is quiet
+        // stays so.)
+        asked: !critical && !st.notifs.held(),
         timeout: if critical { 0 } else { 8000 },
         tag: Some("dotshell-timer".into()),
         ..Default::default()

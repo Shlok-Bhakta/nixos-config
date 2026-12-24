@@ -220,6 +220,7 @@ impl Data {
         self.peek_text.clear();
         self.look_want.clear();
         self.look = None;
+        seek::stop();
         // Windows come and go; the next look reads them afresh.
         self.windows.clear();
         self.tabs.clear();

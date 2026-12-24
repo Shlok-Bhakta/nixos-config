@@ -161,6 +161,9 @@ pub struct LauncherView {
     answer: Option<Answer>,
     /// One of the sums under it is chosen.
     chose: bool,
+    /// Enter came before what was found: the first of that is meant, and
+    /// whether with Alt.
+    eager: Option<bool>,
     /// Where the sheet is on the surface, and its width.
     origin: (f32, f32),
     /// Top margin: the sheet sits 40% of the way down the screen.
@@ -313,6 +316,7 @@ impl LauncherView {
             tint: MAUVE,
             answer: None,
             chose: false,
+            eager: None,
             origin: (0.0, 0.0),
             top: 0.0,
             sheet_w: 1080.0,
@@ -601,6 +605,7 @@ impl LauncherView {
 
     fn typed(&mut self, cx: &mut Cx) {
         self.chose = false;
+        self.eager = None;
         self.sel = 0;
         self.first = 0;
         // A prefix typed (or pasted) first into one of the first two lists
@@ -637,6 +642,11 @@ impl LauncherView {
     fn enter(&mut self, cx: &mut Cx, alt: bool) {
         self.alt = alt;
         let mode = cx.st.launcher.mode;
+        // (What is listed is still what was found for something else.)
+        if mode == Mode::Files && cx.st.launcher.files_for != self.input {
+            self.eager = Some(alt);
+            return;
+        }
         if mode == Mode::Calc && !self.input.trim().is_empty() && !self.chose {
             // (Half a sum has none: nor is an old one meant.)
             let Some(a) = self.answer.clone() else { return };
@@ -1311,6 +1321,10 @@ impl View for LauncherView {
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         use crate::ui::anim::{hypr, t};
         self.sync(cx);
+        if let Some(alt) = self.eager.filter(|_| cx.st.launcher.mode == Mode::Files && cx.st.launcher.files_for == self.input) {
+            self.eager = None;
+            self.enter(cx, alt);
+        }
         let since = *self.since.get_or_insert(cx.now);
         // A quick fade while it drops into place on Hyprland's curve: whole
         // pixel shifts only (scaling a sheet this size costs a frame's time).
@@ -1542,7 +1556,17 @@ mod tests {
         assert_eq!((cx.st.launcher.mode, v.input.as_str()), (Mode::Files, "lamp"));
         assert!(cx.out.iter().any(|o| matches!(o, Out::Launcher(Ask::Files(q, true)) if q == "lamp")));
         let hits = vec![Hit { path: "/home/someone/shell/lamp.rs".into(), line: None, lit: vec![0, 1, 2, 3] }, Hit { path: "/home/someone/shell/night.rs".into(), line: Some((41, "let lamp = Lamp::new(WARM);".into())), lit: vec![] }];
+        // Enter before anything was found waits for that, once.
+        cx.st.launcher.files = vec![Hit { path: "/home/someone/other".into(), line: None, lit: vec![] }];
+        cx.out.clear();
+        v.enter(&mut cx, false);
+        assert!(cx.out.is_empty() && v.eager == Some(false));
         cx.st.launcher.apply(Fact::Files("lamp".into(), hits.clone()));
+        let mut pm = Canvas::new(1080, SHEET_H as u32).unwrap();
+        v.size(&mut cx);
+        v.draw(&mut cx, &mut pm);
+        assert!(cx.out.iter().any(|o| format!("{o:?}").contains("lamp.rs")) && v.eager.is_none());
+        cx.out.clear();
         v.sync(&mut cx);
         assert_eq!(cx.st.launcher.inside_want.1, 0);
         cx.st.launcher.apply(Fact::Inside("/home/someone/shell/lamp.rs".into(), 0, "// A lamp\nuse crate::night;\n\npub struct Lamp {\n    on: bool,\n}".into()));

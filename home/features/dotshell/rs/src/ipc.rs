@@ -64,7 +64,7 @@ pub fn read(stream: &UnixStream) -> Option<String> {
     stream.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok()?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).ok()?;
-    Some(line.trim_end().to_string())
+    Some(line.trim_end_matches(['\n', '\r']).to_string())
 }
 
 /// `dotshell dialog --title T --body B --accept A --reject R --timeout S`:

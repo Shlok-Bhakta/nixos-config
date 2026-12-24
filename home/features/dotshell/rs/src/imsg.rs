@@ -1003,9 +1003,10 @@ pub fn start(send: impl Fn(Imsg) + Send + 'static) {
                     rename(&mut st);
                     let chat = of(&mut st.threads, &chat).map_or(chat, |t| t.thread.clone());
                     if let Some(m) = msg.as_ref() {
-                        // (A heart on something is announced as well.)
-                        let text = if reaction(m) { written(m) } else { body(m) };
-                        if let Some(from) = m["handle"]["address"].as_str().filter(|_| !text.is_empty() && m["isFromMe"].as_bool() != Some(true)) {
+                        // (Not a heart on something: that is not announced
+                        // here, so the phone's own word of it is shown.)
+                        let text = body(m);
+                        if let Some(from) = m["handle"]["address"].as_str().filter(|_| !text.is_empty() && !reaction(m) && m["isFromMe"].as_bool() != Some(true)) {
                             let h = Heard { who: book.who(from), text, chat: chat.clone(), at: m["dateCreated"].as_i64().unwrap_or(0) / 1000 };
                             if st.heard.last() != Some(&h) {
                                 st.heard.push(h);

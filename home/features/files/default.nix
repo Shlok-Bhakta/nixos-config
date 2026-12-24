@@ -26,7 +26,12 @@ let
       for f; do
         files+=("$(realpath -s -- "''${f#file://}")")
       done
-      if nvim --server "$sock" --remote-expr 1 > /dev/null 2>&1; then
+      there=0
+      timeout 2 nvim --server "$sock" --remote-expr 1 > /dev/null 2>&1 || there=$?
+      if [ "$there" = 124 ]; then
+        # (It is there but waits for an answer: beside it, then.)
+        exec ghostty --title=Neovim -e nvim "''${line[@]}" "''${files[@]}"
+      elif [ "$there" = 0 ]; then
         [ "''${#files[@]}" = 0 ] || nvim --server "$sock" --remote "''${files[@]}"
         [ "''${#line[@]}" = 0 ] || nvim --server "$sock" --remote-expr "execute('normal! ''${line[1]}Gzz')" > /dev/null
         hyprctl dispatch 'hl.dsp.focus({ window = "title:^Neovim$" })' > /dev/null

@@ -36,6 +36,8 @@ pub struct Notifs {
     /// says only whose it is (`veiled`).
     pub quiet: bool,
     pub veiled: bool,
+    /// Nor does anything while others see the screen (privacy.rs).
+    seen: bool,
     /// Nor does anything while a round of focus lasts (timer.rs), and so many
     /// have come since it began.
     focusing: bool,
@@ -221,7 +223,7 @@ impl Notifs {
             return;
         }
         // Nothing to show and nothing to keep.
-        if n.transient && (self.quiet || self.focusing) && !n.critical {
+        if n.transient && self.still() == 2 && !n.critical && !n.asked {
             self.outbox.push(Ask::Closed(n.id, EXPIRED));
             return;
         }
@@ -260,12 +262,12 @@ impl Notifs {
     /// Show `id` as a toast, in slot `at` when it replaces one already showing.
     fn show(&mut self, id: u32, at: i32, now: Instant) {
         let Some(n) = self.get(id) else { return };
-        let (critical, transient) = (n.critical, n.transient);
+        let (critical, transient, asked) = (n.critical, n.transient, n.asked);
         let life = Self::life(n);
-        if self.focusing && !critical && !transient {
+        if self.focusing && !critical && !transient && !asked {
             self.held_back += 1;
         }
-        if (self.quiet || self.focusing) && !critical || self.watching && !transient && !critical {
+        if self.still() == 2 && !critical && !asked || self.watching && !transient && !critical {
             return;
         }
         let crit = |t: &u32| self.get(*t).map_or(false, |n| n.critical);
@@ -406,7 +408,12 @@ impl Notifs {
 
     /// How still it is: 0 all, 1 private, 2 quiet.
     pub fn still(&self) -> u8 {
-        if self.quiet || self.focusing { 2 } else { self.veiled.into() }
+        if self.quiet || self.focusing || self.seen { 2 } else { self.veiled.into() }
+    }
+
+    /// Quiet for another reason than a round of focus.
+    pub fn held(&self) -> bool {
+        self.quiet || self.seen
     }
 
     /// A round of focus begins, or is over.
@@ -415,6 +422,11 @@ impl Notifs {
             self.held_back = 0;
         }
         self.focusing = on;
+    }
+
+    /// The screen is shared, filmed or on a wall from now on; or no longer.
+    pub fn watched(&mut self, on: bool) {
+        self.seen = on;
     }
 
     /// So many came meanwhile, and it is over.
@@ -442,6 +454,10 @@ impl Notifs {
     pub fn hush(&mut self) {
         // (For this round: they come again.)
         if std::mem::take(&mut self.focusing) {
+            return;
+        }
+        // (So they do while the screen is shared, if that is wanted.)
+        if std::mem::take(&mut self.seen) && !self.quiet {
             return;
         }
         (self.veiled, self.quiet) = (!self.veiled && !self.quiet, self.veiled && !self.quiet);
@@ -631,6 +647,42 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn what_was_chosen_by_hand_outlasts_a_shared_screen() {
+        let mut nf = Notifs::default();
+        nf.watched(true);
+        assert_eq!(nf.still(), 2);
+        nf.watched(false);
+        assert_eq!(nf.still(), 0);
+        // Switched off meanwhile: off, then and after.
+        nf.quiet = true;
+        nf.watched(true);
+        nf.hush();
+        assert_eq!(nf.still(), 0);
+        nf.watched(false);
+        assert_eq!(nf.still(), 0);
+        // And on.
+        nf.watched(true);
+        nf.hush();
+        assert_eq!(nf.still(), 0);
+        nf.hush();
+        nf.hush();
+        nf.watched(false);
+        assert_eq!((nf.still(), nf.quiet), (2, true));
+    }
+
+    #[test]
+    fn an_answer_comes_also_when_others_are_held() {
+        let (mut nf, t) = (Notifs::default(), Instant::now());
+        nf.focus(true);
+        nf.incoming(Notif { transient: true, ..one(1, "Drives", 1000) }, t);
+        nf.incoming(one(2, "Mail", 1000), t);
+        assert!(nf.toasts.is_empty());
+        nf.incoming(Notif { transient: true, asked: true, ..one(3, "Drives", 1000) }, t);
+        nf.incoming(Notif { asked: true, ..one(4, "Timer", 1000) }, t);
+        assert_eq!((nf.toasts.clone(), nf.missed()), (vec![4, 3], 1));
     }
 
     #[test]

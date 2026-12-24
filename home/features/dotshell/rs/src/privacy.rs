@@ -26,8 +26,8 @@ pub struct Privacy {
     /// Apps holding a camera device open themselves (PipeWire's own hold
     /// is in `pw`).
     pub direct: Vec<String>,
-    /// Quiet as it was before a screen share turned it on.
-    quiet_before: Option<bool>,
+    /// Others see the screen as well.
+    watched: bool,
 }
 
 impl Privacy {
@@ -129,16 +129,10 @@ pub fn apply(app: &mut App) {
     // (Filming it is no different: what comes up would be in it.)
     let sharing = !p.screen().is_empty() || app.st.bar.film.is_some();
     // (So is a picture that is on a wall as well.)
-    match (sharing || app.st.displays.mirrored(), p.quiet_before) {
-        (true, None) => {
-            p.quiet_before = Some(app.st.notifs.quiet);
-            app.st.notifs.quiet = true;
-        }
-        (false, Some(was)) => {
-            p.quiet_before = None;
-            app.st.notifs.quiet = was;
-        }
-        _ => {}
+    // (Only as it begins and ends: what is done by hand meanwhile stays.)
+    let watched = sharing || app.st.displays.mirrored();
+    if std::mem::replace(&mut p.watched, watched) != watched {
+        app.st.notifs.watched(watched);
     }
     let p = &app.st.privacy;
     app.st.bar.privacy = [!p.mic().is_empty(), !p.camera().is_empty(), sharing];

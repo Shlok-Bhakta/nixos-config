@@ -61,12 +61,23 @@ pub fn say(app: &mut App, text: &str) {
 /// The keys mean something else for now (hyprland.lua's service mode): what
 /// they do is there until they mean what they did.
 pub fn mode(app: &mut App, keys: Option<String>) {
-    app.st.mode = keys.filter(|k| !k.is_empty() && !crate::idle::locked());
-    if app.st.mode.is_some() { remind(app) } else { app.untip() }
+    app.st.mode = keys.filter(|k| !k.is_empty());
+    remind(app);
+}
+
+/// They do now, or no longer. (What they do is told by another way, and may
+/// come before this or only after it is over again.)
+pub fn submap(app: &mut App, on: bool) {
+    let had = std::mem::replace(&mut app.st.submap, on);
+    if on {
+        remind(app);
+    } else if had && app.st.mode.take().is_some() {
+        app.untip();
+    }
 }
 
 pub fn remind(app: &mut App) {
-    if let Some(keys) = app.st.mode.clone() {
+    if let Some(keys) = app.st.mode.clone().filter(|_| app.st.submap && !crate::idle::locked()) {
         let (x, monitor) = (middle(app), app.st.bar.focused.clone());
         app.note(monitor, keys, x, Some(600_000));
     }

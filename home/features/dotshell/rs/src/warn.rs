@@ -288,11 +288,21 @@ pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
             let mut cmd = vec!["systemctl"];
             cmd.extend(u.user.then_some("--user"));
             cmd.extend(["restart", &u.name]);
-            crate::sources::spawn(&cmd);
-            crate::machine::recheck();
+            // (If it fails again that is news again; and some take a while to.)
+            st.warn.down.iter_mut().for_each(|d| {
+                d.remove(&u.name);
+            });
+            let cmd: Vec<String> = cmd.into_iter().map(String::from).collect();
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).status();
+                for s in [1, 10] {
+                    std::thread::sleep(std::time::Duration::from_secs(s));
+                    crate::machine::recheck();
+                }
+            });
         }
         ("log", Some(u)) => in_terminal(&format!("journalctl {}-b -e -n 200 -u '{}'", if u.user { "--user " } else { "" }, u.name.replace('\'', ""))),
-        ("log", None) => in_terminal("journalctl -b -e -n 200 -u disk-health.service"),
+        ("log", None) => in_terminal("journalctl -b -e -n 200 -u disk-health.service -u 'btrfs-scrub@*'"),
         _ => {}
     }
     None

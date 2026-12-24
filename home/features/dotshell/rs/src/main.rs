@@ -389,7 +389,10 @@ fn main() {
                     }
                     app.st.notifs.incoming(n, std::time::Instant::now())
                 }
-                notify::Fact::Close(id) => app.st.notifs.close(id, notifs::CLOSED),
+                notify::Fact::Close(id) => {
+                    imsg::twice::closed(app, id);
+                    app.st.notifs.close(id, notifs::CLOSED)
+                }
             },
             Msg::Launcher(launcher::Fact::Noted(text, at)) => warn::noted(&mut app.st, text, at),
             Msg::Launcher(f) => app.st.launcher.apply(f),
@@ -447,6 +450,13 @@ fn main() {
                             take::hush(app);
                             contact::capture::ask(app, stream, contact::What::Film);
                         }
+                        continue;
+                    }
+                    // (A path is what it is, whatever spaces are in it.)
+                    if let Some(path) = line.strip_prefix("mark ") {
+                        let focused = app.st.bar.focused.clone();
+                        contact::file::mark(app, path, &focused);
+                        ipc::reply(&stream, "ok");
                         continue;
                     }
                     let words: Vec<String> = line.split_whitespace().map(String::from).collect();
@@ -643,8 +653,8 @@ fn hypr_events(app: &mut App) -> bool {
             if matches!(ev, "workspacev2" | "activespecialv2") {
                 bench::back(app);
             }
-            if ev == "submap" && arg.is_empty() && app.st.mode.is_some() {
-                tip::mode(app, None);
+            if ev == "submap" {
+                tip::submap(app, !arg.is_empty());
             }
             if matches!(ev, "openwindow" | "activewindowv2") {
                 tip::event(app, ev, arg);

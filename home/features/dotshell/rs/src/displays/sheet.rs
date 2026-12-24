@@ -200,6 +200,7 @@ impl Sheet {
             _ => Some((s.key.clone(), before)),
         };
         self.later = Some((cx.now + STEPS, was));
+        d.step.get_or_insert((s.key.clone(), before));
         cx.out.push(Out::Wake(STEPS.as_millis() as u64 + 10));
         cx.out.push(Out::Changed);
     }
@@ -207,6 +208,7 @@ impl Sheet {
     /// What waited for the last step.
     fn due(&mut self, cx: &mut Cx) {
         if let Some((_, was)) = self.later.take_if(|l| cx.now >= l.0) {
+            cx.st.displays.step = None;
             let trial = cx.st.displays.trial.as_ref().map(|t| (t.0.clone(), t.1));
             cx.out.push(Out::Displays(match was {
                 // (Tried again within a trial: back is back to before both.)
@@ -588,6 +590,11 @@ impl View for Sheet {
         match k.code {
             keys::ESC if trial => cx.out.push(Out::Displays(Ask::Back)),
             keys::ESC => cx.out.push(Out::Close),
+            // A step not taken yet is, now.
+            keys::ENTER | keys::KPENTER | keys::SPACE if self.later.is_some() => {
+                self.later.iter_mut().for_each(|l| l.0 = cx.now);
+                self.due(cx);
+            }
             keys::ENTER | keys::KPENTER if trial => cx.out.push(Out::Displays(Ask::Keep)),
             keys::ENTER | keys::KPENTER | keys::SPACE => match (cx.st.displays.pick.or(self.hot), at) {
                 (Some(how), None) if is.is_some() => self.choose(cx, how),
@@ -765,6 +772,15 @@ mod tests {
         d.key(keys::ENTER, false);
         d.key(keys::ESC, false);
         assert_eq!(d.asks(), ["Displays(Back)", "Displays(Keep)", "Displays(Back)"]);
+        // Enter does not wait for the pause after a step, nor lose it.
+        d.st.displays.trial = None;
+        let was = d.plan();
+        d.with(|v, cx| v.step(cx, Line::Size, 1));
+        assert_eq!(d.st.displays.step, Some((d.st.displays.others[0].key.clone(), was)));
+        d.with(|v, cx| v.key(cx, &Key { code: keys::ENTER, ..Default::default() }));
+        let asked = std::mem::take(&mut d.asked);
+        assert!(asked.iter().any(|o| matches!(o, Out::Displays(Ask::Try(_, p)) if *p == was)) && !asked.iter().any(|o| matches!(o, Out::Close)), "{asked:?}");
+        assert_eq!(d.st.displays.step, None);
     }
 
     #[test]

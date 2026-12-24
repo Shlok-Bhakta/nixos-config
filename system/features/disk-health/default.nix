@@ -25,10 +25,16 @@ let
           bad=1
         fi
       done
-      if ! btrfs device stats --check /; then
+      # btrfs counts its errors for good, also those it has put right since:
+      # only more of them than the last time are news.
+      last="$STATE_DIRECTORY/btrfs"
+      stats=$(btrfs device stats /)
+      echo "$stats"
+      if ! btrfs device stats --check / > /dev/null && [ "$stats" != "$(cat "$last" 2> /dev/null)" ]; then
         echo "btrfs has met errors on this disk"
         bad=1
       fi
+      echo "$stats" > "$last"
       exit "$bad"
     '';
   };
@@ -38,6 +44,7 @@ in
     description = "Ask the disk how it is";
     serviceConfig = {
       Type = "oneshot";
+      StateDirectory = "disk-health";
       ExecStart = "${disk-health}/bin/disk-health";
       Nice = 19;
       IOSchedulingClass = "idle";
@@ -59,4 +66,7 @@ in
     interval = "monthly";
     fileSystems = [ "/" ];
   };
+  # Closing the lid ends one that runs, and it says 1 then. (What it could not
+  # put right is 3.)
+  systemd.services."btrfs-scrub@".serviceConfig.SuccessExitStatus = 1;
 }

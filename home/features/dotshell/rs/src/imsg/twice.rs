@@ -39,6 +39,11 @@ pub fn phone(app: &mut App, n: Notif) {
     }
 }
 
+/// Read on the phone meanwhile: nothing to show any more.
+pub fn closed(app: &mut App, id: u32) {
+    app.st.twice.held.retain(|h| h.2.id != id);
+}
+
 /// Lets go of those the Mac has told of, and shows those it had its time for.
 pub fn settle(app: &mut App, late: bool) {
     let st = &mut app.st;

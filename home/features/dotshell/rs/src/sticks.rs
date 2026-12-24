@@ -36,6 +36,8 @@ pub struct Stick {
     /// It is switched off once put away. (A card's reader is not: it stays,
     /// and would be gone until the next start.)
     pub off: bool,
+    /// What was free on it when it came, in words.
+    pub room: String,
 }
 
 #[derive(Default)]
@@ -173,7 +175,13 @@ pub fn start(h: &LoopHandle<'static, App>) {
             let Ok(mut on) = MessageStream::for_match_rule(rule, &c, Some(128)).await else { return };
             let mut was = None;
             loop {
-                let now = look(&c).await;
+                let mut now = look(&c).await;
+                // (Asked once, and here: a large one that is slow, or busy
+                // being written to, takes seconds to say.)
+                for s in now.iter_mut().flatten() {
+                    let had = was.iter().flatten().find(|w: &&Stick| w.drive == s.drive).map(|w| w.room.clone());
+                    s.room = had.or_else(|| s.parts.first().and_then(|p| free(&p.1))).unwrap_or_default();
+                }
                 if now.is_some() && now != was {
                     if tx.send(Fact::There(now.clone().unwrap_or_default())).is_err() {
                         return;
@@ -204,14 +212,14 @@ fn free(mount: &str) -> Option<String> {
     (all > 0.0).then(|| format!("{} of {} free", say(free), say(all)))
 }
 
-fn say(st: &mut State, drive: &str, summary: String, body: String, actions: &[(&str, &str)], timeout: i32) {
+fn say(st: &mut State, drive: &str, summary: String, body: String, actions: &[(&str, &str)], timeout: i32, asked: bool) {
     let about = &mut st.sticks.about;
     let i = about.iter().position(|d| d == drive).unwrap_or_else(|| {
         about.push(drive.into());
         about.len() - 1
     });
     let actions = actions.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect();
-    let n = Notif { id: BASE + i as u32, app: "Drives".into(), summary, body, actions, transient: true, timeout, ..Default::default() };
+    let n = Notif { id: BASE + i as u32, app: "Drives".into(), summary, body, actions, transient: true, asked, timeout, ..Default::default() };
     st.notifs.incoming(n, Instant::now());
 }
 
@@ -221,17 +229,16 @@ pub fn heard(st: &mut State, f: Fact) {
             let had = st.sticks.list.replace(list.clone());
             // (Not of those that were there before the shell.)
             for s in list.iter().filter(|s| had.as_ref().is_some_and(|h| !h.iter().any(|o| o.drive == s.drive))) {
-                let room = s.parts.first().and_then(|p| free(&p.1)).unwrap_or_default();
-                say(st, &s.drive, s.name.clone(), room, &[("open", "Open"), ("eject", "Eject")], 6000);
+                say(st, &s.drive, s.name.clone(), s.room.clone(), &[("open", "Open"), ("eject", "Eject")], 6000, false);
             }
         }
         Fact::Gone(s, r) => {
             st.sticks.leaving.retain(|d| *d != s.drive);
             match r {
-                Ok(()) => say(st, &s.drive, format!("{} can be unplugged", s.name), "Everything is written".into(), &[], 5000),
+                Ok(()) => say(st, &s.drive, format!("{} can be unplugged", s.name), "Everything is written".into(), &[], 5000, true),
                 Err(who) => {
                     let who = if who.is_empty() { "Something still has a file open on it".into() } else { format!("Still open in {who}") };
-                    say(st, &s.drive, format!("{} is in use", s.name), who, &[("eject", "Try again")], 10_000);
+                    say(st, &s.drive, format!("{} is in use", s.name), who, &[("eject", "Try again")], 10_000, true);
                 }
             }
         }
@@ -257,7 +264,7 @@ fn eject(st: &mut State, drive: &str) {
         return;
     }
     st.sticks.leaving.push(s.drive.clone());
-    say(st, &s.drive, format!("Ejecting {}", s.name), "Leave it in until the last of it is written".into(), &[], 0);
+    say(st, &s.drive, format!("Ejecting {}", s.name), "Leave it in until the last of it is written".into(), &[], 0, true);
     sign(st);
     if let Some(tell) = TELL.get().cloned() {
         std::thread::spawn(move || {
@@ -277,8 +284,7 @@ pub fn click(st: &mut State) {
         return eject(st, &one.drive);
     }
     for s in list {
-        let room = s.parts.first().and_then(|p| free(&p.1)).unwrap_or_default();
-        say(st, &s.drive, s.name.clone(), room, &[("eject", "Eject"), ("open", "Open")], 10_000);
+        say(st, &s.drive, s.name.clone(), String::new(), &[("eject", "Eject"), ("open", "Open")], 10_000, true);
     }
 }
 

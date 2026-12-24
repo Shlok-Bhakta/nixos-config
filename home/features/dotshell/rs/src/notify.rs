@@ -27,6 +27,8 @@ pub struct Notif {
     pub resident: bool,
     /// Toast only, never kept in the panel.
     pub transient: bool,
+    /// An answer to what was just asked for: shown also while others are held.
+    pub asked: bool,
     /// ms as sent: -1 = ours, 0 = never.
     pub timeout: i32,
     /// x-canonical-private-synchronous: a newer one with the tag replaces it.
@@ -108,6 +110,7 @@ impl Server {
             critical: urgency == 2,
             resident: hint::<bool>(&hints, "resident").unwrap_or(false),
             transient: hint::<bool>(&hints, "transient").unwrap_or(false),
+            asked: false,
             timeout: expire_timeout,
             tag: hint::<String>(&hints, "x-canonical-private-synchronous").filter(|t| !t.is_empty()),
             phone,

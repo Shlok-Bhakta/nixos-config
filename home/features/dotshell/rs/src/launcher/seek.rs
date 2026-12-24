@@ -132,21 +132,42 @@ pub fn files(q: &str, first: bool) -> Option<Vec<Hit>> {
     let args = ["-n", "-S", "-F", "--null", "--no-heading", "--with-filename", "--color=never", "--max-count=2", "--max-filesize=1M", "--max-columns=400"];
     let mut rg = quietly("rg").args(args).args(NOT_IN.iter().flat_map(|g| ["-g", g])).args(["--", q.trim(), root.as_str()]).stdout(Stdio::piped()).spawn().ok()?;
     let mut lines = vec![];
+    let pipe = rg.stdout.take();
     let since = Instant::now();
-    if let Some(pipe) = rg.stdout.take() {
-        for l in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
-            lines.extend(line_of(&String::from_utf8_lossy(&l)));
-            if lines.len() >= 4 * LINES || since.elapsed() > Duration::from_secs(2) || !still() {
-                break;
-            }
-        }
-    }
-    let _ = rg.kill();
-    let _ = rg.wait();
+    read(rg, pipe, || since.elapsed() < Duration::from_secs(2) && still(), |l| {
+        lines.extend(line_of(l));
+        lines.len() < 4 * LINES
+    });
     // What was worked on last is what is looked for.
     lines.sort_by_cached_key(|h| (std::cmp::Reverse(changed(&h.path)), h.path.clone(), h.line.as_ref().map(|l| l.0)));
     out.extend(lines.into_iter().take(LINES));
     still().then_some(out)
+}
+
+/// Its lines (it says nothing while it finds nothing, so it is ended from
+/// beside it), for as long as they are taken and `on`; then it is ended.
+fn read(mut child: std::process::Child, pipe: Option<std::process::ChildStdout>, on: impl Fn() -> bool + Sync, mut take: impl FnMut(&str) -> bool) {
+    let over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !over.load(Ordering::SeqCst) && on() {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let _ = child.kill();
+        });
+        for l in pipe.into_iter().flat_map(|p| BufReader::new(p).split(b'\n').map_while(Result::ok)) {
+            if !take(&String::from_utf8_lossy(&l)) || !on() {
+                break;
+            }
+        }
+        over.store(true, Ordering::SeqCst);
+    });
+    let _ = child.wait();
+}
+
+/// Nobody looks any more.
+pub fn stop() {
+    ASKED.fetch_add(1, Ordering::SeqCst);
 }
 
 /// A file from a little before this line, if it is text.
@@ -205,7 +226,8 @@ pub fn show(tab: &str) {
 
 /// Today's page by the vault's own settings: its folder, and the day as
 /// moment.js writes it (only what such a name is made of).
-fn page(settings: &serde_json::Value, t: i64) -> String {
+/// None if that has something in it which is not known here.
+fn page(settings: &serde_json::Value, t: i64) -> Option<String> {
     let set = |k: &str| settings[k].as_str().map(str::trim).filter(|s| !s.is_empty());
     let day = crate::when::local(t);
     let format = set("format").unwrap_or("YYYY-MM-DD");
@@ -223,6 +245,7 @@ fn page(settings: &serde_json::Value, t: i64) -> String {
         ("dddd", week.into()),
         ("ddd", week[..3].into()),
         ("DD", format!("{:02}", day.day)),
+        ("Do", format!("{}{}", day.day, match day.day { 1 | 21 | 31 => "st", 2 | 22 => "nd", 3 | 23 => "rd", _ => "th" })),
         ("D", day.day.to_string()),
     ];
     let (mut out, mut rest) = (String::new(), format);
@@ -231,15 +254,17 @@ fn page(settings: &serde_json::Value, t: i64) -> String {
             (out, rest) = (out + said, after);
         } else if let Some((k, v)) = tokens.iter().find(|t| rest.starts_with(t.0)) {
             (out, rest) = (out + v, &rest[k.len()..]);
+        } else if c.is_ascii_alphabetic() {
+            return None;
         } else {
             out.push(c);
             rest = &rest[c.len_utf8()..];
         }
     }
-    match set("folder") {
+    Some(match set("folder") {
         Some(f) => format!("{}/{out}.md", f.trim_matches('/')),
         None => format!("{out}.md"),
-    }
+    })
 }
 
 /// What a note of this name is called as a file.
@@ -251,7 +276,7 @@ fn filename(title: &str) -> String {
 /// Puts a line at the end of today's page; where that is.
 pub fn jot(vault: &Path, text: &str, t: i64) -> std::io::Result<PathBuf> {
     let settings = std::fs::read(vault.join(".obsidian/daily-notes.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let file = vault.join(page(&settings, t));
+    let file = vault.join(page(&settings, t).ok_or(std::io::ErrorKind::Unsupported)?);
     if let Some(d) = file.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -294,6 +319,25 @@ mod tests {
     }
 
     #[test]
+    fn one_that_finds_nothing_is_ended_too() {
+        let mut long = Command::new("sleep").arg("20").stdout(Stdio::piped()).spawn().unwrap();
+        let pipe = long.stdout.take();
+        let (since, mut said) = (Instant::now(), 0);
+        read(long, pipe, || since.elapsed() < Duration::from_millis(200), |_| {
+            said += 1;
+            true
+        });
+        assert!(since.elapsed() < Duration::from_secs(2) && said == 0);
+        let mut quick = Command::new("printf").arg("a\nb\nc\n").stdout(Stdio::piped()).spawn().unwrap();
+        let pipe = quick.stdout.take();
+        read(quick, pipe, || true, |_| {
+            said += 1;
+            said < 2
+        });
+        assert_eq!(said, 2);
+    }
+
+    #[test]
     fn what_ripgrep_says_is_read() {
         let h = line_of("/a b/c.rs\x0012:    let x: u8 = 1;").unwrap();
         assert_eq!((h.path.as_str(), h.line), ("/a b/c.rs", Some((12, "let x: u8 = 1;".into()))));
@@ -313,10 +357,12 @@ mod tests {
     #[test]
     fn todays_page_is_where_obsidian_has_it() {
         let t = crate::when::make(2026, 11, 4, 16);
-        let p = |v| page(&v, t);
+        let p = |v| page(&v, t).unwrap_or_default();
         assert_eq!(p(serde_json::Value::Null), "2026-12-04.md");
         assert_eq!(p(serde_json::json!({"folder": "Journal/", "format": "YYYY/MM MMMM/ddd D"})), "Journal/2026/12 December/Fri 4.md");
         assert_eq!(p(serde_json::json!({"folder": "", "format": "[Day] DD.MM.YY dddd"})), "Day 04.12.26 Friday.md");
+        assert_eq!(p(serde_json::json!({"format": "MMMM Do, YYYY"})), "December 4th, 2026.md");
+        assert_eq!(page(&serde_json::json!({"format": "gggg-[W]ww"}), t), None, "no page of another name is begun");
     }
 
     #[test]

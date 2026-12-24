@@ -865,7 +865,7 @@ local function brightness(way, by)
 end
 bind("XF86MonBrightnessUp", brightness("up", "5%+"), "Media: Brightness", mediaRepeat)
 bind("XF86MonBrightnessDown", brightness("down", "5%-"), "Media: Brightness", mediaRepeat)
-bind("XF86Display", hl.dsp.exec_cmd("dotshell msg displays"), "Media: Displays")
+bind("XF86Display", hl.dsp.exec_cmd("dotshell msg displays"), "Media: Displays", mediaOnce)
 bind("XF86WLAN", hl.dsp.exec_cmd("bash " .. fnKeys .. " wifi"), "Media: Wi-Fi", mediaOnce)
 bind("XF86Tools", hl.dsp.exec_cmd("dotshell msg panel toggle Settings"), "Media: Settings")
 bind("XF86Bluetooth", hl.dsp.exec_cmd("bash " .. fnKeys .. " bluetooth"), "Media: Bluetooth", mediaOnce)

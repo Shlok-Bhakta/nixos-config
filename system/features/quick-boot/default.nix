@@ -20,6 +20,11 @@ in
       [ "$(${pkgs.coreutils}/bin/readlink "${state}/gcroots/current-home")" != ${generation} ] ||
         [ "$(${pkgs.coreutils}/bin/cat "${state}/finished" 2> /dev/null)" != ${generation} ]
     '';
+    # (Until they all are: one that broke off half way is not to be taken for
+    # finished by the generation that was there before it either.)
+    ExecStartPre = pkgs.writeShellScript "home-is-none" ''
+      ${pkgs.coreutils}/bin/rm -f "${state}/finished"
+    '';
     ExecStartPost = pkgs.writeShellScript "home-is-this" ''
       echo ${generation} > "${state}/finished"
     '';
