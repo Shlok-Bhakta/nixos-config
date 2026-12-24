@@ -118,7 +118,7 @@ pub fn icon(code: i32) -> &'static [&'static str] {
         art::WXSUN
     } else if code <= 48 {
         art::WXCLOUD
-    } else if (71..=77).contains(&code) || code == 85 || code == 86 {
+    } else if crate::blind::sky::snowy(code) {
         art::WXSNOW
     } else if code >= 95 {
         art::WXSTORM
@@ -137,7 +137,7 @@ pub fn word(code: i32) -> &'static str {
         "FOG"
     } else if code <= 57 {
         "DRIZZLE"
-    } else if (71..=77).contains(&code) || code == 85 || code == 86 {
+    } else if crate::blind::sky::snowy(code) {
         "SNOW"
     } else if code >= 95 {
         "STORM"

@@ -161,6 +161,18 @@ pub fn wet(code: i32) -> bool {
     code >= 51
 }
 
+/// Snow of any kind: flakes, grains, showers.
+pub fn snowy(code: i32) -> bool {
+    (71..=77).contains(&code) || code == 85 || code == 86
+}
+
+/// What comes down over a day's band.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Falls {
+    Rain,
+    Snow,
+}
+
 #[derive(Clone, Debug)]
 pub struct Day {
     pub n: i32,
@@ -172,6 +184,18 @@ pub struct Day {
 }
 
 impl Day {
+    /// What its forecast brings down. Christmas Eve and Christmas Day get
+    /// snow wherever you are, unless they are wet with something else.
+    pub fn falls(&self) -> Option<Falls> {
+        let (_, m, d) = ymd(self.n);
+        match &self.wx {
+            Some(w) if snowy(w.code) => Some(Falls::Snow),
+            Some(w) if w.wet() => Some(Falls::Rain),
+            _ if m == 11 && (d == 24 || d == 25) => Some(Falls::Snow),
+            _ => None,
+        }
+    }
+
     pub fn get(st: &State, n: i32, routine: Option<&HashSet<String>>) -> Day {
         let (from, to) = (midnight(n), midnight(n + 1));
         let cal = &st.calendar;
@@ -372,6 +396,18 @@ mod tests {
         assert_eq!(month_days(2026 * 12 + 1), 28);
         assert_eq!(month_days(2028 * 12 + 1), 29);
         assert_eq!(monday(n), civil(2026, 10, 30));
+    }
+
+    #[test]
+    fn what_falls() {
+        let day = |d, code: Option<i32>| Day { n: civil(2026, 11, d), all: vec![], timed: vec![], wx: code.map(|code| Wx { hi: 0, lo: 0, code, temps: [None; 24] }), sun: (0, 0) }.falls();
+        assert_eq!(day(4, Some(1)), None);
+        assert_eq!(day(4, Some(61)), Some(Falls::Rain));
+        assert_eq!(day(4, Some(73)), Some(Falls::Snow));
+        assert_eq!(day(24, None), Some(Falls::Snow));
+        assert_eq!(day(25, Some(3)), Some(Falls::Snow));
+        assert_eq!(day(25, Some(61)), Some(Falls::Rain), "the forecast is never hidden");
+        assert_eq!(day(26, Some(3)), None);
     }
 
     #[test]

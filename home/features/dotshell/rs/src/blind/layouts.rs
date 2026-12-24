@@ -198,9 +198,7 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
         let (xa, xb) = (g4(ax.x(now.min as f32)) + PIT, g4(ax.x(p.from as f32)) - PIT);
         fab(cv, xa, by + PIT, xb - xa, bh - 2.0 * PIT, PEACH.a(0.13));
     }
-    if d.wx.as_ref().is_some_and(|w| w.wet()) {
-        rain_cells(cv, ax, by, (bh / PIT) as i32);
-    }
+    falls_cells(cv, d, ax, by, (bh / PIT) as i32);
     blocks(cv, d, ax, by, 1.0, 13.0, 1.0, now, 1.0);
     let mut b = Batch::default();
     for h in ax.first..=24 {
@@ -353,9 +351,8 @@ pub fn slat(cv: &mut Canvas, d: &Day, y: f32, h: f32, ax: &Axis, now: &Now, mont
     fab(cv, 0.0, y, x0 - 8.0, h, TEXT.a(0.03));
     fab(cv, x1 + PIT, y, right - x1 - PIT, h, TEXT.a(0.03));
     sky_runs(cv, d, ax, b.by, b.bh, dim, now);
-    let wet = d.wx.as_ref().is_some_and(|w| w.wet());
-    if wet && b.mode != Mode::Pleat {
-        rain_cells(cv, ax, b.by, 7);
+    if b.mode != Mode::Pleat {
+        falls_cells(cv, d, ax, b.by, 7);
     }
     if let (Some(a), true) = (d.all.first(), b.mode != Mode::Pleat) {
         let c = a.color.a(0.6 * dim);

@@ -5,8 +5,8 @@
 // opens, then the hem, the cord and whatever is live (the spark, the rain,
 // a ripple) on top. Nothing here blooms per frame.
 use super::layouts::{self, Act, Hit, Row};
-use super::paint::{d2, d2w, g4, pocket_x, Axis, D2H, DOT, PIT, POCKET_W};
-use super::sky::{self, Day, Now};
+use super::paint::{d2, d2w, g4, hash, pocket_x, Axis, D2H, DOT, PIT, POCKET_W};
+use super::sky::{self, Day, Falls, Now};
 use super::thread::{self, Way};
 use super::{Blind, CAL, DAY, HEM, RIPPLE_MS, RULER, STRIP, WEEK};
 use crate::gfx::Canvas;
@@ -229,7 +229,6 @@ fn spark(pm: &mut Canvas, n0: i32, n1: i32, rows: &[f32], live: f32, phase: f32)
 /// Rain running down a wet day's band: drops on the band's diagonals,
 /// each a bright dot with a fading tail. `seed` keeps each day's own.
 fn rain(out: &mut [Vec<(f32, f32)>; 3], ax: &Axis, seed: i32, by: f32, rows: i32, t: f32) {
-    let hash = |v: f32| ((v.sin() * 43_758.547).fract()).abs();
     let (c0, c1) = ((ax.x0 / PIT) as i32, (ax.end() / PIT) as i32);
     let r0 = (by / PIT).ceil() as i32;
     for n in 0..34 {
@@ -247,6 +246,25 @@ fn rain(out: &mut [Vec<(f32, f32)>; 3], ax: &Axis, seed: i32, by: f32, rows: i32
             }
             o.push((c as f32 * PIT + 1.0, (r0 + rr) as f32 * PIT + 1.0));
         }
+    }
+}
+
+/// Snow coming down a day's band: single flakes, slowly, swaying a dot.
+fn snow(out: &mut Vec<(f32, f32)>, ax: &Axis, seed: i32, by: f32, rows: i32, t: f32) {
+    let (c0, c1) = ((ax.x0 / PIT) as i32, (ax.end() / PIT) as i32);
+    let r0 = (by / PIT).ceil() as i32;
+    let seed = (seed % 977) as f32;
+    for n in 0..64 {
+        let n = n as f32;
+        // Dots a second, each flake its own; it goes round over the band.
+        let fell = t * (5.0 + hash(n * 3.3) * 5.0) + hash(n * 7.0 + seed) * (rows + 3) as f32;
+        let r = (fell % (rows + 3) as f32) as i32 - 2;
+        if r < 0 || r >= rows - 1 {
+            continue;
+        }
+        let sway = ((fell * 0.5 + n).sin() * 1.2).round() as i32;
+        let c = c0 + 1 + (hash(seed * 1.3 + n * 11.0) * (c1 - c0 - 3) as f32) as i32 + sway;
+        out.push((c.clamp(c0, c1 - 1) as f32 * PIT + 1.0, (r0 + r) as f32 * PIT + 1.0));
     }
 }
 
@@ -306,7 +324,7 @@ struct Band {
     n: i32,
     by: f32,
     bh: f32,
-    wet: bool,
+    falls: Option<Falls>,
     /// Today's: the spark's columns, now to the next plan.
     spark: Option<(i32, i32)>,
 }
@@ -438,7 +456,7 @@ impl BlindView {
                 }) {
                     let d = Day::get(st, now.day, None);
                     let (by, bh) = layouts::DAY_BAND;
-                    self.bands[0] = vec![Band { n: now.day, by, bh, wet: false, spark: spark_cols(&d, &ax, &now) }];
+                    self.bands[0] = vec![Band { n: now.day, by, bh, falls: d.falls().filter(|f| *f == Falls::Snow), spark: spark_cols(&d, &ax, &now) }];
                 }
             }
             Face::Week => {
@@ -467,7 +485,7 @@ impl BlindView {
                 });
                 if fresh {
                     let shown = sky::month_of(now.day) == b.month;
-                    self.bands[2] = rows.iter().filter(|_| shown).map(|r| band_of(st, r, &ax, &now)).filter(|x| x.wet).collect();
+                    self.bands[2] = rows.iter().filter(|_| shown).map(|r| band_of(st, r, &ax, &now)).filter(|x| x.falls.is_some()).collect();
                 }
                 let px = pocket_x(w);
                 let keys = layouts::keys_at(floor, rows).is_none();
@@ -561,35 +579,46 @@ impl BlindView {
     /// Whether the face shown through `hem` has rain or a spark on it (the
     /// spark makes way for a timer's thread).
     fn has_live(&self, face: Face, hem: f32, thread: bool) -> bool {
-        let i = match face {
+        self.bands[Self::bands_of(face)].iter().any(|b| b.by + b.bh <= hem && (b.falls == Some(Falls::Rain) || (!thread && b.spark.is_some_and(|(a, z)| z - a >= 2))))
+    }
+
+    /// Whether the face shown through `hem` has snow on it.
+    fn has_snow(&self, face: Face, hem: f32) -> bool {
+        self.bands[Self::bands_of(face)].iter().any(|b| b.by + b.bh <= hem && b.falls == Some(Falls::Snow))
+    }
+
+    fn bands_of(face: Face) -> usize {
+        match face {
             Face::Day => 0,
             Face::Week => 1,
             Face::Month(..) => 2,
-        };
-        self.bands[i].iter().any(|b| b.by + b.bh <= hem && (b.wet || (!thread && b.spark.is_some_and(|(a, z)| z - a >= 2))))
+        }
     }
 
-    /// The spark and the rain over the face, while live.
-    fn live(&mut self, pm: &mut Canvas, face: Face, hem: f32, live: f32, veil: f32, t: f32, w: f32, now: &Now) {
-        if live <= 0.02 {
+    /// The spark, the rain and the snow over the face, while live.
+    #[allow(clippy::too_many_arguments)]
+    fn live(&mut self, pm: &mut Canvas, face: Face, hem: f32, (live, snowing): (f32, f32), veil: f32, t: f32, w: f32, now: &Now) {
+        if live.max(snowing) <= 0.02 {
             return;
         }
-        let (i, ax) = match face {
-            Face::Day => (0, Axis::ruler(w, now)),
-            Face::Week => (1, Axis::ruler(w, now)),
-            Face::Month(..) => (2, Axis::month(w, now)),
-        };
+        let i = Self::bands_of(face);
+        let ax = if let Face::Month(..) = face { Axis::month(w, now) } else { Axis::ruler(w, now) };
         for v in self.scratch.iter_mut() {
             v.clear();
         }
+        let mut flakes = vec![];
         for b in self.bands[i].iter().filter(|b| b.by + b.bh <= hem) {
-            if b.wet {
-                rain(&mut self.scratch, &ax, b.n, b.by, (b.bh / PIT) as i32, t);
+            let rows = (b.bh / PIT) as i32;
+            match b.falls {
+                Some(Falls::Rain) if live > 0.02 => rain(&mut self.scratch, &ax, b.n, b.by, rows, t),
+                Some(Falls::Snow) => snow(&mut flakes, &ax, b.n, b.by, rows, t),
+                _ => {}
             }
-            if let Some((n0, n1)) = b.spark {
+            if let (Some((n0, n1)), true) = (b.spark, live > 0.02) {
                 spark(pm, n0, n1, &[b.by + 1.0, b.by + b.bh - PIT + 1.0], live * (1.0 - veil), t * 0.45);
             }
         }
+        dots(pm, &flakes, DOT, TEXT.a(0.9 * snowing), 0.0, 0);
         for (q, v) in self.scratch.iter().enumerate() {
             dots(pm, v, DOT, SKY.a(if q == 0 { 1.0 } else { 0.45 / q as f32 } * live), 0.0, 0);
         }
@@ -738,9 +767,9 @@ fn today_band(face: Face, today: i32) -> Option<(f32, f32)> {
 fn band_of(st: &State, r: &Row, ax: &Axis, now: &Now) -> Band {
     let b = layouts::band(r.y, r.h);
     let d = Day::get(st, r.n, None);
-    let wet = b.mode != layouts::Mode::Pleat && d.wx.as_ref().is_some_and(|w| w.wet());
+    let falls = if b.mode != layouts::Mode::Pleat { d.falls() } else { None };
     let spark = if r.n == now.day && b.mode != layouts::Mode::Pleat { spark_cols(&d, ax, now) } else { None };
-    Band { n: r.n, by: b.by, bh: b.bh, wet, spark }
+    Band { n: r.n, by: b.by, bh: b.bh, falls, spark }
 }
 
 fn spark_cols(d: &Day, ax: &Axis, now: &Now) -> Option<(i32, i32)> {
@@ -831,6 +860,7 @@ impl View for BlindView {
         };
         cx.st.blind.face_thread = band.is_some_and(|(by, _)| hem > by);
         cx.st.blind.face_live = self.has_live(face, hem, look.is_some());
+        cx.st.blind.face_snow = self.has_snow(face, hem);
         let veil = look.as_ref().map_or(0.0, |l| l.veil);
         if let (Some(i), Some((_, bh))) = (strand_of(face), band) {
             let left = look.as_ref().map_or(0.0, |l| l.now_x());
@@ -847,7 +877,7 @@ impl View for BlindView {
         // The face, through the window the hem opens.
         if hem >= 1.0 {
             self.lay_face(pm, face, [0, 0, w as i32, hem as i32], sel);
-            let live = st.blind.live(now);
+            let live = (st.blind.live(now), st.blind.snowing(now));
             self.live(pm, face, hem, live, veil, clock(now), w, &Now::of(st));
             self.lay_thread(pm, face, hem as i32);
             self.fade_out(pm, hem, now);

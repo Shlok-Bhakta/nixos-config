@@ -2,7 +2,7 @@
 // top-left corners at 4k + 1 so they sit crisp on whole pixels), laid over
 // any rectangle in any colour; the days' skies, plans and rain woven into
 // it; and the LED fonts the shell writes with.
-use super::sky::{Day, Now, Plan};
+use super::sky::{Day, Falls, Now, Plan};
 use crate::gfx::Canvas;
 use crate::theme::*;
 use crate::ui::chip::{mini, mini_w};
@@ -321,6 +321,44 @@ pub fn rain_cells(cv: &mut Canvas, ax: &Axis, by: f32, rows: i32) {
         }
     }
     b.draw(cv);
+}
+
+/// Snow over a day's band: loose flakes, and what has settled along its foot.
+pub fn snow_cells(cv: &mut Canvas, ax: &Axis, seed: i32, by: f32, rows: i32) {
+    let mut b = Batch::default();
+    let (c0, c1) = ((ax.x0 / PIT) as i32, (ax.end() / PIT) as i32);
+    let r0 = (by / PIT).ceil() as i32;
+    let mut put = |c: i32, r: i32, a: f32| b.add(c as f32 * PIT + 2.5, (r0 + r) as f32 * PIT + 2.5, TEXT.a(a), 0.0);
+    for c in c0..c1 {
+        for r in 0..rows - 1 {
+            if hash((c * 57 + r * 131 + seed % 977) as f32) < 0.035 {
+                put(c, r, 0.4);
+            }
+        }
+        // Drifts: a few columns long, one dot deep, two in a taller band.
+        let deep = hash((c / 5) as f32 * 1.7 + (seed % 977) as f32) + 0.25 * hash(c as f32 * 9.1);
+        if deep > 0.55 {
+            put(c, rows - 1, 0.62);
+        }
+        if rows > 9 && deep > 0.95 {
+            put(c, rows - 2, 0.62);
+        }
+    }
+    b.draw(cv);
+}
+
+/// What falls on a day, at rest over its band.
+pub fn falls_cells(cv: &mut Canvas, d: &Day, ax: &Axis, by: f32, rows: i32) {
+    match d.falls() {
+        Some(Falls::Rain) => rain_cells(cv, ax, by, rows),
+        Some(Falls::Snow) => snow_cells(cv, ax, d.n, by, rows),
+        None => {}
+    }
+}
+
+/// A steady 0-1 for a number: the same scatter every time.
+pub fn hash(v: f32) -> f32 {
+    ((v.sin() * 43_758.547).fract()).abs()
 }
 
 /// "Now": a bright column of dots across a band.

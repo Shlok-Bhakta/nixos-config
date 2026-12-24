@@ -195,6 +195,14 @@ pub fn run(what: &str, out: &str) -> i32 {
     if let Some(d) = day {
         st.calendar.pick = Some((2026, 11, d));
     }
+    // "+on<d>": as if today were that day of December 2026, at 10:30.
+    let what = match what.rsplit_once("+on").and_then(|(w, d)| Some((w, d.parse::<i32>().ok()?))) {
+        Some((w, d)) => {
+            st.fixed_now = Some(crate::blind::sky::midnight(crate::blind::sky::civil(2026, 11, d)) + 630 * 60);
+            w
+        }
+        None => what,
+    };
     // "+at<hhmm>": at another time of the demo's day.
     let what = match what.rsplit_once("+at").and_then(|(w, t)| Some((w, t.parse::<i64>().ok()?))) {
         Some((w, t)) => {

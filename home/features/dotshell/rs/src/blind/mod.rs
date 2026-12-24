@@ -12,7 +12,8 @@
 // Battery: nothing runs at rest. Frames come only while the hem moves, a
 // notch lands (a ripple), the pictures change (a short crossfade) or, for a
 // few seconds after something was done, the spark runs to the next plan and
-// rain falls on wet days (under half a second, then a short fade). Otherwise the bar's minute tick moves "now". The
+// rain falls on wet days (under half a second, then a short fade; snow three
+// seconds). Otherwise the bar's minute tick moves "now". The
 // bar is drawn only while it changes (the ruler coming or going, the spark),
 // not for every frame the hem moves.
 pub mod sky;
@@ -45,6 +46,9 @@ const SCROLL_GAP_MS: u64 = 180;
 /// how long they take to fade: decoration, so kept short (frames cost).
 const LIVE: Duration = Duration::from_millis(450);
 const FADE: f32 = 0.2;
+/// Snow is slow, and rare: it gets a few seconds before it lies still.
+const SNOW: Duration = Duration::from_millis(3000);
+const SNOW_FADE: f32 = 0.8;
 /// The ripple along the hem when it clicks into a notch.
 pub const RIPPLE_MS: u64 = 300;
 /// How long the bar takes to turn into the ruler, and back (a fixed time,
@@ -114,6 +118,8 @@ pub struct Blind {
     /// or the spark on the blind's face, the spark on the bar's ruler.
     /// Without, the few live seconds after a move need no frames.
     pub face_live: bool,
+    /// Snow on its face: it falls for longer than the rest (`snowing`).
+    pub face_snow: bool,
     pub ruler_live: bool,
     /// The timer on today's hours, and whether the face shows it.
     pub thread: thread::Thread,
@@ -283,6 +289,17 @@ impl Blind {
         (1.0 - over / FADE).clamp(0.0, 1.0)
     }
 
+    /// The falling snow, 0-1, the same way.
+    pub fn snowing(&self, now: Instant) -> f32 {
+        let Some(t) = self.touched else { return 0.0 };
+        let over = now.saturating_duration_since(t).saturating_sub(SNOW).as_secs_f32();
+        (1.0 - over / SNOW_FADE).clamp(0.0, 1.0)
+    }
+
+    fn snow_on(&self, now: Instant) -> bool {
+        self.touched.is_some_and(|t| now < t + SNOW + Duration::from_secs_f32(SNOW_FADE) + Duration::from_millis(60))
+    }
+
     /// The spark and the rain still running (and one frame after, so what
     /// they leave is wiped).
     fn live_on(&self, now: Instant) -> bool {
@@ -295,7 +312,7 @@ impl Blind {
     /// until the morph is over.
     pub fn busy(&self, now: Instant) -> bool {
         let ripple = self.landed.is_some_and(|t| now < t + Duration::from_millis(RIPPLE_MS + 60));
-        self.monitor.is_some() && (self.moving() || ripple || (self.face_live && self.live_on(now)) || (self.face_thread && self.thread.busy(now)))
+        self.monitor.is_some() && (self.moving() || ripple || (self.face_live && self.live_on(now)) || (self.face_snow && self.snow_on(now)) || (self.face_thread && self.thread.busy(now)))
     }
 
     /// Frames wanted by the bar it hangs from: only while the ruler comes or
@@ -682,6 +699,16 @@ mod tests {
             assert!(ms < 850, "to {k}: {ms} ms of frames");
             assert!(!b.moving());
         }
+        // With snow on it: a few seconds more, and then still as well.
+        b.face_snow = true;
+        b.set_stage(DAY, t);
+        let t0 = t;
+        while b.busy(t) {
+            run(&mut b, &mut t, 16);
+        }
+        let ms = t.duration_since(t0).as_millis();
+        assert!((3500..4000).contains(&ms), "snow for {ms} ms");
+        assert_eq!(b.snowing(t), 0.0);
     }
 
     #[test]
