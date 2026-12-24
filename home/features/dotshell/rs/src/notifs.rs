@@ -36,6 +36,10 @@ pub struct Notifs {
     /// says only whose it is (`veiled`).
     pub quiet: bool,
     pub veiled: bool,
+    /// Nor does anything while a round of focus lasts (timer.rs), and so many
+    /// have come since it began.
+    focusing: bool,
+    held_back: u32,
     /// Everything the server holds, toast-only (transient) ones included.
     pub tracked: Vec<Notif>,
     /// Arrival times by id (ms since the epoch), for ages and the order.
@@ -217,7 +221,7 @@ impl Notifs {
             return;
         }
         // Nothing to show and nothing to keep.
-        if n.transient && self.quiet && !n.critical {
+        if n.transient && (self.quiet || self.focusing) && !n.critical {
             self.outbox.push(Ask::Closed(n.id, EXPIRED));
             return;
         }
@@ -258,7 +262,10 @@ impl Notifs {
         let Some(n) = self.get(id) else { return };
         let (critical, transient) = (n.critical, n.transient);
         let life = Self::life(n);
-        if self.quiet && !critical || self.watching && !transient && !critical {
+        if self.focusing && !critical && !transient {
+            self.held_back += 1;
+        }
+        if (self.quiet || self.focusing) && !critical || self.watching && !transient && !critical {
             return;
         }
         let crit = |t: &u32| self.get(*t).map_or(false, |n| n.critical);
@@ -399,7 +406,21 @@ impl Notifs {
 
     /// How still it is: 0 all, 1 private, 2 quiet.
     pub fn still(&self) -> u8 {
-        if self.quiet { 2 } else { self.veiled.into() }
+        if self.quiet || self.focusing { 2 } else { self.veiled.into() }
+    }
+
+    /// A round of focus begins, or is over.
+    pub fn focus(&mut self, on: bool) {
+        if on && !std::mem::replace(&mut self.focusing, on) {
+            self.held_back = 0;
+        }
+        self.focusing = on;
+    }
+
+    /// So many came meanwhile, and it is over.
+    pub fn missed(&mut self) -> u32 {
+        self.focusing = false;
+        std::mem::take(&mut self.held_back)
     }
 
     /// What a toast shows of one: while private no more than whose it is.
@@ -419,6 +440,10 @@ impl Notifs {
 
     /// All, then private, then quiet, by hand: that stays so.
     pub fn hush(&mut self) {
+        // (For this round: they come again.)
+        if std::mem::take(&mut self.focusing) {
+            return;
+        }
         (self.veiled, self.quiet) = (!self.veiled && !self.quiet, self.veiled && !self.quiet);
         if let Some(p) = crate::when::state_path("quiet").filter(|_| !cfg!(test)) {
             let how = if self.quiet { "" } else { "private" };

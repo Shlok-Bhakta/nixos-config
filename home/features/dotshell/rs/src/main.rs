@@ -66,6 +66,7 @@ mod pilot;
 mod pocket;
 mod privacy;
 mod pw;
+mod sand;
 mod shot;
 mod sources;
 mod state;
@@ -187,6 +188,9 @@ fn main() {
     last_words();
     if args.get(1).map(|s| s.as_str()) == Some("lock") {
         std::process::exit(lock::run());
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("timer") {
+        std::process::exit(sand::run(&args[2..]));
     }
     if args.get(1).map(|s| s.as_str()) == Some("messages") {
         std::process::exit(messages::run(&args[2..]));

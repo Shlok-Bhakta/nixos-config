@@ -235,6 +235,8 @@ pub enum Act {
     Cup,
     Privacy,
     Cuts,
+    /// The timer running.
+    Timer,
     /// Today's hours, while the clock's blind is down: drag to pull it,
     /// click to roll it up.
     Ruler,
@@ -533,9 +535,9 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
         }
     }
     if let (Some(t), true) = (&d.timer, a_bar > 0.0) {
-        let x1 = timer_row(pm, sp, cx + tw.ceil() + 20.0, s, t, fx(&Act::Panel("Clock")));
+        let x1 = timer_row(pm, sp, cx + tw.ceil() + 20.0, s, t, fx(&Act::Timer));
         if a_bar >= 0.5 {
-            hits.push(Hit { x0: cx + tw.ceil(), x1, act: Act::Panel("Clock") });
+            hits.push(Hit { x0: cx + tw.ceil() + 12.0, x1, act: Act::Timer });
         }
     }
     sp.alpha = 1.0;
@@ -1014,6 +1016,7 @@ impl View for BarView {
                     // What the shell films itself ends there.
                     Act::Privacy if cx.st.bar.film.is_some() => cx.out.push(Out::Take),
                     Act::Cuts => cx.out.push(Out::Unwrite),
+                    Act::Timer => cx.out.push(crate::sand::open()),
                     Act::Empty | Act::Privacy => cx.out.push(Out::ClosePanel),
                 }
             }

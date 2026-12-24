@@ -1,5 +1,7 @@
 // Timers: one at a time, either a plain countdown or pomodoro rounds (25
-// minutes on, 5 off, until stopped). Nothing runs for a timer. The clock's
+// minutes on, 5 off, a long break after every fourth, until stopped; or as
+// the plan has it). Its window is another process (sand/): that reads the
+// same files, and is poked when something changed. Nothing runs for a timer. The clock's
 // check every couple of seconds looks at it, and the bar redraws only when a
 // dot drains or the minute changes. A one-shot wakes the shell at the exact
 // end. The end time is kept in $XDG_RUNTIME_DIR, so a restarted shell picks
@@ -17,6 +19,8 @@ pub enum Kind {
     /// Pomodoro, with the round number.
     Focus(u32),
     Break(u32),
+    /// The long one, after so many rounds.
+    Long(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +30,46 @@ pub struct Timer {
     pub end: i64,
     pub label: String,
     pub kind: Kind,
+    /// Stopped for now, with so many seconds left. (`end` moves on meanwhile.)
+    pub paused: Option<i64>,
+}
+
+/// How the rounds go: minutes on, off, and off after every so many.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub focus: i64,
+    pub rest: i64,
+    pub long: i64,
+    pub every: i64,
+    /// No toasts while focusing.
+    pub quiet: bool,
+}
+
+impl Default for Plan {
+    fn default() -> Plan {
+        Plan { focus: 25, rest: 5, long: 15, every: 4, quiet: true }
+    }
+}
+
+impl Plan {
+    /// One of its numbers by name, and as far as it goes.
+    fn part(&mut self, name: &str) -> Option<(&mut i64, i64)> {
+        Some(match name {
+            "focus" => (&mut self.focus, 180),
+            "break" => (&mut self.rest, 60),
+            "long" => (&mut self.long, 90),
+            "every" => (&mut self.every, 9),
+            _ => return None,
+        })
+    }
+    fn write(&self) -> String {
+        format!("{} {} {} {} {}", self.focus, self.rest, self.long, self.every, self.quiet as u8)
+    }
+    fn read(s: &str) -> Option<Plan> {
+        let v: Vec<i64> = s.split_whitespace().map(|w| w.parse().ok()).collect::<Option<_>>()?;
+        let [focus, rest, long, every, quiet] = v[..] else { return None };
+        [focus, rest, long, every].iter().all(|n| (1..=180).contains(n)).then_some(Plan { focus, rest, long, every, quiet: quiet != 0 })
+    }
 }
 
 #[derive(Default)]
@@ -38,15 +82,18 @@ pub struct Timers {
     /// The last plain timer to end, for its notification's buttons.
     last: Option<(i64, String)>,
     next_id: u32,
+    pub plan: Plan,
+    /// Focus rounds done, and on which day.
+    rounds: (i32, u32),
 }
 
 /// The bar's row: this many dots drain over the timer's length.
 pub const DOTS: usize = 8;
-pub const FOCUS: i64 = 25 * 60;
-pub const BREAK: i64 = 5 * 60;
 pub const FLASH_MS: u64 = 1500;
 /// Our notifications' ids: inside the dialog range, clear of the dialogs.
 const ID_BASE: u32 = 0xC000_0000;
+const PLAN: &str = "timer-plan";
+const ROUNDS: &str = "timer-rounds";
 
 /// What the bar shows of a running timer.
 #[derive(Clone, PartialEq, Debug)]
@@ -61,11 +108,11 @@ impl Timer {
         match self.kind {
             Kind::Plain => PEACH,
             Kind::Focus(_) => RED,
-            Kind::Break(_) => GREEN,
+            Kind::Break(_) | Kind::Long(_) => GREEN,
         }
     }
     pub fn left(&self, now: i64) -> i64 {
-        (self.end - now).max(0)
+        self.paused.unwrap_or(self.end - now).max(0)
     }
     pub fn total(&self) -> i64 {
         (self.end - self.start).max(1)
@@ -84,6 +131,7 @@ impl Timer {
             Kind::Plain => self.label.clone(),
             Kind::Focus(n) => format!("Focus {n}"),
             Kind::Break(n) => format!("Break {n}"),
+            Kind::Long(_) => "Long break".into(),
         }
     }
 }
@@ -173,6 +221,12 @@ pub enum Cmd {
     Start(i64, String),
     Pomodoro,
     Stop,
+    Pause,
+    Resume,
+    /// Whichever of the two.
+    Toggle,
+    /// On to the next break, or round.
+    Skip,
 }
 
 /// What the launcher (or `dotshell msg timer`) was asked: "t 25m", "timer
@@ -190,6 +244,10 @@ pub fn parse_command(text: &str) -> Option<Cmd> {
     if rest.len() == 1 {
         match rest[0].to_lowercase().as_str() {
             "stop" | "cancel" | "off" | "end" => return Some(Cmd::Stop),
+            "pause" => return Some(Cmd::Pause),
+            "resume" | "go" => return Some(Cmd::Resume),
+            "toggle" => return Some(Cmd::Toggle),
+            "skip" | "next" => return Some(Cmd::Skip),
             "pomo" | "pomodoro" => return Some(Cmd::Pomodoro),
             _ => {}
         }
@@ -209,6 +267,18 @@ fn file() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/tmp".into())).join("dotshell-timer")
 }
 
+/// Where the window hears that something changed.
+pub fn door() -> std::path::PathBuf {
+    file().with_extension("sock")
+}
+
+fn poke() {
+    if let (Ok(s), false) = (std::os::unix::net::UnixDatagram::unbound(), cfg!(test)) {
+        let _ = s.set_nonblocking(true);
+        let _ = s.send_to(b"", door());
+    }
+}
+
 fn save(t: &Option<Timer>) {
     // (A test's timers are not the shell's.)
     if cfg!(test) {
@@ -223,34 +293,80 @@ fn save(t: &Option<Timer>) {
                 Kind::Plain => ('p', 0),
                 Kind::Focus(n) => ('f', n),
                 Kind::Break(n) => ('b', n),
+                Kind::Long(n) => ('l', n),
             };
             let tmp = file().with_extension("tmp");
-            if std::fs::write(&tmp, format!("{} {} {k} {n}\t{}\n", t.start, t.end, t.label.replace('\n', " "))).is_ok() {
+            if std::fs::write(&tmp, format!("{} {} {k} {n} {}\t{}\n", t.start, t.end, t.paused.unwrap_or(-1), t.label.replace('\n', " "))).is_ok() {
                 let _ = std::fs::rename(tmp, file());
             }
         }
     }
 }
 
-/// The timer a previous shell left running. One that ended in the last few
-/// minutes is kept, so the first check still says it ended.
-pub fn load(st: &mut State) {
-    let Ok(text) = std::fs::read_to_string(file()) else { return };
+/// The timer that is written down.
+fn recall(text: &str) -> Option<Timer> {
     let (head, label) = text.trim_end_matches('\n').split_once('\t').unwrap_or((text.trim(), ""));
     let f: Vec<&str> = head.split(' ').collect();
-    let (Some(start), Some(end)) = (f.first().and_then(|v| v.parse().ok()), f.get(1).and_then(|v| v.parse().ok())) else { return };
+    let (Some(start), Some(end)) = (f.first().and_then(|v| v.parse().ok()), f.get(1).and_then(|v| v.parse().ok())) else { return None };
     let n: u32 = f.get(3).and_then(|v| v.parse().ok()).unwrap_or(1);
     let kind = match f.get(2).copied() {
         Some("f") => Kind::Focus(n),
         Some("b") => Kind::Break(n),
+        Some("l") => Kind::Long(n),
         _ => Kind::Plain,
     };
-    if crate::when::now(st) - end > 300 {
+    let paused = f.get(4).and_then(|v| v.parse().ok()).filter(|s| *s >= 0);
+    Some(Timer { start, end, label: label.to_string(), kind, paused })
+}
+
+/// The timer a previous shell left running. One that ended in the last few
+/// minutes is kept, so the first check still says it ended.
+pub fn load(st: &mut State) {
+    let kept = kept();
+    (st.timer.plan, st.timer.rounds) = (kept.plan, kept.rounds);
+    let Some(t) = kept.current else { return };
+    if t.paused.is_none() && crate::when::now(st) - t.end > 300 {
         save(&None);
         return;
     }
-    st.timer.current = Some(Timer { start, end, label: label.to_string(), kind });
+    st.timer.current = Some(t);
+    settle(st);
+}
+
+/// All that is written down of it: what the window shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    pub current: Option<Timer>,
+    pub plan: Plan,
+    rounds: (i32, u32),
+    pub sound: bool,
+}
+
+impl Kept {
+    /// Focus rounds done today.
+    pub fn today(&self, now: i64) -> u32 {
+        if self.rounds.0 == crate::blind::sky::day_of(now) { self.rounds.1 } else { 0 }
+    }
+}
+
+pub fn kept() -> Kept {
+    let read = |name: &str| crate::when::state_path(name).and_then(|p| std::fs::read_to_string(p).ok());
+    let rounds = read(ROUNDS).and_then(|s| s.trim().split_once(' ').and_then(|(d, n)| Some((d.parse().ok()?, n.parse().ok()?))));
+    Kept {
+        current: std::fs::read_to_string(file()).ok().and_then(|s| recall(&s)),
+        plan: read(PLAN).and_then(|s| Plan::read(&s)).unwrap_or_default(),
+        rounds: rounds.unwrap_or_default(),
+        sound: crate::chime::on(),
+    }
+}
+
+/// Something about it changed: the bar's row, whether toasts come, and the
+/// window.
+fn settle(st: &mut State) {
+    let focus = st.timer.current.as_ref().is_some_and(|t| matches!(t.kind, Kind::Focus(_)) && t.paused.is_none());
+    st.notifs.focus(focus && st.timer.plan.quiet);
     show(st);
+    poke();
 }
 
 /// The bar's row, from the state.
@@ -261,27 +377,65 @@ fn show(st: &mut State) {
 
 pub fn start(st: &mut State, secs: i64, label: &str, kind: Kind) {
     let now = crate::when::now(st);
-    st.timer.current = Some(Timer { start: now, end: now + secs.max(1), label: label.trim().to_string(), kind });
+    st.timer.current = Some(Timer { start: now, end: now + secs.max(1), label: label.trim().to_string(), kind, paused: None });
     st.timer.armed = None;
     save(&st.timer.current);
-    show(st);
+    settle(st);
 }
 
 pub fn stop(st: &mut State) {
     st.timer.current = None;
     st.timer.armed = None;
     save(&None);
-    show(st);
+    settle(st);
+}
+
+/// Stopped for now, or on again.
+pub fn pause(st: &mut State, on: bool) {
+    let now = crate::when::now(st);
+    let Some(t) = st.timer.current.as_mut().filter(|t| t.paused.is_some() != on) else { return };
+    let left = t.left(now);
+    if on {
+        t.paused = Some(left);
+    } else {
+        shift(t, now);
+        t.paused = None;
+    }
+    st.timer.armed = None;
+    save(&st.timer.current);
+    settle(st);
+}
+
+/// A paused one ends as much later as it has been.
+fn shift(t: &mut Timer, now: i64) {
+    if let Some(left) = t.paused {
+        let by = now + left - t.end;
+        (t.start, t.end) = (t.start + by, t.end + by);
+    }
+}
+
+/// Minutes on, for this round; or off, after it.
+fn round(st: &mut State, n: u32) {
+    let secs = st.timer.plan.focus * 60;
+    start(st, secs, "", Kind::Focus(n));
+}
+
+fn rest(st: &mut State, n: u32) -> i64 {
+    let p = &st.timer.plan;
+    let (secs, kind) = if n as i64 % p.every == 0 { (p.long * 60, Kind::Long(n)) } else { (p.rest * 60, Kind::Break(n)) };
+    start(st, secs, "", kind);
+    secs
 }
 
 /// More time on the running timer.
 pub fn add(st: &mut State, secs: i64) {
     if let Some(t) = st.timer.current.as_mut() {
         t.end += secs;
+        t.paused = t.paused.map(|l| l + secs);
         st.timer.armed = None;
     }
     save(&st.timer.current);
-    show(st);
+    settle(st);
 }
 
 /// The timer ends at this moment instead, started now if none runs; None:
@@ -290,42 +444,90 @@ pub fn until(st: &mut State, end: Option<i64>) {
     let now = crate::when::now(st);
     match (st.timer.current.as_mut(), end.filter(|e| *e > now)) {
         (Some(t), Some(end)) if t.end == end => return,
-        (Some(t), Some(end)) => t.end = end,
-        (None, Some(end)) => st.timer.current = Some(Timer { start: now, end, label: String::new(), kind: Kind::Plain }),
+        (Some(t), Some(end)) => (t.end, t.paused) = (end, None),
+        (None, Some(end)) => st.timer.current = Some(Timer { start: now, end, label: String::new(), kind: Kind::Plain, paused: None }),
         (Some(_), None) => return stop(st),
         (None, None) => return,
     }
     st.timer.armed = None;
     save(&st.timer.current);
-    show(st);
+    settle(st);
 }
 
 pub fn run(st: &mut State, c: &Cmd) {
     match c {
         Cmd::Start(secs, label) => start(st, *secs, label, Kind::Plain),
-        Cmd::Pomodoro => start(st, FOCUS, "", Kind::Focus(1)),
+        Cmd::Pomodoro => round(st, 1),
         Cmd::Stop => stop(st),
+        Cmd::Pause => pause(st, true),
+        Cmd::Resume => pause(st, false),
+        Cmd::Toggle => {
+            let on = st.timer.current.as_ref().is_some_and(|t| t.paused.is_none());
+            pause(st, on);
+        }
+        Cmd::Skip => match st.timer.current.as_ref().map(|t| t.kind) {
+            Some(Kind::Focus(n)) => _ = rest(st, n),
+            Some(Kind::Break(n) | Kind::Long(n)) => round(st, n + 1),
+            Some(Kind::Plain) | None => {}
+        },
     }
 }
 
-/// `dotshell msg timer 25m tea | pomodoro | stop | add 5m`.
+/// `dotshell msg timer 25m tea | pomodoro | stop | add 5m | pause | resume |
+/// skip | plan focus 50 | quiet on | sound off`.
 pub fn command(st: &mut State, words: &[&str]) -> Result<(), String> {
     if let ["add", d] = words {
         let secs = parse_duration(d).ok_or("bad length")?;
         add(st, secs);
         return Ok(());
     }
+    let switch = |s: &str| match s {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("on or off".to_string()),
+    };
+    match words {
+        ["plan", part, n] => {
+            let n: i64 = n.parse().map_err(|_| "how many?")?;
+            let (was, most) = st.timer.plan.part(part).ok_or("focus, break, long or every")?;
+            *was = n.clamp(1, most);
+            return keep(st);
+        }
+        ["quiet", to] => {
+            st.timer.plan.quiet = switch(to)?;
+            return keep(st);
+        }
+        ["sound", to] => {
+            crate::chime::set(switch(to)?);
+            poke();
+            return Ok(());
+        }
+        _ => {}
+    }
     let line = format!("timer {}", words.join(" "));
-    let c = parse_command(&line).ok_or("timer <length> [label] | pomodoro | stop | add <length>")?;
+    let c = parse_command(&line).ok_or("timer <length> [label] | pomodoro | stop | add <length> | pause | resume | skip")?;
     run(st, &c);
+    Ok(())
+}
+
+/// The plan, written down.
+fn keep(st: &mut State) -> Result<(), String> {
+    if let Some(p) = crate::when::state_path(PLAN).filter(|_| !cfg!(test)) {
+        std::fs::write(p, st.timer.plan.write()).map_err(|e| e.to_string())?;
+    }
+    settle(st);
     Ok(())
 }
 
 /// The clock's regular check (and the one-shot at the end).
 pub fn tick(app: &mut App) {
-    let Some(t) = app.st.timer.current.clone() else { return };
     let now = crate::when::now(&app.st);
-    if now >= t.end {
+    // (Not while its end is in someone's hand.)
+    if let (Some(t), false) = (app.st.timer.current.as_mut(), app.st.blind.thread.held()) {
+        shift(t, now);
+    }
+    let Some(t) = app.st.timer.current.clone() else { return };
+    if now >= t.end && t.paused.is_none() {
         if ring(&mut app.st) {
             app.dirty_all();
         }
@@ -338,7 +540,7 @@ pub fn tick(app: &mut App) {
     }
     // The last few seconds: wake at the end itself, not at the next check.
     let left = t.end as f64 - wall();
-    if left < 3.0 && app.st.timer.armed != Some(t.end) {
+    if left < 3.0 && t.paused.is_none() && app.st.timer.armed != Some(t.end) {
         app.st.timer.armed = Some(t.end);
         let wait = Duration::from_millis((left.max(0.0) * 1000.0) as u64 + 20);
         let _ = app.lp.insert_source(Wake::from_duration(wait), |_, _, app: &mut App| {
@@ -352,11 +554,21 @@ pub fn tick(app: &mut App) {
 /// somewhere else.)
 pub fn ring(st: &mut State) -> bool {
     let now = crate::when::now(st);
-    let over = st.timer.current.clone().filter(|t| now >= t.end && !st.blind.thread.moves(t));
+    let over = st.timer.current.clone().filter(|t| now >= t.end && t.paused.is_none() && !st.blind.thread.moves(t));
     if let Some(t) = &over {
         finish(st, t);
     }
     over.is_some()
+}
+
+/// Another round of today's.
+fn done(st: &mut State) {
+    let day = crate::blind::sky::Now::of(st).day;
+    let r = &mut st.timer.rounds;
+    *r = if r.0 == day { (day, r.1 + 1) } else { (day, 1) };
+    if let Some(p) = crate::when::state_path(ROUNDS).filter(|_| !cfg!(test)) {
+        let _ = std::fs::write(p, format!("{} {}", r.0, r.1));
+    }
 }
 
 fn finish(st: &mut State, t: &Timer) {
@@ -373,12 +585,19 @@ fn finish(st: &mut State, t: &Timer) {
             (format!("{what} is done"), format!("{} · {at}", spoken(t.total())), true, vec![("again".to_string(), "Again".to_string()), ("snooze".to_string(), "+5 min".to_string())])
         }
         Kind::Focus(n) => {
-            start(st, BREAK, "", Kind::Break(n));
-            ("Break time".to_string(), format!("{} off", spoken(BREAK)), false, vec![("stop".into(), "Stop".into())])
+            done(st);
+            let missed = st.notifs.missed();
+            let off = rest(st, n);
+            let came = match missed {
+                0 => String::new(),
+                1 => " · 1 notification came".into(),
+                n => format!(" · {n} notifications came"),
+            };
+            (if n as i64 % st.timer.plan.every == 0 { "Long break" } else { "Break time" }.to_string(), format!("{} off{came}", spoken(off)), false, vec![("stop".into(), "Stop".into())])
         }
-        Kind::Break(n) => {
-            start(st, FOCUS, "", Kind::Focus(n + 1));
-            (format!("Focus round {}", n + 1), format!("{} on", spoken(FOCUS)), false, vec![("stop".into(), "Stop".into())])
+        Kind::Break(n) | Kind::Long(n) => {
+            round(st, n + 1);
+            (format!("Focus round {}", n + 1), format!("{} on", spoken(st.timer.plan.focus * 60)), false, vec![("stop".into(), "Stop".into())])
         }
     };
     crate::chime::ring(if critical { 3 } else { 1 });
@@ -434,7 +653,7 @@ pub fn flash(at: Option<Instant>, now: Instant) -> Option<f32> {
 /// --shot: a tea timer 17 minutes into 25.
 pub fn demo(st: &mut State) {
     let now = crate::when::now(st);
-    st.timer.current = Some(Timer { start: now - 8 * 60 - 20, end: now + 16 * 60 + 40, label: "tea".into(), kind: Kind::Plain });
+    st.timer.current = Some(Timer { start: now - 8 * 60 - 20, end: now + 16 * 60 + 40, label: "tea".into(), kind: Kind::Plain, paused: None });
     show(st);
 }
 
@@ -473,7 +692,7 @@ mod tests {
 
     #[test]
     fn draining() {
-        let t = Timer { start: 0, end: 800, label: String::new(), kind: Kind::Plain };
+        let t = Timer { start: 0, end: 800, label: String::new(), kind: Kind::Plain, paused: None };
         assert_eq!(t.lit(0, 8), 8);
         assert_eq!(t.lit(1, 8), 8);
         assert_eq!(t.lit(100, 8), 7);

@@ -787,6 +787,17 @@ hl.window_rule({
   center = true,
 })
 
+-- The timer's tiny window (dotshell timer small): over everything, on every
+-- workspace, in the corner until it is pulled elsewhere.
+hl.window_rule({
+  name = "timer-small",
+  match = { class = "^dotshell-timer-small$" },
+  float = true,
+  pin = true,
+  no_initial_focus = true,
+  move = "monitor_w-228 monitor_h-88",
+})
+
 hl.window_rule({
   name = "suppress-maximize-events",
   match = { class = ".*" },

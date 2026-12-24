@@ -361,9 +361,15 @@ impl LauncherView {
                 out.push(icon(Row::new(title, if timer.is_some() { "replaces the one running".into() } else { String::new() }, Act::Timer(timer::Cmd::Start(secs, label))), HOURGLASS));
             }
             Some(timer::Cmd::Pomodoro) => out.push(icon(Row::new("Pomodoro".into(), "25 min on, 5 off, until stopped".into(), Act::Timer(timer::Cmd::Pomodoro)), HOURGLASS)),
-            Some(timer::Cmd::Stop) | None => {}
+            _ => {}
         }
-        if let Some(t) = timer.filter(|_| matches!(q.trim().to_lowercase().as_str(), "t" | "timer" | "t stop" | "timer stop" | "pomo")) {
+        let q = q.trim().to_lowercase();
+        let of = |w: &str| ["t", "timer", "pomo"].contains(&q.as_str()) || q.strip_prefix("timer ").or(q.strip_prefix("t ")) == Some(w);
+        let hold = |t: &timer::Timer| if t.paused.is_some() { ("Resume", "resume") } else { ("Pause", "pause") };
+        if let Some(t) = timer.filter(|t| of(hold(t).1)) {
+            out.push(icon(Row::new(format!("{} {}", hold(t).0, t.name().to_lowercase()), format!("{} left", timer::spoken(t.left(now))), Act::Timer(timer::Cmd::Toggle)), HOURGLASS));
+        }
+        if let Some(t) = timer.filter(|_| of("stop")) {
             out.push(icon(Row::new(format!("Stop {}", t.name().to_lowercase()), format!("{} left", timer::spoken(t.left(now))), Act::Timer(timer::Cmd::Stop)), super::view::STOP));
         }
         out

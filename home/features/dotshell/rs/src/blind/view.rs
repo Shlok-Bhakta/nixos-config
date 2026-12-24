@@ -70,6 +70,7 @@ fn data_key(st: &State, now: &Now, w: f32) -> u64 {
             crate::timer::Kind::Plain => 0,
             crate::timer::Kind::Focus(n) => 1000 + n,
             crate::timer::Kind::Break(n) => 2000 + n,
+            crate::timer::Kind::Long(n) => 3000 + n,
         };
         (t.start, t.end, kind, t.lit(now.t, 12), (t.left(now.t) + 59) / 60).hash(&mut h);
     }
@@ -291,20 +292,13 @@ impl Face {
 }
 
 /// What the hem shows besides its weave: the notch lit, the name under the
-/// pointer, whether Esc folds something (back) or closes, and whether a
-/// timer runs. Its picture is drawn again only when this changes.
+/// pointer, and whether Esc folds something (back) or closes. Its picture is drawn again only when this changes.
 #[derive(Clone, Copy, PartialEq, Hash)]
 struct HemLook {
     lit: usize,
     hover: Option<usize>,
     back: bool,
-    timer: bool,
-    /// A timer key was ignored just now: "0 STOP" lit as the answer.
-    nudge: bool,
 }
-
-/// How long "0 STOP" stays lit after an ignored timer key.
-const NUDGE_MS: u64 = 300;
 
 /// A day band on the face where something runs while live.
 #[derive(Clone, Copy)]
@@ -383,8 +377,6 @@ pub struct BlindView {
     /// hem was then (it moving off a still pointer ends the hover).
     hover: Option<usize>,
     hover_at: f32,
-    /// Until when "0 STOP" is lit (an ignored timer key).
-    nudge: Option<Instant>,
     /// Reused each frame for the live dots (no allocation while it moves).
     scratch: [Vec<(f32, f32)>; 3],
     /// What the faces not on show were last drawn for, and whether a frame
@@ -423,7 +415,6 @@ impl BlindView {
             hot: false,
             hover: None,
             hover_at: 0.0,
-            nudge: None,
             scratch: Default::default(),
             warmed: 0,
             want_warm: false,
@@ -464,8 +455,7 @@ impl BlindView {
                 let ax = Axis::month(w, &now);
                 let floor = b.stop(CAL);
                 let h = floor as u32;
-                let timing = layouts::timing(st, &now);
-                let mk = key_of(base, (b.month, b.week, b.week.then(|| sky::monday(b.sel)), b.unfolded, floor.to_bits(), timing));
+                let mk = key_of(base, (b.month, b.week, b.week.then(|| sky::monday(b.sel)), b.unfolded, floor.to_bits()));
                 // The rows go with the month's picture (worked out again only with it).
                 if mk != self.month.key || self.rows.is_empty() {
                     self.rows = layouts::month_rows(b);
@@ -482,7 +472,7 @@ impl BlindView {
                 let px = pocket_x(w);
                 let keys = layouts::keys_at(floor, rows).is_none();
                 let back = b.week || b.unfolded.is_some();
-                self.pocket.ensure(key_of(base, ("pocket", b.sel, floor.to_bits(), keys, back, b.unfolded.is_some(), timing)), POCKET_W as u32, h, |cv| layouts::pocket(cv, text, st, b, &now, px, keys));
+                self.pocket.ensure(key_of(base, ("pocket", b.sel, floor.to_bits(), keys, back, b.unfolded.is_some())), POCKET_W as u32, h, |cv| layouts::pocket(cv, text, st, b, &now, px, keys));
                 match rows.iter().find(|r| r.n == b.sel).copied() {
                     Some(r) => {
                         let moved = self.mark.ensure(key_of(w.to_bits() as u64, (r.n, r.y.to_bits(), r.h.to_bits())), wi, (r.h + 16.0) as u32, |cv| {
@@ -640,33 +630,13 @@ impl BlindView {
                     d2(cv, (x + nw + NAME_GAP / 2.0 - 1.0).round(), ty, "·", OVERLAY0, 0.0);
                 }
             }
-            // Only the keys the face doesn't show, on a slot of their own
-            // (the weave would eat them): a timer's on the ruler and week
-            // (the day and month list theirs), 0 STOP while one runs (lit a
-            // moment when a timer key was ignored), ESC BACK where Esc
-            // folds something rather than closing.
-            let mut parts: Vec<(&str, bool)> = vec![];
-            if look.timer {
-                parts.push(("0 STOP", look.nudge));
-            } else if lit == RULER || lit == WEEK {
-                parts.push(("1–4 · P TIMER", false));
-            }
+            // ESC BACK, where Esc folds something rather than closing, on a
+            // slot of its own (the weave would eat it).
             if look.back {
-                parts.push(("ESC BACK", false));
-            }
-            if parts.is_empty() {
-                return vec![];
-            }
-            let sep = " · ";
-            let hw = parts.iter().map(|p| d2w(p.0) + 4.0).sum::<f32>() + (parts.len() - 1) as f32 * (d2w(sep) + 4.0) - 4.0;
-            let hx = x1 + 20.0;
-            crate::ui::rrect(cv, hx, 0.0, hw + 24.0, HEM, 5.0, base);
-            let mut x = hx + 12.0;
-            for (i, (part, lit)) in parts.into_iter().enumerate() {
-                if i > 0 {
-                    x += d2(cv, x, ty, sep, SUBTEXT0, 0.0) + 4.0;
-                }
-                x += d2(cv, x, ty, part, if lit { TEXT } else { SUBTEXT0 }, if lit { 2.0 } else { 0.0 }) + 4.0;
+                let s = "ESC BACK";
+                let hx = x1 + 20.0;
+                crate::ui::rrect(cv, hx, 0.0, d2w(s) + 24.0, HEM, 5.0, base);
+                d2(cv, hx + 12.0, ty, s, SUBTEXT0, 0.0);
             }
             vec![]
         });
@@ -738,13 +708,10 @@ impl BlindView {
             Act::Month(d) => st.blind.turn(d, now),
             Act::Today => st.blind.today(today, now),
             Act::Week => st.blind.toggle_week(now),
-            Act::Timer(secs) => crate::timer::start(st, secs, "", crate::timer::Kind::Plain),
-            Act::Pomo => crate::timer::run(st, &crate::timer::Cmd::Pomodoro),
-            Act::Stop => crate::timer::stop(st),
-            Act::Add => crate::timer::add(st, 5 * 60),
-        }
-        if matches!(a, Act::Timer(_) | Act::Pomo | Act::Stop | Act::Add) {
-            cx.out.push(Out::Changed);
+            Act::Timer => {
+                st.blind.set_stage(0, now);
+                cx.out.push(crate::sand::open());
+            }
         }
     }
 }
@@ -904,13 +871,10 @@ impl View for BlindView {
         // the cord and its ring.
         let b = &st.blind;
         let lit = if b.drag.is_some() { b.nearest(b.hem) } else { stage };
-        let tnow = crate::when::now(st);
-        let timer = st.timer.current.as_ref().is_some_and(|t| t.left(tnow) > 0);
         if (hem - self.hover_at).abs() > 0.5 {
             self.hover = None;
         }
-        let nudge = timer && self.nudge.is_some_and(|t| now < t);
-        let look = HemLook { lit, hover: self.hover, back: lit == CAL && (b.week || b.unfolded.is_some()), timer, nudge };
+        let look = HemLook { lit, hover: self.hover, back: lit == CAL && (b.week || b.unfolded.is_some()) };
         self.hem_pic(w, look);
         self.hem.lay(pm, 0.0, hem, [0, 0, w as i32, pm.height() as i32], 1.0);
         if let Some(t) = st.blind.landed {
@@ -1073,29 +1037,6 @@ impl View for BlindView {
         // Esc with the timer's thread in hand: never mind that.
         if k.code == keys::ESC && cx.st.blind.thread.drop() {
             cx.out.push(Out::Changed);
-            return;
-        }
-        // The timers, from any notch, as their pills: 1-4 (5, 10, 25, 50
-        // minutes) and P (a pomodoro); 0 stops one. While one runs, 1-4
-        // and P do nothing (no silent restart).
-        if cx.st.blind.stage > 0 && !(k.ctrl || k.alt || k.logo) && matches!(k.code, 2..=5 | 11 | 25) {
-            let tnow = crate::when::now(cx.st);
-            let running = cx.st.timer.current.as_ref().is_some_and(|t| t.left(tnow) > 0);
-            let a = match k.code {
-                11 => running.then_some(Act::Stop),
-                25 => (!running).then_some(Act::Pomo),
-                c => (!running).then(|| Act::Timer([300, 600, 1500, 3000][c as usize - 2])),
-            };
-            match a {
-                Some(a) => self.act(cx, a),
-                // Ignored (a timer runs): "0 STOP" lights up for a moment,
-                // one redraw now and one when it ends.
-                None if running => {
-                    self.nudge = Some(cx.now + std::time::Duration::from_millis(NUDGE_MS));
-                    cx.out.push(Out::Wake(NUDGE_MS + 10));
-                }
-                None => {}
-            }
             return;
         }
         let b = &mut cx.st.blind;

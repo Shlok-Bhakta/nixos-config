@@ -761,12 +761,14 @@ mod tests {
                 r.frame();
             }
         }
-        // One that a key on the blind stops reels in.
+        // One that is stopped reels in.
         let mut r = Rig::new(DAY);
-        r.key(4);
+        timer::command(&mut r.st, &["25m"]).unwrap();
+        r.dirty = true;
         r.run(15);
         assert_eq!(r.look().unwrap().text, "25M");
-        r.key(11);
+        timer::stop(&mut r.st);
+        r.dirty = true;
         r.run(5);
         let l = r.look().unwrap();
         assert!(l.veil < 1.0 && l.veil > 0.0 && l.end < 300.0);
@@ -995,7 +997,7 @@ mod tests {
             let ax = Axis::ruler(W, &clock(now));
             r.st.fixed_now = Some(at(day, now));
             for end in (now + 2..=1440).step_by(if now > 1200 { 3 } else { 31 }) {
-                r.st.timer.current = Some(Timer { start: at(day, now), end: at(day, end), label: String::new(), kind: timer::Kind::Plain });
+                r.st.timer.current = Some(Timer { start: at(day, now), end: at(day, end), label: String::new(), kind: timer::Kind::Plain, paused: None });
                 r.t += Duration::from_secs(1);
                 r.look();
                 r.t += Duration::from_secs(1);

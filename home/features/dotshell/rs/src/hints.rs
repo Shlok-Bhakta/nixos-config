@@ -336,9 +336,6 @@ impl Page {
                 ("Month", "W", "Open the week"),
                 ("Month", "[|]", "Another month"),
                 ("Timer", "DRAG+NOW LINE", "Ends where you let go"),
-                ("Timer", "1|2|3|4", "5, 10, 25, 50 minutes"),
-                ("Timer", "P", "Pomodoro"),
-                ("Timer", "0", "Stop it"),
             ],
         })
     }

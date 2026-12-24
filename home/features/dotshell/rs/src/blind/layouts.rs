@@ -24,10 +24,8 @@ pub enum Act {
     Month(i32),
     Today,
     Week,
-    Timer(i64),
-    Pomo,
-    Stop,
-    Add,
+    /// The timer's window.
+    Timer,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,7 +162,7 @@ pub const DAY_BAND: (f32, f32) = (164.0, 56.0);
 
 /// The day: the date and the weather in the gutter, today's hours big with
 /// the plans named above them, the weather hour by hour under them, and
-/// the timers at the right.
+/// the timer running at the right.
 pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hit> {
     let w = cv.width() as f32;
     strip(cv, ax);
@@ -287,7 +285,7 @@ pub fn day(cv: &mut Canvas, st: &State, d: &Day, ax: &Axis, now: &Now) -> Vec<Hi
     if d.n == now.day {
         now_column(cv, ax, now, by - PIT, bottom - 4.0);
     }
-    timers(cv, st, ax, now)
+    timer(cv, st, ax, now)
 }
 
 /// A pill: an outlined rounded button with a label in the small font.
@@ -303,61 +301,33 @@ fn pill_w(cv: &mut Canvas, x: f32, y: f32, w: f32, s: &str, c: Rgba, on: bool) -
     w
 }
 
-/// The timers, at the day's right end: presets to start one, or the
-/// running one in big minutes draining dot by dot, with +5 and stop.
-fn timers(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
-    let mut hits = vec![];
+/// The timer running, at the day's right end: big minutes, draining dot by
+/// dot. A click opens its window (sand/).
+fn timer(cv: &mut Canvas, st: &State, ax: &Axis, now: &Now) -> Vec<Hit> {
+    let Some(t) = &st.timer.current else { return vec![] };
     let x = ax.end() + 32.0;
-    let mut hit = |x: f32, y: f32, w: f32, act: Act| hits.push(Hit { x, y, w, h: 32.0, act });
-    match &st.timer.current {
-        None => {
-            d2(cv, x, 56.0, "TIMER", SUBTEXT0, 0.0);
-            // Two equal columns of presets, POMO across both, and their
-            // keys (from any notch) centred under them: the heading has no
-            // room for them at the screen's edge.
-            let rows: [&[(&str, Act)]; 3] = [&[("5", Act::Timer(300)), ("10", Act::Timer(600))], &[("25", Act::Timer(1500)), ("50", Act::Timer(3000))], &[("POMO", Act::Pomo)]];
-            let cw = ["5", "10", "25", "50"].iter().map(|s| d2w(s)).fold(0.0, f32::max) + 24.0;
-            let all = 2.0 * cw + 8.0;
-            for (i, row) in rows.iter().enumerate() {
-                let y = 84.0 + i as f32 * 40.0;
-                let pw = if row.len() == 1 { all } else { cw };
-                let mut px = x;
-                for (s, act) in row.iter() {
-                    let c = if *act == Act::Pomo { RED } else { PEACH };
-                    pill_w(cv, px, y, pw, s, c, false);
-                    hit(px, y, pw, *act);
-                    px += pw + 8.0;
-                }
-            }
-            let keys = "1–4 · P";
-            d2(cv, (x + (all - d2w(keys)) / 2.0).round(), 206.0, keys, SUBTEXT0, 0.0);
-        }
-        Some(t) => {
-            let c = t.color();
-            d2(cv, x, 56.0, &t.name().to_uppercase(), c, 2.0);
-            let mins = ((t.left(now.t) + 59) / 60).to_string();
-            let bw = big(cv, x, 84.0, &mins, c, 3.0);
-            // (Hours of them leave less room for it.)
-            if let Some(unit) = ["MIN", "M"].iter().find(|u| x + bw + 8.0 + d2w(u) <= cv.width() as f32 - 12.0) {
-                d2(cv, x + bw + 8.0, 95.0, unit, SUBTEXT0, 0.0);
-            }
-            let n = 12usize;
-            let lit_n = t.lit(now.t, n);
-            let mut b = Batch::default();
-            for i in 0..n {
-                b.add(x + i as f32 * PIT + 2.5, 128.5, if i < lit_n { c } else { TEXT.a(0.12) }, 0.0);
-            }
-            b.draw(cv);
-            let pw = pill(cv, x, 140.0, "+5", c, false);
-            hit(x, 140.0, pw, Act::Add);
-            let sw = pill(cv, x, 180.0, "STOP", OVERLAY1, false);
-            hit(x, 180.0, sw, Act::Stop);
-            let end = sky::minute(t.end);
-            d2(cv, x, 224.0, "ENDS", SUBTEXT0, 0.0);
-            d2(cv, x, 250.0, &sky::tclock(end), SUBTEXT0, 0.0);
-        }
+    let c = t.color();
+    d2(cv, x, 56.0, &t.name().to_uppercase(), c, 2.0);
+    let mins = ((t.left(now.t) + 59) / 60).to_string();
+    let bw = big(cv, x, 84.0, &mins, c, 3.0);
+    // (Hours of them leave less room for it.)
+    if let Some(unit) = ["MIN", "M"].iter().find(|u| x + bw + 8.0 + d2w(u) <= cv.width() as f32 - 12.0) {
+        d2(cv, x + bw + 8.0, 95.0, unit, SUBTEXT0, 0.0);
     }
-    hits
+    let n = 12usize;
+    let lit_n = t.lit(now.t, n);
+    let mut b = Batch::default();
+    for i in 0..n {
+        b.add(x + i as f32 * PIT + 2.5, 128.5, if i < lit_n { c } else { TEXT.a(0.12) }, 0.0);
+    }
+    b.draw(cv);
+    if t.paused.is_some() {
+        d2(cv, x, 144.0, "PAUSED", SUBTEXT0, 0.0);
+    } else {
+        d2(cv, x, 144.0, "ENDS", SUBTEXT0, 0.0);
+        d2(cv, x, 170.0, &sky::tclock(sky::minute(t.end)), SUBTEXT0, 0.0);
+    }
+    vec![Hit { x: x - 8.0, y: 48.0, w: cv.width() as f32 - x, h: 150.0, act: Act::Timer }]
 }
 
 // ---- slats: the week, the month ----------------------------------------------------
@@ -650,21 +620,11 @@ fn keys_y(floor: f32) -> f32 {
 }
 
 /// The calendar's keys the month doesn't show by itself (on one line under
-/// the month, or at the pocket's foot): 1-4 and P start a timer. With one
-/// running the hem says 0 STOP, and Esc is left to the hem too (ESC BACK
+/// the month, or at the pocket's foot). Esc is left to the hem (ESC BACK
 /// wherever it folds something).
-fn key_groups(b: &Blind, timing: bool) -> Vec<&'static str> {
+fn key_groups(b: &Blind) -> [&'static str; 4] {
     let enter = if b.unfolded.is_some() { "Enter  fold" } else { "Enter  open" };
-    let mut keys = vec![enter, "W  week big", "T  today", "[  ]  month"];
-    if !timing {
-        keys.push("1–4 · P  timer");
-    }
-    keys
-}
-
-/// A timer running (its keys change).
-pub fn timing(st: &State, now: &Now) -> bool {
-    st.timer.current.as_ref().is_some_and(|t| t.left(now.t) > 0)
+    [enter, "W  week big", "T  today", "[  ]  month"]
 }
 
 /// Where the keys go under the month: below the tallest month, or None
@@ -785,7 +745,7 @@ pub fn month(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, rows: &[Ro
     // no room for them: keys_at).
     if let Some(ky) = keys_at(floor, rows) {
         let style = Style::new(15.0, SUBTEXT1).phase(false);
-        text.draw(cv, 24.0, ky, &key_groups(b, timing(st, now)).join("      "), style, Some(right - 40.0));
+        text.draw(cv, 24.0, ky, &key_groups(b).join("      "), style, Some(right - 40.0));
     }
     hits
 }
@@ -1035,7 +995,7 @@ pub fn pocket(cv: &mut Canvas, text: &mut Text, st: &State, b: &Blind, now: &Now
         let style = Style::new(15.0, SUBTEXT1).phase(false);
         let room = POCKET_W - 2.0 * x;
         let mut lines: Vec<String> = vec![String::new()];
-        for g in key_groups(b, timing(st, now)) {
+        for g in key_groups(b) {
             let last = lines.last_mut().unwrap();
             let joined = if last.is_empty() { g.to_string() } else { format!("{last}     {g}") };
             if last.is_empty() || text.measure(&joined, style, None).0 <= room {

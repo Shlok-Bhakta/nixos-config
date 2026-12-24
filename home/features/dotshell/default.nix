@@ -62,4 +62,17 @@ in
     ];
     icon = "org.gnome.Polari";
   };
+
+  # The hourglass (dotshell timer).
+  xdg.desktopEntries.dotshell-timer = {
+    name = "Timer";
+    genericName = "Pomodoro, focus, countdown";
+    exec = "dotshell timer";
+    terminal = false;
+    categories = [
+      "Utility"
+      "Clock"
+    ];
+    icon = "org.gnome.clocks";
+  };
 }
