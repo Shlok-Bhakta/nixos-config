@@ -7,6 +7,7 @@
 // dropdown: it is the blind, blind/.)
 mod body;
 mod bt;
+mod drawer;
 pub(crate) mod kit;
 pub(crate) mod phone;
 mod notif;

@@ -18,6 +18,14 @@ pub struct Device {
     pub monitor: Option<String>,
 }
 
+/// A program that plays something, however many streams it has.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct App {
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
 /// Everything the bar and the Sound dropdown show.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Sound {
@@ -31,6 +39,10 @@ pub struct Sound {
     pub listeners: Vec<String>,
     /// The processes that record from what is no output's monitor.
     pub ears: Vec<u32>,
+    pub apps: Vec<App>,
+    /// The output that has just been plugged in or connected and plays now,
+    /// and the how manieth that is.
+    pub came: Option<(u32, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +55,9 @@ pub enum Ask {
     ToggleMicMute,
     UseSink(String),
     UseSource(String),
+    /// One program's.
+    SetApp(String, f32),
+    ToggleApp(String),
 }
 
 struct Conn {
@@ -129,6 +144,7 @@ impl Conn {
             }
         }
         snd.ears = ears(&sources, &outputs);
+        snd.apps = apps(&self.ask::<Vec<pa::SinkInputInfo>>(Command::GetSinkInputInfoList).unwrap_or_default());
         Some(snd)
     }
 
@@ -164,9 +180,32 @@ impl Conn {
                 let k = self.source()?;
                 self.act(Command::SetSourceMute(pa::SetDeviceMuteParams { device_index: Some(k.index), device_name: None, mute: !k.muted }))
             }
+            Ask::SetApp(n, v) => {
+                for k in self.streams(n)? {
+                    if k.muted {
+                        self.act(Command::SetSinkInputMute(pa::SetStreamMuteParams { index: k.index, mute: false }))?;
+                    }
+                    let volume = volume_like(&k.cvolume, *v);
+                    self.act(Command::SetSinkInputVolume(pa::SetStreamVolumeParams { index: k.index, volume }))?;
+                }
+                Some(())
+            }
+            Ask::ToggleApp(n) => {
+                let all = self.streams(n)?;
+                let mute = !all.iter().all(|k| k.muted);
+                for k in all {
+                    self.act(Command::SetSinkInputMute(pa::SetStreamMuteParams { index: k.index, mute }))?;
+                }
+                Some(())
+            }
             Ask::UseSink(n) => self.act(Command::SetDefaultSink(CString::new(n.as_str()).ok()?)),
             Ask::UseSource(n) => self.act(Command::SetDefaultSource(CString::new(n.as_str()).ok()?)),
         }
+    }
+
+    fn streams(&mut self, app: &str) -> Option<Vec<pa::SinkInputInfo>> {
+        let all: Vec<pa::SinkInputInfo> = self.ask(Command::GetSinkInputInfoList)?;
+        Some(all.into_iter().filter(|k| called(k).as_deref() == Some(app)).collect())
     }
 
     // Setting the volume unmutes, as the panel's slider did.
@@ -177,6 +216,45 @@ impl Conn {
         let vol = volume_like(&k.cvolume, to);
         self.act(Command::SetSinkVolume(pa::SetDeviceVolumeParams { device_index: Some(k.index), device_name: None, volume: vol }))
     }
+}
+
+/// Whose stream it is, as a person calls that; none for the blips and bells
+/// of the shell itself.
+fn called(k: &pa::SinkInputInfo) -> Option<String> {
+    let of = |p: pa::Prop| k.props.get(p).map(|b| String::from_utf8_lossy(b).trim_end_matches('\0').trim().to_string()).filter(|s| !s.is_empty());
+    if of(pa::Prop::MediaRole).is_some_and(|r| matches!(r.to_lowercase().as_str(), "notification" | "event")) {
+        return None;
+    }
+    let name = of(pa::Prop::ApplicationName);
+    // (Browsers and what is made of one all say the same; the program does not.)
+    let vague = name.as_deref().map_or(true, |n| n.starts_with("Chromium") || n.contains("WEBRTC") || n.starts_with("ALSA") || n.starts_with("PipeWire"));
+    let file = of(pa::Prop::ApplicationProcessBinary).map(|b| b.trim_start_matches('.').trim_end_matches("-wrapped").trim_end_matches("-bin").to_string()).filter(|b| vague && !b.is_empty());
+    let s = file.or(name).unwrap_or_else(|| s(&k.name));
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect())
+}
+
+/// The programs that play, by name.
+fn apps(all: &[pa::SinkInputInfo]) -> Vec<App> {
+    let mut out: Vec<App> = vec![];
+    for k in all.iter().filter(|k| k.has_volume) {
+        let Some(name) = called(k) else { continue };
+        match out.iter_mut().find(|a| a.name == name) {
+            Some(a) => {
+                a.volume = a.volume.max(level(&k.cvolume));
+                a.muted &= k.muted;
+            }
+            None => out.push(App { name, volume: level(&k.cvolume), muted: k.muted }),
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+/// Of the outputs there are now, one that was not there and that someone has
+/// just put on or plugged in to be heard through.
+fn came<'a>(was: &[String], now: &'a [Device]) -> Option<&'a Device> {
+    now.iter().find(|d| !was.contains(&d.name) && (d.name.starts_with("bluez_output") || d.name.contains(".usb-")))
 }
 
 /// The name of an output's monitor: only if there is that source, it is this
@@ -212,6 +290,9 @@ pub fn start(send: impl Fn(Sound) + Send + Clone + 'static) -> mpsc::Sender<Ask>
     std::thread::spawn(move || {
         let mut conn: Option<Conn> = None;
         let mut last: Option<Sound> = None;
+        // The outputs there were, and the last that came.
+        let mut had: Option<Vec<String>> = None;
+        let mut new: Option<(u32, String)> = None;
         while let Ok(first) = rx.recv() {
             // Coalesce a burst (a drag, an event storm) into one read.
             let mut asks = vec![first];
@@ -227,8 +308,20 @@ pub fn start(send: impl Fn(Sound) + Send + Clone + 'static) -> mpsc::Sender<Ask>
                 for a in asks.iter().filter(|a| !matches!(a, Ask::Read)) {
                     ok &= c.apply(a).is_some();
                 }
-                match c.read() {
-                    Some(snd) if ok => {
+                let mut read = c.read();
+                if let (Some(was), Some(snd)) = (&had, &read) {
+                    if let Some(d) = came(was, &snd.sinks).cloned() {
+                        new = Some((new.map_or(1, |n| n.0 + 1), d.label.clone()));
+                        // (Also when the last choice was another.)
+                        if !d.active && c.apply(&Ask::UseSink(d.name)).is_some() {
+                            read = c.read();
+                        }
+                    }
+                }
+                match read {
+                    Some(mut snd) if ok => {
+                        had = Some(snd.sinks.iter().map(|d| d.name.clone()).collect());
+                        snd.came = new.clone();
                         if last.as_ref() != Some(&snd) {
                             send(snd.clone());
                             last = Some(snd);
@@ -236,7 +329,7 @@ pub fn start(send: impl Fn(Sound) + Send + Clone + 'static) -> mpsc::Sender<Ask>
                         break;
                     }
                     // Server restarted: reconnect once and retry.
-                    _ => conn = None,
+                    _ => (conn, had) = (None, None),
                 }
             }
         }
@@ -245,7 +338,7 @@ pub fn start(send: impl Fn(Sound) + Send + Clone + 'static) -> mpsc::Sender<Ask>
     std::thread::spawn(move || loop {
         if let Some(mut c) = Conn::open("dotshell-events") {
             let _ = poke.send(Ask::Read);
-            let mask = pa::SubscriptionMask::SINK | pa::SubscriptionMask::SOURCE | pa::SubscriptionMask::SOURCE_OUTPUT | pa::SubscriptionMask::SERVER;
+            let mask = pa::SubscriptionMask::SINK | pa::SubscriptionMask::SOURCE | pa::SubscriptionMask::SOURCE_OUTPUT | pa::SubscriptionMask::SINK_INPUT | pa::SubscriptionMask::SERVER;
             c.seq += 1;
             if pa::write_command_message(c.sock.get_mut(), c.seq, &Command::Subscribe(mask), c.version).is_ok() && pa::read_ack_message(&mut c.sock).is_ok() {
                 while let Ok((_, cmd)) = pa::read_command_message(&mut c.sock, c.version) {
@@ -292,6 +385,32 @@ mod tests {
         assert_eq!(hears(vec![of(false, Some("a.monitor")), of(true, None)]), None);
         assert_eq!(hears(vec![of(false, Some("a.monitor"))]), None);
         assert_eq!(hears(vec![]), None);
+    }
+
+    #[test]
+    fn what_plays_is_one_thing_for_each_program() {
+        let k = |index: u32, name: &str, file: &str, role: &str, muted: bool| {
+            let mut k = pa::SinkInputInfo { index, muted, has_volume: true, ..Default::default() };
+            for (p, v) in [(pa::Prop::ApplicationName, name), (pa::Prop::ApplicationProcessBinary, file), (pa::Prop::MediaRole, role)] {
+                if !v.is_empty() {
+                    k.props.set(p, CString::new(v).unwrap());
+                }
+            }
+            k
+        };
+        let all = [k(1, "Spotify", "spotify", "music", false), k(2, "Chromium", "ardia", "", true), k(3, "Chromium", "ardia", "", false), k(4, "pw-play", "", "Notification", false), k(5, "WEBRTC VoiceEngine", ".Discord-wrapped", "", true)];
+        let got: Vec<_> = apps(&all).into_iter().map(|a| (a.name, a.muted)).collect();
+        assert_eq!(got, [("Ardia".to_string(), false), ("Discord".into(), true), ("Spotify".into(), false)]);
+    }
+
+    #[test]
+    fn what_is_put_on_is_heard_through() {
+        let d = |n: &str| Device { name: n.into(), ..Default::default() };
+        let was = ["alsa_output.pci-0000.analog".to_string()];
+        assert_eq!(came(&was, &[d("alsa_output.pci-0000.analog"), d("bluez_output.AA.1")]).map(|d| d.name.as_str()), Some("bluez_output.AA.1"));
+        assert_eq!(came(&was, &[d("alsa_output.usb-Dock-00.analog")]).map(|d| d.name.as_str()), Some("alsa_output.usb-Dock-00.analog"));
+        // (A screen is no reason to move the music there.)
+        assert_eq!(came(&was, &[d("alsa_output.pci-0000.hdmi")]), None);
     }
 
     #[test]

@@ -82,7 +82,6 @@ in
     parabolic
     mpv
     pavucontrol
-    wdisplays
 
     # Wayland / Hyprland session tools.
     unstable.awww

@@ -931,6 +931,8 @@ impl App {
                 Out::Unwrite => crate::bench::film::write::off(self),
                 Out::Changed => self.dirty_all(),
                 Out::Copy(text) => self.copy(text),
+                Out::Hush(pw) => self.copy_secret(pw),
+                Out::Wifi(ssid, pw) => crate::pocket::wifi(self, &ssid, &pw),
                 Out::Photo(p) => self.copy_picture(crate::contact::hand::photo(p)),
                 Out::Tip(what) => self.tip(what),
                 Out::Wake(ms) => {
@@ -1837,6 +1839,14 @@ impl App {
         let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]);
         source.set_selection(dd, self.serial);
         self.copied = Some((source, crate::contact::hand::Copied::Text(text)));
+    }
+
+    /// A password: it says so, and the clipboard's history leaves it out.
+    fn copy_secret(&mut self, pw: crate::join::Secret) {
+        let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
+        let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT", crate::contact::hand::HUSH]);
+        source.set_selection(dd, self.serial);
+        self.copied = Some((source, crate::contact::hand::Copied::Secret(pw)));
     }
 }
 

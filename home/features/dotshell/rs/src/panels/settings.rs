@@ -948,11 +948,12 @@ impl Settings {
                 });
                 listed = (2. * k - 1.).clamp(0., 1.);
                 if !on || none {
-                    let why = if !on { "Off" } else if bt { "No devices" } else if s.net.wired { "Wired" } else { "No networks" };
+                    let stuck = bt && !on && s.bt.stuck.is_some();
+                    let why = if stuck { "Press the Bluetooth key on your keyboard" } else if !on { "Off" } else if bt { "No devices" } else if s.net.wired { "Wired" } else { "No networks" };
                     ui.paint(|pm, text| {
-                        let Some(mut c) = Canvas::new(300, 24) else { return };
-                        text.draw(&mut c, 0., 0., why, crate::ui::text::Style::new(15., MUT).phase(false).center(), Some(300.));
-                        crate::cards::lay(pm, &c, x + MX - 150., y + LIST_Y + 30., (1. - 2. * k).clamp(0., 1.));
+                        let Some(mut c) = Canvas::new(360, 24) else { return };
+                        text.draw(&mut c, 0., 0., why, crate::ui::text::Style::new(15., if stuck { RED } else { MUT }).phase(false).center(), Some(360.));
+                        crate::cards::lay(pm, &c, x + MX - 180., y + LIST_Y + 30., (1. - 2. * k).clamp(0., 1.));
                     });
                 } else if !bt {
                     // The blips are buttons too.
@@ -962,7 +963,7 @@ impl Settings {
                         ui.hit(bx - 12., by - 12., 24., 24., format!("w/net:{}", n.ssid));
                     }
                 }
-                ui.toggle(if bt { "b/power" } else { "w/wifi" }, x + RIGHT - 34., mid - 9., on);
+                ui.toggle(if bt { "b/power" } else { "w/wifi" }, x + RIGHT - 34., mid - 9., if bt { s.bt.switch() } else { on });
                 if !bt {
                     more(ui, if s.net.vpns.is_empty() { "Traffic" } else { "VPN & traffic" });
                 }
@@ -1095,7 +1096,7 @@ impl Settings {
             };
             if let Some((from, to)) = area {
                 let over = ui.pointer.is_some_and(|(px, py)| px >= x && px < x + COL && py >= y + from && py < y + to);
-                part.hold(over || focus.as_ref().is_some_and(|f| ["w/net:", "b/dev:"].iter().any(|p| f.starts_with(p))));
+                part.hold(over || focus.as_ref().is_some_and(|f| ["w/", "b/dev:", "b/more:", "b/join", "b/forget"].iter().any(|p| f.starts_with(p))));
                 // (While it opens, so does the room for it.)
                 if let Some((y, h)) = part.sight(s).filter(|_| part.animating(ui.now)) {
                     list.show(y, h);
@@ -1174,7 +1175,7 @@ impl Settings {
                 self.stops.push(Stop { id: h.id.clone(), x: h.x, y: h.y, w: h.w, h: h.h, zone: if h.y < top { 0 } else { 2 } });
             }
         }
-        self.stops.retain(|s| !s.id.starts_with("tab:") && !matches!(s.id.as_str(), "drag:level" | "f/msgs" | "f/draft" | "w/pw"));
+        self.stops.retain(|s| !s.id.starts_with("tab:") && !matches!(s.id.as_str(), "drag:level" | "f/msgs" | "f/draft" | "w/pw" | "w/who"));
         // As a page is read: line by line.
         let line = |s: &Stop| (s.zone, ((s.y + s.h / 2.) / 14.) as i32, s.x as i32);
         self.stops.sort_by_key(line);
@@ -2222,7 +2223,7 @@ mod tests {
         let sort = |st: &mut State| st.net.networks.reverse();
         // Pressed on one; the list is read anew; let go: still that one.
         let (x, y, w, h) = d.hit("w/net:Lanternhouse");
-        let (px, py) = (x + w - 20., y + h / 2.);
+        let (px, py) = (x + w - 60., y + h / 2.);
         if d.st.net.networks[1].ssid != "Lanternhouse" {
             panic!();
         }
@@ -2301,6 +2302,110 @@ mod tests {
         d.press("tab:Wifi");
         d.settle();
         assert!(!d.has("w/pw"));
+    }
+
+    /// What can be done with a saved network opens under it, and forgetting
+    /// one takes two clicks.
+    #[test]
+    fn a_saved_network_opens_for_the_rest() {
+        let mut d = Desk::new("Wifi");
+        d.settle();
+        d.press("w/net:Lanternhouse 5G");
+        d.settle();
+        assert!(d.has("w/off") && d.has("w/forget") && !d.has("w/join"));
+        // Another one's in its place.
+        d.press("w/more:Lanternhouse");
+        d.settle();
+        assert!(d.has("w/join") && !d.has("w/off"));
+        d.asked();
+        d.press("w/show");
+        assert_eq!(d.asked(), ["Net(Show(Some(\"Lanternhouse\")))"]);
+        d.changed(|st| st.net.shown = Some(("Lanternhouse".into(), crate::join::Secret::from("cat".to_string()))));
+        d.settle();
+        d.press("w/copy");
+        assert_eq!(d.asked(), ["Hush((typed))"]);
+        d.press("w/forget");
+        assert!(d.asked().is_empty() && d.has("w/forget"));
+        d.settle();
+        d.press("w/forget");
+        assert_eq!(d.asked(), ["Net(Forget(\"Lanternhouse\"))"]);
+        d.settle();
+        assert!(!d.has("w/forget"));
+        // Escape shuts it first, and then the panel.
+        d.press("w/more:Lanternhouse");
+        d.settle();
+        d.key(keys::ESC);
+        d.settle();
+        assert!(!d.has("w/forget") && d.asked().is_empty());
+        d.key(keys::ESC);
+        assert_eq!(d.asked(), ["ClosePanel"]);
+    }
+
+    /// The drawers and what went wrong, to look at (DOTSHELL_LOOK).
+    #[test]
+    fn a_look_at_the_drawers() {
+        let Some(dir) = std::env::var_os("DOTSHELL_LOOK").map(std::path::PathBuf::from) else { return };
+        let save = |d: &Desk, n: &str| d.pm.pixmap().unwrap().save_png(dir.join(format!("{n}.png"))).unwrap();
+        let mut d = Desk::new("Wifi");
+        d.changed(|st| st.net.online = crate::net::Online::Portal);
+        d.settle();
+        d.press("w/net:Lanternhouse 5G");
+        d.settle();
+        save(&d, "wifi-portal");
+        d.press("w/more:Lanternhouse");
+        d.settle();
+        d.press("w/show");
+        d.changed(|st| st.net.shown = Some(("Lanternhouse".into(), crate::join::Secret::from("correct horse battery".to_string()))));
+        d.settle();
+        d.press("w/forget");
+        d.settle();
+        save(&d, "wifi-more");
+        d.press("w/more:Lanternhouse");
+        let now = d.now;
+        d.changed(|st| {
+            st.net.online = crate::net::Online::No;
+            st.net.networks[2] = crate::net::Network { enterprise: true, ..network("office", 60) };
+            st.net.refused = Some(crate::join::Refused { ssid: "office".into(), at: now, ask: true });
+        });
+        d.settle();
+        d.type_in("someone");
+        save(&d, "wifi-login");
+        let mut d = Desk::new("Bt");
+        let now = d.now;
+        d.changed(|st| {
+            st.bt.devices[1].doing = Some("Disconnecting…");
+            st.bt.devices[2].doing = Some("Connecting…");
+            st.bt.devices[3].failed = Some((now, "Not in range"));
+        });
+        d.press("b/more:Headphones");
+        d.settle();
+        save(&d, "bt");
+        d.changed(|st| (st.bt.on, st.bt.stuck) = (false, Some(now)));
+        d.settle();
+        save(&d, "bt-stuck");
+        let mut d = Desk::new("Sound");
+        d.press("details");
+        d.settle();
+        save(&d, "sound");
+    }
+
+    /// One that knows people by name asks for that too.
+    #[test]
+    fn a_network_with_names_asks_for_both() {
+        let mut d = Desk::new("Wifi");
+        d.changed(|st| st.net.networks[2] = crate::net::Network { enterprise: true, ..network("office", 60) });
+        d.settle();
+        d.press("w/net:office");
+        d.settle();
+        d.type_in("me");
+        d.key(keys::ENTER);
+        d.type_in("secret");
+        d.asked();
+        d.key(keys::TAB);
+        d.type_in("!");
+        d.key(keys::TAB);
+        d.cx(|v, cx| v.key(cx, &Key { code: keys::ENTER, ch: None, ctrl: false, shift: false, alt: false, logo: false }));
+        assert_eq!(d.asked(), ["Net(Connect(\"office\", Some((typed))))"]);
     }
 
     #[test]

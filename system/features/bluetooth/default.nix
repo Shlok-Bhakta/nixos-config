@@ -1,9 +1,10 @@
-{ ... }:
+{ lib, ... }:
 {
   hardware.bluetooth = {
     enable = true;
     powerOnBoot = true;
   };
 
-  services.blueman.enable = true;
+  # (Off where dotshell does all of it: thinkpad.nix.)
+  services.blueman.enable = lib.mkDefault true;
 }

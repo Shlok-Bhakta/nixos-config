@@ -162,6 +162,8 @@ pub struct Row<'a> {
     pub sub: &'a str,
     pub value: &'a str,
     pub on: bool,
+    /// The value's colour, where it is no ordinary one.
+    pub tone: Option<Rgba>,
     /// Room kept at the right for what the caller puts there.
     pub tail: f32,
 }
@@ -198,7 +200,7 @@ fn words(ui: &mut Ui, x: f32, y: f32, w: f32, r: &Row) {
     }
     let mut right = x + w - INSET - r.tail;
     if !r.value.is_empty() {
-        let st = Style::new(14.0, MUT).phase(false);
+        let st = Style::new(14.0, r.tone.unwrap_or(MUT)).phase(false);
         let vw = ui.measure(r.value, st, None).0;
         ui.label(right - vw, y + 10.0, r.value, st, None);
         right -= vw + 10.0;

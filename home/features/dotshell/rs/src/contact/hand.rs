@@ -329,9 +329,13 @@ impl Goods {
     }
 }
 
+/// What tells a clipboard's history to leave something out.
+pub const HUSH: &str = "x-kde-passwordManagerHint";
+
 /// What we put on the clipboard, while we own it.
 pub enum Copied {
     Text(String),
+    Secret(crate::join::Secret),
     Goods(Goods),
 }
 
@@ -374,6 +378,9 @@ pub fn send(app: &mut App, source: &WlDataSource, mime: String, mut fd: WritePip
         }
         Some((s, Copied::Text(t))) if s.inner() == source => {
             let _ = fd.write_all(t.as_bytes());
+        }
+        Some((s, Copied::Secret(pw))) if s.inner() == source => {
+            let _ = fd.write_all(if mime == HUSH { b"secret" } else { pw.0.as_bytes() });
         }
         Some((s, Copied::Goods(g))) if s.inner() == source => g.serve(mime, fd),
         _ => {

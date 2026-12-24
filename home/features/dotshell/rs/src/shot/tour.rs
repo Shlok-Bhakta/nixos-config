@@ -1670,7 +1670,7 @@ fn news(st: &mut State, what: &str, n: f32, now: Instant) {
             let more = ["Speaker", "Gamepad", "Trackball", "Watch", "Tablet"];
             for name in more {
                 if st.bt.devices.len() < k {
-                    st.bt.devices.push(crate::bt::Device { path: name.into(), name: name.into(), connected: false, paired: false, battery: -1.0 });
+                    st.bt.devices.push(crate::bt::Device { path: name.into(), name: name.into(), connected: false, paired: false, battery: -1.0, ..Default::default() });
                 }
             }
             st.bt.devices.truncate(k);
@@ -1733,6 +1733,8 @@ fn demo_answer(st: &mut State, o: Out) {
                 ToggleMicMute => s.mic_muted = !s.mic_muted,
                 UseSink(n) => s.sinks.iter_mut().for_each(|d| d.active = d.name == n),
                 UseSource(n) => s.sources.iter_mut().for_each(|d| d.active = d.name == n),
+                SetApp(n, v) => s.apps.iter_mut().filter(|a| a.name == n).for_each(|a| (a.volume, a.muted) = (v, false)),
+                ToggleApp(n) => s.apps.iter_mut().filter(|a| a.name == n).for_each(|a| a.muted = !a.muted),
                 Read => {}
             }
             st.bar.volume = s.volume;
@@ -1749,7 +1751,10 @@ fn demo_answer(st: &mut State, o: Out) {
                     n.known |= n.active;
                 }),
                 ToggleVpn(name) => st.net.vpns.iter_mut().filter(|v| v.name == name).for_each(|v| v.active = !v.active),
-                Watch(_) => {}
+                Disconnect(ssid) => st.net.networks.iter_mut().filter(|n| n.ssid == ssid).for_each(|n| n.active = false),
+                Forget(ssid) => st.net.networks.iter_mut().filter(|n| n.ssid == ssid).for_each(|n| (n.active, n.known) = (false, false)),
+                Show(ssid) => st.net.shown = ssid.map(|s| (s, crate::join::Secret::from("correct horse battery".to_string()))),
+                Watch(_) | SignIn => {}
             }
         }
         Out::Phone(crate::phone::Ask::Open(t)) => st.phone.convo = (!t.is_empty()).then(|| crate::phone::Convo { thread: t, ..crate::phone::demo_convo(st.fixed_now) }),
@@ -1758,6 +1763,8 @@ fn demo_answer(st: &mut State, o: Out) {
             match a {
                 TogglePower => st.bt.on = !st.bt.on,
                 ToggleScan => st.bt.scanning = !st.bt.scanning,
+                Forget(p) => st.bt.devices.retain(|d| d.path != p),
+                Answer(_) => {}
                 Toggle(p) => st.bt.devices.iter_mut().filter(|d| d.path == p).for_each(|d| d.connected = !d.connected),
             }
         }

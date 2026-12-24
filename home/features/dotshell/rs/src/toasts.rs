@@ -298,7 +298,9 @@ pub fn tick(app: &mut App) -> Option<Duration> {
             Ask::Closed(id, _) if crate::timer::ours(id) || crate::warn::ours(id) || crate::displays::ours(id) => {}
             Ask::Action(id, key) if crate::displays::ours(id) => crate::displays::action(app, &key),
             Ask::Action(id, key) if crate::warn::ours(id) => {
-                crate::warn::action(&mut app.st, id, &key);
+                if let Some(out) = crate::warn::action(&mut app.st, id, &key) {
+                    app.handle(out, None);
+                }
                 app.dirty_all();
             }
             Ask::Copy(code) => app.handle(vec![crate::view::Out::Copy(code)], None),

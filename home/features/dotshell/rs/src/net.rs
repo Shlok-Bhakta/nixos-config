@@ -18,7 +18,7 @@ pub struct Network {
     /// 0-100
     pub signal: i32,
     pub secure: bool,
-    /// Needs more than a password (802.1X): left to nmtui, as Net.qml did.
+    /// Wants a name with its password (802.1X).
     pub enterprise: bool,
     pub active: bool,
     pub known: bool,
@@ -49,6 +49,24 @@ pub struct Net {
     /// The network being joined, and the last one that would not be.
     pub joining: Option<String>,
     pub refused: Option<Refused>,
+    /// Where the connection leads.
+    pub online: Online,
+    /// The network in use, by name (also while nobody watches).
+    pub using: Option<String>,
+    /// A saved password, asked for to be seen.
+    pub shown: Option<(String, Secret)>,
+}
+
+/// NetworkManager's word on what is behind the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Online {
+    /// The internet, or nobody knows.
+    #[default]
+    Yes,
+    /// A page to sign in on first.
+    Portal,
+    /// Connected, and nothing behind it.
+    No,
 }
 
 /// So many networks and no more: the rest are too weak to be of use.
@@ -63,7 +81,19 @@ pub enum Ask {
     /// does one whose saved password no longer does.
     Connect(String, Option<Secret>),
     ToggleVpn(String),
+    /// Off the network in use; it is not joined again by itself until asked.
+    Disconnect(String),
+    /// Everything saved for it goes.
+    Forget(String),
+    /// The saved password, to be seen; None: seen.
+    Show(Option<String>),
+    /// Someone is signing in: look again and again whether it worked.
+    SignIn,
 }
+
+/// The page to sign in on answers in place of this one (which is what
+/// NetworkManager itself asks for: hosts/…/networking).
+pub const SIGN_IN: &str = "http://nmcheck.gnome.org/";
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
@@ -102,8 +132,16 @@ impl Manager for Nm<'_> {
         let ap = self.ap.as_ref()?;
         // It fills in the rest from the access point.
         let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
-        if let Some(Secret(psk)) = password {
-            settings.insert("802-11-wireless-security", HashMap::from([("key-mgmt", Value::from(ap.mgmt())), ("psk", Value::from(psk.as_str()))]));
+        match password {
+            // (What nearly all of these want, offices and schools alike.)
+            Some(Secret(pw, Some(who))) => {
+                settings.insert("802-11-wireless-security", HashMap::from([("key-mgmt", Value::from("wpa-eap"))]));
+                settings.insert("802-1x", HashMap::from([("eap", Value::from(vec!["peap"])), ("phase2-auth", Value::from("mschapv2")), ("identity", Value::from(who.as_str())), ("password", Value::from(pw.as_str()))]));
+            }
+            Some(Secret(psk, None)) => {
+                settings.insert("802-11-wireless-security", HashMap::from([("key-mgmt", Value::from(ap.mgmt())), ("psk", Value::from(psk.as_str()))]));
+            }
+            None => {}
         }
         call(self.c, NM_PATH, NM, "AddAndActivateConnection", &(settings, &ap.device, &ap.path)).await?.body().deserialize().ok()
     }
@@ -113,10 +151,17 @@ impl Manager for Nm<'_> {
         call(self.c, NM_PATH, NM, "ActivateConnection", &(profile, &ap.device, &ap.path)).await?.body().deserialize().ok()
     }
 
-    async fn set_password(&mut self, profile: &OwnedObjectPath, Secret(psk): &Secret) -> bool {
+    async fn set_password(&mut self, profile: &OwnedObjectPath, Secret(psk, who): &Secret) -> bool {
         let (Some(ap), Some(m)) = (&self.ap, call(self.c, profile.as_str(), SETTINGS, "GetSettings", &()).await) else { return false };
         let body = m.body();
         let Ok(mut s) = body.deserialize::<HashMap<String, HashMap<String, Value>>>() else { return false };
+        if let Some(who) = who {
+            let x = s.entry("802-1x".into()).or_default();
+            x.insert("identity".into(), Value::from(who.as_str()));
+            x.insert("password".into(), Value::from(psk.as_str()));
+            x.insert("password-flags".into(), Value::from(0u32));
+            return call(self.c, profile.as_str(), SETTINGS, "Update", &(s,)).await.is_some();
+        }
         let sec = s.entry("802-11-wireless-security".into()).or_default();
         sec.entry("key-mgmt".into()).or_insert(Value::from(ap.mgmt()));
         sec.insert("psk".into(), Value::from(psk.as_str()));
@@ -148,7 +193,19 @@ struct Svc {
     joins: Joins,
     /// One coming up by itself, or at someone else's word.
     coming: Option<String>,
+    /// What runs on the Wi-Fi card.
+    running: Option<OwnedObjectPath>,
+    /// Nothing behind the connection since.
+    dead: Option<Instant>,
+    /// Someone signs in: the next look, and the last one.
+    signing: Option<(Instant, Instant)>,
 }
+
+/// So long may a connection lead nowhere: it has only just come up.
+const DEAD: Duration = Duration::from_secs(8);
+/// Signing in is looked after so often, for so long.
+const LOOK: Duration = Duration::from_secs(4);
+const SIGNING: Duration = Duration::from_secs(240);
 
 async fn call<B: zbus::export::serde::ser::Serialize + zbus::zvariant::DynamicType>(c: &Connection, path: &str, iface: &str, method: &str, body: &B) -> Option<zbus::Message> {
     c.call_method(Some(NM), path, Some(iface), method, body).await.ok()
@@ -166,6 +223,7 @@ impl Svc {
         let active: Vec<OwnedObjectPath> = get(c, NM, NM_PATH, NM, "ActiveConnections").await.unwrap_or_default();
         let (mut signal, mut wired, mut vpn_on) = (None, false, false);
         let mut coming = None;
+        (self.running, n.using) = (None, None);
         // Saved connection path -> active connection path, for VPN rows.
         let mut up: HashMap<OwnedObjectPath, OwnedObjectPath> = HashMap::new();
         for a in active {
@@ -178,11 +236,15 @@ impl Svc {
                 Some("vpn" | "wireguard") => vpn_on = true,
                 Some("802-11-wireless") => {
                     if let Some(ap) = prop::<OwnedObjectPath>(&p, "SpecificObject") {
+                        let ssid: Option<Vec<u8>> = get(c, NM, ap.as_str(), "org.freedesktop.NetworkManager.AccessPoint", "Ssid").await;
+                        let ssid = ssid.map(|s| ssid_of(&s)).filter(|s| !s.is_empty());
                         // On its way up (activating), whoever asked for it.
-                        if prop::<u32>(&p, "State") == Some(1) {
-                            let ssid: Option<Vec<u8>> = get(c, NM, ap.as_str(), "org.freedesktop.NetworkManager.AccessPoint", "Ssid").await;
-                            coming = ssid.map(|s| ssid_of(&s)).filter(|s| !s.is_empty());
+                        match prop::<u32>(&p, "State") {
+                            Some(1) => coming = ssid,
+                            Some(2) => n.using = ssid,
+                            _ => {}
                         }
+                        self.running = Some(a.clone());
                         let s: Option<u8> = get(c, NM, ap.as_str(), "org.freedesktop.NetworkManager.AccessPoint", "Strength").await;
                         signal = Some(s.unwrap_or(0) as i32);
                     }
@@ -193,6 +255,9 @@ impl Svc {
         n.signal = signal;
         self.coming = coming;
         n.wired = wired;
+        // NM_CONNECTIVITY_*: 2 a page to sign in on, 1 and 3 nothing at all.
+        let all = get::<u32>(c, NM, NM_PATH, NM, "Connectivity").await.unwrap_or(0);
+        self.behind(if self.net.wired || self.net.using.is_some() { all } else { 0 }, Instant::now());
         if self.watched {
             self.read_saved(c, &up).await;
             self.read_aps(c).await;
@@ -284,6 +349,29 @@ impl Svc {
         self.net.networks = list;
     }
 
+    /// What it says is behind the connection.
+    fn behind(&mut self, connectivity: u32, now: Instant) {
+        self.net.online = match connectivity {
+            2 => Online::Portal,
+            1 | 3 if now >= *self.dead.get_or_insert(now + DEAD) => Online::No,
+            // (Not yet: as it was, unless that was for signing in.)
+            1 | 3 if self.net.online == Online::No => Online::No,
+            _ => Online::Yes,
+        };
+        if !matches!(connectivity, 1 | 3) {
+            self.dead = None;
+        }
+        if !matches!(connectivity, 1..=3) {
+            self.signing = None;
+        }
+    }
+
+    /// When to look again.
+    fn next(&self) -> Option<Instant> {
+        let dead = self.dead.filter(|_| self.net.online != Online::No);
+        dead.into_iter().chain(self.signing.map(|s| s.0)).chain(self.joins.until()).min()
+    }
+
     /// What is being joined, for the page.
     fn told(&mut self) {
         self.net.joining = self.joins.joining().map(String::from).or(self.coming.clone());
@@ -324,6 +412,8 @@ impl Svc {
     }
 
     async fn ask(&mut self, c: &Connection, ask: Ask) {
+        // A password is there to be seen until something else happens.
+        self.net.shown = None;
         match ask {
             Ask::Watch(on) => {
                 self.watched = on;
@@ -349,6 +439,35 @@ impl Svc {
                 let device = ap.device.clone();
                 self.joins.join(&mut Nm { c, ap: Some(ap) }, &ssid, secure, &device, self.saved.get(&ssid), password.as_ref(), Instant::now()).await;
                 self.told();
+            }
+            Ask::Disconnect(ssid) => {
+                if let Some(r) = self.running.clone().filter(|_| self.net.using.as_ref() == Some(&ssid) || self.net.joining.as_ref() == Some(&ssid)) {
+                    let _ = call(c, NM_PATH, NM, "DeactivateConnection", &(r,)).await;
+                }
+            }
+            Ask::Forget(ssid) => {
+                if let Some(p) = self.saved.get(&ssid) {
+                    let _ = call(c, p.as_str(), SETTINGS, "Delete", &()).await;
+                }
+                self.read(c).await;
+            }
+            Ask::Show(None) => {}
+            Ask::Show(Some(ssid)) => {
+                let Some(p) = self.saved.get(&ssid) else { return };
+                let mut all: HashMap<String, Props> = HashMap::new();
+                for part in ["802-11-wireless-security", "802-1x"] {
+                    if let Some(m) = call(c, p.as_str(), SETTINGS, "GetSecrets", &(part,)).await {
+                        all.extend(m.body().deserialize::<HashMap<String, Props>>().unwrap_or_default());
+                    }
+                }
+                let of = |part: &str, key: &str| all.get(part).and_then(|s| prop::<String>(s, key)).filter(|s| !s.is_empty());
+                let pw = of("802-11-wireless-security", "psk").or_else(|| of("802-1x", "password")).or_else(|| of("802-11-wireless-security", "wep-key0"));
+                // (Nothing saved here: that is to be seen too.)
+                self.net.shown = Some((ssid, Secret::from(pw.unwrap_or_default())));
+            }
+            Ask::SignIn => {
+                let now = Instant::now();
+                self.signing = Some((now + LOOK, now + SIGNING));
             }
             Ask::ToggleVpn(name) => {
                 let Some((conn, act)) = self.vpns.get(&name).cloned() else { return };
@@ -432,7 +551,7 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
                         },
                         async {
                             // (Or it is time to give up on a network.)
-                            match stale.into_iter().chain(svc.joins.until()).min() {
+                            match stale.into_iter().chain(svc.next()).min() {
                                 Some(at) => {
                                     async_io::Timer::at(at).await;
                                     Ev::Stale
@@ -460,6 +579,12 @@ pub fn start(send: impl Fn(Net) + Send + 'static) -> async_channel::Sender<Ask> 
                         stale = None;
                     }
                     Ev::Stale => {
+                        let now = Instant::now();
+                        if let Some((at, end)) = svc.signing.filter(|s| s.0 <= now) {
+                            // (It asks the internet, and may wait for it.)
+                            or(async { drop(call(&c, NM_PATH, NM, "CheckConnectivity", &()).await) }, async { let _ = async_io::Timer::after(Duration::from_secs(3)).await; }).await;
+                            svc.signing = (at < end).then(|| (Instant::now() + LOOK, end));
+                        }
                         svc.read(&c).await;
                         stale = None;
                     }

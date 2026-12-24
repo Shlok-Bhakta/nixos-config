@@ -137,6 +137,27 @@ fn ask(args: &[&str]) -> Option<String> {
     (whole || out.len() == ENOUGH).then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
+/// A network, for a phone to join: its name stands under it.
+pub fn wifi(app: &mut App, ssid: &str, pw: &crate::join::Secret) {
+    app.close_kind(Kind::Panel);
+    if app.sheet_is(NAME) || crate::idle::locked() {
+        return;
+    }
+    let mut v = PocketView::new(&joins(ssid, &pw.0));
+    if v.code.is_ok() {
+        // (Its letters are capitals only, and plain ones.)
+        let name = ssid.to_uppercase();
+        v.says = if name.is_ascii() { name } else { "WI-FI".into() };
+    }
+    app.sheet(Box::new(v));
+}
+
+/// What a camera takes for a network.
+fn joins(ssid: &str, pw: &str) -> String {
+    let plain = |s: &str| s.chars().flat_map(|c| matches!(c, '\\' | ';' | ',' | ':' | '"').then_some('\\').into_iter().chain([c])).collect::<String>();
+    format!("WIFI:T:WPA;S:{};P:{};;", plain(ssid), plain(pw))
+}
+
 fn show(app: &mut App, text: &str) {
     // (Nor in place of a list that was opened while the clipboard was asked.)
     if crate::idle::locked() || app.shot.is_some() || app.wins.iter().any(|w| matches!(w.kind, Kind::Launcher | Kind::Idle | Kind::Sheet)) {
@@ -304,6 +325,12 @@ mod tests {
         }
         // And nothing before it has sorted itself.
         assert!(read(&sheet("https://example.org/cat?n=7", 0)).is_empty());
+    }
+
+    #[test]
+    fn a_network_is_written_as_cameras_read_it() {
+        assert_eq!(joins("Cat Cafe", "meow meow 9"), "WIFI:T:WPA;S:Cat Cafe;P:meow meow 9;;");
+        assert_eq!(joins("a;b", r#"c:\d,"e"#), r#"WIFI:T:WPA;S:a\;b;P:c\:\\d\,\"e;;"#);
     }
 
     #[test]

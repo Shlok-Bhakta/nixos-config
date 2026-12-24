@@ -121,7 +121,8 @@ impl State {
                 Device { name: "e".into(), label: "USB mic".into(), active: false, monitor: None },
             ],
             listeners: vec!["Firefox".into()],
-            ears: vec![],
+            apps: [("Discord", 0.8, false), ("Firefox", 1.0, false), ("Spotify", 0.45, true)].map(|(n, volume, muted)| crate::audio::App { name: n.into(), volume, muted }).to_vec(),
+            ..Default::default()
         };
         st.net = demo_net();
         st.bt = demo_bt();
@@ -174,11 +175,12 @@ fn demo_net() -> crate::net::Net {
 
 fn demo_bt() -> crate::bt::Bt {
     use crate::bt::{Bt, Device};
-    let d = |name: &str, connected, battery| Device { path: name.into(), name: name.into(), connected, paired: true, battery };
+    let d = |name: &str, connected, battery| Device { path: name.into(), name: name.into(), connected, paired: true, battery, ..Default::default() };
     Bt {
         present: true,
         on: true,
         scanning: false,
         devices: vec![d("Headphones", true, 0.8), d("Keyboard", true, 1.0), d("Mouse", false, -1.0), d("Phone", false, -1.0)],
+        ..Default::default()
     }
 }

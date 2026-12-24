@@ -6,9 +6,16 @@
 use std::time::{Duration, Instant};
 use zbus::zvariant::OwnedObjectPath as Path;
 
-/// What was typed: it is never printed.
+/// What was typed, and for whom where a network wants a name too: it is
+/// never printed.
 #[derive(Clone, PartialEq)]
-pub struct Secret(pub String);
+pub struct Secret(pub String, pub Option<String>);
+
+impl From<String> for Secret {
+    fn from(password: String) -> Secret {
+        Secret(password, None)
+    }
+}
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -204,7 +211,7 @@ mod tests {
     }
 
     fn join(j: &mut Joins, m: &mut Fake, saved: Option<&Path>, pw: Option<&str>, now: Instant) {
-        block_on(j.join(m, "cafe", true, &path("/device/1"), saved, pw.map(|p| Secret(p.into())).as_ref(), now));
+        block_on(j.join(m, "cafe", true, &path("/device/1"), saved, pw.map(|p| Secret::from(p.to_string())).as_ref(), now));
     }
 
     #[test]
@@ -269,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_password_is_never_printed() {
-        let ask = crate::net::Ask::Connect("cafe".into(), Some(Secret("correct horse".into())));
+        let ask = crate::net::Ask::Connect("cafe".into(), Some(Secret("correct horse".into(), Some("me".into()))));
         assert_eq!(format!("{ask:?}"), "Connect(\"cafe\", Some((typed)))");
     }
 }

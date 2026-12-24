@@ -262,6 +262,11 @@ fn glyph(app: &str) -> &'static [&'static str] {
         "discord" | "messages" | "telegram" | "bluebubbles" | "signal" => art::BUBBLE,
         "phone" | "kde connect" => art::PHONE,
         "firefox" | "chromium" => art::INBOX,
+        "displays" => art::LAPTOP,
+        "battery" => art::BATTERY,
+        "wi-fi" => art::WIFI,
+        "bluetooth" => art::BT,
+        "sound" => art::SPEAKER,
         _ => art::BELL,
     }
 }

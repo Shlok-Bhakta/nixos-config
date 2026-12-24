@@ -18,9 +18,7 @@ return {
       action = "workspace",
     },
   },
-  autostart = {
-    "blueman-applet",
-  },
+  autostart = {},
   lock_on_start = true,
   kb_options = "caps:escape",
 }

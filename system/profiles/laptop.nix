@@ -2,8 +2,6 @@
 { ... }:
 
 {
-  programs.nm-applet.enable = true;
-
   services.thermald.enable = true;
   services.fstrim.enable = true;
   services.fwupd.enable = true;

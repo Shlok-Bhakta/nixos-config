@@ -50,6 +50,15 @@ in
   hardware.i2c.enable = true;
   users.users.shlok.extraGroups = [ "i2c" ];
 
+  # Wi-Fi and Bluetooth are dotshell's alone: no applets, no windows of theirs.
+  services.blueman.enable = false;
+  # Is there internet behind the network, or a page to sign in on? The shell
+  # says so (rs/src/net.rs asks the same host).
+  networking.networkmanager.settings.connectivity = {
+    uri = "http://nmcheck.gnome.org/check_network_status.txt";
+    interval = 300;
+  };
+
   # Display C-states, framebuffer compression, panel self-refresh.
   # Deep S3 is the lid-closed battery win vs the kernel default of s2idle.
   boot.kernelParams = [

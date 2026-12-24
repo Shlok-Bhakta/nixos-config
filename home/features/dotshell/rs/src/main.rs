@@ -351,6 +351,7 @@ fn main() {
                 d.volume = snd.volume;
                 d.muted = snd.muted;
                 app.st.sound = snd;
+                warn::sound(&mut app.st);
                 crate::take::ears(app);
             }
             Msg::Net(n) => {
@@ -358,12 +359,14 @@ fn main() {
                 d.wired = n.wired;
                 d.vpn = n.vpn_on;
                 app.st.net = n;
+                warn::net(&mut app.st);
             }
             Msg::Bt(b) => {
                 d.bt_present = b.present;
                 d.bt_on = b.on;
                 d.bt_connected = b.connected();
                 app.st.bt = b;
+                warn::pairing(&mut app.st);
             }
             Msg::Media(m) => {
                 d.media = m.has;

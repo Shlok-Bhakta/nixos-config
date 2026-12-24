@@ -5,8 +5,10 @@
 // right in between.
 use crate::app::App;
 use crate::machine::{Profile, Unit};
+use crate::net::Online;
 use crate::notify::Notif;
 use crate::state::State;
+use crate::view::Out;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -19,6 +21,9 @@ enum Of {
     Battery = 0,
     Disk = 1,
     Calendar = 2,
+    Wifi = 3,
+    Pairing = 4,
+    Sound = 5,
     /// And up: one for each unit.
     Unit = 16,
 }
@@ -33,6 +38,10 @@ pub struct Warn {
     about: Vec<(u32, Unit)>,
     n: u32,
     cals: HashSet<String>,
+    /// The network it has been said of that it leads nowhere, and how.
+    net: Option<(String, Online)>,
+    pairing: Option<u32>,
+    came: u32,
 }
 
 pub fn ours(id: u32) -> bool {
@@ -198,6 +207,55 @@ pub fn calendars(st: &mut State) {
     }
 }
 
+// ---- the network, and what pairs --------------------------------------------------
+
+/// Connected, but not to the internet.
+pub fn net(st: &mut State) {
+    let id = BASE + Of::Wifi as u32;
+    let is = (st.net.online != Online::Yes).then(|| (st.net.using.clone().unwrap_or_default(), st.net.online));
+    if st.warn.net == is {
+        return;
+    }
+    st.warn.net = is.clone();
+    let Some((name, how)) = is else { return unsay(st, id) };
+    let name = if name.is_empty() { "The network".into() } else { name };
+    match how {
+        Online::Portal => say(st, id, "Wi-Fi", format!("{name} needs you to sign in"), String::new(), false, &[("default", ""), ("signin", "Sign in")]),
+        _ => say(st, id, "Wi-Fi", format!("{name} has no internet"), String::new(), false, &[]),
+    }
+}
+
+/// Headphones came, and are heard through now: said for a moment.
+pub fn sound(st: &mut State) {
+    let id = BASE + Of::Sound as u32;
+    let n = st.sound.came.as_ref().map_or(0, |c| c.0);
+    if n == st.warn.came {
+        return;
+    }
+    st.warn.came = n;
+    if let Some((_, name)) = st.sound.came.clone() {
+        let n = Notif { id, app: "Sound".into(), summary: format!("Playing through {name}"), transient: true, timeout: 3000, ..Default::default() };
+        st.notifs.incoming(n, Instant::now());
+    }
+}
+
+/// Something pairs, and has a number to compare or to type.
+pub fn pairing(st: &mut State) {
+    let id = BASE + Of::Pairing as u32;
+    let is = st.bt.pairing.clone();
+    if st.warn.pairing == is.as_ref().map(|p| p.n) {
+        return;
+    }
+    st.warn.pairing = is.as_ref().map(|p| p.n);
+    let Some(p) = is else { return unsay(st, id) };
+    let name = if p.name.is_empty() { "a device" } else { &p.name };
+    if p.shows {
+        say(st, id, "Bluetooth", format!("Type {} on {name}", p.code), "Then press Enter there".into(), true, &[]);
+    } else {
+        say(st, id, "Bluetooth", format!("Pair with {name}?"), format!("It should show {}", p.code), true, &[("pair", "Pair"), ("no", "No")]);
+    }
+}
+
 // ---- in the shell ----------------------------------------------------------------
 
 fn in_terminal(cmd: &str) {
@@ -205,9 +263,11 @@ fn in_terminal(cmd: &str) {
 }
 
 /// A button on one of them.
-pub fn action(st: &mut State, id: u32, key: &str) {
+pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
     let unit = st.warn.about.iter().find(|a| a.0 == id).map(|a| a.1.clone());
     match (key, unit) {
+        ("signin", _) | ("default", _) if id == BASE + Of::Wifi as u32 => return Some(vec![Out::Net(crate::net::Ask::SignIn), Out::Spawn(vec!["xdg-open".into(), crate::net::SIGN_IN.into()])]),
+        ("pair" | "no", _) => return Some(vec![Out::Bt(crate::bt::Ask::Answer(key == "pair"))]),
         ("save", _) => crate::machine::set_profile(st, Profile::Saver),
         ("big", _) => in_terminal("dust -d 3 ~ 2>/dev/null; echo; df -h /; read -r _"),
         ("again", Some(u)) => {
@@ -222,6 +282,7 @@ pub fn action(st: &mut State, id: u32, key: &str) {
         ("log", None) => in_terminal("journalctl -b -e -n 200 -u disk-health.service"),
         _ => {}
     }
+    None
 }
 
 /// Once the shell is up: what nothing tells it of.
@@ -244,6 +305,34 @@ mod tests {
 
     fn said(st: &State) -> Vec<(String, bool)> {
         st.notifs.tracked.iter().map(|n| (n.summary.clone(), n.critical)).collect()
+    }
+
+    #[test]
+    fn a_network_that_leads_nowhere_is_said_until_it_does() {
+        let mut st = State::default();
+        net(&mut st);
+        assert!(said(&st).is_empty());
+        (st.net.using, st.net.online) = (Some("Airport".into()), Online::Portal);
+        net(&mut st);
+        net(&mut st);
+        assert_eq!(said(&st), [("Airport needs you to sign in".to_string(), false)]);
+        let out = action(&mut st, BASE + Of::Wifi as u32, "signin").unwrap();
+        assert!(matches!(&out[..], [Out::Net(crate::net::Ask::SignIn), Out::Spawn(_)]));
+        st.net.online = Online::Yes;
+        net(&mut st);
+        assert!(said(&st).is_empty());
+    }
+
+    #[test]
+    fn a_number_to_compare_waits_for_an_answer() {
+        let mut st = State::default();
+        st.bt.pairing = Some(crate::bt::Pairing { n: 0, name: "Keyboard".into(), code: "012345".into(), shows: false });
+        pairing(&mut st);
+        assert_eq!(said(&st), [("Pair with Keyboard?".to_string(), true)]);
+        assert!(matches!(action(&mut st, BASE + Of::Pairing as u32, "no").as_deref(), Some([Out::Bt(crate::bt::Ask::Answer(false))])));
+        st.bt.pairing = None;
+        pairing(&mut st);
+        assert!(said(&st).is_empty());
     }
 
     #[test]

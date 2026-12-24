@@ -115,6 +115,10 @@ pub enum Out {
     Unwrite,
     /// Put this text on the clipboard (the App owns the selection).
     Copy(String),
+    /// A password: for the clipboard, and not for its history.
+    Hush(crate::join::Secret),
+    /// A network's name and password, as a code to look at with a phone.
+    Wifi(String, crate::join::Secret),
     /// A picture, for the clipboard.
     Photo(std::sync::Arc<Vec<u8>>),
     /// A little note under the bar at x: shown while asked (None hides),
