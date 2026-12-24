@@ -38,7 +38,6 @@ in
     ../features/gitui
     ../features/gnome-keyring
     ../features/gtk
-    ../features/helium
     ../features/hyprland
     ../features/lazyvim
     ../features/obs-studio

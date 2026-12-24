@@ -962,7 +962,7 @@ hl.window_rule({
   suppress_event = "maximize",
 })
 
-borderRule("browser-border", { class = "^(ardia|helium).*" }, {
+borderRule("browser-border", { class = "^ardia.*" }, {
   "rgba(f9e2afee)",
   "rgba(f9e2afee)",
 })

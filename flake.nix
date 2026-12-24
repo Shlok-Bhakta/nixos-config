@@ -44,10 +44,6 @@
       url = "github:ardia-browser/ardia";
       inputs.nixpkgs.follows = "UNSTABLE";
     };
-    helium = {
-      url = "github:schembriaiden/helium-browser-nix-flake";
-      inputs.nixpkgs.follows = "UNSTABLE";
-    };
     lazyvim.url = "github:pfassina/lazyvim-nix";
     # The TV console's home screen (guac). Keeps its own nixpkgs and Rust
     # toolchain; update with `nix flake update molcajete`.
