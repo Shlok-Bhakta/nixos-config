@@ -98,6 +98,8 @@ fn says(k: Key, was: &Media, now: &Media) -> Option<String> {
     let name = || [&now.title, &now.artist].iter().filter(|s| !s.is_empty()).map(|s| short(s)).collect::<Vec<_>>().join("  ·  ");
     match k {
         Key::Toggle if was.playing != now.playing => Some(if now.playing { name() } else { "Paused".into() }),
+        // (Another one goes on.)
+        Key::Toggle if now.playing && was.title != now.title => Some("Paused".into()),
         Key::Next | Key::Previous if (&was.title, &was.artist) != (&now.title, &now.artist) => Some(name()),
         Key::Forward | Key::Back if was.position != now.position => Some(if now.length > 0.0 { format!("{} of {}", clock(now.position), clock(now.length)) } else { clock(now.position) }),
         _ => None,
@@ -334,5 +336,6 @@ mod tests {
         assert_eq!(says(Key::Toggle, &a, &Media { playing: false, ..a.clone() }).as_deref(), Some("Paused"));
         assert_eq!(says(Key::Forward, &a, &Media { position: 65.0, ..a.clone() }).as_deref(), Some("1:05 of 3:20"));
         assert_eq!(says(Key::Toggle, &a, &a), None);
+        assert_eq!(says(Key::Toggle, &a, &b).as_deref(), Some("Paused"), "and the other goes on");
     }
 }

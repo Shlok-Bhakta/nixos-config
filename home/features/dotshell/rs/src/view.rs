@@ -205,6 +205,10 @@ pub trait View {
     /// What it shows changed (state, not just time): views that keep a
     /// drawn layer between animation frames draw it afresh.
     fn invalidate(&mut self) {}
+    /// A note that is up already says this from now on, without going first.
+    fn reword(&mut self, _cx: &mut Cx, _text: &str, _point: f32, _until: Option<Instant>) -> bool {
+        false
+    }
     /// What could be clicked as last drawn, in the surface's coordinates:
     /// `--shot tour` points at things by name, and watches how they move.
     fn hits(&self) -> &[crate::ui::Hit] {

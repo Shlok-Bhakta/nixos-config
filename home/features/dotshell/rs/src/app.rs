@@ -1088,14 +1088,25 @@ impl App {
             }
             return;
         };
+        let monitor = self.pointer_monitor().unwrap_or_else(|| self.st.bar.focused.clone());
+        self.note(monitor, text, x, ms);
+    }
+
+    /// The same, on this screen.
+    pub fn note(&mut self, monitor: String, text: String, x: f32, ms: Option<u64>) {
         if let Some(t) = self.tip_timer.take() {
             self.lp.remove(t);
         }
-        self.close_kind(Kind::Tip);
-        let monitor = self.pointer_monitor().unwrap_or_else(|| self.st.bar.focused.clone());
-        let Some(output) = self.output_named(&monitor).or_else(|| self.outputs.outputs().next()) else { return };
         let until = ms.map(|m| Instant::now() + Duration::from_millis(m));
-        self.open(Kind::Tip, output, Box::new(crate::tip::TipView::new(text, x, until)));
+        let mut reworded = false;
+        if let Some(i) = self.wins.iter().position(|w| w.kind == Kind::Tip && w.monitor == monitor) {
+            self.to_view(i, |v, cx| reworded = v.reword(cx, &text, x, until));
+        }
+        if !reworded {
+            self.close_kind(Kind::Tip);
+            let Some(output) = self.output_named(&monitor).or_else(|| self.outputs.outputs().next()) else { return };
+            self.open(Kind::Tip, output, Box::new(crate::tip::TipView::new(text, x, until)));
+        }
         if let Some(m) = ms {
             let t = self.lp.insert_source(Timer::from_duration(Duration::from_millis(m)), |_, _, app: &mut App| {
                 app.tip_timer = None;
