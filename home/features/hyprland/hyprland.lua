@@ -710,7 +710,13 @@ for _, entry in ipairs(directions) do
 end
 
 bind(mod("Tab"), hl.dsp.focus({ workspace = "previous" }), "Workspaces: Previous workspace")
-bind(mod("SHIFT + Tab"), hl.dsp.workspace.move({ monitor = "+1" }), "Workspaces: Send to next monitor")
+bind(mod("SHIFT + Tab"), function()
+  if #hl.get_monitors() < 2 then
+    hl.exec_cmd("dotshell msg say There is no other screen")
+  else
+    hl.dispatch(hl.dsp.workspace.move({ monitor = "+1" }))
+  end
+end, "Workspaces: Send to next monitor")
 bind(mod("SHIFT + slash"), hl.dsp.layout("togglesplit"), "Windows: Flip split")
 bind(mod("comma"), hl.dsp.group.toggle(), "Windows: Tabbed group")
 bind(mod("minus"), hl.dsp.window.resize({ x = -50, y = -50, relative = true }), "Windows: Shrink", { repeating = true })
@@ -725,7 +731,10 @@ bind(mod("mouse:272"), hl.dsp.window.drag(), "Windows: Drag", { mouse = true })
 bind(mod("mouse:273"), hl.dsp.window.resize(), "Windows: Resize", { mouse = true })
 
 -- Service mode, like AeroSpace's: one action, then back to normal.
-bind(mod("SHIFT + semicolon"), hl.dsp.submap("service"), "Service mode: Enter")
+bind(mod("SHIFT + semicolon"), function()
+  hl.dispatch(hl.dsp.submap("service"))
+  hl.exec_cmd("dotshell msg mode 'F float  ·  P pseudotile  ·  R reload  ·  Backspace close'")
+end, "Service mode: Enter")
 hl.define_submap("service", "reset", function()
   bind("Escape", hl.dsp.submap("reset"), "Service mode: Leave")
   bind("R", hl.dsp.reload_config(), "Service mode: Reload config")
@@ -734,13 +743,18 @@ hl.define_submap("service", "reset", function()
   bind("Backspace", hl.dsp.window.close(), "Service mode: Close window")
 end)
 
+-- (The bar says that it is on its way, if it takes a while.)
+local function opens(name, run)
+  return hl.dsp.exec_cmd("dotshell msg opening " .. name .. " & " .. run)
+end
+
 bind(mod("Space"), hl.dsp.exec_cmd("dotshell msg launcher toggle"), "Launch: Launcher")
 bind(mod("SHIFT + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode apps"), "Launch: Apps")
 bind(mod("Return"), hl.dsp.exec_cmd("ghostty +new-window || ghostty"), "Launch: Terminal")
 bind(mod("CTRL + Return"), allInPlace, "Launch: Everything in its place")
-bind(mod("CTRL + B"), hl.dsp.exec_cmd("ardia"), "Launch: Browser")
-bind(mod("CTRL + E"), hl.dsp.exec_cmd("nautilus"), "Launch: Files")
-bind(mod("CTRL + Y"), hl.dsp.exec_cmd("code"), "Launch: VS Code")
+bind(mod("CTRL + B"), opens("Browser", "ardia"), "Launch: Browser")
+bind(mod("CTRL + E"), opens("Files", "nautilus"), "Launch: Files")
+bind(mod("CTRL + Y"), opens("VS Code", "code"), "Launch: VS Code")
 -- The launcher's other lists, opened straight to; the same keys close them.
 bind(mod("CTRL + R"), hl.dsp.exec_cmd("dotshell msg launcher mode calc"), "Launch: Calculator")
 bind(mod("CTRL + Space"), hl.dsp.exec_cmd("dotshell msg launcher mode emoji"), "Launch: Emoji")

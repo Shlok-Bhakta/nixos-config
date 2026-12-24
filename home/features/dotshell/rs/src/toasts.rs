@@ -308,7 +308,10 @@ pub fn tick(app: &mut App) -> Option<Duration> {
                 }
                 app.dirty_all();
             }
-            Ask::Copy(code) => app.handle(vec![crate::view::Out::Copy(code)], None),
+            Ask::Copy(code) => {
+                let said = format!("Copied {code}");
+                app.handle(vec![crate::view::Out::Copy(code), crate::view::Out::Say(said)], None);
+            }
             // Our dialogs answer their asker, not the bus.
             Ask::Action(id, key) if id >= crate::notifs::DIALOG => app.answer(id, if key == "accept" { 0 } else { 1 }),
             Ask::Chat(n) => {

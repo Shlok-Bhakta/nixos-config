@@ -58,6 +58,20 @@ pub fn say(app: &mut App, text: &str) {
     }
 }
 
+/// The keys mean something else for now (hyprland.lua's service mode): what
+/// they do is there until they mean what they did.
+pub fn mode(app: &mut App, keys: Option<String>) {
+    app.st.mode = keys.filter(|k| !k.is_empty() && !crate::idle::locked());
+    if app.st.mode.is_some() { remind(app) } else { app.untip() }
+}
+
+pub fn remind(app: &mut App) {
+    if let Some(keys) = app.st.mode.clone() {
+        let (x, monitor) = (middle(app), app.st.bar.focused.clone());
+        app.note(monitor, keys, x, Some(600_000));
+    }
+}
+
 /// An application that takes longer than this to show something is said to be
 /// on its way; for so long at the most (it may have no window at all).
 const SLOW: Duration = Duration::from_millis(500);
@@ -113,18 +127,16 @@ pub struct TipView {
     w: f32,
     h: f32,
     since: Option<Instant>,
-    /// Its light comes up from here: `since`, or later if new words caught it
-    /// on its way out.
-    lit: Option<Instant>,
     /// Other words since then, and how large it was for the ones before.
     changed: Option<(Instant, f32, f32)>,
-    /// When a timed note fades out.
+    /// When it has faded out, if it does that itself (the film's; the shell's
+    /// surfaces are faded by the compositor).
     until: Option<Instant>,
 }
 
 impl TipView {
     pub fn new(text: String, point: f32, until: Option<Instant>) -> TipView {
-        TipView { text, point, x: 0.0, left: 0.0, w: 120.0, h: 32.0, since: None, lit: None, changed: None, until }
+        TipView { text, point, x: 0.0, left: 0.0, w: 120.0, h: 32.0, since: None, changed: None, until }
     }
 
     /// 1 when the balloon has the size of what it says now.
@@ -135,7 +147,7 @@ impl TipView {
     /// How much of it is there: the last 250 ms fade away.
     fn there(&self, now: Instant) -> f32 {
         let left = self.until.map_or(1.0, |u| u.saturating_duration_since(now).as_secs_f32() * 4.0);
-        self.lit.map_or(0.0, |s| t(s, now, 100)).min(left).clamp(0.0, 1.0)
+        self.since.map_or(0.0, |s| t(s, now, 100)).min(left).clamp(0.0, 1.0)
     }
 }
 
@@ -169,7 +181,6 @@ impl View for TipView {
     fn draw(&mut self, cx: &mut Cx, pm: &mut Canvas) {
         let now = cx.now;
         let since = *self.since.get_or_insert(now);
-        self.lit.get_or_insert(now);
         let opacity = self.there(now);
         let drop = -6.0 * (1.0 - hypr(t(since, now, 220)));
         let Some(mut layer) = Canvas::new(pm.width(), pm.height()) else { return };
@@ -207,13 +218,10 @@ impl View for TipView {
         self.since.map_or(false, |s| t(s, now, 220) < 1.0) || self.until.map_or(false, |u| u > now) || self.grown(now) < 1.0
     }
 
-    fn reword(&mut self, cx: &mut Cx, text: &str, point: f32, until: Option<Instant>) -> bool {
+    fn reword(&mut self, cx: &mut Cx, text: &str, point: f32) -> bool {
         // (One about something else makes way.)
         if (self.point - point).abs() > 1.0 {
             return false;
-        }
-        if self.lit.is_some() {
-            self.lit = cx.now.checked_sub(Duration::from_secs_f32(self.there(cx.now) * 0.1));
         }
         if self.text != text {
             let was = (self.w, self.h);
@@ -224,7 +232,6 @@ impl View for TipView {
                 self.changed = Some((cx.now, was.0, was.1));
             }
         }
-        self.until = until;
         true
     }
 }
@@ -238,38 +245,31 @@ mod tests {
         let mut st = crate::state::State::default();
         let mut text = crate::ui::text::Text::default();
         let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut v = TipView::new("0:10 of 3:20".into(), 960.0, Some(at(1600)));
+        let mut v = TipView::new("0:10 of 3:20".into(), 960.0, None);
         let mut seen = vec![];
-        for f in 0..220u64 {
-            let ms = f * 16;
-            let mut out = vec![];
-            let mut cx = Cx { st: &mut st, text: &mut text, out: &mut out, now: at(ms), screen_w: 1920.0, screen_h: 1080.0 };
+        for f in 0..150u64 {
+            let now = start + Duration::from_millis(f * 16);
+            let mut cx = Cx { st: &mut st, text: &mut text, out: &mut vec![], now, screen_w: 1920.0, screen_h: 1080.0 };
             // Held down: five more seconds every now and then, and at the end
-            // something much longer while it was already going.
+            // something much longer.
             if f % 20 == 19 && f < 100 {
-                assert!(v.reword(&mut cx, &format!("0:{} of 3:20", 10 + f / 4), 960.0, Some(at(ms + 1600))));
+                assert!(v.reword(&mut cx, &format!("0:{} of 3:20", 10 + f / 4), 960.0));
             }
-            if ms == 2976 {
-                assert!(v.there(at(ms)) < 1.0);
-                assert!(v.reword(&mut cx, "Something  ·  Somebody with a name", 960.0, Some(at(ms + 1600))));
+            if f == 110 {
+                assert!(v.reword(&mut cx, "Something  ·  Somebody with a name", 960.0));
+                assert!(!v.reword(&mut cx, "about something else", 300.0));
             }
             let (w, h) = v.size(&mut cx);
             assert_eq!((w, h), (ROOM.0 as u32, ROOM.1 as u32), "never another surface");
             let mut pm = Canvas::new(w, h).unwrap();
             v.draw(&mut cx, &mut pm);
-            seen.push((v.there(at(ms)), v.w));
+            seen.push((v.there(now), v.w));
+            if (14..110).contains(&f) || f > 121 {
+                assert!(!v.animating(now), "nothing to draw in frame {f}");
+            }
         }
-        for (i, p) in seen.windows(2).enumerate() {
-            assert!((p[0].0 - p[1].0).abs() < 0.2, "a jump in the light at frame {i}: {p:?}");
-        }
-        // (The curve everything here moves by sets off fast.)
-        let last = seen[219].1;
-        assert!(seen.iter().any(|s| s.1 > seen[0].1 + 1.0 && s.1 < last - 1.0), "it grows");
-        for p in seen.windows(2) {
-            assert!(p[1].1 >= p[0].1, "it never goes back");
-        }
-        assert!(seen[10..170].iter().all(|s| s.0 == 1.0), "it stays while it is held");
-        assert!(!v.reword(&mut Cx { st: &mut st, text: &mut text, out: &mut vec![], now: at(3600), screen_w: 1920.0, screen_h: 1080.0 }, "x", 300.0, None));
+        assert!(seen[7..].iter().all(|s| s.0 == 1.0), "it stays while it is held");
+        assert!(seen.iter().any(|s| s.1 > seen[0].1 + 1.0 && s.1 < seen[149].1 - 1.0), "it grows");
+        assert!(seen.windows(2).all(|p| p[1].1 >= p[0].1), "and never goes back");
     }
 }

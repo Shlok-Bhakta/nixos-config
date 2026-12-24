@@ -643,6 +643,9 @@ fn hypr_events(app: &mut App) -> bool {
             if matches!(ev, "workspacev2" | "activespecialv2") {
                 bench::back(app);
             }
+            if ev == "submap" && arg.is_empty() && app.st.mode.is_some() {
+                tip::mode(app, None);
+            }
             if matches!(ev, "openwindow" | "activewindowv2") {
                 tip::event(app, ev, arg);
             }

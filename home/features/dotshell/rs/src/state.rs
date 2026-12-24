@@ -20,6 +20,8 @@ pub struct State {
     pub sticks: crate::sticks::Sticks,
     /// An application was started and has no window yet.
     pub opening: Option<crate::tip::Opening>,
+    /// What the keys do for now, if not what they always do.
+    pub mode: Option<String>,
     /// The window that had the focus last, as Hyprland's events call it.
     pub front: String,
     /// Notifications: held, toasts, quiet, the day's log.

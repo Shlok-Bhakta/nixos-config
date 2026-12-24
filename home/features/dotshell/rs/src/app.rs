@@ -1097,20 +1097,19 @@ impl App {
         if let Some(t) = self.tip_timer.take() {
             self.lp.remove(t);
         }
-        let until = ms.map(|m| Instant::now() + Duration::from_millis(m));
         let mut reworded = false;
         if let Some(i) = self.wins.iter().position(|w| w.kind == Kind::Tip && w.monitor == monitor) {
-            self.to_view(i, |v, cx| reworded = v.reword(cx, &text, x, until));
+            self.to_view(i, |v, cx| reworded = v.reword(cx, &text, x));
         }
         if !reworded {
             self.close_kind(Kind::Tip);
             let Some(output) = self.output_named(&monitor).or_else(|| self.outputs.outputs().next()) else { return };
-            self.open(Kind::Tip, output, Box::new(crate::tip::TipView::new(text, x, until)));
+            self.open(Kind::Tip, output, Box::new(crate::tip::TipView::new(text, x, None)));
         }
         if let Some(m) = ms {
             let t = self.lp.insert_source(Timer::from_duration(Duration::from_millis(m)), |_, _, app: &mut App| {
                 app.tip_timer = None;
-                app.close_kind(Kind::Tip);
+                if app.st.mode.is_some() { crate::tip::remind(app) } else { app.close_kind(Kind::Tip) }
                 TimeoutAction::Drop
             });
             self.tip_timer = t.ok();
@@ -1214,6 +1213,11 @@ impl App {
                 crate::sticks::click(&mut self.st);
                 self.dirty_all();
             }
+            // For hyprland.lua's keys: something in words, an application on
+            // its way, what the keys mean for now.
+            ["say", what @ ..] => crate::tip::say(self, &what.join(" ")),
+            ["opening", name @ ..] => crate::tip::opening(self, name.join(" ")),
+            ["mode", keys @ ..] => crate::tip::mode(self, Some(keys.join(" "))),
             // The picture just taken: a file of it, as a click on it makes.
             ["keep"] => {
                 // (On the table still: with what is drawn on it, as its tick

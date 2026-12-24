@@ -206,7 +206,7 @@ pub trait View {
     /// drawn layer between animation frames draw it afresh.
     fn invalidate(&mut self) {}
     /// A note that is up already says this from now on, without going first.
-    fn reword(&mut self, _cx: &mut Cx, _text: &str, _point: f32, _until: Option<Instant>) -> bool {
+    fn reword(&mut self, _cx: &mut Cx, _text: &str, _point: f32) -> bool {
         false
     }
     /// What could be clicked as last drawn, in the surface's coordinates:
