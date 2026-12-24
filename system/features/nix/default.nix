@@ -13,6 +13,9 @@
     ];
     accept-flake-config = true;
     auto-optimise-store = true;
+    # What a cache didn't have a minute ago it may have now (Nix waits an hour):
+    # rebuilding right after CI finishes must not mean compiling dotshell here.
+    narinfo-cache-negative-ttl = 60;
 
     # Prebuilt binaries first. cache.nixos.org is always on by default.
     extra-substituters = [
