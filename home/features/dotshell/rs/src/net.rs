@@ -232,12 +232,15 @@ impl Svc {
         (self.running, n.using) = (None, None);
         // Saved connection path -> active connection path, for VPN rows; and those that are not up yet.
         let mut up: HashMap<OwnedObjectPath, OwnedObjectPath> = HashMap::new();
-        let mut rising: Vec<OwnedObjectPath> = vec![];
+        let (mut rising, mut there): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = (vec![], vec![]);
         for a in active {
             let p = get_all(c, NM, a.as_str(), ACTIVE).await;
             if let Some(conn) = prop::<OwnedObjectPath>(&p, "Connection") {
-                if prop::<u32>(&p, "State") != Some(2) {
-                    rising.push(conn.clone());
+                // (0 and 1: on its way up; 3 and 4: down.)
+                match prop::<u32>(&p, "State").unwrap_or(0) {
+                    0 | 1 => rising.push(conn.clone()),
+                    2 => there.push(conn.clone()),
+                    _ => {}
                 }
                 up.insert(conn, a.clone());
             }
@@ -264,10 +267,10 @@ impl Svc {
         }
         n.signal = signal;
         if let Some((name, conn)) = self.trying.take() {
-            match (up.contains_key(&conn), rising.contains(&conn)) {
-                (true, true) => self.trying = Some((name, conn)),
-                (true, false) => {}
-                (false, _) => n.vpn_failed = Some((name, Instant::now())),
+            if rising.contains(&conn) {
+                self.trying = Some((name, conn));
+            } else if !there.contains(&conn) {
+                n.vpn_failed = Some((name, Instant::now()));
             }
         }
         self.coming = coming;
@@ -276,22 +279,21 @@ impl Svc {
         let all = get::<u32>(c, NM, NM_PATH, NM, "Connectivity").await.unwrap_or(0);
         self.behind(if self.net.wired || self.net.using.is_some() { all } else { 0 }, Instant::now());
         if self.watched {
-            self.read_saved(c, &up, &rising).await;
+            self.read_saved(c, &up, &rising, &there).await;
             self.read_aps(c).await;
         } else {
             // Keep the rows from the last full read current.
             for (name, (conn, act)) in self.vpns.iter_mut() {
                 *act = up.get(conn).cloned();
                 if let Some(v) = self.net.vpns.iter_mut().find(|v| &v.name == name) {
-                    v.coming = act.is_some() && rising.contains(conn);
-                    v.active = act.is_some() && !v.coming;
+                    (v.coming, v.active) = (rising.contains(conn), there.contains(conn));
                 }
             }
         }
         self.net.vpn_on = vpn_on;
     }
 
-    async fn read_saved(&mut self, c: &Connection, up: &HashMap<OwnedObjectPath, OwnedObjectPath>, rising: &[OwnedObjectPath]) {
+    async fn read_saved(&mut self, c: &Connection, up: &HashMap<OwnedObjectPath, OwnedObjectPath>, rising: &[OwnedObjectPath], there: &[OwnedObjectPath]) {
         let list: Vec<OwnedObjectPath> = match call(c, "/org/freedesktop/NetworkManager/Settings", "org.freedesktop.NetworkManager.Settings", "ListConnections", &()).await {
             Some(m) => m.body().deserialize().unwrap_or_default(),
             None => return,
@@ -307,8 +309,8 @@ impl Svc {
             match prop::<String>(conn, "type").as_deref() {
                 Some(kind @ ("vpn" | "wireguard")) => {
                     let act = up.get(&path).cloned();
-                    let coming = act.is_some() && rising.contains(&path);
-                    vpns.push(Vpn { name: id.clone(), kind: kind.into(), active: act.is_some() && !coming, coming });
+                    let (coming, active) = (rising.contains(&path), there.contains(&path));
+                    vpns.push(Vpn { name: id.clone(), kind: kind.into(), active, coming });
                     self.vpns.insert(id, (path, act));
                 }
                 Some("802-11-wireless") => {

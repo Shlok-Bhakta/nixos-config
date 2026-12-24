@@ -263,11 +263,13 @@ async fn power(c: &Connection, on: bool, mut ad: Option<String>) {
     }
 }
 
+const STAYS: &str = "Didn't disconnect";
+
 /// Connects or disconnects; or pairs, and then connects, for good.
 async fn toggle(c: &Connection, path: &str, connected: bool, paired: bool) -> Result<(), &'static str> {
     let call = |method: &'static str| c.call_method(Some("org.bluez"), path, Some(DEVICE), method, &());
     if connected {
-        return call("Disconnect").await.map(|_| ()).map_err(|_| "Didn't disconnect");
+        return call("Disconnect").await.map(|_| ()).map_err(|_| STAYS);
     }
     if !paired {
         call("Pair").await.map_err(|e| why(&e, true))?;
@@ -285,6 +287,8 @@ struct Mine {
     want: Option<bool>,
     stuck: Option<Instant>,
     pairing: Option<(Pairing, Option<async_channel::Sender<bool>>)>,
+    /// The question was answered with a no: that it did not pair is no news.
+    no: bool,
 }
 
 impl Mine {
@@ -293,7 +297,8 @@ impl Mine {
         self.stuck = self.stuck.filter(|s| now < *s + SAID && !bt.on);
         for d in bt.devices.iter_mut() {
             d.doing = self.doing.get(&d.path).copied();
-            d.failed = self.failed.get(&d.path).copied();
+            // (There by itself in the meantime: then nothing went wrong.)
+            d.failed = self.failed.get(&d.path).copied().filter(|f| !d.connected || f.1 == STAYS);
         }
         (bt.want, bt.stuck) = (self.want, self.stuck);
         bt.pairing = self.pairing.as_ref().map(|p| p.0.clone());
@@ -351,13 +356,15 @@ pub fn start(send: impl Fn(Bt) + Send + 'static) -> async_channel::Sender<Ask> {
                     Ev::Done(Done::Device(path, how)) => {
                         mine.doing.remove(&path);
                         mine.pairing = None;
-                        if let Err(e) = how {
+                        let no = std::mem::take(&mut mine.no);
+                        if let Err(e) = how.or_else(|e| if no { Ok(()) } else { Err(e) }) {
                             mine.failed.insert(path, (Instant::now(), e));
                         }
                     }
                     Ev::Agent(p, answer) => mine.pairing = p.map(|p| (p, answer)),
                     Ev::Ask(Ask::Answer(yes)) => {
                         if let Some((_, Some(to))) = mine.pairing.take() {
+                            mine.no = !yes;
                             let _ = to.try_send(yes);
                         }
                     }
@@ -387,7 +394,7 @@ pub fn start(send: impl Fn(Bt) + Send + 'static) -> async_channel::Sender<Ask> {
                     Ev::Ask(Ask::Toggle(path)) => {
                         let Some(d) = bt.devices.iter().find(|d| d.path == path).filter(|_| !mine.doing.contains_key(&path)) else { continue };
                         let (connected, paired) = (d.connected, d.paired);
-                        mine.failed.remove(&path);
+                        (mine.no, _) = (false, mine.failed.remove(&path));
                         mine.doing.insert(path.clone(), if connected { "Disconnecting…" } else if paired { "Connecting…" } else { "Pairing…" });
                         if !connected && !paired {
                             // (BlueZ may have started anew since.)
@@ -436,6 +443,9 @@ mod tests {
         m.failed.insert("a".into(), (t, "Not in range"));
         m.doing.insert("b".into(), "Connecting…");
         let d = |p: &str| Device { path: p.into(), ..Default::default() };
+        let mut here = Bt { devices: vec![Device { connected: true, ..d("a") }], ..Default::default() };
+        m.over(&mut here, t);
+        assert_eq!(here.devices[0].failed, None, "it is there after all");
         let mut bt = Bt { devices: vec![d("a"), d("b")], ..Default::default() };
         m.over(&mut bt, t);
         assert!(bt.devices[0].failed.is_some() && bt.devices[1].doing.is_some() && bt.stuck.is_some());

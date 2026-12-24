@@ -9,7 +9,7 @@ use crate::net::Online;
 use crate::notify::Notif;
 use crate::state::State;
 use crate::view::Out;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// Its notifications' ids, away from those the server gives out.
@@ -25,10 +25,10 @@ enum Of {
     Pairing = 4,
     Sound = 5,
     Note = 6,
-    Gear = 7,
-    Unsent = 8,
-    /// And up: one for each unit.
+    /// And up: one for each unit, each thing over Bluetooth, each message.
     Unit = 16,
+    Gear = 0x10_0000,
+    Unsent = 0x20_0000,
 }
 
 #[derive(Default)]
@@ -37,7 +37,7 @@ pub struct Warn {
     battery: usize,
     disk: usize,
     /// The same of what is connected over Bluetooth: how many of FLAT's.
-    gear: HashMap<String, usize>,
+    gear: Vec<(String, usize)>,
     /// The units said to have stopped, and which one a notification is about.
     down: Option<HashSet<String>>,
     about: Vec<(u32, Unit)>,
@@ -63,9 +63,9 @@ pub struct Warn {
     /// The same of a VPN, and of something over Bluetooth.
     vpn: Option<Instant>,
     apart: Option<Instant>,
-    /// The last message told not to have gone, and to whom it was.
+    /// The last message told not to have gone, and the conversations of those.
     unsent: u32,
-    whom: String,
+    whose: Vec<(u32, String)>,
     /// Asked for on a notification, so to be told what came of it.
     pub saving: bool,
     /// The output that plays, by its own name.
@@ -93,16 +93,19 @@ const FLAT: [f32; 2] = [0.15, 0.05];
 /// Headphones, a mouse, a keyboard running low: said before they are gone,
 /// once at each step, and again only after they were charged.
 pub fn gear(st: &mut State) {
-    let id = BASE + Of::Gear as u32;
     let known: Vec<_> = st.bt.devices.iter().filter(|d| d.connected && !d.phone && d.battery >= 0.0).map(|d| (d.path.clone(), d.name.clone(), d.battery)).collect();
     for (path, name, level) in known {
-        let was = st.warn.gear.get(&path).copied().unwrap_or(0);
+        let k = st.warn.gear.iter().position(|g| g.0 == path).unwrap_or_else(|| {
+            st.warn.gear.push((path, 0));
+            st.warn.gear.len() - 1
+        });
+        let (was, id) = (st.warn.gear[k].1, BASE + Of::Gear as u32 + k as u32);
         let step = FLAT.iter().filter(|l| level <= **l + 0.001).count();
         if step > was {
-            st.warn.gear.insert(path, step);
+            st.warn.gear[k].1 = step;
             say(st, id, "Bluetooth", format!("{name} at {}%", crate::when::js_round(level as f64 * 100.0)), "It needs charging soon".into(), false, &[]);
         } else if was > 0 && level > 0.25 {
-            st.warn.gear.remove(&path);
+            st.warn.gear[k].1 = 0;
             unsay(st, id);
         }
     }
@@ -345,30 +348,40 @@ pub fn link(app: &mut App) {
     });
 }
 
+/// Whether someone looks at that page of the settings.
+pub fn on_page(app: &App, name: &str) -> bool {
+    app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel) && app.st.open.as_ref().is_some_and(|o| o.panel == name)
+}
+
 /// Bluetooth did not do what was asked of it, and the page that says why is
 /// closed by now.
 pub fn apart(app: &mut App) {
     let Some((at, what)) = apart_says(&app.st.bt).filter(|(at, _)| app.st.warn.apart.is_none_or(|t| t < *at)) else { return };
     app.st.warn.apart = Some(at);
-    if !app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel) {
+    if !on_page(app, "Bt") {
         crate::tip::say(app, &what);
     }
 }
 
 fn apart_says(bt: &crate::bt::Bt) -> Option<(Instant, String)> {
-    let gone = bt.devices.iter().filter_map(|d| d.failed.map(|(at, why)| (at, format!("{why}  ·  {}", d.name))));
+    let gone = bt.devices.iter().filter_map(|d| d.failed.filter(|f| f.1 != "Cancelled").map(|(at, why)| (at, format!("{why}  ·  {}", d.name))));
     gone.chain(bt.stuck.map(|at| (at, "Bluetooth didn’t come on".into()))).max_by_key(|f| f.0)
 }
 
-/// A message written on the phone's page did not go, and that is closed: it
-/// is to be found among the notifications, and a click on it goes there.
-pub fn unsent(st: &mut State, seen: bool) {
-    let Some(l) = st.imsg.lost.last().filter(|l| l.n > st.warn.unsent).cloned() else { return };
-    st.warn.unsent = l.n;
-    if !seen {
-        st.warn.whom = l.chat;
+/// A message written on the phone's page did not go, and that conversation is
+/// not the one there to `see`: it is to be found among the notifications, and
+/// a click on it goes there.
+pub fn unsent(st: &mut State, see: Option<&str>) {
+    let new: Vec<_> = st.imsg.lost.iter().filter(|l| l.n > st.warn.unsent).cloned().collect();
+    for l in new {
+        st.warn.unsent = l.n;
+        if see == Some(&l.chat) {
+            continue;
+        }
+        let id = BASE + Of::Unsent as u32 + l.n;
+        st.warn.whose.push((id, l.chat));
         let text = if l.text.is_empty() { "A picture".into() } else { l.text };
-        say(st, BASE + Of::Unsent as u32, "Messages", format!("Not sent to {}", l.name), text, false, &[("default", "")]);
+        say(st, id, "Messages", crate::imsg::unsent(&l.name, &l.why), text, false, &[("default", "")]);
     }
 }
 
@@ -464,12 +477,13 @@ pub fn action(st: &mut State, id: u32, key: &str) -> Option<Vec<Out>> {
         ("signin", _) | ("default", _) if id == BASE + Of::Wifi as u32 => return Some(vec![Out::Net(crate::net::Ask::SignIn), Out::Web(crate::net::SIGN_IN.into())]),
         ("open" | "default", _) if id == BASE + Of::Note as u32 => return Some(crate::launcher::to_note(&st.warn.note)),
         ("pair" | "no", _) => return Some(vec![Out::Bt(crate::bt::Ask::Answer(key == "pair"))]),
-        ("default", _) if id == BASE + Of::Unsent as u32 => {
-            return Some(vec![Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), st.warn.whom.clone()])])
+        ("default", _) if id >= BASE + Of::Unsent as u32 => {
+            let chat = st.warn.whose.iter().find(|w| w.0 == id)?.1.clone();
+            return Some(vec![Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "messages".into(), chat])])
         }
         ("save", _) => {
             crate::machine::set_profile(st, Profile::Saver);
-            st.warn.saving = st.machine.profile_want.is_some();
+            st.warn.saving = st.machine.profile_want == Some(Profile::Saver);
         }
         ("big", _) => in_terminal("dust -d 3 ~ 2>/dev/null; echo; df -h /; read -r _"),
         ("again", Some(u)) => {
@@ -573,6 +587,14 @@ mod tests {
         assert_eq!(at(0.05, false, true), ["Buds at 5%"]);
         assert!(at(0.8, false, true).is_empty());
         assert_eq!(at(0.15, false, true), ["Buds at 15%"]);
+        let mut st = State::default();
+        let two = |a| ["Mouse", "Keyboard"].map(|n| crate::bt::Device { path: n.into(), name: n.into(), connected: true, battery: if n == "Mouse" { a } else { 0.1 }, ..Default::default() }).to_vec();
+        st.bt.devices = two(0.1);
+        gear(&mut st);
+        assert_eq!(said(&st).len(), 2, "each its own");
+        st.bt.devices = two(1.0);
+        gear(&mut st);
+        assert_eq!(said(&st), [("Keyboard at 10%".to_string(), false)]);
     }
 
     #[test]
@@ -589,13 +611,16 @@ mod tests {
         let mut st = State::default();
         let lost = |n, text: &str| crate::imsg::Lost { n, chat: "chat".into(), name: "Ada".into(), text: text.into(), picture: None, why: "no".into() };
         st.imsg.lost.push(lost(1, "hello"));
-        unsent(&mut st, true);
-        unsent(&mut st, false);
+        unsent(&mut st, Some("chat"));
+        unsent(&mut st, None);
         assert!(said(&st).is_empty(), "seen where it was written");
         st.imsg.lost.push(lost(2, ""));
-        unsent(&mut st, false);
-        assert_eq!(said(&st), [("Not sent to Ada".to_string(), false)]);
-        assert!(matches!(action(&mut st, BASE + Of::Unsent as u32, "default").as_deref(), Some([Out::Spawn(c)]) if c[1..] == ["messages", "chat"]));
+        st.imsg.lost.push(crate::imsg::Lost { why: "The Mac stopped answering: this may have gone out".into(), chat: "other".into(), ..lost(3, "x") });
+        unsent(&mut st, Some("elsewhere"));
+        let mut all: Vec<_> = said(&st).into_iter().map(|s| s.0).collect();
+        all.sort();
+        assert_eq!(all, ["May not have gone to Ada", "Not sent to Ada"]);
+        assert!(matches!(action(&mut st, BASE + Of::Unsent as u32 + 2, "default").as_deref(), Some([Out::Spawn(c)]) if c[1..] == ["messages", "chat"]));
     }
 
     #[test]

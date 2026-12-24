@@ -57,6 +57,12 @@ pub struct Lost {
     pub why: String,
 }
 
+/// What to say of it: not that it did not go if nobody knows (written again,
+/// it would be there twice).
+pub fn unsent(name: &str, why: &str) -> String {
+    if why.contains("may have gone") { format!("May not have gone to {name}") } else { format!("Not sent to {name}") }
+}
+
 /// What starts the name of a conversation that is yet to be: an address follows.
 pub const NEW: &str = "new:";
 /// Wanted of the Messages app when it is not known which it is: none.
@@ -280,8 +286,8 @@ pub fn leave(dealt: u32, left: Vec<(String, String)>) {
         std::thread::sleep(Duration::from_millis(50));
     }
     let late: Vec<Lost> = LOST.lock().map(|l| l.iter().filter(|l| l.n > dealt).cloned().collect()).unwrap_or_default();
-    for (name, text) in left.into_iter().chain(late.into_iter().map(|l| (l.name, l.text))) {
-        toast("", &format!("Not sent to {name}"), if text.is_empty() { "A picture" } else { &text });
+    for (what, text) in left.into_iter().chain(late.into_iter().map(|l| (unsent(&l.name, &l.why), l.text))) {
+        toast("", &what, if text.is_empty() { "A picture" } else { &text });
     }
 }
 

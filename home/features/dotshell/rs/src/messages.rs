@@ -606,7 +606,7 @@ impl Page {
     /// What came back and is still waiting to be sent again: to whom, and it.
     fn left(&self) -> Vec<(String, String)> {
         let name = |c: &str| self.st.threads.iter().find(|t| t.thread == c).map_or_else(|| imsg::pretty(c.trim_start_matches(imsg::NEW)), |t| t.name.clone());
-        self.returned.iter().filter(|(c, _)| self.errors.contains_key(*c)).map(|(c, text)| (name(c), text.clone())).collect()
+        self.returned.iter().filter_map(|(c, text)| Some((imsg::unsent(&name(c), self.errors.get(c)?), text.clone()))).collect()
     }
 
     /// Chosen by hand: and that is where one writes next.

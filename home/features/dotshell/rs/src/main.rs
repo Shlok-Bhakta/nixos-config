@@ -334,8 +334,8 @@ fn main() {
                 app.st.imsg = f;
                 app.st.imsg_rev += 1;
                 imsg::twice::settle(app, false);
-                let seen = app.wins.iter().any(|w| w.kind == app::Kind::Panel) && app.st.phone.convo.is_some();
-                warn::unsent(&mut app.st, seen);
+                let see = app.st.phone.convo.as_ref().map(|c| c.thread.clone()).filter(|_| warn::on_page(app, "Phone"));
+                warn::unsent(&mut app.st, see.as_deref());
                 phone::merge(&mut app.st);
                 return app.dirty_all();
             }

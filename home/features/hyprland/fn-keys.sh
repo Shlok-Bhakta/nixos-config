@@ -29,13 +29,13 @@ bluetooth() {
     # The radio takes a few seconds to come back.
     for _ in 1 2 3 4 5 6 7 8; do
       timeout 2 bluetoothctl power on >/dev/null 2>&1 || true
-      if timeout 2 bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; then
+      if [[ "$(timeout 2 bluetoothctl show 2>/dev/null)" == *"Powered: yes"* ]]; then
         notify "Bluetooth on"
         return
       fi
       sleep 0.5
       # Switched off again meanwhile: that key has said so.
-      rfkill list bluetooth | grep -q "Soft blocked: yes" && return 0
+      [[ "$(rfkill list bluetooth)" == *"Soft blocked: yes"* ]] && return 0
     done
     notify "Bluetooth didn’t come on"
   fi

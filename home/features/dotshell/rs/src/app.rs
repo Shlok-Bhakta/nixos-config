@@ -1223,7 +1223,7 @@ impl App {
             // its way, what the keys mean for now.
             ["say", what @ ..] => crate::tip::say(self, &what.join(" ")),
             ["opening", name @ ..] => crate::tip::opening(self, name.join(" ")),
-            ["unopened", name @ ..] => crate::tip::say(self, &format!("{} did not open", name.join(" "))),
+            ["unopened", name @ ..] => crate::tip::unopened(self, &name.join(" ")),
             ["mode", keys @ ..] => crate::tip::mode(self, Some(keys.join(" "))),
             // The picture just taken: a file of it, as a click on it makes.
             ["keep"] => {

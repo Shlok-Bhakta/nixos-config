@@ -122,8 +122,19 @@ pub fn opening(app: &mut App, name: String) {
     });
 }
 
+/// What was to be opened ended at once, and not well. (If a window came all
+/// the same, some of them end like that.)
+pub fn unopened(app: &mut App, name: &str) {
+    if app.st.came.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+        say(app, &format!("{name} did not open"));
+    }
+}
+
 /// A window came, or another was gone to: one it had already.
 pub fn event(app: &mut App, ev: &str, arg: &str) {
+    if ev == "openwindow" {
+        app.st.came = Some(Instant::now());
+    }
     let other = ev == "openwindow" || !arg.is_empty() && app.st.opening.as_ref().is_some_and(|o| o.from != arg);
     if ev == "activewindowv2" && !arg.is_empty() {
         app.st.front = arg.into();
