@@ -177,10 +177,11 @@ fn main() {
             std::env::set_var("TZ", file);
         }
     }
+    // Before the lock as well: what is typed there is in its memory.
+    last_words();
     if args.get(1).map(|s| s.as_str()) == Some("lock") {
         std::process::exit(lock::run());
     }
-    last_words();
     if args.get(1).map(|s| s.as_str()) == Some("messages") {
         std::process::exit(messages::run(&args[2..]));
     }

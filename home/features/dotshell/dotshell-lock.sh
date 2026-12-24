@@ -22,6 +22,10 @@ exec 9>"$runtime/dotshell-lock.flock"
 flock -n 9 || exit 0
 if pgrep -x hyprlock >/dev/null; then exit 0; fi
 
+# What is typed at a lock screen is in its memory: if one crashes (hyprlock
+# too), no picture of that goes to the disk.
+ulimit -S -c 0
+
 rm -f "$marker"
 "$dotshell" lock &
 pid=$!
