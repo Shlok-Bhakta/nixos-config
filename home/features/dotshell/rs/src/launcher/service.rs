@@ -3,6 +3,7 @@
 // (copying clips, the power actions). cliphist is the clipboard store, and a
 // clip goes back through wl-copy with its own type; logind and MPRIS are
 // spoken to over D-Bus. Plain text is copied by the App itself.
+use super::all::Note;
 use super::apps::{self, Cells, Entry};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -32,6 +33,10 @@ pub enum Ask {
     Windows,
     /// zoxide's directories.
     Dirs,
+    /// The notes in Obsidian's vaults, those already read given along.
+    Notes(Arc<Vec<Note>>),
+    /// The clipboard history's words, without its pictures.
+    Words,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +63,7 @@ pub enum Fact {
     Look(String, Pic),
     Windows(Vec<super::Window>),
     Dirs(Vec<String>),
+    Notes(Arc<Vec<Note>>),
 }
 
 pub fn thumb_dir() -> PathBuf {
@@ -130,6 +136,20 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                 Ask::Power(method) => {
                     std::thread::spawn(move || async_io::block_on(logind(method)));
                 }
+                Ask::Notes(had) => {
+                    std::thread::spawn(move || {
+                        if let Some(list) = notes(&had) {
+                            report(Fact::Notes(Arc::new(list)));
+                        }
+                    });
+                }
+                Ask::Words => {
+                    std::thread::spawn(move || {
+                        if let Some(list) = list() {
+                            report(Fact::Clips(list));
+                        }
+                    });
+                }
                 Ask::Windows => report(Fact::Windows(windows())),
                 Ask::Dirs => {
                     std::thread::spawn(move || {
@@ -142,6 +162,57 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
         }
     });
     tx
+}
+
+/// Where Obsidian says its vaults are.
+fn vaults() -> Vec<PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(home).join(".config"));
+    let Some(v) = std::fs::read(conf.join("obsidian/obsidian.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return vec![] };
+    v["vaults"].as_object().into_iter().flatten().filter_map(|(_, v)| Some(PathBuf::from(v["path"].as_str()?))).collect()
+}
+
+/// So much of a note is searched, and so many notes at the most.
+const DEEP: u64 = 64 * 1024;
+const NOTES: usize = 5000;
+
+/// The notes, newest first; None if they are the ones `had`.
+fn notes(had: &[Note]) -> Option<Vec<Note>> {
+    let old: HashMap<&str, &Note> = had.iter().map(|n| (n.path.as_str(), n)).collect();
+    let (mut out, mut same): (Vec<Note>, usize) = (vec![], 0);
+    for vault in vaults() {
+        let mut todo = vec![vault.clone()];
+        while let Some(dir) = todo.pop() {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+                // (Obsidian's own, and what it has thrown away.)
+                if name.starts_with('.') || out.len() >= NOTES {
+                    continue;
+                }
+                let Ok(kind) = e.file_type() else { continue };
+                if kind.is_dir() {
+                    todo.push(path);
+                    continue;
+                }
+                let Some(name) = name.strip_suffix(".md").filter(|_| kind.is_file()) else { continue };
+                let Ok(m) = e.metadata() else { continue };
+                let (changed, size) = (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len());
+                let path = path.to_string_lossy().into_owned();
+                if let Some(n) = old.get(path.as_str()).filter(|n| (n.changed, n.size) == (changed, size)) {
+                    same += 1;
+                    out.push((*n).clone());
+                    continue;
+                }
+                let mut text = vec![];
+                let _ = std::fs::File::open(&path).and_then(|f| f.take(DEEP).read_to_end(&mut text));
+                let text = String::from_utf8_lossy(&text).into_owned();
+                let folder = dir.strip_prefix(&vault).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                out.push(Note { name: name.into(), folder, low: text.to_ascii_lowercase(), text, path, changed, size });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
+    (same < out.len() || out.len() != had.len()).then_some(out)
 }
 
 /// The mapped windows, from Hyprland's socket.

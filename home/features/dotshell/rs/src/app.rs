@@ -1299,7 +1299,7 @@ impl App {
         if std::env::var_os("DOTSHELL_TRACE").is_some() {
             self.trace = Some(Instant::now());
         }
-        self.st.launcher.mode = mode.unwrap_or(Mode::Apps);
+        self.st.launcher.mode = mode.unwrap_or(Mode::All);
         if !open {
             // The left pane's contribution graph, at most every half hour.
             crate::github::refresh(&mut self.st);

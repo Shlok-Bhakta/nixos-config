@@ -1,10 +1,11 @@
 // Launcher.qml: a floating sheet with a pane down its left side and a list
-// on its right. Five lists share it, each with a tab: apps, a calculator,
-// the clipboard history, emoji and the power menu. Five more are reached by
-// typing a prefix into the apps list: @ open windows, > a command, $ a
+// on its right. Six lists share it, each with a tab: everything at once
+// (all.rs), apps, a calculator, the clipboard history, emoji and the power
+// menu. Five more are reached by typing a prefix into the first two: @ open windows, > a command, $ a
 // command in Ghostty, ? a web search, ~ folders zoxide knows. What outlives the window (the mode,
 // sums, the clipboard as last read, launch and pick counts) is kept here in
 // State; the window itself is view.rs.
+pub mod all;
 pub mod apps;
 pub mod calc;
 pub mod emoji;
@@ -18,12 +19,14 @@ pub use view::LauncherView;
 use service::Clip;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use crate::gfx::Pic;
 use tiny_skia::Pixmap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
     #[default]
+    All,
     Apps,
     Calc,
     Clip,
@@ -37,7 +40,7 @@ pub enum Mode {
 }
 
 /// The lists with tabs, in tab order.
-pub const MODES: [Mode; 5] = [Mode::Apps, Mode::Calc, Mode::Clip, Mode::Emoji, Mode::Power];
+pub const MODES: [Mode; 6] = [Mode::All, Mode::Apps, Mode::Calc, Mode::Clip, Mode::Emoji, Mode::Power];
 /// The lists a prefix opens.
 pub const PREFIXED: [Mode; 5] = [Mode::Windows, Mode::Run, Mode::Term, Mode::Web, Mode::Dirs];
 
@@ -47,6 +50,7 @@ impl Mode {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Mode::All => "ALL",
             Mode::Apps => "APPS",
             Mode::Calc => "CALC",
             Mode::Clip => "CLIP",
@@ -59,7 +63,7 @@ impl Mode {
             Mode::Dirs => "DIRS",
         }
     }
-    /// The character that opens it from the apps list.
+    /// The character that opens it from the first two lists.
     pub fn prefix(self) -> Option<char> {
         match self {
             Mode::Windows => Some('@'),
@@ -113,6 +117,11 @@ pub struct Data {
     pub dirs: Vec<String>,
     /// Commands run from > and $, newest first.
     pub runs: Vec<String>,
+    /// The notes in Obsidian's vaults, newest first; kept, and read again
+    /// only where they changed.
+    pub notes: Arc<Vec<all::Note>>,
+    /// Goes up when there is something else to be found.
+    pub rev: u64,
 }
 
 fn state_dir() -> PathBuf {
@@ -149,6 +158,7 @@ impl Data {
     }
 
     pub fn apply(&mut self, f: Fact) {
+        self.rev += 1;
         match f {
             Fact::Apps(list) => self.apps = list,
             Fact::Clips(list) => {
@@ -158,6 +168,7 @@ impl Data {
             }
             Fact::Windows(list) => self.windows = list,
             Fact::Dirs(list) => self.dirs = list,
+            Fact::Notes(list) => self.notes = list,
             Fact::Thumbs(new) => self.thumbs.extend(new),
             // A late reply, for an entry no longer chosen, is dropped.
             Fact::Peek(id, text) => {

@@ -1,0 +1,500 @@
+// The first list: everything the others have, by whatever one types. What
+// fits best comes first, whichever list it is from, and a web search is
+// always the last of it, so that no question is left without an answer.
+use super::view::{collapse, is_url, tilde, Act, LauncherView, Row, FOLDER, GLOBE, HOURGLASS, WINDOW};
+use super::{apps, calc, Data, Mode};
+use crate::art;
+use crate::contact::loupe;
+use crate::imsg;
+use crate::messages::codes;
+use crate::state::State;
+use crate::timer;
+
+/// How well something fits, best first. (What is after LOOSE is only shown
+/// where there is room below the rest.)
+const SURE: u8 = 0;
+const BEGINS: u8 = 1;
+const WORD: u8 = 2;
+const KIN: u8 = 3;
+const PART: u8 = 4;
+const SAID: u8 = 5;
+const LOOSE: u8 = 6;
+
+/// Of each kind at the most.
+const APPS: usize = 6;
+const PEOPLE: usize = 3;
+const WINDOWS: usize = 3;
+const NOTES: usize = 4;
+const DIRS: usize = 2;
+const EMOJI: usize = 2;
+const CLIPS: usize = 3;
+
+const NOTE: &[&str] = &["#####..", "#...##.", "#.#..##", "#.....#", "#.###.#", "#.....#", "#######"];
+const SUM: &[&str] = &[".......", ".......", "#######", ".......", "#######", ".......", "......."];
+
+const CAL: &[&str] = &["#######", "#######", "#.....#", "#.#.#.#", "#.....#", "#.#.#.#", "#######"];
+const FRAME: &[&str] = &["##...##", "#.....#", ".......", "...#...", ".......", "#.....#", "##...##"];
+const REC: &[&str] = &[".#####.", "#.....#", "#.###.#", "#.###.#", "#.###.#", "#.....#", ".#####."];
+const PICK: &[&str] = &[".....##", "....###", "..####.", "...##..", "..#.#..", ".#.....", "#......"];
+const KEYS: &[&str] = &["#######", "#.#.#.#", "#.....#", "#.#.#.#", "#.....#", "#.###.#", "#######"];
+/// The tab of it: a lens.
+pub const LENS: &[&str] = &[".###...", "#...#..", "#...#..", "#...#..", ".###...", "....##.", ".....##"];
+
+/// Something the shell does, by its name and what else one may call it.
+pub struct Deed {
+    pub name: &'static str,
+    words: &'static str,
+    icon: &'static [&'static str],
+    pub what: What,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum What {
+    /// `dotshell msg` this.
+    Msg(&'static str),
+    /// The same, once the launcher is gone from the screen.
+    After(&'static str),
+    List(Mode),
+    /// One of the power menu's.
+    Power(usize),
+}
+
+const fn deed(name: &'static str, words: &'static str, icon: &'static [&'static str], what: What) -> Deed {
+    Deed { name, words, icon, what }
+}
+
+pub const DEEDS: &[Deed] = &[
+    deed("Wi-Fi", "wifi internet network", art::WIFI, What::Msg("panel open wifi")),
+    deed("Bluetooth", "bt headphones", art::BT, What::Msg("panel open bt")),
+    deed("Sound", "volume audio speaker microphone output", art::SPEAKER, What::Msg("panel open sound")),
+    deed("Brightness", "light screen night", art::SUN, What::Msg("panel open light")),
+    deed("Battery", "power charge energy", art::BATTERY, What::Msg("panel open battery")),
+    deed("System", "cpu memory ram temperature", art::GEAR, What::Msg("panel open sys")),
+    deed("Phone", "iphone", art::PHONE, What::Msg("panel open phone")),
+    deed("Notifications", "alerts", art::BELL, What::Msg("panel open notif")),
+    deed("Calendar", "date month week events", CAL, What::Msg("panel open clock")),
+    deed("Screenshot", "capture ocr text qr", FRAME, What::After("shot")),
+    deed("Record screen", "video film capture", REC, What::After("take")),
+    deed("Color picker", "colour hex eyedropper", PICK, What::After("pick")),
+    deed("Keybinds", "shortcuts keys help", KEYS, What::Msg("cheats open")),
+    deed("Clipboard", "copied paste history", art::CLIP, What::List(Mode::Clip)),
+    deed("Emoji", "smileys", art::EMOJI, What::List(Mode::Emoji)),
+    deed("Calculator", "math sums", art::CALC, What::List(Mode::Calc)),
+    deed("Lock", "", art::LOCK, What::Power(0)),
+    deed("Suspend", "sleep", art::MOON, What::Power(1)),
+    deed("Log out", "logout exit", art::LOGOUT, What::Power(2)),
+    deed("Restart", "reboot", art::REBOOT, What::Power(3)),
+    deed("Shut down", "shutdown poweroff", art::POWER, What::Power(4)),
+    deed("Hibernate", "", art::SNOW, What::Power(5)),
+];
+
+/// A note of an Obsidian vault.
+#[derive(Clone)]
+pub struct Note {
+    pub path: String,
+    pub name: String,
+    /// Where in the vault it is.
+    pub folder: String,
+    pub text: String,
+    /// The same in small letters, each where it is in `text`.
+    pub low: String,
+    pub changed: std::time::SystemTime,
+    pub size: u64,
+}
+
+/// (Not a word of what it says, wherever that would be printed.)
+impl std::fmt::Debug for Note {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Note")
+    }
+}
+
+/// What takes longer to find than a frame should: found once for what is typed.
+#[derive(Default)]
+pub struct Found {
+    of: (String, u64),
+    sum: Option<calc::Answer>,
+    emoji: Vec<(&'static str, String)>,
+    /// Which notes, how well they fit, the letters lit, and where in them it is said.
+    notes: Vec<(u8, usize, Vec<usize>, Option<usize>)>,
+}
+
+fn small(s: &str) -> Vec<char> {
+    s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+}
+
+/// How `name` fits what is typed: 0 it begins so, 1 a later word does, or
+/// each word typed begins one; 2 it has it somewhere; 3 only its letters, in
+/// order. (Those only for a few letters: a sentence has any.)
+pub fn fit(name: &str, q: &str) -> Option<(u8, Vec<usize>)> {
+    let (n, qc) = (small(name), small(q));
+    let whole = apps::matches(&n, &qc).filter(|m| m.0 < 3);
+    if whole.is_some() {
+        return whole;
+    }
+    let words: Vec<Vec<char>> = q.split_whitespace().map(small).collect();
+    if words.len() > 1 {
+        let each: Option<Vec<(u8, Vec<usize>)>> = words.iter().map(|w| apps::matches(&n, w).filter(|m| m.0 < 3)).collect();
+        if let Some(each) = each {
+            let kind = each.iter().map(|m| m.0).max().unwrap_or(2).max(1);
+            let mut lit: Vec<usize> = each.into_iter().flat_map(|m| m.1).collect();
+            lit.sort();
+            lit.dedup();
+            return Some((kind, lit));
+        }
+    }
+    let begins = |i: usize| i == 0 || !n[i - 1].is_alphanumeric();
+    (2..=5).contains(&qc.len()).then(|| apps::matches(&n, &qc)).flatten().filter(|m| m.1.first().is_some_and(|&i| begins(i)))
+}
+
+fn tier(kind: u8) -> u8 {
+    match kind {
+        0 => BEGINS,
+        1 => WORD,
+        2 => PART,
+        _ => LOOSE,
+    }
+}
+
+/// A sum, rather than a name with a number in it: "12*7", "5 km in miles",
+/// "20% of 80"; not "7zip" or "2048".
+fn sum(q: &str) -> Option<calc::Answer> {
+    let q = q.trim().trim_end_matches('=');
+    let number = q.chars().any(|c| c.is_ascii_digit());
+    let does = q.chars().skip(1).any(|c| "+-*/^%×÷".contains(c)) || q.contains(' ') || q.contains('(');
+    // (An address, a date or a number of someone's is none either.)
+    let phone = q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c)) && q.chars().filter(char::is_ascii_digit).count() >= 9 && !q.contains(" + ") && !q.contains(" - ");
+    if !number || !does || phone || q.contains("//") {
+        return None;
+    }
+    calc::eval(q).filter(|a| a.text != q && !a.text.is_empty())
+}
+
+/// The line of a note where it is said, as much of it as a row holds.
+fn said(text: &str, at: usize) -> String {
+    let from = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let to = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let line = &text[from..to];
+    // (Far into a long line: from a little before it.)
+    let mut a = (at - from).saturating_sub(40);
+    while !line.is_char_boundary(a) {
+        a -= 1;
+    }
+    let a = if a == 0 { 0 } else { line[a..].find(' ').map_or(a, |s| a + s + 1) };
+    let s: String = line[a..].trim_start_matches(['#', '-', '*', '>', ' ', '\t']).chars().take(160).collect();
+    if a > 0 { format!("…{s}") } else { s }
+}
+
+impl Found {
+    /// What is found for this now. (`rev`: what there is to find has changed.)
+    pub fn look(&mut self, d: &Data, input: &str) {
+        let of = (input.to_string(), d.rev);
+        if self.of == of {
+            return;
+        }
+        *self = Found { of, ..Default::default() };
+        let q = input.trim();
+        if q.is_empty() {
+            return;
+        }
+        if let Some(name) = q.strip_prefix(':') {
+            self.emoji = if name.is_empty() { vec![] } else { codes::find(name.trim_end_matches(':'), 10) };
+            return;
+        }
+        self.sum = sum(q);
+        if q.chars().count() >= 3 {
+            // (By their names: what they merely have to do with is found with ":".)
+            let whole = q.to_lowercase().replace(' ', "_");
+            self.emoji = codes::find(&whole, 20).into_iter().filter(|e| e.1.starts_with(&whole) || e.1.contains(&format!("_{whole}"))).take(EMOJI).collect();
+        }
+        let low = q.to_ascii_lowercase();
+        let deep = q.chars().count() >= 3;
+        for (i, n) in d.notes.iter().enumerate() {
+            if let Some((kind, lit)) = fit(&n.name, q).filter(|m| m.0 < 3) {
+                self.notes.push((tier(kind), i, lit, None));
+            } else if let Some(at) = deep.then(|| n.low.find(&low)).flatten() {
+                self.notes.push((SAID, i, vec![], Some(at)));
+            }
+        }
+        // (They come newest first.)
+        self.notes.sort_by_key(|n| n.0);
+        self.notes.truncate(NOTES);
+    }
+}
+
+impl LauncherView {
+    /// The rows for what is typed, from all of them. Nothing typed: the apps,
+    /// the ones used most first.
+    pub(super) fn everything(&self, st: &State, now: i64) -> Vec<Row> {
+        let d = &st.launcher;
+        let q = self.input.trim();
+        let mut out: Vec<(u8, Row)> = vec![];
+        let icon = |mut r: Row, i: &'static [&'static str]| {
+            r.icon = i;
+            r
+        };
+        let f = &self.found;
+        let emoji = |e: &'static str, name: &str| {
+            let mut r = Row::new(name.replace('_', " "), String::new(), Act::Emoji(e));
+            r.glyph = e;
+            r
+        };
+        if q.starts_with(':') {
+            return f.emoji.iter().map(|(e, name)| emoji(e, name)).collect();
+        }
+        if q.is_empty() {
+            return self.apps(d, "", 60);
+        }
+
+        if let Some(a) = &f.sum {
+            let r = Row::new(if a.approx { format!("≈ {}", calc::shown(&a.text)) } else { format!("= {}", a.text) }, "copy".into(), Act::Copy(a.text.clone()));
+            out.push((SURE, icon(r, SUM)));
+        }
+        out.extend(self.timers(q, st.timer.current.as_ref(), now).into_iter().map(|r| (SURE, r)));
+        if is_url(q) {
+            out.push((SURE, icon(Row::new(format!("Open {q}"), String::new(), Act::Web(q.into())), GLOBE)));
+        }
+
+        // (An app, a person and a window of the same name, in this order.)
+        let mut list: Vec<(u8, u64, Row)> = d
+            .apps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let (kind, lit) = fit(&e.name, q)?;
+                let mut r = Row::new(e.name.clone(), String::new(), Act::App(i));
+                (r.lit, r.app) = (lit, Some(i));
+                Some((tier(kind), apps::count(&d.history, &e.id, d.demo), r))
+            })
+            .collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then_with(|| a.2.title.to_lowercase().cmp(&b.2.title.to_lowercase())));
+        out.extend(list.into_iter().take(APPS).map(|(t, _, r)| (t, r)));
+
+        for p in imsg::find(&st.imsg, q, PEOPLE) {
+            let t = if p.lit.first() == Some(&0) { BEGINS } else { WORD };
+            out.push((t, self.person(st, p)));
+        }
+
+        for i in DEEDS {
+            // (By its own name, or the beginning of another; and never one
+            // that ends something for a letter or two.)
+            let own = fit(i.name, q).filter(|m| m.0 < 2);
+            let kin = q.chars().count() >= 3 && i.words.split(' ').any(|w| w.starts_with(&q.to_lowercase()));
+            let ends = matches!(i.what, What::Power(n) if n > 1);
+            let (t, lit) = match own {
+                Some((k, lit)) => (tier(k).max(WORD), lit),
+                None if kin => (KIN, vec![]),
+                None => continue,
+            };
+            if ends && q.chars().count() < 4 {
+                continue;
+            }
+            let mut r = icon(Row::new(i.name.into(), String::new(), Act::Do(i.what)), i.icon);
+            r.lit = lit;
+            out.push((t, r));
+        }
+
+        let mut open: Vec<&super::Window> = d.windows.iter().filter(|w| w.focus != 0).collect();
+        open.sort_by_key(|w| w.focus);
+        let fits = open.into_iter().filter_map(|w| {
+            let (kind, lit) = fit(&w.title, q).or_else(|| fit(w.class.rsplit('.').next()?, q).map(|m| (m.0, vec![]))).filter(|m| m.0 < 3)?;
+            let mut r = self.window(d, w);
+            if !r.value.starts_with("scratchpad") {
+                r.value = format!("workspace {}", r.value);
+            }
+            r.lit = lit;
+            Some((tier(kind).max(WORD), r))
+        });
+        out.extend(fits.take(WINDOWS));
+
+        for (t, i, lit, at) in &f.notes {
+            let Some(n) = d.notes.get(*i) else { continue };
+            let mut r = icon(Row::new(n.name.clone(), at.map_or_else(|| n.folder.clone(), |a| said(&n.text, a)), Act::Note(n.path.clone())), NOTE);
+            r.lit = lit.clone();
+            r.note_at = Some((*i, at.unwrap_or(0)));
+            out.push(((*t).max(WORD), r));
+        }
+
+        // (By the folder's own name; those above it do not count.)
+        let dirs = d.dirs.iter().filter_map(|p| {
+            let (kind, _) = fit(p.rsplit('/').next()?, q).filter(|m| m.0 < 2)?;
+            Some((tier(kind).max(KIN), icon(Row::new(tilde(p), String::new(), Act::Dir(p.clone())), FOLDER)))
+        });
+        out.extend(dirs.take(DIRS));
+
+        let whole = q.to_lowercase().replace(' ', "_");
+        for (e, name) in &f.emoji {
+            let t = if *name == whole { WORD } else if name.starts_with(&whole) { PART } else { SAID };
+            out.push((t.max(KIN), emoji(e, name)));
+        }
+
+        if q.chars().count() >= 3 {
+            let low = q.to_lowercase();
+            let clips = d.clips.iter().filter(|c| c.image.is_none() && c.text.to_lowercase().contains(&low)).map(|c| {
+                let mut r = icon(Row::new(collapse(c.text.trim()), String::new(), Act::Clip(c.id.clone())), art::CLIP);
+                r.clip_id = c.id.clone();
+                r.colour = loupe::parse(&c.text);
+                (SAID, r)
+            });
+            out.extend(clips.take(CLIPS));
+        }
+
+        out.sort_by_key(|r| r.0);
+        // Anything can be asked of the web: last, but before what fits only
+        // by its letters here and there.
+        let at = out.iter().position(|r| r.0 >= LOOSE).filter(|_| q.contains(' ')).unwrap_or(out.len());
+        out.insert(at, (SAID, icon(Row::new(format!("Search the web for “{q}”"), String::new(), Act::Web(format!("?{q}"))), GLOBE)));
+        out.into_iter().map(|r| r.1).collect()
+    }
+
+    /// "t 25m tea" or "pomo" is a timer; "timer" the way to stop the one running.
+    pub(super) fn timers(&self, q: &str, timer: Option<&timer::Timer>, now: i64) -> Vec<Row> {
+        let icon = |mut r: Row, i: &'static [&'static str]| {
+            r.icon = i;
+            r
+        };
+        let mut out = vec![];
+        match timer::parse_command(q) {
+            Some(timer::Cmd::Start(secs, label)) => {
+                let title = if label.is_empty() { format!("Timer for {}", timer::spoken(secs)) } else { format!("Timer for {}: {label}", timer::spoken(secs)) };
+                out.push(icon(Row::new(title, if timer.is_some() { "replaces the one running".into() } else { String::new() }, Act::Timer(timer::Cmd::Start(secs, label))), HOURGLASS));
+            }
+            Some(timer::Cmd::Pomodoro) => out.push(icon(Row::new("Pomodoro".into(), "25 min on, 5 off, until stopped".into(), Act::Timer(timer::Cmd::Pomodoro)), HOURGLASS)),
+            Some(timer::Cmd::Stop) | None => {}
+        }
+        if let Some(t) = timer.filter(|_| matches!(q.trim().to_lowercase().as_str(), "t" | "timer" | "t stop" | "timer stop" | "pomo")) {
+            out.push(icon(Row::new(format!("Stop {}", t.name().to_lowercase()), format!("{} left", timer::spoken(t.left(now))), Act::Timer(timer::Cmd::Stop)), super::view::STOP));
+        }
+        out
+    }
+
+    pub(super) fn apps(&self, d: &Data, q: &str, most: usize) -> Vec<Row> {
+        let row = |(i, lit): (usize, Vec<usize>)| {
+            // The name alone: the search matches only names, so a .desktop
+            // note ("A terminal emulator") never explains a hit.
+            let mut r = Row::new(d.apps[i].name.clone(), String::new(), Act::App(i));
+            (r.lit, r.app) = (lit, Some(i));
+            r
+        };
+        apps::search(&d.apps, &d.history, d.demo, q, most).into_iter().map(row).collect()
+    }
+
+    pub(super) fn person(&self, st: &State, f: imsg::Found) -> Row {
+        let mut r = Row::new(f.name.clone(), f.number.unwrap_or_else(|| "message".into()), Act::Chat(f.chat));
+        r.lit = f.lit;
+        r.face = imsg::sender(&st.imsg, &f.name);
+        r
+    }
+
+    pub(super) fn window(&self, d: &Data, w: &super::Window) -> Row {
+        let short = w.class.rsplit('.').next().unwrap_or(&w.class).to_string();
+        let space = if let Some(s) = w.workspace.strip_prefix("special:") { format!("scratchpad {s}") } else { w.workspace.trim_start_matches("name:").to_string() };
+        let mut r = Row::new(if w.title.is_empty() { short.clone() } else { w.title.clone() }, short, Act::Focus(w.address.clone()));
+        r.value = space;
+        r.app = super::view::app_of(&d.apps, &w.class);
+        if r.app.is_none() {
+            r.icon = WINDOW;
+        }
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(name: &str, text: &str) -> Note {
+        Note { path: format!("/v/{name}.md"), name: name.into(), folder: "Notes".into(), text: text.into(), low: text.to_ascii_lowercase(), changed: std::time::UNIX_EPOCH, size: 0 }
+    }
+
+    fn typed(st: &State, q: &str) -> Vec<Row> {
+        let mut v = LauncherView::new();
+        v.input = q.into();
+        v.found.look(&st.launcher, q);
+        v.everything(st, 0)
+    }
+
+    fn there() -> State {
+        let mut st = State { launcher: Data::demo(), imsg: imsg::tests::told(), ..Default::default() };
+        st.launcher.mode = Mode::All;
+        let mut app = |name: &str| {
+            let mut e = st.launcher.apps[0].clone();
+            (e.name, e.id) = (name.into(), name.to_lowercase());
+            st.launcher.apps.push(e);
+        };
+        for n in ["Wireshark", "Visual Studio Code", "Samba Settings", "7-Zip"] {
+            app(n);
+        }
+        st.launcher.notes = std::sync::Arc::new(vec![note("Heat transfer", "# Conduction\n- the Nusselt number, and why it matters"), note("Groceries", "- [ ] oats\n- [ ] rice")]);
+        st.launcher.dirs = vec!["/tmp/heat-lab".into(), "/tmp/other".into()];
+        st
+    }
+
+    #[test]
+    fn anything_is_found_from_one_place() {
+        let st = there();
+        let first = |q: &str| typed(&st, q).swap_remove(0);
+        assert_eq!(first("12*7").title, "= 84");
+        assert_eq!(first("20% of 80").title, "= 16");
+        assert!(matches!(first("skull").act, Act::Emoji("💀")));
+        assert!(matches!(first(":skul").act, Act::Emoji("💀")));
+        assert_eq!(first("stu code").title, "Visual Studio Code");
+        assert_eq!(first("wifi").title, "Wi-Fi");
+        assert_eq!(first("volu").title, "Sound");
+        assert_eq!(first("reboot").title, "Restart");
+        assert_eq!(first("robin").title, "Robin Vale");
+        assert!(!typed(&st, "heat").iter().any(|r| matches!(r.act, Act::Emoji(_))));
+        assert!(matches!(first("example.com").act, Act::Web(u) if u == "example.com"));
+        assert_eq!(first("t 25m tea").title, "Timer for 25 min: tea");
+        // Notes by name, and by what they say; and a folder of the name.
+        let heat = typed(&st, "heat");
+        assert!(matches!(&heat[0].act, Act::Note(p) if p == "/v/Heat transfer.md") && heat.iter().any(|r| r.title.ends_with("heat-lab")));
+        let said = first("nusselt");
+        assert_eq!((said.title.as_str(), said.note.as_str()), ("Heat transfer", "the Nusselt number, and why it matters"));
+        // Nothing here: the web, and always the web last.
+        let web = typed(&st, "how tall is the tower in pisa");
+        assert!(web.len() == 1 && matches!(&web[0].act, Act::Web(q) if q == "?how tall is the tower in pisa"));
+        for q in ["a", "sam", "wifi", "12*7", "zzz", "lo"] {
+            assert!(matches!(typed(&st, q).pop().unwrap().act, Act::Web(_)), "{q}");
+        }
+        // Nothing typed: the apps.
+        assert!(typed(&st, "").iter().all(|r| r.app.is_some()));
+    }
+
+    #[test]
+    fn a_name_is_no_sum_and_nothing_ends_by_accident() {
+        let st = there();
+        for q in ["7zip", "2048", "7-zip", "555-555-0101", "2026-12-24 notes"] {
+            assert!(!typed(&st, q)[0].title.starts_with(['=', '≈']), "{q}");
+        }
+        assert_eq!(typed(&st, "7-z")[0].title, "7-Zip");
+        for q in ["re", "res", "shu", "log"] {
+            assert!(!typed(&st, q).iter().any(|r| matches!(r.act, Act::Do(What::Power(n)) if n > 1)), "{q}");
+        }
+    }
+
+    #[test]
+    fn it_looks_like_one_list() {
+        use crate::gfx::Canvas;
+        use crate::view::{Cx, View};
+        let mut st = there();
+        st.launcher.windows = vec![super::super::Window { address: "0x1".into(), class: "org.wireshark.Wireshark".into(), title: "wlan0 capture, heat pump".into(), workspace: "3".into(), focus: 2 }];
+        st.launcher.clips.push(super::super::service::Clip { id: "9".into(), text: "the heat exchanger, 40 mm".into(), image: None });
+        let mut text = crate::ui::text::Text::default();
+        for (i, q) in ["", "heat", "sa", "5 km in miles", "skull", "nusselt", "lock", "how tall is it"].iter().enumerate() {
+            let mut v = LauncherView::new();
+            let mut out = vec![];
+            st.launcher.mode = Mode::All;
+            let mut cx = Cx { st: &mut st, text: &mut text, out: &mut out, now: std::time::Instant::now(), screen_w: 1920.0, screen_h: 1080.0 };
+            let (w, h) = v.size(&mut cx);
+            v.draw(&mut cx, &mut Canvas::Cpu(tiny_skia::Pixmap::new(1, 1).unwrap()));
+            v.paste(&mut cx, q);
+            cx.now += std::time::Duration::from_secs(1);
+            let mut pm = Canvas::Cpu(tiny_skia::Pixmap::new(w, h).unwrap());
+            v.draw(&mut cx, &mut pm);
+            if let Some(d) = std::env::var_os("DOTSHELL_LOOK") {
+                pm.pixmap().unwrap().save_png(std::path::PathBuf::from(d).join(format!("all{i}.png"))).unwrap();
+            }
+        }
+    }
+}
