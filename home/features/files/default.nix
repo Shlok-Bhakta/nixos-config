@@ -15,10 +15,11 @@ let
     name = "edit";
     text = ''
       sock=''${XDG_RUNTIME_DIR:?}/nvim-files.sock
-      # (+12: at its 12th line.)
+      # (+12: at its 12th line. Ghostty takes a + for one of its own words, so
+      # not as that.)
       line=()
       if [[ ''${1-} =~ ^\+[0-9]+$ ]]; then
-        line=("$1")
+        line=(-c "''${1#+}")
         shift
       fi
       files=()
@@ -27,7 +28,7 @@ let
       done
       if nvim --server "$sock" --remote-expr 1 > /dev/null 2>&1; then
         [ "''${#files[@]}" = 0 ] || nvim --server "$sock" --remote "''${files[@]}"
-        [ "''${#line[@]}" = 0 ] || nvim --server "$sock" --remote-expr "execute('normal! ''${line[0]#+}Gzz')" > /dev/null
+        [ "''${#line[@]}" = 0 ] || nvim --server "$sock" --remote-expr "execute('normal! ''${line[1]}Gzz')" > /dev/null
         hyprctl dispatch 'hl.dsp.focus({ window = "title:^Neovim$" })' > /dev/null
       else
         rm -f "$sock"
