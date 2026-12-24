@@ -1002,7 +1002,18 @@ impl App {
         self.dirty_all();
     }
 
-    /// A click anywhere but the bar and this surface closes it.
+    /// The print came while a dropdown is open: it too is no click elsewhere.
+    pub fn grab_print(&mut self) {
+        if let Some((g, _)) = self.grab.as_ref().filter(|g| g.1 == Kind::Panel) {
+            for w in self.wins.iter().filter(|w| w.kind == Kind::Print) {
+                g.add_surface(w.layer.wl_surface());
+            }
+            g.commit();
+        }
+    }
+
+    /// A click anywhere but the bar and this surface closes it. (Nor does one
+    /// on the print, with a dropdown: it may be dragged there.)
     fn grab_for(&mut self, kind: Kind) {
         if let Some((g, _)) = self.grab.take() {
             g.destroy();
@@ -1010,7 +1021,7 @@ impl App {
         let Some(m) = &self.grabs else { return };
         let g = m.create_grab(&self.qh, ());
         for w in &self.wins {
-            if w.kind == Kind::Bar || w.kind == kind {
+            if w.kind == Kind::Bar || w.kind == kind || (kind == Kind::Panel && w.kind == Kind::Print) {
                 g.add_surface(w.layer.wl_surface());
             }
         }
@@ -1622,6 +1633,25 @@ impl App {
     fn paste(&mut self) {
         let Some(to) = self.key_on.clone() else { return };
         let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
+        // A picture's file copied elsewhere, for whoever is written to.
+        if self.written_to(&to).is_some() && offer.with_mime_types(|m| m.iter().any(|x| x == crate::contact::hand::URIS)) {
+            if let Ok(pipe) = offer.receive(crate::contact::hand::URIS.into()) {
+                self.drain(pipe.into(), 64 << 10, move |app, got| {
+                    let Some(i) = app.win_of(&to).filter(|_| app.key_on.as_ref() == Some(&to)) else { return };
+                    match crate::messages::copied(got) {
+                        Some(picture) => app.to_view(i, |v, cx| v.picture(cx, picture)),
+                        None => app.paste_words(to),
+                    }
+                    app.render();
+                });
+                return;
+            }
+        }
+        self.paste_words(to);
+    }
+
+    fn paste_words(&mut self, to: wl_surface::WlSurface) {
+        let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
         // (Files, for a film on the bench.)
         let films = self.win_of(&to).is_some_and(|i| self.wins[i].kind == Kind::Table) && crate::bench::film_there(self).is_some();
         let want: &[&str] = if films { &[crate::contact::hand::URIS] } else { &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"] };
@@ -1688,10 +1718,24 @@ impl App {
         });
     }
 
-    /// Something is dragged over one of our surfaces: only the bench takes
-    /// anything, and only files.
+    /// Whom a picture let go of over this surface would be for: the one
+    /// written to in the dropdown.
+    fn written_to(&self, s: &wl_surface::WlSurface) -> Option<String> {
+        let there = self.st.open.as_ref().is_some_and(|o| o.panel == "Phone") && self.win_of(s).is_some_and(|i| self.wins[i].kind == Kind::Panel);
+        crate::panels::phone::writes(&self.st).filter(|_| there)
+    }
+
+    /// Something is dragged over one of our surfaces: the bench takes files,
+    /// a conversation a picture.
     fn dragged(&mut self, x: f64, y: f64) {
         let Some(o) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
+        if self.written_to(&o.surface).is_some() {
+            let mime = o.with_mime_types(|m| crate::messages::DROPS.iter().find(|w| m.iter().any(|x| x == *w)).copied());
+            o.accept_mime_type(o.serial, mime.map(String::from));
+            let copy = if mime.is_some() { DndAction::Copy } else { DndAction::empty() };
+            o.set_actions(copy, copy);
+            return self.dragged_on(mime.is_some());
+        }
         let bench = self.win_of(&o.surface).is_some_and(|i| self.wins[i].kind == Kind::Table);
         let files = o.with_mime_types(|m| m.iter().any(|x| x == crate::contact::hand::URIS));
         let there = bench && files && crate::bench::film_there(self).is_some();
@@ -1699,6 +1743,13 @@ impl App {
         let copy = if there { DndAction::Copy } else { DndAction::empty() };
         o.set_actions(copy, copy);
         self.dragged_to(there.then_some((x as f32, y as f32)));
+    }
+
+    /// The conversation shows that it takes it.
+    fn dragged_on(&mut self, on: bool) {
+        if crate::messages::inset::over(on) {
+            self.dirty_kind(Kind::Panel);
+        }
     }
 
     fn dragged_to(&mut self, at: Option<(f32, f32)>) {
@@ -1710,7 +1761,25 @@ impl App {
 
     /// It is let go of there.
     fn dragged_in(&mut self) {
+        self.dragged_on(false);
         let Some(o) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
+        if let Some(chat) = self.written_to(&o.surface) {
+            let mime = o.with_mime_types(|m| crate::messages::DROPS.iter().find(|w| m.iter().any(|x| x == *w)).copied());
+            let ends = o.selected_action == DndAction::Copy;
+            match mime.map(|m| (m, o.receive(m.into()))) {
+                Some((mime, Ok(pipe))) => self.drain(pipe.into(), 64 << 20, move |app, got| {
+                    if ends {
+                        o.finish();
+                    }
+                    o.destroy();
+                    crate::messages::inset::dropped(&app.st, &mut app.text, &chat, mime, got);
+                    app.dirty_kind(Kind::Panel);
+                    app.render();
+                }),
+                _ => o.destroy(),
+            }
+            return;
+        }
         let bench = self.win_of(&o.surface).is_some_and(|i| self.wins[i].kind == Kind::Table);
         let files = o.with_mime_types(|m| m.iter().any(|x| x == crate::contact::hand::URIS));
         let Some(before) = crate::bench::film_there(self).filter(|_| bench && files).map(|f| f.dropped()) else { return o.destroy() };
@@ -1768,6 +1837,7 @@ impl DataDeviceHandler for App {
         self.dragged(x, y);
     }
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice) {
+        self.dragged_on(false);
         self.dragged_to(None);
     }
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice, x: f64, y: f64) {

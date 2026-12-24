@@ -250,6 +250,7 @@ fn corner(app: &mut App, monitor: &str) {
         let view = PrintView::new(p);
         app.close_kind(Kind::Print);
         app.open(Kind::Print, out, Box::new(view));
+        app.grab_print();
     }
 }
 

@@ -284,6 +284,11 @@ fn mac(st: &State) -> bool {
     st.phone.convo.is_some() && (crate::imsg::on() || st.imsg.up)
 }
 
+/// Whom a picture dropped on the panel is for, if someone is written to there.
+pub fn writes(st: &State) -> Option<String> {
+    st.phone.convo.as_ref().filter(|_| mac(st)).map(|c| c.thread.clone())
+}
+
 impl Drop for Phone {
     fn drop(&mut self) {
         crate::messages::inset::away();

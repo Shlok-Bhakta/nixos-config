@@ -177,6 +177,8 @@ fn open_with(app: &mut App, monitor: &str, from: Option<Rect>, foot: f32, on: im
     let Some(size) = app.outputs.info(&out).and_then(|i| i.logical_size) else { return false };
     let t = Table::new((size.0 as f32, size.1 as f32), p.px, p.k, p.above, from, foot, on);
     app.close_kind(Kind::Table);
+    // (A click on the print leaves a dropdown open: this is what it led to.)
+    app.close_kind(Kind::Panel);
     let view = TableView::new(&t);
     app.st.bench = Some(t);
     app.open(Kind::Table, out, Box::new(view));

@@ -222,7 +222,23 @@ impl std::ops::DerefMut for Msgs {
 
 use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
 /// What can be dropped on the window.
-const DROPS: [&str; 3] = ["image/png", "image/jpeg", crate::contact::hand::URIS];
+pub const DROPS: [&str; 3] = ["image/png", "image/jpeg", crate::contact::hand::URIS];
+
+/// The picture that is the file copied elsewhere, if it is one.
+pub fn copied(list: Vec<u8>) -> Option<Vec<u8>> {
+    let got = held(crate::contact::hand::URIS, list);
+    image::guess_format(&got).is_ok().then_some(got)
+}
+
+/// What was dropped as one of those: the picture, or what is in the file listed.
+fn held(mime: &str, got: Vec<u8>) -> Vec<u8> {
+    if mime != crate::contact::hand::URIS {
+        return got;
+    }
+    let file = crate::contact::hand::paths(&String::from_utf8_lossy(&got)).0.into_iter().next();
+    // (Not a film of many gigabytes, only to see that it is none.)
+    file.filter(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() < 64 << 20)).and_then(|f| std::fs::read(f).ok()).unwrap_or_default()
+}
 
 fn pidfile() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("dotshell-messages.pid")
@@ -724,13 +740,7 @@ impl Page {
 
     /// Dropped for `chat`: a picture, or the list of a file that is one.
     fn brought(&mut self, chat: String, mime: &str, got: Vec<u8>) {
-        let data = if mime == crate::contact::hand::URIS {
-            let file = crate::contact::hand::paths(&String::from_utf8_lossy(&got)).0.into_iter().next();
-            // (Not a film of many gigabytes, only to see that it is none.)
-            file.filter(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() < 64 << 20)).and_then(|f| std::fs::read(f).ok()).unwrap_or_default()
-        } else {
-            got
-        };
+        let data = held(mime, got);
         let chat = self.known(&chat).unwrap_or(chat);
         self.errors.remove(&chat);
         if !self.enclose(&chat, Arc::new(data)) {
@@ -1086,6 +1096,29 @@ impl Msgs {
 
     /// Reads the clipboard's text through a pipe and types it where the caret is.
     fn paste(&mut self) {
+        let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
+        // A file copied elsewhere says where it is in words too: if it is a
+        // picture, that is what is meant.
+        let file = self.focus == Focus::Draft && offer.with_mime_types(|m| m.iter().any(|x| x == crate::contact::hand::URIS));
+        if let Some(pipe) = file.then(|| offer.receive(crate::contact::hand::URIS.into()).ok()).flatten() {
+            let chat = self.chat.clone();
+            self.pasting.push(chat.clone());
+            self.drain(pipe.into(), 64 << 10, move |m, got| match copied(got) {
+                Some(picture) => m.pasted(Some(chat), Err(picture)),
+                None => {
+                    if let Some(i) = m.pasting.iter().position(|p| *p == chat) {
+                        m.pasting.remove(i);
+                    }
+                    m.paste_words();
+                }
+            });
+            return;
+        }
+        self.paste_words();
+    }
+
+    /// The words there, or the picture if there are none.
+    fn paste_words(&mut self) {
         let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
         let want = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
         // A picture, if there are no words (a program that copies words may
@@ -1669,6 +1702,19 @@ mod tests {
         assert!(p.draft().is_empty());
         p.key(Key { code: keys::ESC, ..Default::default() });
         assert!(p.open.is_none());
+    }
+
+    #[test]
+    fn a_copied_file_is_a_picture_only_if_it_is_one() {
+        let dir = std::env::temp_dir().join(format!("dotshell copied {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = Pixmap::new(20, 10).unwrap().encode_png().unwrap();
+        std::fs::write(dir.join("a b.png"), &png).unwrap();
+        std::fs::write(dir.join("notes.png"), "only called so").unwrap();
+        let of = |name: &str| copied(format!("file://{}/{name}\r\n", dir.display().to_string().replace(' ', "%20")).into_bytes());
+        let got = (of("a%20b.png"), of("notes.png"), of("gone.png"), copied(b"https://example.com/a.png".to_vec()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, (Some(png), None, None, None));
     }
 
     #[test]

@@ -320,7 +320,12 @@ impl Api {
 
     /// A picture, into a conversation there is.
     fn picture(&self, chat: &str, temp: &str, data: &[u8]) -> Result<Value, No> {
-        let (name, mime) = if data.starts_with(&[0xff, 0xd8]) { ("picture.jpg", "image/jpeg") } else { ("picture.png", "image/png") };
+        let (name, mime) = match image::guess_format(&data) {
+            Ok(image::ImageFormat::Jpeg) => ("picture.jpg", "image/jpeg"),
+            Ok(image::ImageFormat::Gif) => ("picture.gif", "image/gif"),
+            Ok(image::ImageFormat::WebP) => ("picture.webp", "image/webp"),
+            _ => ("picture.png", "image/png"),
+        };
         let mark = format!("----{temp}----");
         let body = form(&[("chatGuid", chat), ("tempGuid", temp), ("name", name), ("method", "apple-script")], (name, mime, data), &mark);
         self.put("message/attachment", &format!("multipart/form-data; boundary={mark}"), &body)

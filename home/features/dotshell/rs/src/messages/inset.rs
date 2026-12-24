@@ -148,12 +148,27 @@ pub fn picture(data: Vec<u8>, cx: &mut Cx) {
     });
 }
 
+/// Something is held over it that it takes, or no more; true if that is news.
+pub fn over(on: bool) -> bool {
+    PAGE.with_borrow_mut(|p| p.as_mut().is_some_and(|p| std::mem::replace(&mut p.over, on) != on))
+}
+
+/// Dropped on it, for `chat`.
+pub fn dropped(st: &State, text: &mut Text, chat: &str, mime: &str, got: Vec<u8>) {
+    with(st, text, |p| {
+        // (Another one may be open by now.)
+        if p.chat == chat {
+            p.brought(chat.into(), mime, got);
+        }
+    });
+}
+
 /// It is not to be seen any more: the pictures go, the words stay.
 pub fn away() {
     PAGE.with_borrow_mut(|p| {
         if let Some(p) = p {
             p.album.empty();
-            (p.open, p.drag) = (None, false);
+            (p.open, p.drag, p.over) = (None, false, false);
         }
     });
 }
@@ -217,6 +232,18 @@ mod tests {
             assert!(p.drafts[&p.chat].ends_with("camera 💀 ") && p.encl.len() == 1);
         });
         see(&st, &mut text, &mut panel, "picture");
+        // Another is dropped on it: held over it first, and only for the one it was held over.
+        let chat = crate::panels::phone::writes(&st).unwrap();
+        assert!(over(true) && !over(true));
+        see(&st, &mut text, &mut panel, "held over");
+        assert!(over(false));
+        let there = || PAGE.with_borrow(|p| p.as_ref().unwrap().encl[&chat].0.clone());
+        let was = there();
+        let other = tiny_skia::Pixmap::new(200, 300).unwrap().encode_png().unwrap();
+        dropped(&st, &mut text, "someone else", "image/png", other.clone());
+        assert_eq!(there(), was);
+        dropped(&st, &mut text, &chat, "image/png", other.clone());
+        assert_eq!(*there(), other);
         // Copied from it; and the way out: first what is over it, then it.
         out.clear();
         key(&mut st, &mut text, &mut out, &mut panel, Key { code: keys::A, ctrl: true, ..Default::default() });
