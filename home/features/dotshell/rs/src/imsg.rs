@@ -60,7 +60,11 @@ pub struct Lost {
 /// What to say of it: not that it did not go if nobody knows (written again,
 /// it would be there twice).
 pub fn unsent(name: &str, why: &str) -> String {
-    if why.contains("may have gone") { format!("May not have gone to {name}") } else { format!("Not sent to {name}") }
+    if unsure(why) { format!("May not have gone to {name}") } else { format!("Not sent to {name}") }
+}
+
+pub fn unsure(why: &str) -> bool {
+    why.contains("may have gone")
 }
 
 /// What starts the name of a conversation that is yet to be: an address follows.

@@ -155,7 +155,7 @@ pub fn charger(app: &mut App) {
     if w.plugged == now || std::mem::replace(&mut w.settling, true) {
         return;
     }
-    let _ = app.lp.insert_source(Timer::from_duration(std::time::Duration::from_millis(1200)), move |_, _, app: &mut App| {
+    let _ = app.lp.insert_source(Timer::from_duration(std::time::Duration::from_millis(if now == Some(true) { 1200 } else { 2500 })), move |_, _, app: &mut App| {
         let now = on(&app.st);
         app.st.warn.settling = false;
         // (As it was when the shell came is no news.)
@@ -321,7 +321,7 @@ pub fn link(app: &mut App) {
     // Asked for on the page, and that is closed by now.
     if let Some(r) = app.st.net.refused.clone().filter(|r| app.st.warn.shut != Some(r.at)) {
         app.st.warn.shut = Some(r.at);
-        if !app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel) {
+        if !on_page(app, "Wifi") {
             crate::tip::say(app, &refused_says(&r));
         }
     }
@@ -340,7 +340,7 @@ pub fn link(app: &mut App) {
         app.st.warn.linking = false;
         let was = app.st.warn.link.replace(is.clone());
         let own = !app.st.net.wifi_on || app.st.warn.meddled.is_some_and(|m| m.elapsed().as_secs() < 20);
-        let seen = app.wins.iter().any(|w| w.kind == crate::app::Kind::Panel);
+        let seen = on_page(app, "Wifi");
         if let Some(what) = was.filter(|_| !seen).and_then(|was| link_says(was.as_deref(), is.as_deref(), own)) {
             crate::tip::say(app, &what);
         }

@@ -168,8 +168,14 @@ async fn plugged(c: Connection, tell: impl Fn(Fact)) -> Option<Fact> {
     if battery {
         // (The bar hears at once: no hold begins, or goes on, without it.)
         tell(Fact::Plugged(false));
-        async_io::Timer::after(std::time::Duration::from_secs(15)).await;
-        battery = read().await?;
+        // (Back within that, it was never gone.)
+        for _ in 0..15 {
+            async_io::Timer::after(std::time::Duration::from_secs(1)).await;
+            battery = read().await?;
+            if !battery {
+                break;
+            }
+        }
         // (And it hears again: who asked this is told only of a change.)
         tell(Fact::Plugged(!battery));
     }

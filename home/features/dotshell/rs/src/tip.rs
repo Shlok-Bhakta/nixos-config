@@ -108,6 +108,8 @@ pub fn opening(app: &mut App, name: String) {
     if app.st.opening.take().is_some_and(|o| o.said) {
         app.untip();
     }
+    // (A window that comes from now on may be its own.)
+    app.st.came = None;
     let it = Opening { name, said: false, from: app.st.front.clone() };
     app.st.opening = Some(it.clone());
     let _ = app.lp.insert_source(Timer::from_duration(SLOW), move |_, _, app: &mut App| {

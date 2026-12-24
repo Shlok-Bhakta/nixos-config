@@ -1097,11 +1097,18 @@ impl LauncherView {
                 let (i, at) = hit?.note_at?;
                 let text = &d.notes.get(i)?.text;
                 let from = text[..at.min(text.len())].rmatch_indices('\n').nth(3).map_or(0, |(n, _)| n + 1);
-                let line = text[from..at.max(from).min(text.len())].matches('\n').count();
-                Some((text[from..].trim_end().to_string(), (at > 0).then_some(line)))
+                let upto = &text[from..at.max(from).min(text.len())];
+                let col = upto.len() - upto.rfind('\n').map_or(0, |n| n + 1);
+                Some((text[from..].trim_end().to_string(), (at > 0).then_some((upto.matches('\n').count(), col))))
             })
             // (Of a file the last one read, until this one is.)
-            .or_else(|| hit?.inside.as_ref().map(|_| (d.inside.2.clone(), super::seek::nth(d.inside.1))))
+            .or_else(|| hit?.inside.as_ref().map(|_| {
+                let n = super::seek::nth(d.inside.1);
+                let q = self.input.trim_start_matches('/').trim().to_lowercase();
+                let line = n.and_then(|n| d.inside.2.split('\n').nth(n)).unwrap_or("").to_lowercase();
+                let col = line.find(&q).or_else(|| line.find(q.split(' ').next()?)).unwrap_or(0);
+                (d.inside.2.clone(), n.map(|n| (n, col)))
+            }))
             .unwrap_or_default();
         let glyph = hit.map_or("", |h| h.glyph);
         let colour = hit.and_then(|h| h.colour);
@@ -1169,12 +1176,13 @@ impl LauncherView {
                 }
             }
             if !full.is_empty() {
-                let s: String = full.chars().take(4000).collect();
-                let (st, lines) = (Style::new(13.0, SUBTEXT1), s.split('\n').collect::<Vec<_>>());
-                let at = found.filter(|n| *n < lines.len());
-                let parts = match at {
-                    Some(n) => vec![(lines[..n].join("\n"), n > 0, false), (lines[n].to_string(), true, true), (lines[n + 1..].join("\n"), n + 1 < lines.len(), false)],
-                    None => vec![(s.clone(), true, false)],
+                let st = Style::new(13.0, SUBTEXT1);
+                let parts = match found.map(|(n, col)| super::seek::excerpt(&full, n, col)) {
+                    Some((before, here, after)) if !here.is_empty() => {
+                        let (a, b) = (!before.is_empty(), !after.is_empty());
+                        vec![(before, a, false), (here, true, true), (after, b, false)]
+                    }
+                    _ => vec![(full.chars().take(4000).collect(), true, false)],
                 };
                 let mut y = sy + 20.0;
                 for (part, _, here) in parts.iter().filter(|p| p.1) {

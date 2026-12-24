@@ -91,10 +91,23 @@ fn fits(path: &str, words: &[String]) -> Option<(u8, Vec<usize>)> {
 }
 
 /// "src/main.rs:12:0text", as ripgrep writes it with --null.
-fn line_of(s: &str) -> Option<Hit> {
+/// (Of a long one, from a little before `q`.)
+fn line_of(s: &str, q: &str) -> Option<Hit> {
     let (path, rest) = s.split_once('\0')?;
     let (n, text) = rest.split_once(':')?;
-    Some(Hit { path: path.into(), line: Some((n.parse().ok()?, text.trim().chars().take(200).collect())), lit: vec![] })
+    let text = text.trim();
+    let at = text.to_lowercase().find(&q.to_lowercase()).map_or(0, |b| text.char_indices().take_while(|c| c.0 < b).count());
+    let from = if at > 40 { at - 24 } else { 0 };
+    let mut said: String = text.chars().skip(from).take(200).collect();
+    if from > 0 {
+        // (From a whole word on.)
+        let word = said.find(' ').filter(|i| *i < 20).map_or(0, |i| i + 1);
+        said = format!("…{}", &said[word..]);
+    }
+    if text.starts_with("[Omitted long") {
+        said = "Somewhere in a very long line".into();
+    }
+    Some(Hit { path: path.into(), line: Some((n.parse().ok()?, said)), lit: vec![] })
 }
 
 fn changed(path: &str) -> std::time::SystemTime {
@@ -131,13 +144,13 @@ pub fn files(q: &str, first: bool) -> Option<Vec<Hit>> {
     if q.trim().chars().count() < 3 || !still() {
         return still().then_some(out);
     }
-    let args = ["-n", "-S", "-F", "--null", "--no-heading", "--with-filename", "--color=never", "--max-count=2", "--max-filesize=1M", "--max-columns=400"];
+    let args = ["-n", "-S", "-F", "--null", "--no-heading", "--with-filename", "--color=never", "--max-count=2", "--max-filesize=1M", "--max-columns=20000"];
     let mut rg = quietly("rg").args(args).args(NOT_IN.iter().flat_map(|g| ["-g", g])).args(["--", q.trim(), root.as_str()]).stdout(Stdio::piped()).spawn().ok()?;
     let mut lines = vec![];
     let pipe = rg.stdout.take();
     let since = Instant::now();
     read(rg, pipe, || since.elapsed() < Duration::from_secs(2) && still(), |l| {
-        lines.extend(line_of(l));
+        lines.extend(line_of(l, q.trim()));
         lines.len() < 4 * LINES
     });
     // What was worked on last is what is looked for.
@@ -177,16 +190,48 @@ pub fn nth(line: usize) -> Option<usize> {
     line.checked_sub(line.saturating_sub(5) + 1)
 }
 
+/// So many rows of what comes before it, at most, and letters in a row (about).
+const BEFORE: usize = 7;
+const WIDE: usize = 36;
+
+/// What the preview shows of a text for the line that was found in it: a
+/// little of what comes before, the line, and what comes after. (A paragraph is
+/// one line in a note: so much of it that what was found is to be seen.)
+pub fn excerpt(text: &str, line: usize, col: usize) -> (String, String, String) {
+    let text = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let Some(here) = lines.get(line) else { return (text, String::new(), String::new()) };
+    let (mut before, mut room) = (vec![], BEFORE);
+    for l in lines[..line].iter().rev() {
+        let n = l.chars().count();
+        let rows = n.div_ceil(WIDE).max(1);
+        if rows > room {
+            if room > 1 {
+                before.push(format!("…{}", l.chars().skip(n - (room - 1) * WIDE).collect::<String>()));
+            }
+            break;
+        }
+        room -= rows;
+        before.push(l.to_string());
+    }
+    before.reverse();
+    // (Far into it: from a little before what was found.)
+    let col = (0..=col.min(here.len())).rev().find(|c| here.is_char_boundary(*c)).unwrap_or(0);
+    let upto = here[..col].chars().count();
+    let here = if upto > 6 * WIDE { format!("…{}", here.chars().skip(upto - WIDE).take(2000).collect::<String>()) } else { here.chars().take(2000).collect() };
+    (before.join("\n"), here, lines[line + 1..].join("\n").chars().take(3000).collect())
+}
+
 /// A file from a little before this line, if it is text.
 pub fn inside(path: &str, line: usize) -> String {
     let Ok(f) = std::fs::File::open(path) else { return String::new() };
     let from = line.saturating_sub(5);
     let mut out = String::new();
-    for l in BufReader::new(f.take(4 << 20)).split(b'\n').map_while(Result::ok).skip(from).take(60) {
+    for (i, l) in BufReader::new(f.take(4 << 20)).split(b'\n').map_while(Result::ok).skip(from).take(60).enumerate() {
         if l.contains(&0) {
             return String::new();
         }
-        let l: String = String::from_utf8_lossy(&l).chars().take(400).collect();
+        let l: String = String::from_utf8_lossy(&l).chars().take(if nth(line) == Some(i) { 20_000 } else { 2000 }).collect();
         out += &l.replace('\t', "  ");
         out.push('\n');
     }
@@ -205,6 +250,9 @@ pub fn inside(path: &str, line: usize) -> String {
 /// taken longer.
 const QUICK: Duration = Duration::from_millis(1500);
 static SLOW: AtomicU32 = AtomicU32::new(0);
+/// When it last was, and for how long it is let be then.
+static BUSY: Mutex<Option<Instant>> = Mutex::new(None);
+const REST: Duration = Duration::from_secs(20);
 
 /// Which Ardia this is.
 fn ardia() -> Option<String> {
@@ -255,10 +303,19 @@ pub fn tabs() -> Option<Vec<Tab>> {
     if ardia()? != to {
         return None;
     }
+    if BUSY.lock().is_ok_and(|b| b.is_some_and(|t| t.elapsed() < REST)) {
+        return Some(vec![]);
+    }
     match ask(&["tabs", "--json"], QUICK) {
         Some((1, _)) => {}
-        // (Once it may only be busy, as when it has just been started.)
-        None if SLOW.fetch_add(1, Ordering::Relaxed) == 0 => return None,
+        // (Once it may only be busy, as when it has just been started: that
+        // says nothing of what is allowed.)
+        None if SLOW.fetch_add(1, Ordering::Relaxed) == 0 => {
+            if let Ok(mut b) = BUSY.lock() {
+                *b = Some(Instant::now());
+            }
+            return Some(vec![]);
+        }
         None => {}
         Some((_, said)) => {
             SLOW.store(0, Ordering::Relaxed);
@@ -281,6 +338,9 @@ pub fn allow() -> &'static str {
         return "Ardia allowed it only once: it takes “Always Allow”";
     }
     SLOW.store(0, Ordering::Relaxed);
+    if let Ok(mut b) = BUSY.lock() {
+        *b = None;
+    }
     match allowed().zip(ardia()).and_then(|(at, which)| std::fs::write(at, which).ok()) {
         Some(()) => "Ardia’s tabs are in the launcher now",
         None => "That could not be kept",
@@ -410,6 +470,23 @@ mod tests {
     }
 
     #[test]
+    fn what_was_found_is_always_among_what_is_shown() {
+        assert_eq!(excerpt("a\r\nb\r\nc\r\n", 1, 0), ("a".into(), "b".into(), "c\n".into()));
+        assert_eq!(excerpt("a\nb", 9, 0).0, "a\nb");
+        // Paragraphs before it: a few rows of them, the nearest.
+        let long = "word ".repeat(200) + "near";
+        let (before, here, _) = excerpt(&format!("{long}\n\nhit"), 2, 0);
+        assert!(before.starts_with('…') && before.ends_with("near\n") && before.chars().count() <= BEFORE * WIDE && here == "hit", "{before}");
+        assert_eq!(excerpt(&format!("{long}\n{}\nhit", "é\n".repeat(6)), 8, 0).0, "é\né\né\né\né\né\n");
+        // Far into its own line, with letters of more than a byte.
+        let line = "é ".repeat(900) + "needle" + &" ü".repeat(900);
+        for off in 0..3 {
+            let here = excerpt(&line, 0, line.find("needle").unwrap() - off).1;
+            assert!(here.starts_with('…') && here.find("needle").unwrap() < 80, "{here}");
+        }
+    }
+
+    #[test]
     fn the_line_found_is_known_in_what_is_shown() {
         // (rg counts from one; a file found by its name has none.)
         assert_eq!([0, 1, 4, 5, 6, 41].map(nth), [None, Some(0), Some(3), Some(4), Some(4), Some(4)]);
@@ -451,9 +528,11 @@ mod tests {
 
     #[test]
     fn what_ripgrep_says_is_read() {
-        let h = line_of("/a b/c.rs\x0012:    let x: u8 = 1;").unwrap();
+        let h = line_of("/a b/c.rs\x0012:    let x: u8 = 1;", "u8").unwrap();
         assert_eq!((h.path.as_str(), h.line), ("/a b/c.rs", Some((12, "let x: u8 = 1;".into()))));
-        assert_eq!(line_of("nothing"), None);
+        assert_eq!(line_of("nothing", "x"), None);
+        let far = line_of(&format!("/n.md\x003:{}the Zebra was there", "é word ".repeat(300)), "zebra").unwrap().line.unwrap().1;
+        assert_eq!(far, "…word é word é word the Zebra was there");
     }
 
     #[test]
