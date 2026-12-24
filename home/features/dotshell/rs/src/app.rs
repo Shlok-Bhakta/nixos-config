@@ -930,6 +930,7 @@ impl App {
                 Out::Unwrite => crate::bench::film::write::off(self),
                 Out::Changed => self.dirty_all(),
                 Out::Copy(text) => self.copy(text),
+                Out::Photo(p) => self.copy_picture(crate::contact::hand::photo(p)),
                 Out::Tip(what) => self.tip(what),
                 Out::Wake(ms) => {
                     if let Some(k) = from {

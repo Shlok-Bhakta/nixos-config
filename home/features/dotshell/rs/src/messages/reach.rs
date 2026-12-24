@@ -38,8 +38,9 @@ enum Do {
     Cut,
     Paste,
     All,
-    /// The picture, looked at or kept.
+    /// The picture, looked at, copied or kept.
     Look(String),
+    Photo(String),
     Keep(String),
 }
 
@@ -111,9 +112,14 @@ impl Page {
     pub(super) fn ask(&mut self, x: f32, y: f32) {
         self.menu = None;
         self.dirty = true;
-        let Some(id) = self.hit_at(x, y).filter(|_| self.open.is_none()) else { return };
+        let Some(id) = self.hit_at(x, y)else { return };
         let mut items = vec![];
-        if let Some((n, k)) = self.said_of(&id).filter(|s| s.0 < self.said.len()) {
+        if let Some(guid) = self.open.as_ref().map(|s| s.guid.clone()) {
+            if id == "held" && self.album.bytes(&guid).is_some() {
+                items.push(("Copy", Do::Photo(guid.clone())));
+                items.push(("Save", Do::Keep(guid)));
+            }
+        } else if let Some((n, k)) = self.said_of(&id).filter(|s| s.0 < self.said.len()) {
             let s = &self.said[n];
             if let Some((_, url)) = k.and_then(|k| s.links.get(k)) {
                 items.push(("Open link", Do::Open(url.clone())));
@@ -125,6 +131,7 @@ impl Page {
             }
         } else if let Some(guid) = id.strip_prefix("sent:").filter(|g| matches!(self.album.shots.get(*g), Some(super::Shot::Here(..)))) {
             items.push(("Open", Do::Look(guid.into())));
+            items.push(("Copy", Do::Photo(guid.into())));
             items.push(("Save", Do::Keep(guid.into())));
         } else if matches!(id.as_str(), "draft" | "search") {
             self.focus = if id == "draft" { Focus::Draft } else { Focus::Search };
@@ -168,6 +175,7 @@ impl Page {
                 }
             }
             Do::Look(guid) => self.click(&format!("sent:{guid}")),
+            Do::Photo(guid) => self.photo = self.album.bytes(&guid),
             Do::Keep(guid) => {
                 let s = self.convo().into_iter().flat_map(|c| &c.messages).flat_map(|m| &m.sent).find(|s| s.guid == guid).cloned();
                 if let Some(s) = s {

@@ -133,10 +133,29 @@ pub fn decode(png: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
     Some((p.into_raw(), size))
 }
 
+/// Any picture, as every program takes one.
+pub fn photo(data: Arc<Vec<u8>>) -> Arc<Png> {
+    making(move || match image::guess_format(&data).ok()? {
+        image::ImageFormat::Png => Some(data.to_vec()),
+        _ => {
+            // (The way up it is seen.)
+            let pm = crate::messages::whole(&data)?;
+            match pm.pixels().iter().all(|p| p.alpha() == 255) {
+                true => png(pm.data(), (pm.width(), pm.height())),
+                false => pm.encode_png().ok(),
+            }
+        }
+    })
+}
+
 pub fn encode(rgba: Arc<Vec<u8>>, size: (u32, u32)) -> Arc<Png> {
+    making(move || png(&rgba, size))
+}
+
+fn making(make: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Arc<Png> {
     let p = Arc::new(Png { is: Mutex::new(Is::Coming), there: Condvar::new(), name: name("png"), file: Default::default() });
     let q = p.clone();
-    let made = std::thread::Builder::new().name("png".into()).spawn(move || q.put(png(&rgba, size)));
+    let made = std::thread::Builder::new().name("png".into()).spawn(move || q.put(make()));
     if made.is_err() {
         p.put(None);
     }
@@ -271,7 +290,7 @@ pub fn pour(fd: OwnedFd, data: &[u8]) {
 }
 
 /// Somebody reads the picture, as `mime`.
-fn serve(png: Arc<Png>, mime: String, fd: WritePipe) {
+pub fn serve(png: Arc<Png>, mime: String, fd: WritePipe) {
     let locks = LOCKS.load(SeqCst);
     let _ = std::thread::Builder::new().name("give".into()).spawn(move || {
         if mime == URIS {

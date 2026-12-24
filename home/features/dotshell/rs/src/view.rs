@@ -114,6 +114,8 @@ pub enum Out {
     Unwrite,
     /// Put this text on the clipboard (the App owns the selection).
     Copy(String),
+    /// A picture, for the clipboard.
+    Photo(std::sync::Arc<Vec<u8>>),
     /// A little note under the bar at x: shown while asked (None hides),
     /// or for so many ms.
     Tip(Option<(String, f32, Option<u64>)>),

@@ -128,7 +128,7 @@ struct Msgs {
     serial: u32,
     qh: QueueHandle<Msgs>,
     /// What was copied here, for as long as nothing else is.
-    copied: Option<(CopyPasteSource, Arc<String>)>,
+    copied: Option<(CopyPasteSource, Given)>,
     turned: f64,
     page: Page,
 }
@@ -143,6 +143,8 @@ struct Page {
     paste: bool,
     /// This is wanted on the clipboard.
     copy: Option<String>,
+    /// A picture to be copied.
+    photo: Option<Arc<Vec<u8>>>,
     /// What is being written, and which of the two lines, whose, it is.
     line: line::Line,
     whose: (Focus, String),
@@ -223,6 +225,18 @@ impl std::ops::DerefMut for Msgs {
 use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
 /// What can be dropped on the window.
 pub const DROPS: [&str; 3] = ["image/png", "image/jpeg", crate::contact::hand::URIS];
+
+/// What is on the clipboard from here.
+#[derive(Clone)]
+enum Given {
+    Words(Arc<String>),
+    Photo(Arc<crate::contact::hand::Png>),
+}
+
+/// All of a picture.
+pub fn whole(data: &[u8]) -> Option<tiny_skia::Pixmap> {
+    album::decode(data, (u32::MAX, u32::MAX))
+}
 
 /// The picture that is the file copied elsewhere, if it is one.
 pub fn copied(list: Vec<u8>) -> Option<Vec<u8>> {
@@ -426,6 +440,7 @@ impl Page {
             exit: false,
             paste: false,
             copy: None,
+            photo: None,
             line: Default::default(),
             whose: (Focus::Draft, String::new()),
             boxes: vec![],
@@ -893,6 +908,11 @@ impl Page {
         // (More is being written, or it is called off: Enter comes again.)
         self.after = false;
         let is = |codes: &[u32]| codes.contains(&k.code);
+        if self.menu.is_some() && is(&[keys::ESC]) {
+            self.menu = None;
+            self.dirty = true;
+            return;
+        }
         if let Some(open) = self.open.clone().filter(|_| !(k.ctrl && is(&[keys::Q, keys::W]))) {
             // (A picture is looked at: nothing is typed behind it.)
             match k.code {
@@ -901,14 +921,10 @@ impl Page {
                 _ if k.ctrl && k.ch.is_some_and(|c| matches!(c, 's' | '\u{13}')) => {
                     self.album.keep(&open);
                 }
+                _ if k.ctrl && is(&[keys::C, keys::INSERT]) => self.photo = self.album.bytes(&open.guid),
                 keys::ESC | keys::ENTER | keys::KPENTER => self.click("shut"),
                 _ => {}
             }
-            self.dirty = true;
-            return;
-        }
-        if self.menu.is_some() && is(&[keys::ESC]) {
-            self.menu = None;
             self.dirty = true;
             return;
         }
@@ -1056,6 +1072,9 @@ impl Msgs {
         if let Some(text) = self.copy.take() {
             self.give(text);
         }
+        if let Some(photo) = self.photo.take() {
+            self.give_photo(photo);
+        }
         if let Some(url) = self.url.take() {
             web::open(url);
         }
@@ -1091,7 +1110,14 @@ impl Msgs {
         let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
         let source = m.create_copy_paste_source(&self.qh, ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]);
         source.set_selection(dd, self.serial);
-        self.copied = Some((source, Arc::new(text)));
+        self.copied = Some((source, Given::Words(Arc::new(text))));
+    }
+
+    fn give_photo(&mut self, photo: Arc<Vec<u8>>) {
+        let (Some(m), Some(dd)) = (self.clipboard.as_ref(), self.data_device.as_ref()) else { return };
+        let source = m.create_copy_paste_source(&self.qh, ["image/png"]);
+        source.set_selection(dd, self.serial);
+        self.copied = Some((source, Given::Photo(crate::contact::hand::photo(photo))));
     }
 
     /// Reads the clipboard's text through a pipe and types it where the caret is.
@@ -1423,11 +1449,13 @@ impl DataOfferHandler for Msgs {
 
 impl DataSourceHandler for Msgs {
     fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_source::WlDataSource, _: Option<String>) {}
-    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &wl_data_source::WlDataSource, _: String, fd: WritePipe) {
-        let Some((_, text)) = self.copied.as_ref().filter(|c| c.0.inner() == source) else { return };
+    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &wl_data_source::WlDataSource, mime: String, fd: WritePipe) {
+        let Some((_, given)) = self.copied.as_ref().filter(|c| c.0.inner() == source) else { return };
         // (By itself: we may be the one who reads it.)
-        let text = text.clone();
-        std::thread::spawn(move || crate::contact::hand::pour(fd.into(), text.as_bytes()));
+        match given.clone() {
+            Given::Words(text) => drop(std::thread::spawn(move || crate::contact::hand::pour(fd.into(), text.as_bytes()))),
+            Given::Photo(png) => crate::contact::hand::serve(png, mime, fd),
+        }
     }
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &wl_data_source::WlDataSource) {
         if self.copied.as_ref().is_some_and(|c| c.0.inner() == source) {
@@ -1859,6 +1887,40 @@ mod tests {
         assert!(p.encl.contains_key(&chat) && p.errors.is_empty());
         p.brought(chat, crate::contact::hand::URIS, b"file:///etc/hostname\r\n".to_vec());
         assert_eq!(p.errors.len(), 1);
+    }
+
+    #[test]
+    fn a_picture_can_be_had_too() {
+        let mut p = page();
+        talk(&mut p, "any;+;chat77");
+        p.size = (960, 1100);
+        look(&mut p, "pictures");
+        let h = p.hits.iter().find(|h| h.y > 60.0 && h.id.starts_with("sent:") && p.album.bytes(&h.id[5..]).is_some()).unwrap();
+        let (x, y, guid) = (h.x + 9.0, h.y + 9.0, h.id[5..].to_string());
+        let there = p.album.bytes(&guid).unwrap();
+        p.ask(x, y);
+        assert!(p.menu.is_some(), "{:?}", p.hit_at(x, y));
+        look(&mut p, "picture menu");
+        // Open, Copy, Save.
+        p.chosen("menu1");
+        assert!(p.menu.is_none() && Arc::ptr_eq(&p.photo.take().unwrap(), &there));
+        // And while it is looked at: by its menu, or the key.
+        p.click(&format!("sent:{guid}"));
+        look(&mut p, "alone");
+        let h = p.hits.iter().find(|h| h.id == "held").unwrap();
+        let (x, y) = (h.x + h.w / 2.0, h.y + h.h / 2.0);
+        p.ask(x, y);
+        look(&mut p, "alone menu");
+        p.key(Key { code: keys::ESC, ..Default::default() });
+        assert!(p.menu.is_none() && p.open.is_some());
+        p.key(Key { code: keys::C, ctrl: true, ..Default::default() });
+        assert!(p.photo.take().is_some() && p.open.is_some());
+        // Whatever it was, it is a PNG that others read, as clear as it was.
+        let mut gif = vec![];
+        image::DynamicImage::from(image::RgbaImage::new(9, 7)).write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif).unwrap();
+        let png = crate::contact::hand::photo(Arc::new(gif)).get().unwrap();
+        let pm = Pixmap::decode_png(&png).unwrap();
+        assert!(pm.width() == 9 && pm.pixels()[0].alpha() == 0);
     }
 
     #[test]

@@ -109,7 +109,8 @@ pub fn pointer(ev: &Pointer, id: Option<&str>, cx: &mut Cx) -> bool {
         _ => false,
     })
     .unwrap_or(false);
-    let (copy, url) = with(cx.st, cx.text, |p| (p.copy.take(), p.url.take())).unwrap_or_default();
+    let (copy, photo, url) = with(cx.st, cx.text, |p| (p.copy.take(), p.photo.take(), p.url.take())).unwrap_or_default();
+    cx.out.extend(photo.map(Out::Photo));
     cx.out.extend(copy.map(Out::Copy));
     if let Some(url) = url {
         super::web::open(url);
@@ -126,11 +127,13 @@ pub fn key(k: &Key, cx: &mut Cx) {
             return None;
         }
         p.key(k.clone());
-        Some(p.copy.take())
+        Some((p.copy.take(), p.photo.take()))
     });
     match done.flatten() {
-        Some(Some(text)) => cx.out.push(Out::Copy(text)),
-        Some(None) => {}
+        Some((copy, photo)) => {
+            cx.out.extend(copy.map(Out::Copy));
+            cx.out.extend(photo.map(Out::Photo));
+        }
         None => cx.out.push(Out::Phone(Ask::Open(String::new()))),
     }
 }

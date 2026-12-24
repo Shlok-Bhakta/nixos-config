@@ -116,6 +116,14 @@ impl Album {
         let _ = self.tx.send(Ask::Open(s.clone()));
     }
 
+    /// The picture as it was sent, once it is here.
+    pub fn bytes(&self, guid: &str) -> Option<Arc<Vec<u8>>> {
+        match self.shots.get(guid) {
+            Some(Shot::Here(_, b)) => Some(b.clone()),
+            _ => None,
+        }
+    }
+
     pub fn keep(&mut self, s: &Sent) -> bool {
         let Some(Shot::Here(_, bytes)) = self.shots.get(&s.guid) else { return false };
         let kept = downloads().and_then(|d| save(&d, &named(&s.name, bytes), bytes)).is_some();
