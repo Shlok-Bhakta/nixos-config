@@ -18,9 +18,16 @@ use std::time::Instant;
 use tiny_skia::{PixmapPaint, Transform};
 
 pub const NAME: &str = "dotshell-level";
-/// So thick is the bar, and so far apart are the dots on it, in millimetres.
-const THICK: f32 = 5.0;
-const PITCH: f32 = 8.0;
+/// So large are the dots of the bar, and so far apart, in millimetres.
+const DOT: f32 = 2.1;
+const PITCH: f32 = 3.0;
+/// And its light goes so far.
+const GLOW: f32 = 9.0;
+/// It glows up to so far from the edge between, of its length.
+const REACH: f32 = 1.0;
+const LIGHTS_MS: u64 = 450;
+/// In so many steps.
+const SHADES: usize = 10;
 const COMES_MS: u64 = 140;
 
 const CARD: (f32, f32) = (430.0, 158.0);
@@ -193,24 +200,40 @@ impl View for Bar {
         let (w, h) = (pm.width() as f32, pm.height() as f32);
         let since = *self.since.get_or_insert(cx.now);
         let p = out_cubic(crate::ui::anim::t(since, cx.now, COMES_MS));
-        fill(pm, 0.0, 0.0, w, h, GLASS.a(0.45 * p));
+        fill(pm, 0.0, 0.0, w, h, GLASS.a(0.78 * p));
 
         let me = &l.halves[who];
         let (len, at) = (if self.lies { w } else { h }, me.at as f32);
-        // (An even number of pixels: its middle is where it says it is.)
-        let thick = (THICK / me.mm / 2.0).round().clamp(4.0, 40.0) * 2.0;
-        let put = |along: f32, across: f32| if self.lies { (along, across) } else { (across, along) };
-        let (x, y) = put(0.0, at - thick / 2.0);
-        let (bw, bh) = put(len, thick);
-        fill(pm, x, y, bw, bh, GOLD.a(p));
-        // Its dots go on over there: they are counted from the edge between.
-        let (pitch, dot) = (PITCH / me.mm, (1.5 / me.mm).max(2.0));
-        let near = match (l.side, who) {
-            (Side::Right, 0) | (Side::Left, 1) | (Side::Below, 0) | (Side::Above, 1) => 0.0,
-            _ => len,
-        };
-        let v: Vec<(f32, f32)> = (0..(len / pitch) as i32 + 1).map(|i| (near - (i as f32 + 0.5) * pitch) * if near > 0.0 { 1.0 } else { -1.0 }).filter(|a| (0.0..len).contains(a)).map(|a| put(a - dot / 2.0, at - dot / 2.0)).collect();
-        draw::dots(pm, &v, dot, GLASS.a(0.55 * p), 0.0, 1);
+        // Dots, as large and as far apart as the other's on a ruler. (Whole
+        // pixels, and an even number: its middle is where it says it is.)
+        let pitch = (PITCH / me.mm).round().max(4.0);
+        let dot = (DOT / me.mm / 2.0).round().clamp(1.0, pitch / 2.0 - 1.0) * 2.0;
+        let put = |along: f32, across: f32| if self.lies { (along - dot / 2.0, across - dot / 2.0) } else { (across - dot / 2.0, along - dot / 2.0) };
+        // They are counted from the edge between the two, and go on over there.
+        let ends = matches!((l.side, who), (Side::Left, 0) | (Side::Right, 1) | (Side::Above, 0) | (Side::Below, 1));
+        let held = self.tweens.get("held", if self.held.is_some() { 1.0 } else { 0.0 }, cx.now, 160).clamp(0.0, 1.0);
+        let lit = crate::ui::anim::t(since, cx.now, LIGHTS_MS) * (REACH + 0.25);
+        let (mut mid, mut out) = (vec![vec![]; SHADES], vec![vec![]; SHADES]);
+        for i in 0..((len / pitch) as usize + 1) {
+            let d = (i as f32 + 0.5) * pitch;
+            if d > len {
+                break;
+            }
+            // Brightest where they meet; it lights up from there.
+            let far = d / len;
+            let k = (1.0 - far / REACH).max(0.0).powf(1.6) * ((lit - far) / 0.25).clamp(0.0, 1.0);
+            let shade = (k * (SHADES - 1) as f32).round() as usize;
+            let along = if ends { len - d } else { d };
+            mid[shade].push(put(along, at));
+            out[shade].extend([put(along, at - pitch), put(along, at + pitch)]);
+        }
+        for i in 0..SHADES {
+            let k = i as f32 / (SHADES - 1) as f32;
+            let c = kit::mix(GOLD, FG, 0.35 * k * held);
+            // (Its light first: it is under all three rows.)
+            draw::dots_k(pm, &mid[i], dot, c.a((0.5 + 0.5 * k) * p), GLOW / me.mm * k, (2.4 + 1.2 * held) * k);
+            draw::dots(pm, &out[i], dot, c.a((0.14 + (0.3 + 0.25 * held) * k) * p), 0.0, 1);
+        }
 
         let uneven = (l.halves[0].mm / l.halves[1].mm).ln().abs() > 0.08;
         let Some(mut c) = Canvas::new(CARD.0 as u32, CARD.1 as u32) else { return };
@@ -285,7 +308,7 @@ impl View for Bar {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        self.since.is_some_and(|s| crate::ui::anim::t(s, now, COMES_MS) < 1.0) || self.tweens.busy(now)
+        self.since.is_some_and(|s| crate::ui::anim::t(s, now, LIGHTS_MS) < 1.0) || self.tweens.busy(now)
     }
 
     fn clickable(&self, x: f32, y: f32) -> bool {
@@ -366,6 +389,20 @@ mod tests {
         settle(&mut st.displays, &l);
         // (Nearly in line with the laptop's top is not in line here.)
         assert_eq!(st.displays.stands(&s), Rect { x: 1920, y: -26, w: 2560, h: 1440 });
+    }
+
+    /// A large one with few pixels: its dots are as large as the laptop's.
+    #[test]
+    fn a_look_at_a_large_one() {
+        let (mut st, s) = desk(|d, s| {
+            let o = &mut d.others[0];
+            (o.mode, o.mm, o.y) = (crate::displays::Mode { w: 1920, h: 1080, hz: 120.0 }, (700, 390), -310);
+            let _ = s;
+        });
+        st.displays.level = Level::new(&st.displays, &st.displays.others[0].clone());
+        let hold = [Pointer::Press { x: 300.0, y: 300.0, button: BTN_LEFT }];
+        on(&mut st, &mut Bar::new(s.name), (1920, 1080), "large", &hold, &[]);
+        on(&mut st, &mut Bar::new("eDP-1".into()), (1920, 1080), "beside", &[], &[]);
     }
 
     #[test]
