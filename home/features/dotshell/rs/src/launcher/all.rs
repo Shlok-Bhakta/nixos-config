@@ -95,10 +95,11 @@ pub const DEEDS: &[Deed] = &[
     deed("Calculator", "math sums", art::CALC, What::List(Mode::Calc)),
     deed("Lock", "", art::LOCK, What::Power(0)),
     deed("Suspend", "sleep", art::MOON, What::Power(1)),
-    deed("Log out", "logout exit", art::LOGOUT, What::Power(2)),
-    deed("Restart", "reboot", art::REBOOT, What::Power(3)),
-    deed("Shut down", "shutdown poweroff", art::POWER, What::Power(4)),
-    deed("Hibernate", "", art::SNOW, What::Power(5)),
+    deed("Tuck: screens off", "display monitor dark black turtle", art::TURTLE, What::Power(2)),
+    deed("Log out", "logout exit", art::LOGOUT, What::Power(3)),
+    deed("Restart", "reboot", art::REBOOT, What::Power(4)),
+    deed("Shut down", "shutdown poweroff", art::POWER, What::Power(5)),
+    deed("Hibernate", "", art::SNOW, What::Power(6)),
 ];
 
 /// A note of an Obsidian vault.
@@ -316,7 +317,7 @@ impl LauncherView {
             // that ends something for a letter or two.)
             let own = fit(i.name, q).filter(|m| m.0 < 2);
             let kin = q.chars().count() >= 3 && i.words.split(' ').any(|w| w.starts_with(&q.to_lowercase()));
-            let ends = matches!(i.what, What::Power(n) if n > 1);
+            let ends = matches!(i.what, What::Power(n) if n > 2);
             let (t, lit) = match own {
                 Some((k, lit)) => (tier(k).max(WORD), lit),
                 None if kin => (KIN, vec![]),
@@ -544,6 +545,9 @@ mod tests {
         assert_eq!(first("wifi").title, "Wi-Fi");
         assert_eq!(first("volu").title, "Sound");
         assert_eq!(first("reboot").title, "Restart");
+        for q in ["tuck", "screens off", "turtle"] {
+            assert!(matches!(first(q).act, Act::Do(What::Power(2))), "{q}");
+        }
         assert_eq!(first("robin").title, "Robin Vale");
         assert!(!typed(&st, "heat").iter().any(|r| matches!(r.act, Act::Emoji(_))));
         assert!(matches!(first("example.com").act, Act::Web(u) if u == "example.com"));
@@ -608,7 +612,7 @@ mod tests {
         }
         assert_eq!(typed(&st, "7-z")[0].title, "7-Zip");
         for q in ["re", "res", "shu", "log"] {
-            assert!(!typed(&st, q).iter().any(|r| matches!(r.act, Act::Do(What::Power(n)) if n > 1)), "{q}");
+            assert!(!typed(&st, q).iter().any(|r| matches!(r.act, Act::Do(What::Power(n)) if n > 2)), "{q}");
         }
     }
 

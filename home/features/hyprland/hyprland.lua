@@ -13,6 +13,44 @@ if displays then
   end
 end
 
+-- Whether the mouse and the keys bring dark screens back. They do, unless the
+-- lid is shut on the only one there is.
+-- (`gone`: one that is leaving, and may still be in the list.)
+local function wakes(gone)
+  return not displays or not displays.lid_shut() or #displays.others(gone) > 0
+end
+local function set_wakes(yes, mouse)
+  hl.config({ misc = { mouse_move_enables_dpms = yes and mouse ~= false, key_press_enables_dpms = yes } })
+end
+
+-- Tuck, in the power menu: the screens go dark and all else goes on, until the
+-- mouse is moved or a key is pressed. For dotshell: hyprctl eval 'tuck()'
+local tucked = false
+function tuck()
+  tucked = true
+  -- (What was said about it is read first, and the hand leaves the mouse.)
+  set_wakes(wakes(), false)
+  hl.timer(function()
+    hl.dispatch(hl.dsp.dpms({ action = "off" }))
+  end, { timeout = 1800, type = "oneshot" })
+  hl.timer(function()
+    set_wakes(wakes())
+  end, { timeout = 3300, type = "oneshot" })
+end
+
+-- Some monitors unplug themselves when they go dark, and are back a moment
+-- later, lit. That is not somebody plugging one in: dark again, a few times.
+local left, again = 0, 0
+local function came_back()
+  if not tucked or os.time() - left > 15 or again >= 3 then
+    return
+  end
+  again = again + 1
+  hl.timer(function()
+    hl.dispatch(hl.dsp.dpms({ action = "off" }))
+  end, { timeout = 1500, type = "oneshot" })
+end
+
 local configuredOutputs = {}
 for _, monitor in ipairs(profile.monitors) do
   if not displays then
@@ -23,7 +61,13 @@ end
 if displays then
   displays.apply()
   hl.on("monitor.removed", function(monitor)
+    if tucked and monitor.dpms_status == false then
+      left = os.time()
+    else
+      tucked, again = false, 0
+    end
     displays.apply(monitor.name)
+    set_wakes(wakes(monitor.name))
     -- The last one but the laptop's, which is shut: as if it was shut now.
     if displays.lid_shut() and #displays.others(monitor.name) == 0 then
       hl.exec_cmd("dotshell-lock")
@@ -36,6 +80,8 @@ hl.on("monitor.added", function(monitor)
   if displays then
     displays.apply()
   end
+  set_wakes(wakes())
+  came_back()
 
   -- Profile outputs get the wallpaper at startup. Anything else is a hotplug,
   -- and awww-daemon only restores its (empty or stale) per-output cache.
@@ -90,6 +136,8 @@ hl.config({
     disable_hyprland_logo = true,
     disable_splash_rendering = true,
     background_color = "rgb(11111b)",
+    mouse_move_enables_dpms = wakes(),
+    key_press_enables_dpms = wakes(),
     -- If the lock screen dies, dotshell-lock hands the lock to hyprlock.
     allow_session_lock_restore = true,
   },
@@ -807,6 +855,7 @@ bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("dotshell msg launcher mode power"),
 -- bind (and hypridle inhibit_sleep) resume can come back unlocked. With a
 -- monitor plugged in neither happens: the work goes on over there.
 bind("switch:on:Lid Switch", function()
+  set_wakes(wakes())
   if displays and #displays.others() > 0 then
     displays.apply()
     return
@@ -820,6 +869,7 @@ bind("switch:off:Lid Switch", function()
   if displays then
     displays.apply()
   end
+  set_wakes(wakes())
   hl.dispatch(hl.dsp.dpms({ action = "on" }))
 end, "Media: Screen on, lid open", { locked = true })
 

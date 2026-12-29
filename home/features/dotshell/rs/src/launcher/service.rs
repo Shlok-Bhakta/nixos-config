@@ -32,6 +32,8 @@ pub enum Ask {
     Lock,
     /// A logind Manager method: Suspend, Hibernate, Reboot, PowerOff.
     Power(&'static str),
+    /// The screens go dark, and all else goes on (hyprland.lua).
+    Tuck,
     /// Hyprland's window list.
     Windows,
     /// zoxide's directories.
@@ -196,6 +198,12 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
                         }
                     });
                 }
+                Ask::Tuck => {
+                    std::thread::spawn(move || {
+                        let done = crate::sources::hypr("eval tuck()").is_some_and(|a| a.trim() == "ok");
+                        report(Fact::Told(tucked(done, crate::dbus::kept_awake()).into()));
+                    });
+                }
                 Ask::Notes(had) => {
                     std::thread::spawn(move || {
                         if let Some(list) = notes(&had) {
@@ -268,6 +276,15 @@ pub fn start(report: impl Fn(Fact) + Send + Sync + 'static) -> mpsc::Sender<Ask>
         }
     });
     tx
+}
+
+/// What is said as the screens go dark: whether the laptop will stay on, too.
+fn tucked(done: bool, awake: bool) -> &'static str {
+    match (done, awake) {
+        (false, _) => "The screens could not be switched off",
+        (_, true) => "Tucked in, and staying awake",
+        _ => "Tucked in. It will sleep later: Caffeinate is off",
+    }
 }
 
 /// Where Obsidian says its vaults are.

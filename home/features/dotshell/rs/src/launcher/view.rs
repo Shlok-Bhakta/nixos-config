@@ -119,9 +119,12 @@ const VALUE_W: f32 = 120.0;
 /// Typed, and nothing matches: a lens struck through.
 const NO_MATCH: &[&str] = &[".####..", "#..##..", "#.#.#..", "##..#..", "#####..", ".....#.", "......#"];
 
-const POWER_ROWS: [(&str, &str, &[&str]); 6] = [
+/// Which of the next is known by what it does, too.
+const TUCK: usize = 2;
+const POWER_ROWS: [(&str, &str, &[&str]); 7] = [
     ("Lock", "Super Ctrl Q", art::LOCK),
     ("Suspend", "", art::MOON),
+    ("Tuck", "Screens off", art::TURTLE),
     ("Log out", "Super Ctrl Shift E", art::LOGOUT),
     ("Restart", "", art::REBOOT),
     ("Shut down", "", art::POWER),
@@ -474,7 +477,7 @@ impl LauncherView {
                 POWER_ROWS
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| p.0.to_lowercase().contains(&needle))
+                    .filter(|(i, p)| p.0.to_lowercase().contains(&needle) || (*i == TUCK && p.1.to_lowercase().starts_with(&needle)))
                     .map(|(i, p)| {
                         let mut r = Row::new(p.0.into(), p.1.into(), Act::Power(i));
                         r.icon = p.2;
@@ -727,12 +730,13 @@ impl LauncherView {
                 cx.out.push(Out::Copy(e.to_string()));
                 cx.out.push(Out::Say("Copied".into()));
             }
-            Act::Power(i) => cx.out.push(match i {
+            Act::Power(i) => cx.out.push(match *i {
                 0 => Out::Launcher(Ask::Lock),
                 1 => Out::Launcher(Ask::Power("Suspend")),
-                2 => Out::Hypr("hl.dsp.exit()".into()),
-                3 => Out::Launcher(Ask::Power("Reboot")),
-                4 => Out::Launcher(Ask::Power("PowerOff")),
+                TUCK => Out::Launcher(Ask::Tuck),
+                3 => Out::Hypr("hl.dsp.exit()".into()),
+                4 => Out::Launcher(Ask::Power("Reboot")),
+                5 => Out::Launcher(Ask::Power("PowerOff")),
                 _ => Out::Launcher(Ask::Power("Hibernate")),
             }),
             Act::Clip(id) => cx.out.push(Out::Launcher(Ask::CopyClip(id.clone()))),
@@ -796,7 +800,7 @@ impl LauncherView {
                     return self.sync(cx);
                 }
                 // (What ends the session is asked for twice: here, and there.)
-                What::Power(i) if i > 1 => {
+                What::Power(i) if i > 2 => {
                     self.pick(cx, Mode::Power);
                     self.sel = i as i64;
                     return self.sync(cx);

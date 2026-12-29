@@ -158,6 +158,11 @@ fn awake_marker() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("dotshell-awake"))
 }
 
+/// Whether caffeinate, of either kind, is on.
+pub fn kept_awake() -> bool {
+    awake_marker().is_some_and(|m| m.exists())
+}
+
 /// On mains power? Unplugged only counts after fifteen seconds, so a charger
 /// that drops out for a moment (one with a hub does when something is plugged
 /// into it) doesn't end super caffeinate.
