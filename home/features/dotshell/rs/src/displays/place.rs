@@ -12,6 +12,8 @@ pub struct Rect {
 const SHARED: i32 = 160;
 /// Nearly in line is in line.
 const NEAR: i32 = 90;
+/// Put there by eye, it may be less: the pointer still gets across.
+const LEAST: i32 = 40;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Side {
@@ -26,7 +28,7 @@ impl Rect {
         Rect { x, y, ..self }
     }
 
-    fn meets(&self, o: &Rect) -> bool {
+    pub fn meets(&self, o: &Rect) -> bool {
         self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
     }
 
@@ -43,6 +45,29 @@ impl Rect {
             Side::Right => self.at(o.x + o.w, my),
             Side::Above => self.at(mx, o.y - self.h),
             Side::Below => self.at(mx, o.y + o.h),
+        }
+    }
+
+    /// The side of `o` it stands against, if it does.
+    pub fn against(&self, o: &Rect) -> Option<Side> {
+        let (rows, cols) = (self.y < o.y + o.h && o.y < self.y + self.h, self.x < o.x + o.w && o.x < self.x + self.w);
+        match () {
+            _ if rows && self.x == o.x + o.w => Some(Side::Right),
+            _ if rows && self.x + self.w == o.x => Some(Side::Left),
+            _ if cols && self.y == o.y + o.h => Some(Side::Below),
+            _ if cols && self.y + self.h == o.y => Some(Side::Above),
+            _ => None,
+        }
+    }
+
+    /// Against that side of `o`, with what is `mine` along it level with
+    /// what is `theirs` along `o`.
+    pub fn level(self, mine: i32, side: Side, o: &Rect, theirs: i32) -> Rect {
+        let r = self.on(side, o);
+        let to = |at: i32, len: i32, edge: i32| (at + theirs - mine).clamp(at - len + LEAST, at + edge - LEAST);
+        match side {
+            Side::Left | Side::Right => r.at(r.x, to(o.y, self.h, o.h)),
+            _ => r.at(to(o.x, self.w, o.w), r.y),
         }
     }
 

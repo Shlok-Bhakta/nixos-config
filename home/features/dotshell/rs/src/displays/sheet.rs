@@ -35,6 +35,8 @@ const ROWS_Y: f32 = MAP_Y + MAP_H + 12.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Line {
+    /// The bar across both screens (level.rs).
+    Level,
     Size,
     Rate,
     Scale,
@@ -135,6 +137,7 @@ impl Sheet {
             _ => vec![Line::Size, Line::Rate, Line::Scale],
         }
         .into_iter()
+        .chain(super::level::mate(&st.displays, s).map(|_| Line::Level))
         .chain((s.on && st.displays.light.contains_key(&s.name) && st.displays.plan(s).how != How::Laptop).then_some(Line::Light))
         .collect()
     }
@@ -189,6 +192,7 @@ impl Sheet {
                 cx.out.push(Out::Displays(Ask::Light(s.name.clone(), to)));
                 return;
             }
+            Line::Level => return,
         }
         if d.plan(&s) == before {
             return;
@@ -203,6 +207,12 @@ impl Sheet {
         d.step.get_or_insert((s.key.clone(), before));
         cx.out.push(Out::Wake(STEPS.as_millis() as u64 + 10));
         cx.out.push(Out::Changed);
+    }
+
+    fn level(&mut self, cx: &mut Cx) {
+        if let Some(s) = self.monitor(cx.st).filter(|_| cx.st.displays.trial.is_none()) {
+            cx.out.push(Out::Displays(Ask::Level(s.name.clone())));
+        }
     }
 
     /// What waited for the last step.
@@ -384,6 +394,7 @@ impl Sheet {
                 Line::Rate => "Refresh rate",
                 Line::Scale => "Scale",
                 Line::Light => "Brightness",
+                Line::Level => "Line up by eye",
             };
             label(ui, PAD + 11.0, y + 9.0, 200.0, name, 15.0, if on { FG } else { MUT }, false);
             if line == Line::Light {
@@ -391,6 +402,10 @@ impl Sheet {
                 let x = W - PAD - 11.0 - 300.0;
                 ui.paint(|pm, _| crate::ui::dots::meter(pm, x, y + 15.0, v, 25, 9.0, 3.0, GOLD));
                 ui.hit(x, y + 4.0, 300.0, 30.0, "light");
+                continue;
+            }
+            if line == Line::Level {
+                kit::button(ui, W - PAD - 11.0 - 118.0, y + 2.0, 118.0, "Show the bar", "level", false);
                 continue;
             }
             let (value, at, n) = match line {
@@ -439,6 +454,7 @@ impl Sheet {
     fn click(&mut self, cx: &mut Cx, id: &str) {
         match id {
             "keep" => cx.out.push(Out::Displays(Ask::Keep)),
+            "level" => self.level(cx),
             "undo" => cx.out.push(Out::Displays(Ask::Back)),
             _ => {}
         }
@@ -489,7 +505,7 @@ impl View for Sheet {
 
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
         // (As tall as it can get: a surface that changes its size flickers.)
-        let rows = if cx.st.displays.others.is_empty() { 12.0 } else { 12.0 + 4.0 * kit::STEP };
+        let rows = if cx.st.displays.others.is_empty() { 12.0 } else { 14.0 + 5.0 * kit::STEP };
         (W as u32, (ROWS_Y + rows).ceil() as u32)
     }
 
@@ -595,6 +611,7 @@ impl View for Sheet {
                 self.later.iter_mut().for_each(|l| l.0 = cx.now);
                 self.due(cx);
             }
+            keys::ENTER | keys::KPENTER | keys::SPACE if !trial && self.line == Some(Line::Level) => self.level(cx),
             keys::ENTER | keys::KPENTER if trial => cx.out.push(Out::Displays(Ask::Keep)),
             keys::ENTER | keys::KPENTER | keys::SPACE => match (cx.st.displays.pick.or(self.hot), at) {
                 (Some(how), None) if is.is_some() => self.choose(cx, how),

@@ -4,6 +4,7 @@
 // says when one came or went. The sheet to choose on is sheet.rs, how bright a
 // monitor is ddc.rs.
 pub mod ddc;
+pub mod level;
 pub mod place;
 pub mod sheet;
 
@@ -99,6 +100,8 @@ pub struct Screen {
     pub y: i32,
     pub on: bool,
     pub mirror: bool,
+    /// On a ruler, in millimetres (0: it does not say).
+    pub mm: (i32, i32),
 }
 
 impl Screen {
@@ -129,6 +132,8 @@ pub struct Displays {
     pub trial: Option<(String, Plan, Instant)>,
     /// Changed in the sheet, and not told to the monitor yet: what it was.
     pub step: Option<(String, Plan)>,
+    /// The bar across two screens, while it is there.
+    pub level: Option<level::Level>,
     /// What the display key has come to, and how often it was pressed.
     pub pick: Option<How>,
     pub taps: u32,
@@ -176,6 +181,7 @@ fn parse(text: &str) -> (Option<Screen>, Vec<Screen>) {
             scale: m["scale"].as_f64().unwrap_or(1.0) as f32,
             x: i("x"),
             y: i("y"),
+            mm: (i("physicalWidth"), i("physicalHeight")),
             on: m["disabled"].as_bool() != Some(true),
             mirror: !matches!(m["mirrorOf"].as_str(), None | Some("none") | Some("")),
             name,
@@ -447,6 +453,7 @@ fn settled() {
 
 /// The sheet went with a step not taken yet: it is not taken.
 pub fn left(app: &mut App) {
+    app.st.displays.level = None;
     if let Some((key, was)) = app.st.displays.step.take() {
         app.st.displays.plans.insert(key, was);
     }
@@ -517,6 +524,12 @@ pub enum Ask {
     Back,
     /// This one, so bright.
     Light(String, f32),
+    /// The bar to line this one up with.
+    Level(String),
+    /// It is one line now.
+    Leveled,
+    /// Back to the sheet.
+    Arrange,
 }
 
 pub fn handle(app: &mut App, a: Ask) {
@@ -530,6 +543,9 @@ pub fn handle(app: &mut App, a: Ask) {
         }
         Ask::Back => back(app),
         Ask::Light(name, to) => ddc::set(app, &name, to),
+        Ask::Level(name) => level::open(app, &name),
+        Ask::Leveled => level::done(app),
+        Ask::Arrange => open(app),
     }
 }
 
@@ -537,9 +553,9 @@ pub fn handle(app: &mut App, a: Ask) {
 pub fn demo(st: &mut State) {
     let modes = |l: &[(i32, i32, f32)]| l.iter().map(|&(w, h, hz)| Mode { w, h, hz }).collect::<Vec<_>>();
     let d = &mut st.displays;
-    d.laptop = Some(Screen { name: "eDP-1".into(), key: "l".into(), label: "Laptop".into(), mode: Mode { w: 1920, h: 1080, hz: 60.0 }, scale: 1.0, on: true, ..Default::default() });
+    d.laptop = Some(Screen { name: "eDP-1".into(), key: "l".into(), label: "Laptop".into(), mode: Mode { w: 1920, h: 1080, hz: 60.0 }, scale: 1.0, on: true, mm: (310, 170), ..Default::default() });
     let all = modes(&[(2560, 1440, 144.0), (2560, 1440, 59.95), (1920, 1080, 120.0), (1920, 1080, 60.0), (1280, 720, 60.0)]);
-    d.others = vec![Screen { name: "HDMI-A-1".into(), key: "Dell Inc. DELL U2724D 1".into(), label: "DELL U2724D".into(), mode: all[1], modes: all, scale: 1.0, x: 1920, y: -180, on: true, ..Default::default() }];
+    d.others = vec![Screen { name: "HDMI-A-1".into(), key: "Dell Inc. DELL U2724D 1".into(), label: "DELL U2724D".into(), mode: all[1], modes: all, scale: 1.0, x: 1920, y: -180, on: true, mm: (597, 336), ..Default::default() }];
     d.light.insert("HDMI-A-1".into(), 0.6);
     d.met = Some(vec![]);
 }

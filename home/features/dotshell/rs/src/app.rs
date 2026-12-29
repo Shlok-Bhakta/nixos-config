@@ -1041,7 +1041,7 @@ impl App {
 
     /// A click anywhere but the bar and this surface closes it. (Nor does one
     /// on the print, with a dropdown: it may be dragged there.)
-    fn grab_for(&mut self, kind: Kind) {
+    pub fn grab_for(&mut self, kind: Kind) {
         if let Some((g, _)) = self.grab.take() {
             g.destroy();
         }
