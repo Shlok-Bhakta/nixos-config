@@ -4,11 +4,14 @@
 use super::view::{collapse, is_url, tilde, Act, LauncherView, Row, FOLDER, GLOBE, HOURGLASS, WINDOW};
 use super::{apps, calc, Data, Mode};
 use crate::art;
+use crate::blind::sky;
+use crate::calendar::{Calendars, Event};
 use crate::contact::loupe;
 use crate::imsg;
 use crate::messages::codes;
 use crate::state::State;
 use crate::timer;
+use std::collections::HashMap;
 
 /// How well something fits, best first. (What is after LOOSE is only shown
 /// where there is room below the rest.)
@@ -29,6 +32,7 @@ const NOTES: usize = 4;
 const DIRS: usize = 2;
 const EMOJI: usize = 2;
 const CLIPS: usize = 3;
+const PLANS: usize = 4;
 
 const ASK_TABS: &str = "Show Ardia’s tabs here";
 
@@ -131,6 +135,56 @@ pub struct Found {
     emoji: Vec<(&'static str, String)>,
     /// Which notes, how well they fit, the letters lit, and where in them it is said.
     notes: Vec<(u8, usize, Vec<usize>, Option<usize>)>,
+    /// Plans to come, and as of which calendars and minute.
+    plans: Vec<Coming>,
+    plans_of: (i64, usize, i64),
+}
+
+/// A plan by the name that is typed.
+struct Coming {
+    tier: u8,
+    lit: Vec<usize>,
+    title: String,
+    day: i32,
+    when: String,
+}
+
+/// "SAT JAN 9 · 10:05 AM", "TODAY · TILL 5 PM", "FRI DEC 18 · 4 DAYS".
+fn when(e: &Event, now: &sky::Now) -> (i32, String) {
+    // (What has begun is looked for where it is now.)
+    let n = sky::day_of(e.start).max(now.day);
+    let (y, m, d) = sky::ymd(n);
+    let day = match n - now.day {
+        0 | 1 => sky::rel(n, now.day),
+        far => format!("{} {} {d}{}", sky::DOWS[sky::wday(n)], &sky::MONTHS[m as usize][..3], if far > 330 { format!(" {y}") } else { String::new() }),
+    };
+    let days = sky::day_of(e.end) - n;
+    let at = match e.all_day {
+        true if days > 1 => format!("{days} DAYS"),
+        true => "ALL DAY".into(),
+        false if e.start <= now.t && e.end > e.start => format!("TILL {}", sky::oclock(sky::minute(e.end))),
+        false => sky::oclock(sky::minute(e.start)),
+    };
+    (n, format!("{day} · {at}"))
+}
+
+/// The plans to come (or under way) that are called so, the next one first:
+/// what comes back every week once, anything else twice (there and back).
+fn plans(c: &Calendars, now: &sky::Now, q: &str) -> Vec<Coming> {
+    let routine = c.routine();
+    let mut fits: HashMap<&str, (Option<(u8, Vec<usize>)>, usize)> = HashMap::new();
+    let mut out: Vec<Coming> = vec![];
+    for e in c.events.iter().filter(|e| e.start > now.t || e.end > now.t) {
+        let (fits, left) = fits.entry(&e.title).or_insert_with(|| (fit(&e.title, q).filter(|m| m.0 < 3), if routine.contains(&e.title) { 1 } else { 2 }));
+        let Some((kind, lit)) = fits.as_ref().filter(|_| *left > 0) else { continue };
+        *left -= 1;
+        let (day, when) = when(e, now);
+        // (Of two flights the next, not the one whose name begins so.)
+        out.push(Coming { tier: tier(*kind).max(WORD), lit: lit.clone(), title: e.title.clone(), day, when });
+    }
+    out.sort_by_key(|p| p.tier);
+    out.truncate(PLANS);
+    out
 }
 
 fn small(s: &str) -> Vec<char> {
@@ -211,13 +265,19 @@ fn to_write(q: &str) -> Option<&str> {
 
 impl Found {
     /// What is found for this now. (`rev`: what there is to find has changed.)
-    pub fn look(&mut self, d: &Data, input: &str) {
+    pub fn look(&mut self, st: &State, input: &str) {
+        let (d, c, now) = (&st.launcher, &st.calendar, sky::Now::of(st));
         let of = (input.to_string(), d.rev);
+        let plans_of = (c.fetched, c.events.len(), now.t.div_euclid(60));
+        let q = input.trim();
+        if self.of != of || self.plans_of != plans_of {
+            let named = q.chars().count() >= 2 && !q.starts_with(':') && to_write(q).is_none();
+            (self.plans, self.plans_of) = (if named { plans(c, &now, q) } else { vec![] }, plans_of);
+        }
         if self.of == of {
             return;
         }
-        *self = Found { of, ..Default::default() };
-        let q = input.trim();
+        *self = Found { of, plans: std::mem::take(&mut self.plans), plans_of, ..Default::default() };
         if q.is_empty() {
             return;
         }
@@ -330,6 +390,12 @@ impl LauncherView {
             r.lit = lit;
             out.push((t, r));
         }
+
+        out.extend(f.plans.iter().map(|p| {
+            let mut r = icon(Row::new(p.title.clone(), p.when.clone(), Act::Day(p.day)), CAL);
+            r.lit = p.lit.clone();
+            (p.tier, r)
+        }));
 
         let mut open: Vec<&super::Window> = d.windows.iter().filter(|w| w.focus != 0).collect();
         open.sort_by_key(|w| w.focus);
@@ -513,7 +579,7 @@ mod tests {
     fn typed(st: &State, q: &str) -> Vec<Row> {
         let mut v = LauncherView::new();
         v.input = q.into();
-        v.found.look(&st.launcher, q);
+        v.found.look(st, q);
         v.everything(st, 0)
     }
 
@@ -565,6 +631,47 @@ mod tests {
         }
         // Nothing typed: the apps.
         assert!(typed(&st, "").iter().all(|r| r.app.is_some()));
+    }
+
+    #[test]
+    fn a_plan_is_found_by_its_name() {
+        let mut st = there();
+        st.fixed_now = Some(crate::when::make(2026, 11, 29, 9));
+        let ev = |t: &str, rest: &str| format!("BEGIN:VEVENT\nUID:{t}{rest}\nSUMMARY:{t}\n{rest}\nEND:VEVENT\n");
+        let text = [
+            ev("Oslo flight", "DTSTART:20270109T100500\nDURATION:PT9H"),
+            ev("Flight home", "DTSTART:20270116T180000\nDURATION:PT9H"),
+            ev("Flight long ago", "DTSTART:20261220T180000\nDURATION:PT9H"),
+            ev("Dentist", "DTSTART:20261201T083000\nRDATE:20261230T083000,20270601T083000,20271229T083000"),
+            ev("Gym", "DTSTART:20261201T070000\nRRULE:FREQ=DAILY"),
+            ev("Ski trip", "DTSTART;VALUE=DATE:20261228\nDTEND;VALUE=DATE:20270101"),
+            ev("Heat pump due", "DTSTART:20261229T235900"),
+            ev("Lecture", "DTSTART:20261229T080000\nDTEND:20261229T110000"),
+            ev("Wireshark class", "DTSTART:20270105T080000\nDTEND:20270105T110000"),
+        ];
+        crate::calendar::put(&mut st, "Mine", &format!("BEGIN:VCALENDAR\n{}END:VCALENDAR\n", text.concat()), 0);
+        let of = |q: &str| typed(&st, q).into_iter().filter_map(|r| if let Act::Day(n) = r.act { Some((r.title, r.note, sky::ymd(n))) } else { None }).collect::<Vec<_>>();
+        let says = |q: &str| of(q).into_iter().map(|p| p.0 + ": " + &p.1).collect::<Vec<_>>();
+        if !crate::theme::CLOCK24 {
+            assert_eq!(of("flight")[0], ("Oslo flight".into(), "SAT JAN 9 · 10:05 AM".into(), (2027, 0, 9)));
+            assert_eq!(says("flight"), ["Oslo flight: SAT JAN 9 · 10:05 AM", "Flight home: SAT JAN 16 · 6 PM"]);
+            assert_eq!(says("dentist"), ["Dentist: TOMORROW · 8:30 AM", "Dentist: TUE JUN 1 · 8:30 AM"]);
+            assert_eq!(says("gym"), ["Gym: TOMORROW · 7 AM"], "every day, said once");
+            assert_eq!(says("heat pump"), ["Heat pump due: TODAY · 11:59 PM"]);
+            assert_eq!(says("lecture"), ["Lecture: TODAY · TILL 11 AM"]);
+        }
+        assert_eq!(says("ski"), ["Ski trip: TODAY · 3 DAYS"]);
+        assert_eq!((says("g").len(), says("zzz").len(), says("n gym").len()), (0, 0, 0));
+        // An app that fits as well is before it.
+        let shark = typed(&st, "wireshark");
+        assert!(shark[0].app.is_some() && matches!(shark[1].act, Act::Day(_)));
+        // The minute it is over it is not to come.
+        let (mut v, end) = (LauncherView::new(), crate::when::make(2026, 11, 29, 11));
+        for (t, n) in [(end - 60, 1), (end, 0)] {
+            st.fixed_now = Some(t);
+            v.found.look(&st, "lecture");
+            assert_eq!(v.found.plans.len(), n);
+        }
     }
 
     #[test]
@@ -624,7 +731,9 @@ mod tests {
         st.launcher.windows = vec![super::super::Window { address: "0x1".into(), class: "org.wireshark.Wireshark".into(), title: "wlan0 capture, heat pump".into(), workspace: "3".into(), focus: 2 }];
         st.launcher.clips.push(super::super::service::Clip { id: "9".into(), text: "the heat exchanger, 40 mm".into(), image: None });
         let mut text = crate::ui::text::Text::default();
-        for (i, q) in ["", "heat", "sa", "5 km in miles", "skull", "nusselt", "lock", "how tall is it"].iter().enumerate() {
+        st.fixed_now = Some(crate::when::make(2026, 11, 4, 16));
+        crate::calendar::demo(&mut st);
+        for (i, q) in ["trip", "stand", "", "heat", "sa", "5 km in miles", "skull", "nusselt", "lock", "how tall is it"].iter().enumerate() {
             let mut v = LauncherView::new();
             let mut out = vec![];
             st.launcher.mode = Mode::All;
@@ -652,7 +761,7 @@ mod tests {
         for q in ["h", "he", "hea", "heat", "heat t", "zzqx", "a formula or", "12*7+"] {
             let mut f = Found::default();
             let t = std::time::Instant::now();
-            f.look(&st.launcher, q);
+            f.look(&st, q);
             eprintln!("{q:14} {:?}", t.elapsed());
             most = most.max(t.elapsed());
         }

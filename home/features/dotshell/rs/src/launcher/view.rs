@@ -73,6 +73,8 @@ pub(super) enum Act {
     Write(String),
     /// A tab of the browser's.
     Tab(super::seek::Tab),
+    /// The calendar, on this day (as blind::sky counts them).
+    Day(i32),
     /// Has the browser asked for them.
     Allow,
     /// A file, at this line.
@@ -581,7 +583,7 @@ impl LauncherView {
             cx.out.push(Out::Launcher(Ask::Files(self.input.clone(), false)));
         }
         if mode == Mode::All {
-            self.found.look(&cx.st.launcher, &self.input);
+            self.found.look(cx.st, &self.input);
         }
         let rows = self.list(cx.st);
         self.keep(mode, rows.len());
@@ -776,6 +778,11 @@ impl LauncherView {
             }
             Act::Jot(text) => cx.out.push(Out::Launcher(Ask::Jot(text.clone()))),
             Act::Write(title) => cx.out.push(Out::Launcher(Ask::Write(title.clone()))),
+            Act::Day(n) => {
+                let (y, m, d) = crate::blind::sky::ymd(*n);
+                let day = format!("{y:04}-{:02}-{d:02}", m + 1);
+                cx.out.push(Out::Spawn(vec![crate::words::me().to_string_lossy().into_owned(), "msg".into(), "calendar".into(), day]));
+            }
             Act::Allow => cx.out.push(Out::Launcher(Ask::Allow)),
             Act::Tab(t) => cx.out.push(Out::Launcher(Ask::Show(t.clone()))),
             // Ctrl+Enter shows where it is.
