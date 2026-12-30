@@ -17,9 +17,70 @@ fn fold(c: char) -> char {
         'Ò'..='Ö' | 'Ø' | 'ò'..='ö' | 'ø' => 'O',
         'Ù'..='Ü' | 'ù'..='ü' => 'U',
         'Ý' | 'ý' | 'ÿ' => 'Y',
-        'ß' => 'S',
+        'ß' | 'ẞ' => 'S',
+        // The rest of Europe's (Latin Extended-A, in its order).
+        'Æ' | 'æ' | 'Ā'..='ą' => 'A',
+        'Ć'..='č' => 'C',
+        'Ð' | 'ð' | 'Ď'..='đ' => 'D',
+        'Ē'..='ě' => 'E',
+        'Ĝ'..='ģ' => 'G',
+        'Ĥ'..='ħ' => 'H',
+        'Ĩ'..='ĳ' => 'I',
+        'Ĵ' | 'ĵ' => 'J',
+        'Ķ'..='ĸ' => 'K',
+        'Ĺ'..='ł' => 'L',
+        'Ń'..='ŋ' => 'N',
+        'Ō'..='œ' => 'O',
+        'Ŕ'..='ř' => 'R',
+        'Ś'..='š' | 'ſ' | 'Ș' | 'ș' => 'S',
+        'Þ' | 'þ' | 'Ţ'..='ŧ' | 'Ț' | 'ț' => 'T',
+        'Ũ'..='ų' => 'U',
+        'Ŵ' | 'ŵ' => 'W',
+        'Ŷ'..='Ÿ' => 'Y',
+        'Ź'..='ž' => 'Z',
         c => c,
     }
+}
+
+/// What has no letter's place in a title: emoji and what holds them together
+/// (joiners, variation signs, flags' letters, keycaps), accents that come
+/// after their letter, marks that only say which way to write.
+fn unsaid(c: char) -> bool {
+    matches!(c as u32,
+        0xA9 | 0xAD | 0xAE | 0x300..=0x36F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x20D0..=0x20FF
+        | 0x2122 | 0x2139 | 0x2194..=0x21FF | 0x2300..=0x23FF | 0x2460..=0x27BF | 0x2900..=0x297F | 0x2B00..=0x2BFF
+        | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0xE000..=0xF8FF | 0xFE00..=0xFE0F | 0xFEFF | 0x1F000..=0x1FBFF | 0xE0000..=0xE01EF)
+}
+
+/// A title somebody wrote, for the dot font: only what it has letters for (or
+/// would have: another script stays as many question marks). Empty if there
+/// was nothing but pictures.
+pub fn spell(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut lost = false;
+    for c in s.chars() {
+        match c {
+            'Æ' | 'æ' => out.push_str("AE"),
+            'Œ' | 'œ' => out.push_str("OE"),
+            'Þ' | 'þ' => out.push_str("TH"),
+            'ß' | 'ẞ' => out.push_str("SS"),
+            '→' => out.push('>'),
+            '←' => out.push('<'),
+            '×' => out.push('x'),
+            c if unsaid(c) => {
+                lost = true;
+                // (It may have been all there was between two words.)
+                if c as u32 >= 0x1F000 {
+                    out.push(' ');
+                }
+            }
+            c if c.is_ascii() || c == '°' || c == '·' => out.push(c),
+            // (In small letters or capitals, as it was.)
+            c => out.push(if c.is_lowercase() { fold(c).to_ascii_lowercase() } else { fold(c) }),
+        }
+    }
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if lost { out.trim_matches([' ', '-', '|', ':', ',']).to_string() } else { out }
 }
 
 pub fn glyph(c: char) -> [u8; 8] {

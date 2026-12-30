@@ -129,9 +129,15 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// The name as the dot font writes it.
+    /// The name as the dot font writes it. (Only a party popper: "?".)
     pub fn label(&self) -> String {
-        self.title.trim().to_uppercase()
+        let s = crate::art::spell(&self.title).to_uppercase();
+        if s.is_empty() { "?".into() } else { s }
+    }
+    /// What is left, this day, of something that began the evening before: it
+    /// had its name there.
+    pub fn tail(&self) -> bool {
+        !self.first && self.last && self.end - self.start < 86400
     }
     /// A moment (homework due), not a stretch of time.
     pub fn moment(&self) -> bool {
@@ -152,7 +158,8 @@ pub struct Wx {
     pub code: i32,
     /// The forecast temperature at each hour, where it has one.
     pub temps: [Option<f32>; 24],
-    /// Each hour's own sky (WMO code) and its chance of rain or snow, %.
+    /// Each hour's own sky as it begins (WMO code), and the chance of rain or
+    /// snow in it, %.
     pub codes: [Option<i32>; 24],
     pub chance: [u8; 24],
 }
@@ -163,7 +170,9 @@ impl Wx {
     }
     /// Whether something falls in hour `h` (0-23), likely enough to say so.
     pub fn falls_in(&self, h: usize) -> bool {
-        self.chance[h] >= 30 && self.codes[h].is_some_and(wet) || self.chance[h] >= 50
+        // (The sky as the hour ends counts as well: the first drops come within it.)
+        let wet = |h: usize| self.codes.get(h).copied().flatten().is_some_and(wet);
+        self.chance[h] >= 50 || self.chance[h] >= 30 && (wet(h) || wet(h + 1))
     }
     pub fn sunny(&self) -> bool {
         self.code <= 1
@@ -230,7 +239,7 @@ impl Day {
                 from: if e.start <= from { 0 } else { minute(e.start) },
                 to: if e.end >= to { 1440 } else { minute(e.end).max(minute(e.start.max(from)) + 1) },
                 title: e.title.clone(),
-                place: e.location.split(',').next().unwrap_or("").trim().to_string(),
+                place: crate::art::spell(e.location.split(',').next().unwrap_or("")),
                 color: cal.color(e),
                 routine: routine.is_some_and(|r| r.contains(&e.title)),
                 first: e.start >= from,
@@ -304,29 +313,52 @@ fn weather(st: &State, n: i32) -> Option<Wx> {
     Some(Wx { hi: hi.round() as i32, lo: lo.round() as i32, code, temps, codes: hours, chance })
 }
 
-/// Sunrise and sunset in minutes: the forecast's, or worked out from the
-/// latitude (35°N when nobody has said) with noon at 12, an hour later
-/// under daylight saving.
+/// Sunrise and sunset in minutes: the forecast's, or worked out from where we
+/// are (35°N in the middle of the time zone, when nobody has said).
 pub fn sun(st: &State, n: i32) -> (i32, i32) {
     let (from, to) = (midnight(n), midnight(n + 1));
-    if let Some(d) = st.weather.daily.iter().find(|d| d.sunrise >= from && d.sunrise < to) {
-        return (minute(d.sunrise), minute(d.sunset));
+    // (Far north it sets after midnight, or not at all.)
+    let here = |t: i64| if t <= from { 0 } else if t >= to { 1440 } else { minute(t) };
+    let w = &st.weather;
+    if let Some(d) = w.daily.iter().find(|d| d.sunrise >= from && d.sunrise < to) {
+        return (here(d.sunrise), here(d.sunset));
     }
-    let lat = st.weather.latitude.unwrap_or(35.0).to_radians();
-    let (y, _, _) = ymd(n);
-    let doy = (n - civil(y, 0, 1) + 1) as f64;
-    let decl = (-23.44 * (std::f64::consts::TAU * (doy + 10.0) / 365.0).cos()).to_radians();
-    let half = (-(lat.tan()) * decl.tan()).clamp(-1.0, 1.0).acos().to_degrees() / 15.0 * 60.0;
-    let noon = 12.0 * 60.0 + if dst(from + 12 * 3600) { 60.0 } else { 0.0 };
-    ((noon - half).round() as i32, (noon + half).round() as i32)
+    let noon = from + 12 * 3600;
+    let (rise, set) = daylight(n, noon, w.latitude.unwrap_or(35.0), w.longitude.unwrap_or_else(|| meridian(noon)));
+    (here(rise), here(set))
 }
 
-fn dst(t: i64) -> bool {
+/// When the sun rises and sets on day n there (degrees north and east), to a
+/// minute or so: the usual formula, with the earth's uneven year in it, and
+/// the sun's rim showing over the horizon while it is still under it. `noon`
+/// is about when it is noon there. Where it does not rise the two are one;
+/// where it does not set they are a day apart.
+pub fn daylight(n: i32, noon: i64, lat: f64, lon: f64) -> (i64, i64) {
+    let transit = |n: i32| {
+        // Days since noon on 1 January 2000, at mean noon there.
+        let j = (n - 10957) as f64 - lon / 360.0;
+        let m = (357.5291 + 0.98560028 * j).to_radians();
+        let c = 1.9148 * m.sin() + 0.02 * (2.0 * m).sin() + 0.0003 * (3.0 * m).sin();
+        let l = m + (c + 180.0 + 102.9372).to_radians();
+        let t = j + 0.0053 * m.sin() - 0.0069 * (2.0 * l).sin();
+        (((t + 10957.5) * 86400.0) as i64, l)
+    };
+    // (Just west of the date line it is a day later than its longitude has it.)
+    let off = ((transit(n).0 - noon) as f64 / 86400.0).round() as i32;
+    let (at, l) = transit(n - off);
+    let (decl, lat) = ((l.sin() * 23.4397f64.to_radians().sin()).asin(), lat.to_radians());
+    let cos = ((-0.833f64).to_radians().sin() - lat.sin() * decl.sin()) / (lat.cos() * decl.cos());
+    let half = (cos.clamp(-1.0, 1.0).acos() / std::f64::consts::TAU * 86400.0) as i64;
+    (at - half, at + half)
+}
+
+/// The longitude this time zone's clocks go by, degrees east.
+fn meridian(t: i64) -> f64 {
     unsafe {
         let t = t as libc::time_t;
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
-        tm.tm_isdst > 0
+        (tm.tm_gmtoff as i64 - if tm.tm_isdst > 0 { 3600 } else { 0 }) as f64 / 240.0
     }
 }
 
@@ -352,20 +384,106 @@ pub fn tclock(m: i32) -> String {
     if s.contains(':') { s } else { s + ":00" }
 }
 
-/// "5:30-7 PM", "11 AM-12:30 PM".
-pub fn trange(p: &Plan) -> String {
-    let (a, b) = (p.from, p.to);
+/// "2 AM", "11:59 PM".
+pub fn oclock(m: i32) -> String {
+    if CLOCK24 { tclock(m) } else { format!("{} {}", tshort(m), ap(m)) }
+}
+
+/// "5:30-7 PM", "11 AM-12:30 PM", from minute to minute.
+fn stretch(a: i32, b: i32) -> String {
     if CLOCK24 {
         return format!("{}-{}", tclock(a), tclock(b));
     }
-    if ap(a) == ap(b) { format!("{}-{} {}", tshort(a), tshort(b), ap(b)) } else { format!("{} {}-{} {}", tshort(a), ap(a), tshort(b), ap(b)) }
+    if ap(a) == ap(b) { format!("{}-{}", tshort(a), oclock(b)) } else { format!("{}-{}", oclock(a), oclock(b)) }
 }
 
-/// "IN 1H 9M", "IN 25M".
+/// Into the next morning, but no further: one does not ask of which day.
+fn overnight(p: &Plan) -> bool {
+    day_of(p.end) - day_of(p.start) == 1 && minute(p.end) <= 12 * 60
+}
+
+/// When it ends, with the day where that is another: "SUN 3 PM", "JAN 9".
+fn ending(p: &Plan) -> String {
+    let (n, m) = (day_of(p.end), minute(p.end));
+    // (A week on the day's name is another day's.)
+    if p.end - p.start >= 6 * 86400 {
+        let (_, mo, d) = ymd(n);
+        return format!("{} {d}", &MONTHS[mo as usize][..3]);
+    }
+    format!("{} {}", DOWS[wday(n)], oclock(m))
+}
+
+/// When it is, by its real beginning and end: "5:30-7 PM", "8 PM-2 AM" (and
+/// "TILL 2 AM" the day after), "5 PM-SUN 3 PM", "11:59 PM" for a moment.
+pub fn trange(p: &Plan) -> String {
+    let (a, b) = (minute(p.start), minute(p.end));
+    if p.moment() {
+        return oclock(a);
+    }
+    if a == 0 && b == 0 {
+        return "ALL DAY".into();
+    }
+    if !p.first {
+        return till(p);
+    }
+    if day_of(p.start) == day_of(p.end) || overnight(p) { stretch(a, b) } else { format!("{}-{}", oclock(a), ending(p)) }
+}
+
+/// "TILL 5 PM", "TILL SUN 3 PM" while that is not today.
+pub fn till(p: &Plan) -> String {
+    if p.last || overnight(p) { format!("TILL {}", oclock(minute(p.end))) } else { format!("TILL {}", ending(p)) }
+}
+
+/// What falls that day and when, or nothing: "RAIN 3-8 PM", "SNOW TILL 11 AM".
+pub fn rain_words(wx: &Wx) -> Option<String> {
+    rain_from(wx, 0)
+}
+
+/// The same for what is still to come from hour `h` on (today's is now's).
+pub fn rain_from(wx: &Wx, h: usize) -> Option<String> {
+    // Showers with an hour between them are one.
+    let falls = |k: usize| k >= h && k < 24 && wx.falls_in(k);
+    let mut spells: Vec<(usize, usize)> = vec![];
+    for k in (h..24).filter(|&k| falls(k)) {
+        match spells.last_mut() {
+            Some(s) if k <= s.1 + 1 => s.1 = k + 1,
+            _ => spells.push((k, k + 1)),
+        }
+    }
+    let word = |s: &(usize, usize)| {
+        let codes: Vec<i32> = wx.codes[s.0..s.1].iter().flatten().copied().filter(|c| wet(*c)).collect();
+        if codes.iter().any(|c| *c >= 95) {
+            "STORM"
+        } else if codes.iter().filter(|c| snowy(**c)).count() * 2 > codes.len() || codes.is_empty() && snowy(wx.code) {
+            "SNOW"
+        } else {
+            "RAIN"
+        }
+    };
+    let when = |s: &(usize, usize)| match *s {
+        (0, 24) => "ALL DAY".into(),
+        (a, 24) if a == h => "TILL MIDNIGHT".into(),
+        (a, 24) => format!("FROM {}", oclock(a as i32 * 60)),
+        (a, b) if a == h => format!("TILL {}", oclock(b as i32 * 60)),
+        (a, b) => stretch(a as i32 * 60, b as i32 * 60),
+    };
+    match &spells[..] {
+        [] => None,
+        [a] => Some(format!("{} {}", word(a), when(a))),
+        [a, b] if word(a) == word(b) => Some(format!("{} {}, {}", word(a), when(a), when(b))),
+        [a, b] => Some(format!("{} {}, {} {}", word(a), when(a), word(b), when(b))),
+        [a, ..] => Some(format!("{} ON AND OFF", word(a))),
+    }
+}
+
+/// "IN 1H 9M", "IN 25M", "NOW" within the minute, "IN 3 DAYS" from two on
+/// (`Plan::wait` is what to give it).
 pub fn until(mins: i32) -> String {
     let (h, m) = (mins / 60, mins % 60);
     match (h, m) {
+        (0, m) if m <= 0 => "NOW".into(),
         (0, m) => format!("IN {m}M"),
+        (h, _) if h >= 48 => format!("IN {} DAYS", h / 24),
         (h, 0) => format!("IN {h}H"),
         (h, m) => format!("IN {h}H {m}M"),
     }
@@ -434,6 +552,130 @@ mod tests {
         assert_eq!(monday(n), civil(2026, 10, 30));
     }
 
+    /// A plan of December 2026 as day `on` has it, from and to a day and a minute.
+    fn shown(title: &str, on: i32, a: (i32, i32), b: (i32, i32)) -> Plan {
+        let at = |(d, m): (i32, i32)| { let t = when::make(2026, 11, d, m / 60); t + (m % 60) as i64 * 60 };
+        let mut st = State::default();
+        st.calendar.events = vec![crate::calendar::Event { title: title.into(), start: at(a), end: at(b), ..Default::default() }];
+        let d = Day::get(&st, civil(2026, 11, on), None);
+        d.all.into_iter().chain(d.timed).next().expect("it is on that day")
+    }
+
+    #[test]
+    fn a_plan_over_midnight_keeps_its_times() {
+        let party = |on| shown("Party", on, (4, 20 * 60), (5, 120));
+        let (eve, morning) = (party(4), party(5));
+        assert_eq!((eve.from, eve.to, eve.first, eve.last, eve.tail()), (1200, 1440, true, false, false));
+        assert_eq!((morning.from, morning.to, morning.first, morning.last, morning.tail()), (0, 120, false, true, true));
+        // Till midnight sharp is no other day's.
+        let late = shown("Late", 4, (4, 22 * 60), (5, 0));
+        assert!(late.last && late.to == 1440);
+        let camp = |on| shown("Camp", on, (4, 17 * 60), (6, 15 * 60));
+        assert!(!camp(6).tail(), "it was not only last night's");
+        if !CLOCK24 {
+            assert_eq!((trange(&eve).as_str(), till(&eve).as_str(), trange(&morning).as_str()), ("8 PM-2 AM", "TILL 2 AM", "TILL 2 AM"));
+            assert_eq!(trange(&late), "10 PM-12 AM");
+            assert_eq!([4, 5, 6].map(|n| trange(&camp(n))), ["5 PM-SUN 3 PM", "TILL SUN 3 PM", "TILL 3 PM"]);
+            assert_eq!(trange(&shown("Course", 7, (4, 9 * 60), (18, 10 * 60))), "TILL DEC 18");
+        }
+        assert_eq!(trange(&shown("Off", 4, (4, 0), (5, 0))), "ALL DAY");
+    }
+
+    #[test]
+    fn a_deadline_is_a_moment() {
+        let p = shown("Homework", 4, (4, 1439), (4, 1439));
+        assert!(p.moment() && p.first && p.last && !p.tail());
+        assert_eq!((p.from, p.to), (1439, 1440));
+        if !CLOCK24 {
+            assert_eq!(trange(&p), "11:59 PM");
+        }
+        assert!(shown("Midnight", 4, (4, 0), (4, 0)).moment(), "the first moment of a day is that day's");
+        assert!(!shown("Call", 4, (4, 60), (4, 61)).moment());
+    }
+
+    #[test]
+    fn the_wait_is_by_what_passes_not_by_the_wall() {
+        // (The two half past ones of an autumn night: an hour apart, with the
+        // same minute of the same day.)
+        let mut p = shown("Brunch", 4, (4, 600), (4, 660));
+        let now = |t| Now { t, day: 0, min: 90 };
+        p.start = 1_793_550_600 + 9 * 3600 + 1800;
+        assert_eq!((until(p.wait(&now(1_793_550_600))), until(p.wait(&now(1_793_550_600 + 3600)))), ("IN 9H 30M".into(), "IN 8H 30M".into()));
+        // The clock shows whole minutes: so does the wait.
+        assert_eq!(p.wait(&now(1_793_550_659)), 570);
+    }
+
+    #[test]
+    fn titles_in_dots() {
+        let l = |s: &str| shown(s, 4, (4, 600), (4, 660)).label();
+        assert_eq!(l("🎉 Anna’s birthday 🎂"), "ANNA'S BIRTHDAY");
+        assert_eq!(l("👨‍👩‍👧‍👦 Family dinner"), "FAMILY DINNER");
+        assert_eq!(l("Łódź: wyjście"), "LODZ: WYJSCIE");
+        assert_eq!(l("Dvořák, Őszi este, Čaj, İstanbul, Smørrebrød"), "DVORAK, OSZI ESTE, CAJ, ISTANBUL, SMORREBROD");
+        assert_eq!(l("Straße, Œuvre, Æbler"), "STRASSE, OEUVRE, AEBLER");
+        assert_eq!(l("Cafe\u{301} 1\u{fe0f}\u{20e3} ☎️ 🇳🇴"), "CAFE 1");
+        assert_eq!(l("DFW → LAX ✈️"), "DFW > LAX");
+        assert_eq!(l("- not a list -"), "- NOT A LIST -");
+        // Nothing left, and what there are no letters for: as before.
+        assert_eq!((l("🎉🎉"), l("会議")), ("?".into(), "会議".into()));
+    }
+
+    fn wx(code: i32, rain: &[(usize, u8, i32)]) -> Wx {
+        let mut w = Wx { hi: 0, lo: 0, code, temps: [None; 24], codes: [Some(3); 24], chance: [0; 24] };
+        for &(h, c, k) in rain {
+            (w.chance[h], w.codes[h]) = (c, Some(k));
+        }
+        w
+    }
+
+    #[test]
+    fn rain_in_words() {
+        let hours = |a: usize, b: usize, code| (a..b).map(|h| (h, 60, code)).collect::<Vec<_>>();
+        let say = |w: &Wx, h| rain_from(w, h).unwrap_or_default();
+        let w = wx(3, &hours(15, 20, 61));
+        if !CLOCK24 {
+            assert_eq!([0, 15, 17, 20].map(|h| say(&w, h)), ["RAIN 3-8 PM", "RAIN TILL 8 PM", "RAIN TILL 8 PM", ""]);
+            assert_eq!(say(&wx(73, &hours(0, 11, 73)), 0), "SNOW TILL 11 AM");
+            assert_eq!(say(&wx(61, &hours(18, 24, 61)), 9), "RAIN FROM 6 PM");
+            assert_eq!(say(&wx(95, &hours(18, 24, 95)), 18), "STORM TILL MIDNIGHT");
+            let two: Vec<_> = hours(6, 9, 61).into_iter().chain(hours(15, 17, 73)).collect();
+            assert_eq!(say(&wx(73, &two), 0), "RAIN 6-9 AM, SNOW 3-5 PM");
+            // An hour's pause is none.
+            let near: Vec<_> = hours(6, 8, 61).into_iter().chain(hours(9, 11, 61)).collect();
+            assert_eq!(say(&wx(61, &near), 0), "RAIN 6-11 AM");
+        }
+        assert_eq!(rain_words(&wx(61, &hours(0, 24, 61))).unwrap(), "RAIN ALL DAY");
+        let many: Vec<_> = [2, 8, 13, 19].map(|h| (h, 70, 80)).into();
+        assert_eq!(say(&wx(80, &many), 0), "RAIN ON AND OFF");
+        // Hardly likely, or likely under a dry sky; and from a third on where
+        // the sky says so too, at the hour's end as well.
+        assert_eq!(rain_words(&wx(3, &[(9, 25, 61)])), None);
+        assert_eq!(rain_words(&wx(3, &[(9, 40, 3)])), None);
+        assert!(wx(3, &[(9, 40, 3), (10, 0, 61)]).falls_in(9) && wx(3, &[(23, 40, 61)]).falls_in(23));
+    }
+
+    #[test]
+    fn the_sun_where_one_is() {
+        // 4 January 2027, as almanacs have it (Universal Time), to two minutes.
+        let n = civil(2027, 0, 4);
+        let at = |h: i64, m: i64| n as i64 * 86400 + h * 3600 + m * 60;
+        let near = |a: i64, b: i64| (a - b).abs() <= 120;
+        for (lat, lon, rise, set) in [(32.78, -96.80, at(13, 29), at(23, 33)), (41.88, -87.63, at(13, 18), at(22, 32)), (42.33, -83.05, at(13, 1), at(22, 13)), (51.51, -0.13, at(8, 5), at(16, 6)), (-33.87, 151.21, at(-5, -11), at(9, 9))] {
+            let d = daylight(n, n as i64 * 86400 + ((12.0 - lon / 15.0) * 3600.0) as i64, lat, lon);
+            assert!(near(d.0, rise) && near(d.1, set), "{lat} {lon}: {:?}", ((d.0 - rise) / 60, (d.1 - set) / 60));
+        }
+        // West of the date line by its longitude, east of it by its clocks (UTC+14).
+        let noon = at(-2, 0);
+        let d = daylight(n, noon, 1.87, -157.4);
+        assert!(d.0 < noon && noon < d.1);
+        // No day, and no night.
+        let d = daylight(n, at(11, 0), 78.2, 15.6);
+        assert_eq!(d.0, d.1);
+        let june = civil(2027, 5, 21);
+        let d = daylight(june, june as i64 * 86400 + 11 * 3600, 78.2, 15.6);
+        assert_eq!(d.1 - d.0, 86400);
+    }
+
     #[test]
     fn what_falls() {
         let day = |d, code: Option<i32>| Day { n: civil(2026, 11, d), all: vec![], timed: vec![], wx: code.map(|code| Wx { hi: 0, lo: 0, code, temps: [None; 24], codes: [None; 24], chance: [0; 24] }), sun: (0, 0), known: true }.falls();
@@ -448,7 +690,7 @@ mod tests {
 
     #[test]
     fn words() {
-        let p = |from, to| Plan { from, to, title: String::new(), place: String::new(), color: TEXT, routine: false, first: true, last: true, start: 0, end: 0, link: None, unsure: false };
+        let p = |a, b| shown("", 4, (4, a), (4, b));
         if !CLOCK24 {
             assert_eq!(trange(&p(17 * 60 + 30, 19 * 60)), "5:30-7 PM");
             assert_eq!(trange(&p(11 * 60, 12 * 60 + 30)), "11 AM-12:30 PM");
@@ -456,6 +698,7 @@ mod tests {
         }
         assert_eq!(until(69), "IN 1H 9M");
         assert_eq!(until(25), "IN 25M");
+        assert_eq!([0, 47 * 60, 75 * 60].map(until), ["NOW", "IN 47H", "IN 3 DAYS"]);
         assert_eq!(wrap("QUARTERLY BUSINESS REVIEW", 18), vec!["QUARTERLY BUSINESS", "REVIEW"]);
     }
 }

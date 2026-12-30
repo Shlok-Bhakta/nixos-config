@@ -315,7 +315,6 @@ fn main() {
     app.st.gaps_out = sources::gaps_out().unwrap_or_default();
     // Fetch the forecast now so the clock's blind has it the first time it opens.
     weather::refresh(&mut app.st);
-    weather::arm(&mut app);
     body::arm(&mut app);
 
     h.insert_source(rx, |ev, _, app: &mut App| {
@@ -526,6 +525,12 @@ fn main() {
     // while the machine sleeps, so waiting a whole minute would show the time
     // it went to sleep for up to a minute after waking.
     h.insert_source(Timer::from_duration(Duration::from_secs(sources::clock().1.min(2))), |_, _, app: &mut App| {
+        // (Landed elsewhere: everything by the clock of that place.)
+        if let Some((was, is)) = when::rezoned() {
+            calendar::rezone(app, &was, &is);
+            weather::rezone(app);
+            app.dirty_all();
+        }
         let (t, next) = sources::clock();
         if t != app.st.bar.time {
             app.st.bar.time = t;
@@ -547,8 +552,10 @@ fn main() {
         if cut::any(app) && idle::locked() {
             cut::off(app);
         }
-        // So do calendar fetches (every 15 minutes) and the bar's soon dot.
+        // So do calendar fetches (every 15 minutes) and the bar's soon dot,
+        // and the forecast's (every 30).
         calendar::tick(app);
+        weather::tick(app);
         TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))
     })
     .unwrap();

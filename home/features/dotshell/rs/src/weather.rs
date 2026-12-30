@@ -1,19 +1,24 @@
-// Weather.qml: hourly forecast for the next five days, and each day's sky
+// Weather.qml: hourly forecast for the next ten days, and each day's sky
 // (its weather code, sunrise and sunset). wttr.in places the machine from
-// its IP address, then Open-Meteo gives the forecast for that spot. Days and their highs and lows are cut from the hours by this
-// machine's clock, so "today" moves on at midnight without a new fetch.
-// Fetched in-process over HTTPS (rustls), on a thread of its own.
+// its IP address, then Open-Meteo gives the forecast for that spot. Days and
+// their highs and lows are cut from the hours by this machine's clock, so
+// "today" moves on at midnight without a new fetch.
+// Fetched in-process over HTTPS (rustls), on a thread of its own, every half
+// hour: that rides on the clock's regular check, as a timer of its own would
+// not count the hours asleep.
 use crate::app::App;
 use crate::art;
 use crate::state::State;
 use crate::theme::FAHRENHEIT;
 use crate::when;
-use smithay_client_toolkit::reexports::calloop::{
-    timer::{TimeoutAction, Timer},
-    RegistrationToken,
-};
 use std::sync::OnceLock;
 use std::time::Duration;
+
+/// Asked for again this often; after a failure; and while it is this young the
+/// weather now is what was measured, not what was foretold.
+const EVERY: i64 = 30 * 60;
+const RETRY: i64 = 60;
+const FRESH: i64 = 3600;
 
 const API: &str = "https://api.open-meteo.com/v1/forecast";
 
@@ -31,7 +36,7 @@ pub struct Slot {
     /// Seconds since the epoch.
     pub t: i64,
     pub temp: f64,
-    /// Chance of rain, %.
+    /// Chance of rain in the hour that begins here, %.
     pub rain: f64,
     /// WMO weather code for the hour.
     pub code: i32,
@@ -55,11 +60,16 @@ pub struct Weather {
     /// A day apart, from yesterday.
     pub daily: Vec<Sky>,
     pub fetched_temp: i32,
+    /// The sky as last measured (`code_now` knows how old that is).
     pub now_code: i32,
     /// Seconds since the epoch.
     pub fetched_at: i64,
     /// Degrees north, once a forecast has said where we are.
     pub latitude: Option<f64>,
+    /// Degrees east.
+    pub longitude: Option<f64>,
+    /// When it was last asked for.
+    tried: i64,
     fetching: bool,
     demo: bool,
 }
@@ -71,33 +81,19 @@ pub struct Forecast {
     temp: i32,
     code: i32,
     latitude: f64,
+    longitude: Option<f64>,
 }
 
 impl Weather {
-    /// Five days from today, each 24 slots.
-    pub fn week(&self, now: i64) -> Vec<[Option<Slot>; 24]> {
-        let t = when::local(now);
-        let start = when::make(t.year, t.month, t.day, 0);
-        let mut out = vec![[None; 24]; 5];
-        for s in &self.hourly {
-            let d = when::local(s.t);
-            let i = when::days_between(start, when::make(d.year, d.month, d.day, 0));
-            if (0..5).contains(&i) {
-                out[i as usize][d.hour as usize] = Some(*s);
-            }
-        }
-        out
-    }
-
-    pub fn hours(&self, now: i64) -> [Option<Slot>; 24] {
-        self.week(now)[0]
+    /// The hour a moment is in, where the forecast has it.
+    fn hour(&self, now: i64) -> Option<&Slot> {
+        self.hourly.iter().find(|s| (s.t..s.t + 3600).contains(&now))
     }
 
     /// A forecast that still covers this hour. Once fetches keep failing, an
     /// old one stops counting after three hours.
     pub fn ready(&self, now: i64) -> bool {
-        let hour = when::local(now).hour as usize;
-        self.hours(now)[hour].is_some() && (self.status != Status::Failed || now - self.fetched_at < 3 * 3600)
+        self.hour(now).is_some() && (self.status != Status::Failed || now - self.fetched_at < 3 * 3600)
     }
 
     /// The measured temperature while it is fresh, else this hour's forecast.
@@ -105,11 +101,19 @@ impl Weather {
         if !self.ready(now) {
             return 0;
         }
-        if now - self.fetched_at < 3600 {
+        if now - self.fetched_at < FRESH {
             return self.fetched_temp;
         }
-        let hour = when::local(now).hour as usize;
-        self.hours(now)[hour].map_or(0, |s| when::js_round(s.temp) as i32)
+        self.hour(now).map_or(0, |s| when::js_round(s.temp) as i32)
+    }
+
+    /// The sky now (a WMO code), as measured or as foretold, from the same of
+    /// the two as `now_temp`.
+    pub fn code_now(&self, now: i64) -> i32 {
+        if now - self.fetched_at < FRESH {
+            return self.now_code;
+        }
+        self.hour(now).map_or(self.now_code, |s| s.code)
     }
 }
 
@@ -162,15 +166,29 @@ pub fn start(send: impl Fn(Option<Forecast>) + std::marker::Send + Sync + 'stati
 pub fn refresh(st: &mut State) {
     let now = when::now(st);
     let w = &mut st.weather;
-    if w.demo || w.fetching || (w.status == Status::Ok && now - w.fetched_at < 30 * 60) {
+    if w.demo || w.fetching || (w.status == Status::Ok && now - w.fetched_at < EVERY) {
         return;
     }
     let Some(send) = SEND.get() else { return };
     if !w.ready(now) {
         w.status = Status::Loading;
     }
-    w.fetching = true;
+    (w.fetching, w.tried) = (true, now);
     std::thread::spawn(move || send(fetch()));
+}
+
+/// The clock's regular check. (After a failure not at every one of them.)
+pub fn tick(app: &mut App) {
+    let now = when::now(&app.st);
+    let w = &app.st.weather;
+    if w.status != Status::Failed || !(0..RETRY).contains(&(now - w.tried)) {
+        refresh(&mut app.st);
+    }
+}
+
+/// Another time zone: likely another place, so what is known is of the last one.
+pub fn rezone(app: &mut App) {
+    app.st.weather.fetched_at = 0;
 }
 
 /// An agent with rustls over a pure-Rust crypto provider.
@@ -200,15 +218,18 @@ fn fetch() -> Option<Forecast> {
     let area = &here["nearest_area"][0];
     let raw = |v: &serde_json::Value| v.as_str().map(String::from).or_else(|| v.as_f64().map(|n| n.to_string()));
     let (lat, lon) = (raw(&area["latitude"])?, raw(&area["longitude"])?);
-    // A day either side of the five, in case the forecast's timezone is
-    // not this machine's.
+    // Yesterday too, and a day more than the week and its midnight need, in
+    // case the forecast's timezone is not this machine's.
     let url = format!(
         "{API}?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code&hourly=temperature_2m,precipitation_probability\
          ,weather_code&daily=weather_code,sunrise,sunset\
-         &past_days=1&forecast_days=6&timezone=auto&timeformat=unixtime&temperature_unit={}",
+         &past_days=1&forecast_days=10&timezone=auto&timeformat=unixtime&temperature_unit={}",
         if FAHRENHEIT { "fahrenheit" } else { "celsius" }
     );
-    let j = get_json(&agent, &url)?;
+    read(&get_json(&agent, &url)?)
+}
+
+fn read(j: &serde_json::Value) -> Option<Forecast> {
     let h = &j["hourly"];
     let times = h["time"].as_array()?;
     let temps = h["temperature_2m"].as_array()?;
@@ -219,7 +240,9 @@ fn fetch() -> Option<Forecast> {
         .enumerate()
         .filter_map(|(i, t)| {
             let temp = temps.get(i)?.as_f64()?;
-            let r = rain.and_then(|r| r.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            // (They give the chance for the hour that ends then: that of the
+            // hour which begins is with the next.)
+            let r = rain.and_then(|r| r.get(i + 1).or(r.get(i))).and_then(|v| v.as_f64()).unwrap_or(0.0);
             let code = codes.and_then(|c| c.get(i)).and_then(|v| v.as_i64()).unwrap_or(3) as i32;
             Some(Slot { t: t.as_i64()?, temp, rain: r, code })
         })
@@ -236,6 +259,7 @@ fn fetch() -> Option<Forecast> {
         temp: when::js_round(j["current"]["temperature_2m"].as_f64()?) as i32,
         code: j["current"]["weather_code"].as_i64()? as i32,
         latitude: j["latitude"].as_f64()?,
+        longitude: j["longitude"].as_f64(),
     })
 }
 
@@ -250,36 +274,13 @@ pub fn apply(app: &mut App, f: Option<Forecast>) {
             w.daily = f.daily;
             w.fetched_temp = f.temp;
             w.now_code = f.code;
-            w.latitude = Some(f.latitude);
+            (w.latitude, w.longitude) = (Some(f.latitude), f.longitude);
             w.fetched_at = now;
             w.status = Status::Ok;
         }
         None => w.status = Status::Failed,
     }
-    arm(app);
     app.dirty_all();
-}
-
-thread_local! {
-    static TIMER: std::cell::Cell<Option<(RegistrationToken, u64)>> = const { std::cell::Cell::new(None) };
-}
-
-/// Half-hourly; a failure is retried after a minute. Re-armed when the
-/// interval changes, as a QML Timer restarts.
-pub fn arm(app: &mut App) {
-    let every = if app.st.weather.status == Status::Failed { 60 } else { 30 * 60 };
-    if let Some((t, was)) = TIMER.get() {
-        if was == every {
-            return;
-        }
-        app.lp.remove(t);
-    }
-    let t = app.lp.insert_source(Timer::from_duration(Duration::from_secs(every)), move |_, _, app: &mut App| {
-        refresh(&mut app.st);
-        app.dirty_all();
-        TimeoutAction::ToDuration(Duration::from_secs(every))
-    });
-    TIMER.set(t.ok().map(|t| (t, every)));
 }
 
 /// Six days of a mild week: cool nights, warm afternoons, rain midweek.
@@ -290,10 +291,11 @@ pub fn demo(st: &mut State) {
     let mid = [56.0, 51.0, 50.0, 56.0, 60.0, 58.0];
     let swing = [8.0, 6.0, 5.0, 10.0, 10.0, 9.0];
     let mut sample = vec![];
-    // Cloudy, two wet days, cloud again, then sun.
+    // Cloudy with a wet evening, two wet days, cloud again, then sun.
     let codes = [3, 61, 63, 3, 0, 1];
     for i in 0..144 {
         let (d, h) = (i / 24, i % 24);
+        let wet = d == 0 && (16..=18).contains(&h);
         let rain = if d == 0 && (15..=19).contains(&h) {
             [35.0, 60.0, 85.0, 70.0, 40.0][h - 15]
         } else if d == 1 || d == 2 {
@@ -302,7 +304,7 @@ pub fn demo(st: &mut State) {
             5.0
         };
         let temp = mid[d] + swing[d] * ((h as f64 - 15.0) / 12.0 * std::f64::consts::PI).cos();
-        sample.push(Slot { t: start + i as i64 * 3600, temp, rain, code: codes[d] });
+        sample.push(Slot { t: start + i as i64 * 3600, temp, rain, code: if wet { 61 } else { codes[d] } });
     }
     // Early December at 35°N: up at 7:05, down at 4:52.
     let daily = (0..6).map(|d| {
@@ -315,7 +317,83 @@ pub fn demo(st: &mut State) {
     w.hourly = sample;
     w.now_code = 3;
     w.fetched_at = now;
-    w.latitude = Some(35.0);
+    // (Where noon is at two minutes to twelve then: the made-up days join on.)
+    (w.latitude, w.longitude) = (Some(35.0), None);
     w.status = Status::Ok;
     w.demo = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blind::sky;
+
+    /// A forecast as Open-Meteo writes it, from midnight yesterday: dry, but
+    /// for what is said of an hour of today.
+    fn answer(today: i32, wet: &[(usize, u8, i32)]) -> serde_json::Value {
+        let from = sky::midnight(today - 1);
+        let n = 11 * 24;
+        let (mut rain, mut code) = (vec![0; n], vec![1; n]);
+        for &(h, r, c) in wet {
+            (rain[24 + h], code[24 + h]) = (r, c);
+        }
+        serde_json::json!({
+            "latitude": 41.9, "longitude": -87.6,
+            "current": {"temperature_2m": 50.4, "weather_code": 3},
+            "hourly": {"time": (0..n as i64).map(|i| from + i * 3600).collect::<Vec<_>>(), "temperature_2m": (0..n).map(|i| i % 24).collect::<Vec<_>>(), "precipitation_probability": rain, "weather_code": code},
+            "daily": {"weather_code": vec![61; 11], "sunrise": (0..11).map(|i| sky::midnight(today - 1 + i) + 7 * 3600).collect::<Vec<_>>(), "sunset": (0..11).map(|i| sky::midnight(today - 1 + i) + 17 * 3600).collect::<Vec<_>>()},
+        })
+    }
+
+    fn there(wet: &[(usize, u8, i32)]) -> (State, i32) {
+        let now = when::make(2026, 11, 4, 9);
+        let today = sky::day_of(now);
+        let f = read(&answer(today, wet)).unwrap();
+        let mut st = State { fixed_now: Some(now), ..Default::default() };
+        let w = &mut st.weather;
+        (w.hourly, w.daily, w.fetched_temp, w.now_code) = (f.hourly, f.daily, f.temp, f.code);
+        (w.latitude, w.longitude, w.fetched_at, w.status) = (Some(f.latitude), f.longitude, now, Status::Ok);
+        (st, today)
+    }
+
+    #[test]
+    fn an_hour_has_its_own_sky_and_chance() {
+        // (80% for the hour that ends at five: it rains from four.)
+        let (st, today) = there(&[(16, 10, 3), (17, 80, 61), (18, 40, 61)]);
+        let wx = sky::Day::get(&st, today, None).wx.unwrap();
+        assert_eq!((wx.chance[15], wx.chance[16], wx.chance[17], wx.chance[18]), (10, 80, 40, 0));
+        assert_eq!((wx.codes[16], wx.codes[17]), (Some(3), Some(61)));
+        assert_eq!((0..24).filter(|&h| wx.falls_in(h)).collect::<Vec<_>>(), [16, 17]);
+        assert_eq!(wx.code, 61, "the day's own sky stays the day's");
+        assert_eq!((wx.lo, wx.hi), (0, 23));
+        // Ten days, today the first.
+        assert!(sky::Day::get(&st, today + 9, None).wx.is_some() && sky::Day::get(&st, today + 10, None).wx.is_none());
+    }
+
+    #[test]
+    fn what_was_measured_gives_way_to_what_was_foretold() {
+        let (st, _) = there(&[(11, 0, 95)]);
+        let (w, now) = (&st.weather, st.fixed_now.unwrap());
+        assert_eq!((w.code_now(now), w.now_temp(now)), (3, 50));
+        // Two hours on, nothing new since: both by the hour's forecast.
+        assert_eq!((w.code_now(now + 7200), w.now_temp(now + 7200)), (95, 11));
+        assert!(!w.ready(now + 30 * 86400));
+    }
+
+    #[test]
+    fn the_sun_goes_on_past_the_forecast_without_a_step() {
+        // (The days foretold are real ones for a place well off the middle of
+        // its zone, which the days after them have to be worked out for too.)
+        let (mut st, today) = there(&[]);
+        let noon = sky::midnight(today) + 12 * 3600;
+        let offset = (when::local(noon).hour as i64 * 3600) - noon.rem_euclid(86400);
+        st.weather.longitude = Some(offset as f64 / 240.0 - 6.0);
+        for (i, d) in st.weather.daily.iter_mut().enumerate() {
+            let n = today - 1 + i as i32;
+            (d.sunrise, d.sunset) = sky::daylight(n, sky::midnight(n) + 12 * 3600, 41.9, st.weather.longitude.unwrap());
+        }
+        let (last, next) = (sky::sun(&st, today + 9), sky::sun(&st, today + 10));
+        assert!((last.0 - next.0).abs() <= 2 && (last.1 - next.1).abs() <= 2, "{last:?} {next:?}");
+        assert!(last.0 > 6 * 60 && last.1 < 18 * 60);
+    }
 }
