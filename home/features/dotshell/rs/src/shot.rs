@@ -37,6 +37,7 @@ pub mod flicker;
 mod contact;
 mod take;
 mod tour;
+pub mod play;
 
 /// Where a dropdown's icon sits on the demo bar.
 fn icon_x(st: &mut State, text: &mut Text, name: &str) -> Option<f32> {

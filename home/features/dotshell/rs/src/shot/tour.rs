@@ -725,7 +725,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     tell(ms, &format!("a plan comes in: {name}"));
                     let day = sky::day_of(crate::when::now(st));
                     let at = |m: i32| crate::blind::thread::at(day, m);
-                    st.calendar.events.push(crate::calendar::Event { cal: 0, start: at(*from), end: at(*to), all_day: false, title: name.clone(), location: String::new() });
+                    st.calendar.events.push(crate::calendar::Event { cal: 0, start: at(*from), end: at(*to), all_day: false, title: name.clone(), location: String::new(), ..Default::default() });
                     st.calendar.events.sort_by_key(|e| (e.start, !e.all_day));
                     dirty = true;
                 }

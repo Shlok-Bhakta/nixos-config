@@ -119,12 +119,28 @@ pub struct Plan {
     /// days is one plan per day: the first has `first`, the last `last`).
     pub first: bool,
     pub last: bool,
+    /// When it really begins and ends, whatever day it is shown on.
+    pub start: i64,
+    pub end: i64,
+    /// Where the call is, if it is one.
+    pub link: Option<String>,
+    /// Not answered yet, or answered with maybe: drawn hollow.
+    pub unsure: bool,
 }
 
 impl Plan {
     /// The name as the dot font writes it.
     pub fn label(&self) -> String {
         self.title.trim().to_uppercase()
+    }
+    /// A moment (homework due), not a stretch of time.
+    pub fn moment(&self) -> bool {
+        self.end <= self.start
+    }
+    /// Whole minutes from now until it begins, by the clock on the wall of the
+    /// world and not of the room (they differ on two nights a year).
+    pub fn wait(&self, now: &Now) -> i32 {
+        (self.start.div_euclid(60) - now.t.div_euclid(60)) as i32
     }
 }
 
@@ -136,11 +152,18 @@ pub struct Wx {
     pub code: i32,
     /// The forecast temperature at each hour, where it has one.
     pub temps: [Option<f32>; 24],
+    /// Each hour's own sky (WMO code) and its chance of rain or snow, %.
+    pub codes: [Option<i32>; 24],
+    pub chance: [u8; 24],
 }
 
 impl Wx {
     pub fn wet(&self) -> bool {
         wet(self.code)
+    }
+    /// Whether something falls in hour `h` (0-23), likely enough to say so.
+    pub fn falls_in(&self, h: usize) -> bool {
+        self.chance[h] >= 30 && self.codes[h].is_some_and(wet) || self.chance[h] >= 50
     }
     pub fn sunny(&self) -> bool {
         self.code <= 1
@@ -181,6 +204,8 @@ pub struct Day {
     pub wx: Option<Wx>,
     /// Sunrise and sunset, minutes past midnight.
     pub sun: (i32, i32),
+    /// Its plans are known (it lies in what the calendars keep).
+    pub known: bool,
 }
 
 impl Day {
@@ -210,6 +235,10 @@ impl Day {
                 routine: routine.is_some_and(|r| r.contains(&e.title)),
                 first: e.start >= from,
                 last: e.end <= to,
+                start: e.start,
+                end: e.end,
+                link: e.link.clone(),
+                unsure: e.unsure,
             };
             if e.all_day || (e.start <= from && e.end >= to) {
                 all.push(p);
@@ -217,7 +246,7 @@ impl Day {
                 timed.push(p);
             }
         }
-        Day { n, all, timed, wx: weather(st, n), sun: sun(st, n) }
+        Day { n, all, timed, wx: weather(st, n), sun: sun(st, n), known: cal.knows(from, when::now(st)) }
     }
 
     /// The first plan still to start after minute `m`, and one under way.
@@ -229,8 +258,15 @@ impl Day {
     }
 }
 
-/// What comes back week after week: a title on three days or more of the
-/// window the calendars keep.
+/// The next plan to begin after now, on whatever day (within a week), and
+/// that day: tomorrow's first once today is over.
+pub fn coming(st: &State, now: &Now) -> Option<(i32, Plan)> {
+    let first = st.calendar.events.iter().find(|e| !e.all_day && e.start > now.t && e.start < now.t + 7 * 86400)?;
+    let n = day_of(first.start);
+    Day::get(st, n, None).timed.into_iter().find(|p| p.start == first.start).map(|p| (n, p))
+}
+
+/// What comes back week after week.
 pub fn routine(st: &State) -> HashSet<String> {
     let mut seen: std::collections::HashMap<&str, HashSet<i32>> = Default::default();
     for e in st.calendar.events.iter().filter(|e| !e.all_day) {
@@ -245,10 +281,14 @@ fn weather(st: &State, n: i32) -> Option<Wx> {
     let w = &st.weather;
     let (from, to) = (midnight(n), midnight(n + 1));
     let mut temps = [None; 24];
+    let mut hours = [None; 24];
+    let mut chance = [0u8; 24];
     let mut codes = vec![];
     for s in w.hourly.iter().filter(|s| s.t >= from && s.t < to) {
         let h = when::local(s.t).hour as usize;
         temps[h] = Some(s.temp as f32);
+        hours[h] = Some(s.code);
+        chance[h] = s.rain.clamp(0.0, 100.0) as u8;
         if (8..=20).contains(&h) {
             codes.push(s.code);
         }
@@ -265,7 +305,7 @@ fn weather(st: &State, n: i32) -> Option<Wx> {
         let lasting = |c: &i32| codes.iter().filter(|x| *x == c).count() >= 2;
         codes.iter().copied().filter(lasting).max().unwrap_or(3)
     });
-    Some(Wx { hi: hi.round() as i32, lo: lo.round() as i32, code, temps })
+    Some(Wx { hi: hi.round() as i32, lo: lo.round() as i32, code, temps, codes: hours, chance })
 }
 
 /// Sunrise and sunset in minutes: the forecast's, or worked out from the
@@ -400,7 +440,7 @@ mod tests {
 
     #[test]
     fn what_falls() {
-        let day = |d, code: Option<i32>| Day { n: civil(2026, 11, d), all: vec![], timed: vec![], wx: code.map(|code| Wx { hi: 0, lo: 0, code, temps: [None; 24] }), sun: (0, 0) }.falls();
+        let day = |d, code: Option<i32>| Day { n: civil(2026, 11, d), all: vec![], timed: vec![], wx: code.map(|code| Wx { hi: 0, lo: 0, code, temps: [None; 24], codes: [None; 24], chance: [0; 24] }), sun: (0, 0), known: true }.falls();
         assert_eq!(day(4, Some(1)), None);
         assert_eq!(day(4, Some(61)), Some(Falls::Rain));
         assert_eq!(day(4, Some(73)), Some(Falls::Snow));
@@ -412,7 +452,7 @@ mod tests {
 
     #[test]
     fn words() {
-        let p = |from, to| Plan { from, to, title: String::new(), place: String::new(), color: TEXT, routine: false, first: true, last: true };
+        let p = |from, to| Plan { from, to, title: String::new(), place: String::new(), color: TEXT, routine: false, first: true, last: true, start: 0, end: 0, link: None, unsure: false };
         if !CLOCK24 {
             assert_eq!(trange(&p(17 * 60 + 30, 19 * 60)), "5:30-7 PM");
             assert_eq!(trange(&p(11 * 60, 12 * 60 + 30)), "11 AM-12:30 PM");

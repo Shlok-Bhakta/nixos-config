@@ -622,7 +622,7 @@ mod tests {
         }
         fn plan(&mut self, from: i32, to: i32) {
             let day = Now::of(&self.st).day;
-            self.st.calendar.events.push(crate::calendar::Event { cal: 0, start: at(day, from), end: at(day, to), all_day: false, title: "Plan".into(), location: String::new() });
+            self.st.calendar.events.push(crate::calendar::Event { cal: 0, start: at(day, from), end: at(day, to), all_day: false, title: "Plan".into(), location: String::new(), ..Default::default() });
             self.st.calendar.events.sort_by_key(|e| (e.start, !e.all_day));
             self.dirty = true;
         }

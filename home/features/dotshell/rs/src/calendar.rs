@@ -86,7 +86,7 @@ impl Cal {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Event {
     /// Into Calendars::cals.
     pub cal: usize,
@@ -96,6 +96,10 @@ pub struct Event {
     pub all_day: bool,
     pub title: String,
     pub location: String,
+    /// Where the call is, if it is one: an https address.
+    pub link: Option<String>,
+    /// Not answered yet, or answered with maybe.
+    pub unsure: bool,
 }
 
 impl Event {
@@ -128,6 +132,12 @@ impl Calendars {
 
     pub fn color(&self, e: &Event) -> Rgba {
         self.cals.get(e.cal).map_or(OVERLAY1, Cal::color)
+    }
+
+    /// Whether all of the local day from midnight `from` lies in what is kept:
+    /// a day outside may be full of things nobody has looked up.
+    pub fn knows(&self, from: i64, now: i64) -> bool {
+        from >= now - BEHIND && from + 86400 <= now + AHEAD
     }
 
     /// What touches the local day [from, to): all-day first, then by start.
@@ -327,7 +337,7 @@ fn merge(c: &mut Calendars, f: Fetched, online: bool, now: i64) {
             Some(p) => {
                 any = true;
                 c.cals.push(Cal { label: label.or(p.name).unwrap_or_else(fallback), tint, good: now, misses: 0 });
-                c.events.extend(p.events.into_iter().map(|o| Event { cal: i, start: o.start, end: o.end, all_day: o.all_day, title: o.title, location: o.location }));
+                c.events.extend(p.events.into_iter().map(|o| Event { cal: i, start: o.start, end: o.end, all_day: o.all_day, title: o.title, location: o.location, ..Default::default() }));
             }
             None => {
                 let (good, misses) = old_cals.get(i).map_or((0, 0), |c| (c.good, c.misses));
@@ -407,6 +417,7 @@ fn load(c: &mut Calendars, looks: &[(Option<String>, usize)]) {
                         all_day: e[3].as_bool()?,
                         title: e[4].as_str()?.to_string(),
                         location: e[5].as_str().unwrap_or("").to_string(),
+                        ..Default::default()
                     })
                 })
                 .filter(|e| e.cal < n)
@@ -461,8 +472,21 @@ pub fn demo(st: &mut State) {
         let text = format!("BEGIN:VCALENDAR\n{body}END:VCALENDAR\n");
         let p = ics::parse(&text, &local, now - BEHIND, now + AHEAD);
         c.cals.push(Cal { label: label.to_string(), tint: *tint, good: 0, misses: 0 });
-        c.events.extend(p.events.into_iter().map(|o| Event { cal: i, start: o.start, end: o.end, all_day: o.all_day, title: o.title, location: o.location }));
+        c.events.extend(p.events.into_iter().map(|o| Event { cal: i, start: o.start, end: o.end, all_day: o.all_day, title: o.title, location: o.location, ..Default::default() }));
     }
+    c.events.sort_by_key(|e| (e.start, !e.all_day));
+    st.bar.soon = st.calendar.soon(now);
+}
+
+/// One more, from its text (--play).
+pub fn put(st: &mut State, label: &str, text: &str, tint: usize) {
+    let now = when::now(st);
+    let local = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
+    let p = ics::parse(text, &local, now - BEHIND, now + AHEAD);
+    let c = &mut st.calendar;
+    let i = c.cals.len();
+    c.cals.push(Cal { label: label.into(), tint: tint % PALETTE.len(), good: now, misses: 0 });
+    c.events.extend(p.events.into_iter().map(|o| Event { cal: i, start: o.start, end: o.end, all_day: o.all_day, title: o.title, location: o.location, ..Default::default() }));
     c.events.sort_by_key(|e| (e.start, !e.all_day));
     st.bar.soon = st.calendar.soon(now);
 }
@@ -496,7 +520,7 @@ mod tests {
 
     #[test]
     fn failed_calendar_keeps_its_events() {
-        let ev = |cal, start| Event { cal, start, end: start + 60, all_day: false, title: "x".into(), location: String::new() };
+        let ev = |cal, start| Event { cal, start, end: start + 60, all_day: false, title: "x".into(), location: String::new(), ..Default::default() };
         let mut c = Calendars { cals: vec![Cal { label: "A".into(), tint: 0, good: 900, misses: 0 }, Cal { label: "B".into(), tint: 1, good: 900, misses: 0 }], events: vec![ev(0, 10), ev(1, 20)], ..Default::default() };
         let fresh = ics::Parsed { name: Some("Named".into()), events: vec![ics::Occ { start: 30, end: 90, all_day: false, title: "new".into(), location: String::new() }] };
         merge(&mut c, Fetched { looks: vec![(None, 0), (None, 1)], results: vec![Some(fresh), None] }, false, 1000);
