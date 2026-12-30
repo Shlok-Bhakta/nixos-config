@@ -35,8 +35,6 @@ pub struct State {
     pub front: String,
     /// Notifications: held, toasts, quiet, the day's log.
     pub notifs: crate::notifs::Notifs,
-    /// The bar's idle hop: which thing, since when.
-    pub jolt: Option<(usize, std::time::Instant)>,
     /// Our own backlight change, while its echo is still due (ignore readings).
     pub brightness_held: Option<std::time::Instant>,
     /// Hyprland's gaps_out [top, right, bottom, left] (sources::gaps_out).

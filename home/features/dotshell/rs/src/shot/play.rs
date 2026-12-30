@@ -10,6 +10,9 @@ struct Play {
     outs: Vec<Out>,
     bar: crate::bar::BarView,
     view: Option<BlindView>,
+    /// What the shell asked for later, and the note under the bar.
+    wake: Vec<Instant>,
+    tip: Option<crate::tip::TipView>,
     bar_pm: Canvas,
     pm: Option<Canvas>,
     t0: Instant,
@@ -24,6 +27,7 @@ struct Play {
     minute: String,
     frames: [u32; 2],
     worst: f64,
+    last: f64,
     dir: String,
     all: bool,
     trace: bool,
@@ -38,7 +42,7 @@ impl Play {
         let base = crate::when::now(&st);
         st.fixed_now = Some(base);
         let t = Instant::now();
-        Play { st, text: Text::default(), outs: vec![], bar: crate::bar::BarView::new("DEMO".into()), view: None, bar_pm: Canvas::new(w, crate::bar::HEIGHT).unwrap(), pm: None, t0: t, t, base, w, h, at: (0.0, 0.0), held: None, on: None, minute: String::new(), frames: [0; 2], worst: 0.0, dir: dir.into(), all: true, trace: false }
+        Play { st, text: Text::default(), outs: vec![], bar: crate::bar::BarView::new("DEMO".into()), view: None, wake: vec![], tip: None, bar_pm: Canvas::new(w, crate::bar::HEIGHT).unwrap(), pm: None, t0: t, t, base, w, h, at: (0.0, 0.0), held: None, on: None, minute: String::new(), frames: [0; 2], worst: 0.0, last: 0.0, dir: dir.into(), all: true, trace: false }
     }
     fn clock(&mut self) {
         let now = self.base + (self.t - self.t0).as_secs() as i64;
@@ -64,6 +68,7 @@ impl Play {
         } else {
             self.st.blind.floor = crate::blind::view::floor_for(self.h as f32);
             self.st.blind.begin("DEMO", today, pick, now);
+            self.st.blind.first = Some(sky::Now::of(&self.st).first);
             self.view = Some(BlindView::new("DEMO"));
         }
         self.all = true;
@@ -75,13 +80,27 @@ impl Play {
                 Out::Changed => self.all = true,
                 Out::Panel(n, _) => println!("  [out] panel {n}"),
                 Out::Say(s) => println!("  [out] says {s}"),
+                Out::Wake(ms) => self.wake.push(self.t + Duration::from_millis(ms)),
+                Out::Tip(Some((s, x, _))) => {
+                    println!("  [tip] at {x}: {}", s.replace('\n', " / "));
+                    self.tip = Some(crate::tip::TipView::new(s, x, None));
+                }
+                Out::Tip(None) => {
+                    println!("  [tip] gone");
+                    self.tip = None;
+                }
+                Out::Hypr(s) => println!("  [out] hypr {s}"),
+                Out::ClosePanel => println!("  [out] closes what is open"),
                 _ => println!("  [out] something else"),
             }
         }
     }
     fn frame(&mut self) {
         self.clock();
-        let (now, all) = (self.t, std::mem::take(&mut self.all));
+        let now = self.t;
+        let woken = self.wake.iter().any(|w| *w <= now);
+        self.wake.retain(|w| *w > now);
+        let all = std::mem::take(&mut self.all) || woken;
         if self.st.blind.gone() {
             self.st.blind.reset();
             self.view = None;
@@ -95,6 +114,7 @@ impl Play {
         let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut self.outs, now, screen_w: self.w as f32, screen_h: self.h as f32 };
         let took = Instant::now();
         if bar_due {
+            self.bar.size(&mut cx);
             self.bar_pm.clear();
             self.bar.draw(&mut cx, &mut self.bar_pm);
             self.frames[0] += 1;
@@ -111,7 +131,8 @@ impl Play {
                 self.frames[1] += 1;
             }
         }
-        self.worst = self.worst.max(took.elapsed().as_secs_f64() * 1000.0);
+        self.last = took.elapsed().as_secs_f64() * 1000.0;
+        self.worst = self.worst.max(self.last);
         self.heard();
         if self.trace {
             self.state("  ~");
@@ -188,10 +209,9 @@ impl Play {
         let d = |n: i32| { let (y, m, d) = sky::ymd(n); format!("{y}-{:02}-{d:02}", m + 1) };
         let l = crate::when::local(crate::when::now(&self.st));
         println!(
-            "{pre} t={} clock={}-{:02}-{:02} {:02}:{:02} stage={} hem={:.1} open={:.2} sel={} month={}-{:02} week={} unfolded={} drag={} thread={} frames(bar,blind)={:?} slowest={:.1}ms",
+            "{pre} t={} clock={}-{:02}-{:02} {:02}:{:02} stage={} hem={:.1} open={:.2} sel={} scroll={:.0} side={:.2} drag={} thread={} frames(bar,blind)={:?} took={:.1}ms slowest={:.1}ms",
             (self.t - self.t0).as_millis(), l.year, l.month + 1, l.day, l.hour, l.min,
-            ["up", "ruler", "day", "week", "month"][b.stage], b.hem, b.open, d(b.sel), b.month.div_euclid(12), b.month.rem_euclid(12) + 1, b.week,
-            b.unfolded.map_or("-".into(), d), b.drag.is_some(), b.thread.held(), self.frames, self.worst
+            ["up", "ruler", "day", "week", "month"][b.stage], b.hem, b.open, d(b.sel), b.scroll, b.side, b.drag.is_some(), b.thread.held(), self.frames, self.last, self.worst
         );
     }
     fn picture(&mut self, name: &str) {
@@ -202,6 +222,19 @@ impl Play {
             s.draw_canvas(0, TOP as i32, b, &pp, id);
         }
         s.draw_canvas(0, 0, &self.bar_pm, &pp, id);
+        if let Some(v) = &mut self.tip {
+            // (Long there: its coming is not what is looked at.)
+            let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut vec![], now: self.t, screen_w: self.w as f32, screen_h: self.h as f32 };
+            for ms in [0, 600] {
+                cx.now = self.t + Duration::from_millis(ms);
+                let (w, h) = v.size(&mut cx);
+                let Some(mut pm) = Canvas::new(w, h) else { return };
+                v.draw(&mut cx, &mut pm);
+                if ms > 0 {
+                    s.draw_canvas(v.spec().margin.3, TOP as i32 + v.spec().margin.0, &pm, &pp, id);
+                }
+            }
+        }
         save(&mut s, &format!("{}/{name}.png", self.dir));
     }
 }
@@ -321,9 +354,47 @@ pub fn run(script: &str, dir: &str) -> i32 {
             // scroll <dir> [events] [ms apart]: +1 is up; what a wheel or a touchpad sends
             "scroll" => for _ in 0..(n(2) as u32).max(1) {
                 let (x, y) = p.at;
-                if let Some(o) = p.over(x, y) { p.hear(o, Pointer::Swipe { x, y: if o { y } else { y - TOP }, dir: n(1) as i32 }); }
+                if let Some(o) = p.over(x, y) { p.hear(o, Pointer::Scroll { x, y: if o { y } else { y - TOP }, dir: n(1) as i32 }); }
                 p.run((n(3) as u64).max(16));
             },
+            // pan <dx> <dy> [events] [ms apart]: two fingers, which come off at the end
+            "pan" => {
+                let (x, y) = p.at;
+                let Some(o) = p.over(x, y) else { continue };
+                let k = n(3).max(1.0);
+                for _ in 0..k as u32 {
+                    p.hear(o, Pointer::Pan { x, y: if o { y } else { y - TOP }, dx: n(1) / k, dy: n(2) / k, lift: false });
+                    p.run((n(4) as u64).max(16));
+                }
+                p.hear(o, Pointer::Pan { x, y: if o { y } else { y - TOP }, dx: 0.0, dy: 0.0, lift: true });
+            }
+            // set <what> <value>: the bar's facts
+            "set" => {
+                let b = &mut p.st.bar;
+                match a[1] {
+                    "awake" => (b.awake, b.lid, b.plugged) = (n(2) > 0.0, n(2) > 1.0, n(2) > 1.0),
+                    "battery" => b.battery = n(2),
+                    "charging" => b.charging = n(2) > 0.0,
+                    "left" => p.st.machine.battery_time = n(2) as f64,
+                    "muted" => b.muted = n(2) > 0.0,
+                    "wifi" => b.wifi = (n(2) > 0.0).then_some(n(2) as i32),
+                    "privacy" => b.privacy = [n(2), n(3), n(4)].map(|v| v > 0.0),
+                    "stick" => b.stick = n(2) as u8,
+                    "still" => b.still = n(2) as u8,
+                    "spaces" => b.ws = (1..=n(2) as i64).map(|i| crate::bar::Ws { id: i, name: i.to_string(), monitor: "DEMO".into(), urgent: false }).collect(),
+                    "on" => b.active = vec![("DEMO".into(), n(2) as i64)],
+                    // lamp <workspace> <dots> [done|waits|failed]
+                    "lamp" => {
+                        use crate::pilot::{Lamp, Light};
+                        let light = match a.get(4) { Some(&"done") => Some(Light::Done), Some(&"waits") => Some(Light::Waiting), Some(&"failed") => Some(Light::Failed), _ => None };
+                        b.lamps.push(Lamp { space: n(2) as i64, dots: n(3) as u8, light, window: "1".into() });
+                    }
+                    "beads" => b.beads = (0..6).map(|i| (i >= 6 - n(2) as usize).then_some((crate::theme::PINK, false))).collect(),
+                    "gaps" => p.st.gaps_out = [n(2) as i32; 4],
+                    _ => println!("  ?"),
+                }
+                p.all = true;
+            }
             "tick" => { p.all = true; p.run(16); }
             "fetched" => { p.st.calendar.fetched += 60; p.all = true; p.run(16); }
             "trace" => p.trace = a.get(1) != Some(&"off"),

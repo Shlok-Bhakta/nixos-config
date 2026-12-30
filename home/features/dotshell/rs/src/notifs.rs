@@ -155,6 +155,11 @@ impl Notifs {
         l
     }
 
+    /// Those not seen yet, as they come in the list.
+    pub fn unread(&self) -> impl Iterator<Item = &Notif> {
+        self.list().into_iter().filter(|n| self.unread.contains(&n.id))
+    }
+
     /// The bar's bead string: the newest six unread, oldest first, padded in
     /// front with empty places. (tint, critical)
     pub fn beads(&self) -> Vec<Option<(Rgba, bool)>> {

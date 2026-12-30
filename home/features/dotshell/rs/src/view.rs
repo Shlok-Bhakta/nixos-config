@@ -33,9 +33,6 @@ pub enum Pointer {
     /// Two fingers moving on the touchpad: what is under the pointer goes
     /// this far with them (the dropdowns and toasts get no Scroll for it). `lift`: they are off it.
     Pan { x: f32, y: f32, dx: f32, dy: f32, lift: bool },
-    /// Every scroll event's direction, before it adds up to a notch (for the
-    /// blind, which counts gestures); only while the blind is down.
-    Swipe { x: f32, y: f32, dir: i32 },
 }
 
 pub const BTN_LEFT: u32 = 0x110;

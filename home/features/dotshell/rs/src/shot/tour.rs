@@ -405,7 +405,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     // The timer's thread: the ruler's second half, and today's band on the
     // blind (the week's and the day's).
     const RULER: (i32, i32, usize, usize) = (1000, 0, 772, crate::bar::HEIGHT as usize);
-    const BAND: (i32, i32, usize, usize) = (1000, 136, 772, 124);
+    const BAND: (i32, i32, usize, usize) = (1000, 264, 772, 56);
     let mut on_ruler = watch.is_some().then(|| Small::new("the ruler", RULER, 4));
     let mut on_band = watch.is_some().then(|| Small::new("today's band on the blind", BAND, 4));
     st.blind.floor = crate::blind::view::floor_for(H as f32);
@@ -611,6 +611,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     for i in 0..*n as u64 {
                         swipes.push((at + i * gap, *dir));
                     }
+                    // (And off.)
+                    swipes.push((at + *n as u64 * gap, 0));
                 }
                 Do::Key(code, ch, name) => {
                     caption = Some((format!("key {name}"), ms));
@@ -810,15 +812,15 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 evs.push((s, Pointer::Motion(px, py)));
             }
         }
-        // A swipe's events, as the app hands them on: every one (the blind
-        // counts gestures), to the blind or the bar while it is down.
+        // A swipe's events, as the app hands them on: to the blind or the bar while it is down.
         swipes.retain(|&(at, dir)| {
             if at > ms {
                 return true;
             }
             let s = under(px, py);
             if s == Surf::Blind || (s == Surf::Bar && st.blind.monitor.is_some()) {
-                evs.push((s, Pointer::Swipe { x: px, y: py, dir }));
+                // (So many pixels each, as a touchpad says them.)
+                evs.push((s, Pointer::Pan { x: px, y: py, dx: 0.0, dy: dir as f32 * 12.0, lift: dir == 0 }));
             }
             false
         });
@@ -832,7 +834,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                         Pointer::Motion(x, y) => Pointer::Motion(x, y - strip),
                         Pointer::Press { x, y, button } => Pointer::Press { x, y: y - strip, button },
                         Pointer::Release { x, y, button } => Pointer::Release { x, y: y - strip, button },
-                        Pointer::Swipe { x, y, dir } => Pointer::Swipe { x, y: y - strip, dir },
+                        Pointer::Pan { x, y, dx, dy, lift } => Pointer::Pan { x, y: y - strip, dx, dy, lift },
                         e => e,
                     };
                     if let Some((v, _)) = blind.as_mut() {
@@ -1113,7 +1115,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
             }
             if let Some(w) = on_band.as_mut() {
                 for (a, z) in &air {
-                    w.flies((*a, 136, z - a, BAND.3));
+                    w.flies((*a, 264, z - a, BAND.3));
                 }
                 let shown: Vec<_> = blind.iter().map(|b| (&b.1, 0, strip as i32)).collect();
                 w.look(&desk, &shown, asked, finger);

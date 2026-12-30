@@ -499,6 +499,7 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
     let today = sky::day_of(crate::when::now(st));
     let pick = st.calendar.pick.take().map(|(y, m, d)| sky::civil(y, m, d));
     st.blind.begin("DEMO", today, pick, t0);
+    st.blind.first = Some(sky::Now::of(st).first);
     if pick.is_none() {
         st.blind.set_stage(want, t0);
     }
@@ -513,7 +514,7 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
         let turn = |x: &str, pre: &str| x.strip_prefix(pre).and_then(|n| if n.is_empty() { Some(1) } else { n.parse::<i32>().ok() });
         match x {
             "unfold" => st.blind.enter(now),
-            "week" => st.blind.toggle_week(now),
+            "week" => st.blind.set_stage(WEEK, now),
             "up" => st.blind.set_stage(0, now),
             _ => match (turn(x, "next"), turn(x, "prev")) {
                 (Some(n), _) => (0..n).for_each(|_| st.blind.turn(1, now)),

@@ -68,6 +68,8 @@ impl Said {
             return;
         }
         let one = if one.chars().count() > Self::LONG { one.chars().take(Self::LONG - 1).collect::<String>().trim_end().to_string() + "…" } else { one };
+        // (As the bar's clock has it: 9:05.)
+        let time = time.strip_prefix('0').map(String::from).unwrap_or(time);
         // (Said again: that is the one to know of.)
         self.0.retain(|s| s.2 != one);
         self.0.insert(0, (now, time, one));
@@ -280,7 +282,7 @@ impl View for TipView {
     }
 
     fn size(&mut self, cx: &mut Cx) -> (u32, u32) {
-        let st = Style::new(12.0, PEACH).lines(lines(&self.text));
+        let st = Style::new(12.0, TEXT).lines(lines(&self.text));
         let (tw, th) = cx.text.measure(&self.text, st, Some(MAX_W));
         let k = self.grown(cx.now);
         let (w0, h0) = self.changed.map_or((0.0, 0.0), |c| (c.1, c.2));
@@ -319,7 +321,7 @@ impl View for TipView {
         }
         // (Words that need more room come as it is made.)
         let k = self.grown(now);
-        cx.text.draw(&mut layer, x + 12.0, NECK + 8.0, &self.text, Style::new(12.0, PEACH.a(k)).lines(lines(&self.text)), Some(MAX_W));
+        cx.text.draw(&mut layer, x + 12.0, NECK + 8.0, &self.text, Style::new(12.0, TEXT.a(k)).lines(lines(&self.text)), Some(MAX_W));
         let pp = PixmapPaint { opacity, ..Default::default() };
         pm.draw_canvas(0, drop.round() as i32, &layer, &pp, Transform::identity());
     }
@@ -379,7 +381,7 @@ mod tests {
         assert_eq!(s.list(at(14), LATELY).unwrap().lines().count(), Said::MOST);
         // All of them fit on the surface there is.
         let mut text = crate::ui::text::Text::default();
-        let (w, h) = text.measure(&vec!["12:58   ".to_string() + &"w".repeat(Said::LONG); Said::MOST].join("\n"), Style::new(12.0, PEACH).lines(Said::MOST), None);
+        let (w, h) = text.measure(&vec!["12:58   ".to_string() + &"w".repeat(Said::LONG); Said::MOST].join("\n"), Style::new(12.0, TEXT).lines(Said::MOST), None);
         eprintln!("{w} x {h}");
         assert!(h + 16.0 <= ROOM.1 - NECK);
     }

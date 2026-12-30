@@ -585,14 +585,6 @@ fn main() {
         TimeoutAction::ToDuration(Duration::from_millis(150))
     })
     .unwrap();
-    // Every few minutes one thing on the bar gives a little hop.
-    h.insert_source(Timer::from_duration(Duration::from_secs(150)), |_, _, app: &mut App| {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
-        app.st.jolt = Some((n % 97, std::time::Instant::now()));
-        app.dirty_all();
-        TimeoutAction::ToDuration(Duration::from_secs(150 + (n % 150) as u64))
-    })
-    .unwrap();
     // In case a backlight driver stays quiet.
     h.insert_source(Timer::from_duration(Duration::from_secs(60)), move |_, _, app: &mut App| {
         let b = sys.brightness();

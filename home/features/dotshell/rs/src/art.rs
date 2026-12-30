@@ -83,6 +83,11 @@ pub fn spell(s: &str) -> String {
     if lost { out.trim_matches([' ', '-', '|', ':', ',']).to_string() } else { out }
 }
 
+/// The same, for a font that is somewhere else.
+pub fn plain(c: char) -> char {
+    fold(c)
+}
+
 pub fn glyph(c: char) -> [u8; 8] {
     match fold(c) {
         ' ' => [0, 0, 0, 0, 0, 0, 0, 0],
@@ -314,6 +319,21 @@ pub mod bar {
     pub const STICK: &[&str] = &[".###.", ".#.#.", "#####", "#...#", "#...#", "#...#", "#####"];
     /// The settings button: two offset slider knobs.
     pub const GEAR: &[&str] = &[".....##..","#########",".....##..",".........","..##.....","#########","..##....."];
+    /// The battery on the bar: its shell, with room for the charge ('b') a
+    /// dot in from it, and the terminal ('t').
+    pub const CELL: &[&str] = &["########.", "#......#.", "#.bbbb.#t", "#.bbbb.#t", "#.bbbb.#t", "#......#.", "########."];
+    /// Not on any network: the arcs ('a') with a stroke through them.
+    pub const NO_NET: &[&str] = &[
+        ".aaaaa...",
+        "a.....a..",
+        "..aaa....",
+        ".a...a...",
+        "...a..z.z",
+        ".......z.",
+        "......z.z",
+    ];
+    /// Nothing is heard: a loudspeaker and a cross.
+    pub const MUTED: &[&str] = &["...a.....", "..aa.....", "aaaa.z.z.", "aaaa..z..", "aaaa.z.z.", "..aa.....", "...a....."];
     pub const WIFI: &[&str] = &[".aaaaa.", "a.....a", "..bbb..", ".b...b.", "...c..."];
     /// The rune, for inside a ring: the spine, arrows right, arms left.
     pub const BT: &[&str] = &["..#.", "#.##", ".##.", "#.##", "..#."];
@@ -358,7 +378,7 @@ mod tests {
 
     #[test]
     fn bar_icons_fit() {
-        for rows in [bar::CUP, bar::BELL, bar::GEAR] {
+        for rows in [bar::CUP, bar::BELL, bar::GEAR, bar::CELL, bar::NO_NET, bar::MUTED] {
             assert_eq!(rows.len(), 7);
             assert!(rows.iter().all(|r| r.len() == rows[0].len()));
         }

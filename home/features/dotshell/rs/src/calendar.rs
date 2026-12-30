@@ -858,7 +858,7 @@ mod tests {
         eprintln!("a day {:?}", t.elapsed() / 400);
         let t = std::time::Instant::now();
         for n in 0..40 {
-            std::hint::black_box(sky::Day::get(&st, today + n, Some(&sky::routine(&st))));
+            std::hint::black_box(sky::Day::get(&st, today + n, Some(&st.calendar.routine())));
         }
         eprintln!("forty days as shown {:?}", t.elapsed());
     }

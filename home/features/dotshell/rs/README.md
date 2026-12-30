@@ -1,9 +1,10 @@
 # dotshell (Rust)
 
-The whole desktop shell as one native process: the bar, the clock's blind
-(a click on the clock turns the bar into today and hangs a blind under it
-that pulls down notch by notch: the day, the week, the month; pulling the
-now line to the right starts a timer that ends there), two
+The whole desktop shell as one native process: the bar, the clock's curtain
+(a click on the clock turns the bar into today and hangs a curtain under it
+that pulls down over the days: today with the two before it, the week, and on
+through the months; a click on a day opens it at the side; pulling the now
+line to the right starts a timer that ends there), two
 dropdowns (notifications, and settings, whose pages are Wifi (with
 Bluetooth), Sound, Power, Sys, Phone and Body, under quick toggles and
 what's playing), notifications and
@@ -64,7 +65,7 @@ and libvulkan at run time (the Nix package sets the RUNPATH); without it
     dotshell                      run the shell (Hyprland starts it)
     dotshell msg panel toggle Sound | panel toggle Settings | launcher mode emoji | phone answer ...
     dotshell msg idle warn 5 | idle cancel   the pre-lock countdown (hypridle)
-    dotshell msg panel toggle Clock | calendar 2026-12-24   the clock's blind, or its calendar on a day
+    dotshell msg panel toggle Clock | calendar 2026-12-24   the clock's curtain where it was left, or open on a day
     dotshell msg shot             a screenshot you can pick up (src/contact); fails when it cannot, and the bind copies the whole screen with grim
     dotshell msg take             the same, but it films (src/take); again, and it ends. Runs wl-screenrec, or wf-recorder, and ffmpeg
     dotshell msg pick             the loupe: one pixel, and its colour copied; without a dotshell, hyprpicker

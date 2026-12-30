@@ -91,12 +91,16 @@ pub struct Now {
     pub t: i64,
     pub day: i32,
     pub min: i32,
+    /// The hour the days are shown from: 6, or 0 while it is still night (or
+    /// was, when the curtain came down).
+    pub first: i32,
 }
 
 impl Now {
     pub fn of(st: &State) -> Now {
         let t = when::now(st);
-        Now { t, day: day_of(t), min: minute(t) }
+        let min = minute(t);
+        Now { t, day: day_of(t), min, first: st.blind.first.unwrap_or(if min < 360 { 0 } else { 6 }) }
     }
     /// Whether minute `m` of day `n` has gone by.
     pub fn past(&self, n: i32, m: i32) -> bool {
@@ -273,11 +277,6 @@ pub fn coming(st: &State, now: &Now) -> Option<(i32, Plan)> {
     let first = st.calendar.after(now.t).iter().take_while(|e| e.start < now.t + 7 * 86400).find(|e| !e.all_day)?;
     let n = day_of(first.start);
     Day::get(st, n, None).timed.into_iter().find(|p| p.start == first.start).map(|p| (n, p))
-}
-
-/// What comes back week after week.
-pub fn routine(st: &State) -> HashSet<String> {
-    st.calendar.routine()
 }
 
 /// Day n's weather from the hourly forecast (and the day's own code when the
@@ -598,7 +597,7 @@ mod tests {
         // (The two half past ones of an autumn night: an hour apart, with the
         // same minute of the same day.)
         let mut p = shown("Brunch", 4, (4, 600), (4, 660));
-        let now = |t| Now { t, day: 0, min: 90 };
+        let now = |t| Now { t, day: 0, min: 90, first: 6 };
         p.start = 1_793_550_600 + 9 * 3600 + 1800;
         assert_eq!((until(p.wait(&now(1_793_550_600))), until(p.wait(&now(1_793_550_600 + 3600)))), ("IN 9H 30M".into(), "IN 8H 30M".into()));
         // The clock shows whole minutes: so does the wait.

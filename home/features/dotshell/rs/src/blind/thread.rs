@@ -14,7 +14,7 @@
 //
 // It lies on the bar's ruler, and on today's band in the day and the week
 // (one axis for all three). Not in the month: its names are in the bands.
-use super::paint::{d2, d2w, d3, fab, g4, mix, Axis, D2H, DOT, PIT};
+use super::paint::{d2, d2w, d3, fab, g4, mix, D2H, DOT, PIT};
 use super::sky::{self, Day, Now};
 use crate::gfx::Canvas;
 use crate::state::State;
@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 /// The pointer has gone this far: which way it went decides, once, whether
 /// it is the thread that is pulled or the blind.
 const DECIDE: f32 = 6.0;
+/// To pull a new one out of now it has to be meant: this far to the side,
+/// well past the first mark. A click whose hand slips is still a click.
+pub const MEANT: f32 = 20.0;
 /// Either side of the now line, or of the thread's end, takes hold of it.
 pub const GRIP: f32 = 13.0;
 /// The clock's marks, in minutes, and how soon the first one may be.
@@ -46,6 +49,36 @@ const RIPPLE_MS: u64 = 200;
 const SIDE_MS: u32 = 90;
 /// From the end to its label: past the pointer that holds it.
 const GAP: f32 = 21.0;
+
+/// The hours along the bar, for what the bar itself has to know of them.
+pub use super::paint::Axis;
+
+/// One of today's plans as it lies on the bar.
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub x: f32,
+    pub w: f32,
+    pub plan: sky::Plan,
+}
+
+/// Today's plans on a bar `w` wide, in the order they are drawn: the later
+/// one is on top.
+pub fn spots(st: &State, w: f32) -> Vec<Spot> {
+    let now = Now::of(st);
+    let ax = Axis::ruler(w, &now);
+    Day::get(st, now.day, None).timed.into_iter().filter_map(|p| super::paint::span(&p, &ax).map(|(x, w)| Spot { x, w, plan: p })).collect()
+}
+
+/// The spark runs once from now to the next plan each time the blind goes to
+/// another notch: how far it is (0-1), and how bright. One clock for all that
+/// show it, begun with the move, so the bar's and the blind's go side by side.
+/// (It sets off as the ruler has come out, and is done before the frames are.)
+pub fn spark(b: &super::Blind) -> Option<(f32, f32)> {
+    const WAIT: f32 = 0.13;
+    let t = (b.spark()? - WAIT) / (1.0 - WAIT);
+    // (Quick to set off, slow to arrive; and it goes out as it does.)
+    (0.0..1.0).contains(&t).then(|| (crate::view::out_cubic(t).min(0.999), (t * 8.0).min((1.0 - t) * 4.0).min(1.0)))
+}
 
 /// Which way a press on the handle went.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -88,6 +121,8 @@ struct Motion {
     /// The label right of the end, left of it, left of now.
     sides: [Fade<1>; 3],
     side: usize,
+    /// In someone's hand.
+    held: Fade<1>,
     to: Option<i32>,
     text: String,
     color: Rgba,
@@ -117,6 +152,10 @@ pub struct Look {
     ripple: Option<(f32, f32)>,
     text: String,
     sides: [f32; 3],
+    /// How much of it is in someone's hand: only then the bands under the bar
+    /// say how long it is too. (At rest it is written once, on the bar, and
+    /// what stands in the bands is not covered.)
+    held: f32,
     pub veil: f32,
 }
 
@@ -211,12 +250,12 @@ pub fn pull(st: &mut State, x: f32, y: f32) -> Way {
     let Some(h) = st.blind.thread.hold.as_mut() else { return Way::Blind };
     let (dx, dy) = (x - h.x0, y - h.y0);
     if !h.decided {
-        if dx.abs().max(dy.abs()) < DECIDE {
-            return Way::Open;
-        }
-        if dx.abs() <= dy.abs() {
+        if dy.abs() >= DECIDE && dx.abs() <= dy.abs() {
             st.blind.thread.hold = None;
             return Way::Blind;
+        }
+        if dx.abs() < if h.was.is_some() { DECIDE } else { MEANT } {
+            return Way::Open;
         }
         h.decided = true;
     }
@@ -358,6 +397,7 @@ pub fn look(st: &mut State, w: f32, t: Instant) -> Option<Look> {
                 veil: Fade::at([lit], t),
                 sides: std::array::from_fn(|i| Fade::at([if i == k { 1.0 } else { 0.0 }], t)),
                 side: k,
+                held: Fade::at([if held { 1.0 } else { 0.0 }], t),
                 to,
                 text: String::new(),
                 color: PEACH,
@@ -368,6 +408,10 @@ pub fn look(st: &mut State, w: f32, t: Instant) -> Option<Look> {
         }
     };
     let mut wait = |ms: u32| m.until = m.until.max(t + Duration::from_millis(ms as u64));
+    m.held.send([if held { 1.0 } else { 0.0 }], t, 0, SIDE_MS);
+    if m.held.busy(t) {
+        wait(SIDE_MS);
+    }
     if to != m.to {
         let ms = match to {
             _ if held && to.is_some() => STEP_MS,
@@ -411,7 +455,7 @@ pub fn look(st: &mut State, w: f32, t: Instant) -> Option<Look> {
     }
     let ripple = ms(m.ripple, RIPPLE_MS).map(|k| (end + (here as f32 - end) * k, (1.0 - k).sqrt().min(k * 6.0).min(1.0)));
     let sides = std::array::from_fn(|i| m.sides[i].get(t)[0] * veil);
-    Some(Look { now: here, end, color: m.color, lifted: ms(m.click, CLICK_MS).is_some_and(|k| (0.1..0.8).contains(&k)), ripple, text: m.text.clone(), sides, veil })
+    Some(Look { now: here, end, color: m.color, lifted: ms(m.click, CLICK_MS).is_some_and(|k| (0.1..0.8).contains(&k)), ripple, text: m.text.clone(), sides, held: m.held.get(t)[0], veil })
 }
 
 impl Look {
@@ -422,7 +466,7 @@ impl Look {
         let c = self.color;
         let (r, k) = self.ripple.map_or((-1.0, 0.0), |r| r);
         (self.now, self.lifted, &self.text, (c.0, c.1, c.2)).hash(&mut h);
-        [self.end, r, k, self.sides[0], self.sides[1], self.sides[2], self.veil].map(f32::to_bits).hash(&mut h);
+        [self.end, r, k, self.sides[0], self.sides[1], self.sides[2], self.held, self.veil].map(f32::to_bits).hash(&mut h);
         h.finish()
     }
 
@@ -431,13 +475,15 @@ impl Look {
         self.now as f32 * PIT
     }
 
-    /// Where the label is on side `k`, `lw` wide.
+    /// Where the label is on side `k`, `lw` wide. `left`: how far left of now
+    /// what stands there reaches, or, right of now, how far right.
     fn label_x(&self, k: usize, lw: f32, left: f32) -> f32 {
         let end = self.end.round() * PIT + 1.0;
         match k {
+            0 if left > self.now_x() => (end + GAP).max(left + GAP - 4.0),
             0 => end + GAP,
             1 => end - 14.0 - lw,
-            _ => left - 14.0 - lw,
+            _ => left.min(self.now_x()) - 14.0 - lw,
         }
     }
 
@@ -445,11 +491,12 @@ impl Look {
     pub fn reach(&self) -> (f32, f32) {
         let lw = led_text_w(&self.text);
         let x0 = if self.sides[2] > 0.0 { self.now_x() - 200.0 - lw } else { self.now_x() };
-        (x0.max(0.0), self.end.max(self.now as f32) * PIT + GAP + lw + 24.0)
+        // (Past the clock, if that is right of now.)
+        (x0.max(0.0), (self.end * PIT).max(self.now_x() + 132.0) + GAP + lw + 24.0)
     }
 
     /// Drawn along the middle of a band `h` tall; `left`: how far what
-    /// stands at now reaches (the clock, on the bar).
+    /// stands at now reaches (the clock, on the bar), as `label_x` has it.
     pub fn draw(&self, pm: &mut Canvas, h: f32, left: f32) {
         let mid = (h / 2.0 / PIT).floor() * PIT + 1.0;
         let (c0, c1) = (self.now + 1, self.end.ceil() as i32);
@@ -483,11 +530,19 @@ impl Look {
         let lw = if small { d2w(&self.text) } else { led_text_w(&self.text) };
         let th = if small { D2H } else { 27.0 };
         let ty = ((h - th) / 2.0).round();
-        for (k, a) in self.sides.into_iter().enumerate().filter(|(_, a)| *a > 0.01) {
+        let on_bar = h == crate::bar::STRIP as f32;
+        let said = if on_bar { 1.0 } else { self.held };
+        for (k, a) in self.sides.into_iter().map(|a| a * said).enumerate().filter(|(_, a)| *a > 0.01) {
             let x = self.label_x(k, lw, left);
             // (Clear of the hours ticked along the foot.)
             let (y0, y1) = ((ty - 3.0).max(0.0), (ty + th + 3.0).min(h - PIT));
-            crate::ui::rrect(pm, x - 7.0, y0, lw + 13.0, y1 - y0, 6.0, BASE.a(0.95 * a));
+            if on_bar {
+                // (As the clock's, in whole dots: a round one cuts them.)
+                let c = ((x - 1.0) / PIT).round() * PIT;
+                crate::bar::bed(pm, c, c + ((lw + 1.0) / PIT).ceil() * PIT, h, a);
+            } else {
+                crate::ui::rrect(pm, x - 7.0, y0, lw + 13.0, y1 - y0, 6.0, BASE.a(0.95 * a));
+            }
             if small { d2(pm, x, ty, &self.text, self.color.a(a), 2.0) } else { d3(pm, x, ty, &self.text, self.color.a(a), 3.0) };
         }
     }
@@ -611,6 +666,10 @@ mod tests {
             self.cx(|_, view, _, _, cx| view.key(cx, &Key { code, ch: None, ctrl: false, shift: false, alt: false, logo: false }));
             self.dirty = true;
         }
+        fn with_char(&mut self, ch: char) {
+            self.cx(|_, view, _, _, cx| view.key(cx, &Key { ch: Some(ch), ..Default::default() }));
+            self.dirty = true;
+        }
         /// The clock goes on, and the shell's check with it.
         fn later(&mut self, secs: i64) {
             self.st.fixed_now = self.st.fixed_now.map(|t| t + secs);
@@ -650,7 +709,7 @@ mod tests {
     const NOW: i32 = 16 * 60 + 21;
 
     fn clock(min: i32) -> Now {
-        Now { t: 0, day: 0, min }
+        Now { t: 0, day: 0, min, first: 6 }
     }
 
     #[test]
@@ -805,6 +864,50 @@ mod tests {
         }
     }
 
+    /// A click on the now line that slips a little to the side is a click: the
+    /// blind goes up and no timer starts.
+    #[test]
+    fn a_slip_is_a_click() {
+        for slip in [0.0, 3.0, 7.0, 12.0, MEANT - 0.5, -9.0] {
+            let mut r = Rig::new(RULER);
+            let x = r.now_x();
+            r.press(true, x, 18.0);
+            for k in 1..=4 {
+                r.to(x + slip * k as f32 / 4.0, 18.0);
+                assert!(r.look().is_none(), "{slip}");
+            }
+            r.release();
+            assert_eq!((r.end(), r.st.blind.stage), (None, 0), "{slip}");
+        }
+        // One that is there is moved from its first few pixels, as ever.
+        let mut r = Rig::new(RULER);
+        let end = at(Now::of(&r.st).day, 1200);
+        timer::until(&mut r.st, Some(end));
+        r.dirty = true;
+        r.run(20);
+        let x = Axis::ruler(W, &clock(NOW)).x(1200.0) + 1.0;
+        r.press(true, x, 18.0);
+        r.to(x + 8.0, 18.0);
+        assert!(r.st.blind.thread.held());
+        r.release();
+        assert_eq!((r.end(), r.st.blind.stage), (Some(1205), RULER));
+    }
+
+    /// Along the hours is not a click on them, however it ends.
+    #[test]
+    fn a_drag_along_the_hours_does_not_close() {
+        let mut r = Rig::new(RULER);
+        let x = r.now_x() + 250.0;
+        r.press(true, x, 18.0);
+        for k in 0..10 {
+            r.to(x + k as f32 * 9.0, 19.0);
+        }
+        r.release();
+        r.run(60);
+        assert_eq!((r.st.blind.stage, r.end()), (RULER, None));
+        assert!((r.st.blind.hem - STRIP).abs() < 0.5);
+    }
+
     #[test]
     fn sideways_first_is_the_threads_to_the_end() {
         let mut r = Rig::new(RULER);
@@ -813,7 +916,11 @@ mod tests {
         // Not far enough to say: the blind goes with the pointer.
         r.to(x + 2.0, 21.0);
         assert!(r.st.blind.drag.is_some());
+        // Nor is a slip of a few marks: there is no timer yet.
         r.to(x + 7.0, 22.0);
+        r.to(x + MEANT - 1.0, 21.0);
+        assert!(r.st.blind.drag.is_some() && r.look().is_none());
+        r.to(x + MEANT, 22.0);
         assert!(r.st.blind.drag.is_none() && r.st.blind.thread.held());
         for y in [60.0, 200.0, 700.0] {
             r.to(x + 100.0, y);
@@ -826,7 +933,7 @@ mod tests {
 
     #[test]
     fn on_the_blind_too() {
-        for (stage, y) in [(DAY, 190.0), (WEEK, STRIP + 70.0)] {
+        for (stage, y) in [(DAY, 256.0), (WEEK, 256.0)] {
             let mut r = Rig::new(stage);
             let x = r.now_x();
             r.press(false, x, y);
@@ -841,25 +948,26 @@ mod tests {
             r.press(false, x, y);
             assert_eq!(r.st.blind.stage, stage);
             r.release();
-            assert_eq!((r.end(), r.st.blind.stage), (Some(1065), if stage == WEEK { crate::blind::CAL } else { DAY }));
+            assert_eq!((r.end(), r.st.blind.stage), (Some(1065), WEEK));
         }
         // Dropped in mid-pull (Esc), what lies under it is not clicked.
         let mut r = Rig::new(WEEK);
         let x = r.now_x();
-        r.press(false, x, STRIP + 70.0);
-        r.to(x + 60.0, STRIP + 70.0);
+        r.press(false, x, 256.0);
+        r.to(x + 60.0, 256.0);
         r.key(keys::ESC);
-        r.to(x + 90.0, STRIP + 70.0);
+        r.to(x + 90.0, 256.0);
         r.release();
-        assert_eq!((r.st.blind.stage, r.end()), (WEEK, None));
-        // The month comes up under it (a key): let go of.
-        r.press(false, x, STRIP + 70.0);
-        r.to(x + 60.0, STRIP + 70.0);
-        r.key(keys::W);
+        assert_eq!((r.st.blind.stage, r.end()), (0, None));
+        // More of the curtain comes down (a key): it is still in hand.
+        let mut r = Rig::new(WEEK);
+        r.press(false, x, 256.0);
+        r.to(x + 60.0, 256.0);
+        r.with_char('m');
         r.run(60);
-        assert!(!r.st.blind.thread.held());
+        assert!(r.st.blind.thread.held() && r.st.blind.stage == crate::blind::CAL);
         r.release();
-        assert_eq!(r.end(), None);
+        assert!(r.end().is_some());
     }
 
     /// In hand, a timer or none, from 5:05 to 6:20; `f`, and the pointer goes on and lets go.
@@ -885,13 +993,9 @@ mod tests {
     fn whatever_comes_between_it_ends_well() {
         for timer in [false, true] {
             let as_it_was = timer.then_some(1025);
-            // Escape: the thread is let go of, the blind stays.
-            let mut r = midway(timer, |r| r.key(keys::ESC));
-            assert_eq!((r.end(), r.st.blind.stage), (as_it_was, RULER));
-            r.run(60);
-            assert_eq!(r.look().map(|l| l.end), as_it_was.map(|m| col(&Axis::ruler(W, &clock(NOW)), m as f32) as f32));
-            r.key(keys::ESC);
-            assert_eq!(r.st.blind.stage, 0);
+            // Escape: the thread is let go of, and the curtain goes.
+            let r = midway(timer, |r| r.key(keys::ESC));
+            assert_eq!((r.end(), r.st.blind.stage), (as_it_was, 0));
             // The pointer is taken away.
             let r = midway(timer, |r| r.send(Pointer::Leave));
             assert_eq!((r.end(), r.st.blind.stage), (as_it_was, RULER));
@@ -925,6 +1029,8 @@ mod tests {
         r.st.calendar.events.clear();
         let x = r.now_x();
         r.press(true, x, 18.0);
+        r.to(x + 24.0, 18.0);
+        // (Once it is one it may be as short as one likes.)
         r.to(x + 7.0, 18.0);
         assert_eq!(r.look().unwrap().text, "4M");
         r.later(6 * 60);
@@ -1002,13 +1108,16 @@ mod tests {
                 r.look();
                 r.t += Duration::from_secs(1);
                 let l = r.look().unwrap();
-                let clock = crate::bar::on_grid(ax.x(now as f32) - 12.0 - led_text_w("04:21").ceil()) - 9.0;
+                // (Early in the day the clock is right of now.)
+                let at = ax.x(now as f32);
+                let (left, right) = crate::bar::clock_at(&ax, at, "12:00");
+                let clock = if left > at { right } else { left };
                 assert_eq!(l.sides.iter().filter(|a| **a > 0.0).count(), 1);
                 let k = l.sides.iter().position(|a| *a > 0.0).unwrap();
                 let lw = led_text_w(&l.text);
                 let (x0, x1) = (l.label_x(k, lw, clock) - 7.0, l.label_x(k, lw, clock) + lw + 6.0);
                 let now_x = l.now_x();
-                assert!(x0 > 0.0 && x1 < 1772.0 && (x0 > now_x + PIT || x1 <= clock), "{now} {end}: {x0} {x1}");
+                assert!(x0 > 0.0 && x1 < 1772.0 && (x0 > now_x.max(clock) || x1 <= clock.min(now_x)), "{now} {end}: {x0} {x1} {clock}");
                 // Nor over the end of it.
                 assert!(x1 < l.end * PIT || x0 > (l.end + 1.0) * PIT);
             }
@@ -1063,7 +1172,7 @@ mod tests {
                         0..=6 if !r.down => {
                             x = r.end().map_or(r.now_x(), |m| ax.x(m as f32) + 1.0);
                             to = x + 40.0;
-                            let y = [18.0, 18.0, 190.0, STRIP + 70.0][if g.dice(2) == 0 { 0 } else { stage }];
+                            let y = [18.0, 18.0, 256.0, 256.0][if g.dice(2) == 0 { 0 } else { stage }];
                             r.on_bar = y == 18.0;
                             r.down = true;
                             r.send(Pointer::Press { x, y, button: BTN_LEFT });
@@ -1086,7 +1195,7 @@ mod tests {
                 }
                 if r.down && (x - to).abs() > 0.5 {
                     x += (to - x).clamp(-24.0, 24.0);
-                    let y = if r.on_bar { 18.0 } else { [0.0, 0.0, 190.0, STRIP + 70.0][stage] };
+                    let y = if r.on_bar { 18.0 } else { [0.0, 0.0, 256.0, 256.0][stage] };
                     r.send(Pointer::Motion(x, y));
                     finger = true;
                 }
@@ -1109,7 +1218,7 @@ mod tests {
                 g.finger = finger;
                 b.finger = finger;
                 g.look(&big(bar, (1000, 0, 500, 40)), "thread-bar", &r.bar, &[], asked);
-                let y = if stage == WEEK { STRIP as u32 + 52 } else { 160 };
+                let y = 224;
                 if stage != RULER {
                     b.look(&big(face, (1000, y, 500, 64)), "thread-face", &r.view, &[], asked);
                 }

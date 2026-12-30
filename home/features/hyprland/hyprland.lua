@@ -312,7 +312,8 @@ end
 --   SUPER + CTRL + SHIFT + S  record the screen; again, or a click on the bar's sign: end
 --   SUPER + CTRL + W  close window       SUPER + CTRL + F   fullscreen
 --   SUPER + CTRL + T  toggle floating    SUPER + CTRL + Q   lock (like macOS)
---   SUPER + CTRL + N  notifications      SUPER + /          keybind cheatsheet
+--   SUPER + CTRL + N  notifications      SUPER + CTRL + A   calendar (agenda)
+--   SUPER + /         keybind cheatsheet
 --   SUPER + `         scratchpad         SUPER + SHIFT + `  send to scratchpad
 --------------------------------------------------------------------------------
 
@@ -833,6 +834,7 @@ bind(mod("CTRL + F"), hl.dsp.window.fullscreen(), "Windows: Fullscreen")
 bind(mod("CTRL + T"), hl.dsp.window.float({ action = "toggle" }), "Windows: Float")
 bind(mod("CTRL + Q"), hl.dsp.exec_cmd("dotshell-lock"), "Shell: Lock")
 bind(mod("CTRL + N"), hl.dsp.exec_cmd("dotshell msg panel toggle Notif"), "Shell: Notifications")
+bind(mod("CTRL + A"), hl.dsp.exec_cmd("dotshell msg panel toggle Clock"), "Shell: Calendar")
 -- The cheatsheet reads these binds from Hyprland each time it opens.
 bind(mod("slash"), hl.dsp.exec_cmd("dotshell msg cheats toggle"), "Shell: Keybinds")
 bind(mod("CTRL + SHIFT + E"), hl.dsp.exit(), "Shell: Log out")

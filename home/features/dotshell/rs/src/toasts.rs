@@ -448,7 +448,7 @@ mod tests {
         c.st.bar.focused = "A".into();
         c.st.blind.monitor = Some("A".into());
         c.st.blind.floor = 1000.0;
-        for (stage, foot) in [(crate::blind::RULER, 72.0), (crate::blind::DAY, 324.0), (crate::blind::RULER, 72.0), (0, 0.0)] {
+        for (stage, foot) in [(crate::blind::RULER, 80.0), (crate::blind::DAY, 412.0), (crate::blind::RULER, 80.0), (0, 0.0)] {
             c.st.blind.set_stage(stage, c.now);
             let mut was = top(&c);
             for _ in 0..60 {
@@ -466,9 +466,9 @@ mod tests {
         assert!(c.view.is_none());
         c.st.blind.set_stage(crate::blind::RULER, c.now);
         c.run(2);
-        assert_eq!(top(&c), 72.0);
+        assert_eq!(top(&c), 80.0);
         c.run(60);
-        assert_eq!(top(&c), 72.0);
+        assert_eq!(top(&c), 80.0);
     }
 
     #[test]

@@ -197,6 +197,8 @@ pub struct App {
     pub asked: Option<(Instant, std::os::unix::net::UnixStream, crate::contact::What)>,
     pub shot: Option<crate::contact::capture::Shot>,
     pub shots: u32,
+    /// The clock's blind has the keyboard (`blind_keys`).
+    blind_keys: bool,
     /// When something was closed last that Hyprland fades out by itself.
     pub hushed: Option<Instant>,
     /// What the key list came over; and it shows that page's keys, not all.
@@ -287,6 +289,7 @@ impl App {
             asked: None,
             shot: None,
             shots: 0,
+            blind_keys: false,
             hushed: None,
             back: None,
             child: None,
@@ -509,8 +512,9 @@ impl App {
                 None if b.stage > 0 => b.set_stage(0, now),
                 None => b.set_stage(crate::blind::RULER, now),
             }
-            if self.st.blind.stage > 0 && self.grab.as_ref().map_or(true, |g| g.1 != Kind::Blind) {
-                self.grab_for(Kind::Blind);
+            // (With a dropdown there since it began to roll up, in its place.)
+            if self.st.blind.stage > 0 {
+                self.close_kind(Kind::Panel);
             }
             self.dirty_all();
             return;
@@ -524,12 +528,56 @@ impl App {
         self.st.blind.floor = crate::blind::view::floor_for(h);
         let today = sky::day_of(crate::when::now(&self.st));
         self.st.blind.begin(monitor, today, pick, now);
+        // (The hours it begins with are those it keeps while it is down.)
+        self.st.blind.first = Some(sky::Now::of(&self.st).first);
         // Fresh plans and weather for the days it shows.
         crate::weather::refresh(&mut self.st);
         crate::calendar::opened(&mut self.st);
         self.open(Kind::Blind, output, Box::new(crate::blind::view::BlindView::new(monitor)));
         self.grab_for(Kind::Blind);
+        // (A new surface is given it as it comes.)
+        self.blind_keys = true;
         self.dirty_all();
+    }
+
+    /// The blind by its key: down to the notch it was left at, not to the bar's
+    /// hours alone as with a click on the clock.
+    fn blind_key(&mut self, monitor: &str) {
+        let (on, was) = (self.st.blind.on(monitor), self.st.blind.stage);
+        if on && was > 0 {
+            return self.toggle_blind(monitor, None);
+        }
+        self.toggle_blind(monitor, None);
+        if self.st.blind.on(monitor) && self.st.blind.stage > 0 {
+            self.st.blind.set_stage(self.st.blind.last.clamp(crate::blind::DAY, crate::blind::CAL), Instant::now());
+        }
+    }
+
+    /// The keyboard goes back to the window the moment the blind starts to roll
+    /// up, not when it is up: one types on at once. Down again on the way, it
+    /// takes it again, and to ask for it is not enough (as in `listen`).
+    fn blind_keys(&mut self) {
+        let down = self.st.blind.monitor.is_some() && self.st.blind.stage > 0;
+        if std::mem::replace(&mut self.blind_keys, down) == down {
+            return;
+        }
+        if !down {
+            if let Some((g, _)) = self.grab.take_if(|g| g.1 == Kind::Blind) {
+                g.destroy();
+            }
+        }
+        use KeyboardInteractivity::{Exclusive, None as Not, OnDemand};
+        let asks: &[KeyboardInteractivity] = if down { &[Not, Exclusive, OnDemand] } else { &[Not] };
+        let Some(w) = self.wins.iter_mut().find(|w| w.kind == Kind::Blind) else { return };
+        for k in asks {
+            w.layer.set_keyboard_interactivity(*k);
+            w.layer.commit();
+            w.spec.keyboard = *k;
+        }
+        if down {
+            self.grab_for(Kind::Blind);
+        }
+        self.flush();
     }
 
     /// After a big surface goes: give back its buffers, its glyphs and the
@@ -627,6 +675,7 @@ impl App {
 
     /// Draws every surface that needs it.
     pub fn render(&mut self) {
+        self.blind_keys();
         let now = Instant::now();
         stats::tick(now);
         let mut outs = vec![];
@@ -654,7 +703,11 @@ impl App {
             // Placement and size first; a change waits for the compositor's configure.
             // Size before spec: sizing is where a view works out its placement.
             let want = w.view.size(&mut cx);
-            let spec = w.view.spec();
+            let mut spec = w.view.spec();
+            if w.kind == Kind::Blind {
+                // (The view knows of it a frame later, and would undo it.)
+                spec.keyboard = w.spec.keyboard;
+            }
             if spec != w.spec {
                 apply_spec(&w.layer, &spec);
                 w.spec = spec;
@@ -986,7 +1039,8 @@ impl App {
             return;
         }
         let Some(name) = crate::panels::resolve(name, &self.st) else { return };
-        self.close_kind(Kind::Blind);
+        // (Up it goes behind the dropdown; it is not snatched away.)
+        self.roll_up();
         let was = self.st.open.clone();
         // Turning the page keeps the card where it hangs.
         let paging = was.as_ref().map_or(false, |o| o.monitor == monitor && crate::panels::settings_page(&o.panel).is_some() && crate::panels::settings_page(&name).is_some());
@@ -1080,7 +1134,9 @@ impl App {
             self.paste();
             return;
         }
-        if let Some(i) = self.win_of(&s).filter(|&i| !self.wins[i].kind.left()) {
+        // (What is typed while the blind rolls up is not meant for it.)
+        let up = self.st.blind.stage == 0;
+        if let Some(i) = self.win_of(&s).filter(|&i| !self.wins[i].kind.left() && !(up && self.wins[i].kind == Kind::Blind)) {
             self.to_view(i, |v, cx| v.key(cx, &k));
         }
     }
@@ -1171,6 +1227,7 @@ impl App {
         let w: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
         let focused = self.st.bar.focused.clone();
         match w.as_slice() {
+            ["panel", "toggle", name] if crate::panels::resolve(name, &self.st).as_deref() == Some("Clock") => self.blind_key(&focused),
             ["panel", "toggle", name] => self.toggle_panel(name, &focused, -1.0),
             ["panel", "close"] => {
                 self.close_kind(Kind::Panel);
@@ -1353,7 +1410,7 @@ impl App {
             Some(Back::Launcher(m)) => self.launcher(Some(m.name())),
             Some(Back::Panel(name, monitor, x)) => self.toggle_panel(&name, &monitor, x),
             Some(Back::Blind(monitor, stage, day)) => {
-                self.toggle_blind(&monitor, (stage == crate::blind::CAL).then_some(day));
+                self.toggle_blind(&monitor, Some(day));
                 self.st.blind.set_stage(stage, Instant::now());
             }
             None => {}
@@ -1582,13 +1639,16 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button, .. } => Pointer::Release { x, y, button },
                 PointerEventKind::Axis { vertical, horizontal, source, .. } => {
-                    // Two fingers: cards, toasts and lists go with them, to the pixel.
+                    // Two fingers: cards, toasts and lists go with them, to the pixel
+                    // (and the bar takes a whole swipe for one step).
                     // (Scrolling is the other way about: what is under the
                     // pointer moves by minus the axis.)
                     let kind = self.wins[i].kind;
                     let finger = source == Some(wl_pointer::AxisSource::Finger);
                     let lift = horizontal.stop || vertical.stop;
-                    if matches!(kind, Kind::Panel | Kind::Toasts) && (finger || lift) {
+                    // (The curtain too, and the bar it hangs from: a step a swipe there.)
+                    let curtain = kind == Kind::Blind || kind == Kind::Bar;
+                    if (curtain || matches!(kind, Kind::Panel | Kind::Toasts)) && (finger || lift) {
                         let (dx, dy) = (-horizontal.absolute as f32, -vertical.absolute as f32);
                         self.to_view(i, |v, cx| v.pointer(cx, &Pointer::Pan { x, y, dx, dy, lift }));
                         continue;
@@ -1596,11 +1656,6 @@ impl PointerHandler for App {
                     // One step per wheel notch, however the device chops it up.
                     // Qt's angleDelta: a notch is 120, a continuous step of 10 is a notch too.
                     let v = if vertical.discrete != 0 { vertical.discrete as f64 * 120.0 } else { vertical.absolute * 12.0 };
-                    // The blind counts gestures, so it hears every event.
-                    if v != 0.0 && (kind == Kind::Blind || (kind == Kind::Bar && self.st.blind.monitor.is_some())) {
-                        let dir = if v < 0.0 { 1 } else { -1 };
-                        self.to_view(i, |v, cx| v.pointer(cx, &Pointer::Swipe { x, y, dir }));
-                    }
                     self.turned -= v;
                     let mut dir = 0;
                     while self.turned.abs() >= 120.0 {
@@ -1713,6 +1768,11 @@ impl App {
     fn start_repeat(&mut self, k: Key) {
         // Modifiers and Escape/Enter do not repeat.
         if self.kbd.rate <= 0 || matches!(k.code, 1 | 28 | 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
+            return;
+        }
+        // On the curtain only what goes from day to day does.
+        let curtain = self.key_on.as_ref().and_then(|s| self.win_of(s)).is_some_and(|i| self.wins[i].kind == Kind::Blind);
+        if curtain && !crate::blind::repeats(&k) {
             return;
         }
         // Nor does what is switched on and off by one: on the frozen screens

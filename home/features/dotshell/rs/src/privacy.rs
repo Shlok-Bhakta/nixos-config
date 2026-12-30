@@ -336,8 +336,9 @@ pub const SCREEN: &[&str] = &["#######", "#.....#", "#.....#", "#.....#", "#####
 /// Screen first (the loudest), then camera, then microphone; screen red,
 /// the others peach, each glowing a little more than the bar's icons.
 fn shown(on: [bool; 3]) -> Vec<(&'static [&'static str], crate::ui::draw::Rgba)> {
-    use crate::theme::{PEACH, RED};
-    [(on[2], SCREEN, RED), (on[1], CAMERA, PEACH), (on[0], MIC, PEACH)].into_iter().filter(|t| t.0).map(|t| (t.1, t.2)).collect()
+    // (Red all of them: orange on the bar is for what wants you.)
+    use crate::theme::RED;
+    [(on[2], SCREEN, RED), (on[1], CAMERA, RED), (on[0], MIC, RED)].into_iter().filter(|t| t.0).map(|t| (t.1, t.2)).collect()
 }
 
 /// Two dark LED columns between glyphs, keeping them on one dot grid.
