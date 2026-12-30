@@ -261,18 +261,14 @@ impl Day {
 /// The next plan to begin after now, on whatever day (within a week), and
 /// that day: tomorrow's first once today is over.
 pub fn coming(st: &State, now: &Now) -> Option<(i32, Plan)> {
-    let first = st.calendar.events.iter().find(|e| !e.all_day && e.start > now.t && e.start < now.t + 7 * 86400)?;
+    let first = st.calendar.after(now.t).iter().take_while(|e| e.start < now.t + 7 * 86400).find(|e| !e.all_day)?;
     let n = day_of(first.start);
     Day::get(st, n, None).timed.into_iter().find(|p| p.start == first.start).map(|p| (n, p))
 }
 
 /// What comes back week after week.
 pub fn routine(st: &State) -> HashSet<String> {
-    let mut seen: std::collections::HashMap<&str, HashSet<i32>> = Default::default();
-    for e in st.calendar.events.iter().filter(|e| !e.all_day) {
-        seen.entry(e.title.as_str()).or_default().insert(day_of(e.start));
-    }
-    seen.into_iter().filter(|(_, d)| d.len() >= 3).map(|(t, _)| t.to_string()).collect()
+    st.calendar.routine()
 }
 
 /// Day n's weather from the hourly forecast (and the day's own code when the

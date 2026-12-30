@@ -1,6 +1,7 @@
 // Local dates and times, as JavaScript's Date gives them: months from 0,
 // days of the week from Sunday, and out-of-range fields rolling over.
 use crate::state::State;
+use jiff::tz::TimeZone;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tm {
@@ -40,6 +41,41 @@ pub fn make(year: i32, month: i32, day: i32, hour: i32) -> i64 {
         tm.tm_isdst = -1;
         libc::mktime(&mut tm) as i64
     }
+}
+
+/// The zone this machine is in, for what counts days somewhere else too (ics.rs).
+pub fn zone() -> TimeZone {
+    TimeZone::try_system().unwrap_or(TimeZone::UTC)
+}
+
+/// The machine is in another zone than when last asked: which, and which now.
+/// A running program goes by the zone it began in; asked with the clock's
+/// check, this has it read the new one (a look at one file otherwise).
+pub fn rezoned() -> Option<(TimeZone, TimeZone)> {
+    use std::os::unix::fs::MetadataExt;
+    type Known = ((u64, u64, i64), TimeZone);
+    static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+    extern "C" {
+        fn tzset();
+    }
+    // (Its own zone, given in TZ, is nobody else's to change.)
+    let m = std::fs::metadata("/etc/localtime").ok().filter(|_| std::env::var_os("TZ").is_none())?;
+    let is = (m.dev(), m.ino(), m.mtime());
+    let mut known = KNOWN.lock().ok()?;
+    if known.as_ref().is_some_and(|k| k.0 == is) {
+        return None;
+    }
+    if known.is_some() {
+        // (musl looks again only when it is told another name; this is one for
+        // the same file, whoever happens to read it meanwhile.)
+        std::env::set_var("TZ", ":/etc/localtime");
+        unsafe { tzset() };
+        std::env::remove_var("TZ");
+        unsafe { tzset() };
+        jiff::tz::reset_system_time_zone_cache();
+    }
+    let was = known.replace((is, zone()))?;
+    Some((was.1, zone())).filter(|(a, b)| a != b)
 }
 
 /// "yyyy-MM-dd" of a moment.
