@@ -66,9 +66,10 @@ pub fn rezoned() -> Option<(TimeZone, TimeZone)> {
         return None;
     }
     if known.is_some() {
-        // (musl looks again only when it is told another name; this is one for
-        // the same file, whoever happens to read it meanwhile.)
-        std::env::set_var("TZ", ":/etc/localtime");
+        // (libc looks again only when it is told another name: this is one for
+        // the same file, whoever happens to read it meanwhile. A colon before
+        // it is none to glibc.)
+        std::env::set_var("TZ", "/etc/../etc/localtime");
         unsafe { tzset() };
         std::env::remove_var("TZ");
         unsafe { tzset() };
@@ -111,4 +112,31 @@ pub fn hash(s: &str) -> u32 {
         h = (h ^ c as u32).wrapping_mul(16777619);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Moves the machine, so only where /etc is one of its own:
+    /// bwrap --bind / / --dev /dev --tmpfs /etc --setenv DOTSHELL_MOVE 1 <tests> --ignored another_zone
+    #[test]
+    #[ignore]
+    fn another_zone_is_noticed_while_running() {
+        if std::env::var_os("DOTSHELL_MOVE").is_none() {
+            return;
+        }
+        let to = |z: &str| {
+            let _ = std::fs::remove_file("/etc/localtime");
+            std::os::unix::fs::symlink(format!("/usr/share/zoneinfo/{z}"), "/etc/localtime").unwrap();
+        };
+        let t = 1_796_403_600; // 4 December 2026, 5 PM in London
+        to("America/Chicago");
+        assert_eq!((local(t).hour, rezoned().is_none(), rezoned().is_none()), (11, true, true));
+        to("Asia/Tokyo");
+        let (was, is) = rezoned().expect("it moved");
+        assert_eq!((was.iana_name(), is.iana_name()), (Some("America/Chicago"), Some("Asia/Tokyo")));
+        assert_eq!((local(t).day, local(t).hour, make(2026, 11, 5, 2)), (5, 2, t));
+        assert!(rezoned().is_none() && std::env::var_os("TZ").is_none());
+    }
 }

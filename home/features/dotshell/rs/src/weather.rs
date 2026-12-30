@@ -317,7 +317,7 @@ pub fn demo(st: &mut State) {
     w.hourly = sample;
     w.now_code = 3;
     w.fetched_at = now;
-    // (Where noon is at two minutes to twelve then: the made-up days join on.)
+    // (Its days after these: by the middle of the time zone.)
     (w.latitude, w.longitude) = (Some(35.0), None);
     w.status = Status::Ok;
     w.demo = true;
