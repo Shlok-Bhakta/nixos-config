@@ -1424,7 +1424,9 @@ impl BarView {
                 self.point(cx, Some(x));
             }
             Pointer::Leave => {
-                (self.pointer, self.hushed) = (None, None);
+                // (Hushed it stays: the blind coming down takes the pointer
+                // away for a moment, and brings it back where it lies.)
+                self.pointer = None;
                 // (A pointer that is held does not leave: it was taken away.)
                 if std::mem::take(&mut self.threading) {
                     cx.st.blind.thread.drop();
@@ -1899,6 +1901,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A click on the clock is no question, also when the blind that comes
+    /// takes the pointer away for a moment; going on from there is one.
+    #[test]
+    fn nothing_is_said_over_what_was_clicked() {
+        let mut d = Desk::real();
+        crate::calendar::demo(&mut d.st);
+        d.click(960.0);
+        d.outs.clear();
+        d.hear(Pointer::Leave);
+        d.hear(Pointer::Enter(960.0, 10.0));
+        d.run(900);
+        let said = |d: &Desk| d.outs.iter().any(|o| matches!(o, Out::Tip(Some(_))));
+        assert!(!said(&d));
+        let x = d.mid(&Act::Plan(d.bar.spots.len() - 1));
+        d.hear(Pointer::Motion(x, 10.0));
+        d.run(900);
+        assert!(said(&d));
     }
 
     /// Ends to ends there is something to hit, the ends' own even in the

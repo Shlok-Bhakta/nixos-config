@@ -2186,6 +2186,8 @@ mod stats {
         cpu: f64,
         draw: Duration,
         draws: u64,
+        /// The longest of them.
+        worst: Duration,
         shown: Vec<(Kind, u64)>,
     }
 
@@ -2222,9 +2224,10 @@ mod stats {
             let shown: Vec<String> = s.shown.iter().map(|(k, n)| format!("{k:?} {:.1}/s", *n as f64 / dt)).collect();
             #[allow(unused_mut)]
             let mut line = format!(
-                "dotshell stats: cpu {:.1}%, view.draw {:.3} ms x{} ({})",
+                "dotshell stats: cpu {:.1}%, view.draw {:.3} ms (worst {:.1}) x{} ({})",
                 (cpu - s.cpu) / dt * 100.0,
                 s.draw.as_secs_f64() * 1000.0 / s.draws.max(1) as f64,
+                s.worst.as_secs_f64() * 1000.0,
                 s.draws,
                 shown.join(", ")
             );
@@ -2241,6 +2244,7 @@ mod stats {
         S.with(|s| {
             let mut s = s.borrow_mut();
             s.draw += d;
+            s.worst = s.worst.max(d);
             s.draws += 1;
         });
     }
