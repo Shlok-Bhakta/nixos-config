@@ -4,7 +4,9 @@
 // times, RRULE (DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL, COUNT, UNTIL,
 // BYDAY, BYMONTHDAY, BYMONTH, BYSETPOS, WKST), RDATE, EXDATE, moved or
 // cancelled instances (RECURRENCE-ID) and cancelled events. Zones come from
-// the system's zoneinfo by IANA name; VTIMEZONE blocks are not read.
+// the system's zoneinfo by IANA name, or by the name Windows has for them;
+// VTIMEZONE blocks are not read. Where a call is, is found (only at the few
+// places calls are held at), and what whoever's calendar it is has answered.
 //
 // Pure: no I/O, the local zone passed in, so the tests can pin it.
 use jiff::tz::TimeZone;
@@ -19,6 +21,10 @@ pub struct Occ {
     pub all_day: bool,
     pub title: String,
     pub location: String,
+    /// Where the call is, if it is one: an https address.
+    pub link: Option<String>,
+    /// Tentative, or not answered yet, or answered with maybe.
+    pub unsure: bool,
 }
 
 pub struct Parsed {
@@ -252,10 +258,273 @@ fn duration(s: &str) -> Option<i64> {
     Some(if neg { -total } else { total })
 }
 
+// ---- where a call is -------------------------------------------------------------
+
+/// The address, if it is one at which calls are held: https, and the host one
+/// of theirs to the letter ("zoom.us.example.com" is somebody else's, as is
+/// whatever follows an @). `any`: any page there, not only those that are a
+/// call (their help and settings are linked in every invitation).
+fn call(url: &str, any: bool) -> Option<String> {
+    let url = url.trim();
+    let rest = url.get(..8).filter(|h| h.eq_ignore_ascii_case("https://")).map(|_| &url[8..])?;
+    if url.len() > 2000 || rest.chars().any(|c| !c.is_ascii_graphic() || "\\\"'<>`{}|^".contains(c)) {
+        return None;
+    }
+    let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let host = host.strip_suffix(":443").unwrap_or(host).to_ascii_lowercase();
+    if !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        return None;
+    }
+    let under = |d: &str| host.strip_suffix(d).is_some_and(|h| h.is_empty() || h.ends_with('.'));
+    let low = path.to_ascii_lowercase();
+    let first = low.trim_start_matches('/').split(['/', '?', '#']).next().unwrap_or("");
+    let is = if host == "meet.google.com" {
+        // abc-defg-hij
+        first == "lookup" || first.split('-').map(str::len).eq([3, 4, 3])
+    } else if under("zoom.us") || under("zoomgov.com") {
+        ["j", "my", "w", "s", "wc"].contains(&first)
+    } else if ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft", "teams.microsoft.us", "gov.teams.microsoft.us", "dod.teams.microsoft.us"].contains(&host.as_str()) {
+        first == "meet" || low.starts_with("/l/meetup-join/")
+    } else if under("webex.com") {
+        ["/meet/", "/join/", "/j.php", "/wbxmjs/", "/m/"].iter().any(|p| low.contains(p))
+    } else {
+        return None;
+    };
+    (is || any).then(|| format!("https://{host}{path}"))
+}
+
+/// The first call in some text, and where in it that stands.
+fn call_in(text: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let low = text.to_ascii_lowercase();
+    low.match_indices("https://").find_map(|(a, _)| {
+        let end = text[a..].find(|c: char| !c.is_ascii_graphic() || "\\\"'<>`{}|^()[],".contains(c)).map_or(text.len(), |n| a + n);
+        let url = text[a..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
+        // (Invitations written as a web page have their & spelled out.)
+        call(&url.replace("&amp;", "&"), false).map(|l| (a..a + url.len(), l))
+    })
+}
+
+/// A place without the address of the call: nothing, if it was only that.
+fn place(location: &str) -> String {
+    let mut s = location.to_string();
+    while let Some((at, _)) = call_in(&s) {
+        s.replace_range(at, " ");
+    }
+    if s.len() == location.len() {
+        return s;
+    }
+    let s = s.replace("( )", " ").replace("< >", " ").replace("[ ]", " ");
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ").replace(" ,", ",").replace(" ;", ";");
+    s.trim_matches(|c: char| c.is_whitespace() || ",;:-|/".contains(c)).to_string()
+}
+
+// ---- whose calendar it is ----------------------------------------------------------
+
+/// What someone invited has said.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Said {
+    No,
+    Maybe,
+    Nothing,
+    /// Yes, or it is not known.
+    Yes,
+}
+
+fn address(value: &str) -> Option<String> {
+    let v = value.trim();
+    let a = if v.get(..7).is_some_and(|m| m.eq_ignore_ascii_case("mailto:")) { &v[7..] } else { v }.to_ascii_lowercase();
+    a.split_once('@').is_some_and(|(u, h)| !u.is_empty() && h.contains('.') && !a.contains(char::is_whitespace)).then_some(a)
+}
+
+/// (A calendar made beside one's own: nobody's address.)
+fn nobody(a: &str) -> bool {
+    a.ends_with("calendar.google.com") || a.contains('#')
+}
+
+/// Whose calendar this is, as one invited: `told` by its address, or its name
+/// is one (as that of Google's first calendar), or the only one who is in
+/// every meeting there, whoever called it. None if that is not certain:
+/// a wrong guess would hide a meeting for what somebody else answered.
+fn owner(raws: &[Raw], told: Option<&str>, name: Option<&str>) -> Option<String> {
+    if let Some(a) = told.and_then(address).or_else(|| name.and_then(address)).filter(|a| !nobody(a)) {
+        return Some(a);
+    }
+    let mut meetings: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut callers = HashSet::new();
+    for r in raws.iter().filter(|r| !r.invited.is_empty()) {
+        let Some(o) = r.organizer.as_deref().filter(|o| !nobody(o)) else { continue };
+        callers.insert(o);
+        meetings.entry(&r.uid).or_default().extend(r.invited.iter().map(|i| i.0.as_str()));
+    }
+    if meetings.len() < 3 || callers.len() < 2 {
+        return None;
+    }
+    let mut all = meetings.into_values();
+    let mut common = all.next()?;
+    for m in all {
+        common.retain(|a| m.contains(a));
+    }
+    let mut common = common.into_iter();
+    common.next().filter(|_| common.next().is_none()).map(String::from)
+}
+
+/// "Canceled: Design review", as Outlook leaves them standing.
+fn called_off(title: &str) -> bool {
+    ["canceled:", "cancelled:"].iter().any(|w| title.get(..w.len()).is_some_and(|t| t.eq_ignore_ascii_case(w)))
+}
+
 // ---- zones -----------------------------------------------------------------------
+
+/// What Windows (so Outlook) calls the zones, as Unicode's CLDR has it. Its
+/// "Standard" is a name: summer time is meant with it.
+const WINDOWS: &[(&str, &str)] = &[
+    ("Dateline Standard Time", "Etc/GMT+12"),
+    ("UTC-11", "Etc/GMT+11"),
+    ("Aleutian Standard Time", "America/Adak"),
+    ("Hawaiian Standard Time", "Pacific/Honolulu"),
+    ("Marquesas Standard Time", "Pacific/Marquesas"),
+    ("Alaskan Standard Time", "America/Anchorage"),
+    ("UTC-09", "Etc/GMT+9"),
+    ("Pacific Standard Time (Mexico)", "America/Tijuana"),
+    ("UTC-08", "Etc/GMT+8"),
+    ("Pacific Standard Time", "America/Los_Angeles"),
+    ("US Mountain Standard Time", "America/Phoenix"),
+    ("Mountain Standard Time (Mexico)", "America/Mazatlan"),
+    ("Mountain Standard Time", "America/Denver"),
+    ("Yukon Standard Time", "America/Whitehorse"),
+    ("Central America Standard Time", "America/Guatemala"),
+    ("Central Standard Time", "America/Chicago"),
+    ("Easter Island Standard Time", "Pacific/Easter"),
+    ("Central Standard Time (Mexico)", "America/Mexico_City"),
+    ("Canada Central Standard Time", "America/Regina"),
+    ("SA Pacific Standard Time", "America/Bogota"),
+    ("Eastern Standard Time (Mexico)", "America/Cancun"),
+    ("Eastern Standard Time", "America/New_York"),
+    ("Haiti Standard Time", "America/Port-au-Prince"),
+    ("Cuba Standard Time", "America/Havana"),
+    ("US Eastern Standard Time", "America/Indiana/Indianapolis"),
+    ("Turks And Caicos Standard Time", "America/Grand_Turk"),
+    ("Paraguay Standard Time", "America/Asuncion"),
+    ("Atlantic Standard Time", "America/Halifax"),
+    ("Venezuela Standard Time", "America/Caracas"),
+    ("Central Brazilian Standard Time", "America/Cuiaba"),
+    ("SA Western Standard Time", "America/La_Paz"),
+    ("Pacific SA Standard Time", "America/Santiago"),
+    ("Newfoundland Standard Time", "America/St_Johns"),
+    ("Tocantins Standard Time", "America/Araguaina"),
+    ("E. South America Standard Time", "America/Sao_Paulo"),
+    ("SA Eastern Standard Time", "America/Cayenne"),
+    ("Argentina Standard Time", "America/Argentina/Buenos_Aires"),
+    ("Greenland Standard Time", "America/Nuuk"),
+    ("Montevideo Standard Time", "America/Montevideo"),
+    ("Magallanes Standard Time", "America/Punta_Arenas"),
+    ("Saint Pierre Standard Time", "America/Miquelon"),
+    ("Bahia Standard Time", "America/Bahia"),
+    ("UTC-02", "Etc/GMT+2"),
+    ("Mid-Atlantic Standard Time", "Etc/GMT+2"),
+    ("Azores Standard Time", "Atlantic/Azores"),
+    ("Cape Verde Standard Time", "Atlantic/Cape_Verde"),
+    ("Coordinated Universal Time", "Etc/UTC"),
+    ("GMT Standard Time", "Europe/London"),
+    ("Greenwich Standard Time", "Atlantic/Reykjavik"),
+    ("Sao Tome Standard Time", "Africa/Sao_Tome"),
+    ("Morocco Standard Time", "Africa/Casablanca"),
+    ("W. Europe Standard Time", "Europe/Berlin"),
+    ("Central Europe Standard Time", "Europe/Budapest"),
+    ("Romance Standard Time", "Europe/Paris"),
+    ("Central European Standard Time", "Europe/Warsaw"),
+    ("W. Central Africa Standard Time", "Africa/Lagos"),
+    ("Jordan Standard Time", "Asia/Amman"),
+    ("GTB Standard Time", "Europe/Bucharest"),
+    ("Middle East Standard Time", "Asia/Beirut"),
+    ("Egypt Standard Time", "Africa/Cairo"),
+    ("E. Europe Standard Time", "Europe/Chisinau"),
+    ("Syria Standard Time", "Asia/Damascus"),
+    ("West Bank Standard Time", "Asia/Hebron"),
+    ("South Africa Standard Time", "Africa/Johannesburg"),
+    ("FLE Standard Time", "Europe/Kyiv"),
+    ("Israel Standard Time", "Asia/Jerusalem"),
+    ("South Sudan Standard Time", "Africa/Juba"),
+    ("Kaliningrad Standard Time", "Europe/Kaliningrad"),
+    ("Sudan Standard Time", "Africa/Khartoum"),
+    ("Libya Standard Time", "Africa/Tripoli"),
+    ("Namibia Standard Time", "Africa/Windhoek"),
+    ("Arabic Standard Time", "Asia/Baghdad"),
+    ("Turkey Standard Time", "Europe/Istanbul"),
+    ("Arab Standard Time", "Asia/Riyadh"),
+    ("Belarus Standard Time", "Europe/Minsk"),
+    ("Russian Standard Time", "Europe/Moscow"),
+    ("E. Africa Standard Time", "Africa/Nairobi"),
+    ("Iran Standard Time", "Asia/Tehran"),
+    ("Arabian Standard Time", "Asia/Dubai"),
+    ("Astrakhan Standard Time", "Europe/Astrakhan"),
+    ("Azerbaijan Standard Time", "Asia/Baku"),
+    ("Russia Time Zone 3", "Europe/Samara"),
+    ("Mauritius Standard Time", "Indian/Mauritius"),
+    ("Saratov Standard Time", "Europe/Saratov"),
+    ("Georgian Standard Time", "Asia/Tbilisi"),
+    ("Volgograd Standard Time", "Europe/Volgograd"),
+    ("Caucasus Standard Time", "Asia/Yerevan"),
+    ("Afghanistan Standard Time", "Asia/Kabul"),
+    ("West Asia Standard Time", "Asia/Tashkent"),
+    ("Ekaterinburg Standard Time", "Asia/Yekaterinburg"),
+    ("Pakistan Standard Time", "Asia/Karachi"),
+    ("Qyzylorda Standard Time", "Asia/Qyzylorda"),
+    ("India Standard Time", "Asia/Kolkata"),
+    ("Sri Lanka Standard Time", "Asia/Colombo"),
+    ("Nepal Standard Time", "Asia/Kathmandu"),
+    ("Central Asia Standard Time", "Asia/Bishkek"),
+    ("Bangladesh Standard Time", "Asia/Dhaka"),
+    ("Omsk Standard Time", "Asia/Omsk"),
+    ("Myanmar Standard Time", "Asia/Yangon"),
+    ("SE Asia Standard Time", "Asia/Bangkok"),
+    ("Altai Standard Time", "Asia/Barnaul"),
+    ("W. Mongolia Standard Time", "Asia/Hovd"),
+    ("North Asia Standard Time", "Asia/Krasnoyarsk"),
+    ("N. Central Asia Standard Time", "Asia/Novosibirsk"),
+    ("Tomsk Standard Time", "Asia/Tomsk"),
+    ("China Standard Time", "Asia/Shanghai"),
+    ("North Asia East Standard Time", "Asia/Irkutsk"),
+    ("Singapore Standard Time", "Asia/Singapore"),
+    ("W. Australia Standard Time", "Australia/Perth"),
+    ("Taipei Standard Time", "Asia/Taipei"),
+    ("Ulaanbaatar Standard Time", "Asia/Ulaanbaatar"),
+    ("Aus Central W. Standard Time", "Australia/Eucla"),
+    ("Transbaikal Standard Time", "Asia/Chita"),
+    ("Tokyo Standard Time", "Asia/Tokyo"),
+    ("North Korea Standard Time", "Asia/Pyongyang"),
+    ("Korea Standard Time", "Asia/Seoul"),
+    ("Yakutsk Standard Time", "Asia/Yakutsk"),
+    ("Cen. Australia Standard Time", "Australia/Adelaide"),
+    ("AUS Central Standard Time", "Australia/Darwin"),
+    ("E. Australia Standard Time", "Australia/Brisbane"),
+    ("AUS Eastern Standard Time", "Australia/Sydney"),
+    ("West Pacific Standard Time", "Pacific/Port_Moresby"),
+    ("Tasmania Standard Time", "Australia/Hobart"),
+    ("Vladivostok Standard Time", "Asia/Vladivostok"),
+    ("Lord Howe Standard Time", "Australia/Lord_Howe"),
+    ("Bougainville Standard Time", "Pacific/Bougainville"),
+    ("Russia Time Zone 10", "Asia/Srednekolymsk"),
+    ("Magadan Standard Time", "Asia/Magadan"),
+    ("Norfolk Standard Time", "Pacific/Norfolk"),
+    ("Sakhalin Standard Time", "Asia/Sakhalin"),
+    ("Central Pacific Standard Time", "Pacific/Guadalcanal"),
+    ("Russia Time Zone 11", "Asia/Kamchatka"),
+    ("New Zealand Standard Time", "Pacific/Auckland"),
+    ("UTC+12", "Etc/GMT-12"),
+    ("Fiji Standard Time", "Pacific/Fiji"),
+    ("Chatham Islands Standard Time", "Pacific/Chatham"),
+    ("UTC+13", "Etc/GMT-13"),
+    ("Tonga Standard Time", "Pacific/Tongatapu"),
+    ("Samoa Standard Time", "Pacific/Apia"),
+    ("Line Islands Standard Time", "Pacific/Kiritimati"),
+];
 
 fn lookup(name: &str) -> Option<TimeZone> {
     let name = name.trim().trim_matches('"');
+    if let Some((_, iana)) = WINDOWS.iter().find(|(w, _)| w.eq_ignore_ascii_case(name)) {
+        return TimeZone::get(iana).ok();
+    }
     if let Ok(tz) = TimeZone::get(name) {
         return Some(tz);
     }
@@ -394,9 +663,10 @@ enum Until {
 }
 
 /// The days of a recurrence, DTSTART's day first (it always counts), up to
-/// COUNT, UNTIL or the first one starting at or after `to`. `at` turns a day
+/// COUNT, UNTIL or the first one starting at or after `to`. Those before day
+/// `from` are of no interest (some may come back). `at` turns a day
 /// into the moment that day's occurrence starts.
-fn expand(r: &Rule, d0: i64, until: Option<Until>, to: i64, mut at: impl FnMut(i64) -> i64) -> Vec<i64> {
+fn expand(r: &Rule, d0: i64, until: Option<Until>, from: i64, to: i64, mut at: impl FnMut(i64) -> i64) -> Vec<i64> {
     let mut out = vec![d0];
     let max = r.count.unwrap_or(usize::MAX);
     if out.len() >= max {
@@ -430,7 +700,18 @@ fn expand(r: &Rule, d0: i64, until: Option<Until>, to: i64, mut at: impl FnMut(i
         }
         c
     };
-    for k in 0..200_000i64 {
+    // What repeats since years ago is taken up where it matters. (With a
+    // COUNT each one has to be counted.)
+    let skip = match r.freq {
+        _ if r.count.is_some() => 0,
+        Freq::Daily => from - d0,
+        Freq::Weekly => (from - d0) / 7 - 1,
+        Freq::Monthly => (from - d0) / 31 - 1,
+        Freq::Yearly => (from - d0) / 366 - 1,
+    }
+    .max(0)
+        / step;
+    for k in skip..skip + 200_000 {
         let (first, mut c): (i64, Vec<i64>) = match r.freq {
             Freq::Daily => {
                 let d = d0 + k * step;
@@ -528,10 +809,28 @@ struct Raw {
     exdate: Vec<Val>,
     rid: Option<Val>,
     cancelled: bool,
+    tentative: bool,
+    /// Where the call is, and how sure a place that was found in (0: surest).
+    link: Option<(u8, String)>,
+    organizer: Option<String>,
+    invited: Vec<(String, Said)>,
+}
+
+impl Raw {
+    fn found(&mut self, rank: u8, link: Option<String>) {
+        if let Some(l) = link.filter(|_| self.link.as_ref().map_or(true, |(r, _)| rank < *r)) {
+            self.link = Some((rank, l));
+        }
+    }
 }
 
 /// Every occurrence of every event in `text` that overlaps [from, to).
 pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
+    parse_of(text, local, from, to, None)
+}
+
+/// The same, where it is known whose calendar it is (an address).
+pub fn parse_of(text: &str, local: &TimeZone, from: i64, to: i64, told: Option<&str>) -> Parsed {
     let mut name = None;
     let mut cal_tz = None;
     let mut raws: Vec<Raw> = vec![];
@@ -576,7 +875,29 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
         match p.name.as_str() {
             "UID" => ev.uid = p.value.trim().to_string(),
             "SUMMARY" => ev.summary = unescape(&p.value),
-            "LOCATION" => ev.location = unescape(&p.value),
+            "LOCATION" => {
+                let l = unescape(&p.value);
+                ev.found(4, call_in(&l).map(|c| c.1));
+                ev.location = place(&l);
+            }
+            "X-GOOGLE-CONFERENCE" => ev.found(0, call(&p.value, true)),
+            "X-MICROSOFT-SKYPETEAMSMEETINGURL" => ev.found(1, call(&p.value, true)),
+            // (A telephone number is one too.)
+            "CONFERENCE" => ev.found(2, call(&p.value, true)),
+            // (Mostly the event's own page.)
+            "URL" => ev.found(3, call(&p.value, false)),
+            "DESCRIPTION" => ev.found(5, call_in(&unescape(&p.value)).map(|c| c.1)),
+            "X-ALT-DESC" => ev.found(6, call_in(&unescape(&p.value)).map(|c| c.1)),
+            "ORGANIZER" => ev.organizer = address(&p.value),
+            "ATTENDEE" if !p.param("CUTYPE").is_some_and(|c| ["RESOURCE", "ROOM", "GROUP"].iter().any(|k| c.eq_ignore_ascii_case(k))) => {
+                let said = match p.param("PARTSTAT").map(str::to_ascii_uppercase).as_deref() {
+                    Some("DECLINED") => Said::No,
+                    Some("TENTATIVE") => Said::Maybe,
+                    Some("NEEDS-ACTION") => Said::Nothing,
+                    _ => Said::Yes,
+                };
+                ev.invited.extend(address(&p.value).map(|a| (a, said)));
+            }
             "DTSTART" => ev.start = val(&p.value),
             "DTEND" => ev.end = val(&p.value),
             "DURATION" => ev.duration = duration(&p.value),
@@ -585,7 +906,10 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
             "RDATE" => ev.rdate.extend(p.value.split(',').filter_map(|s| val(s.split('/').next().unwrap_or(s)))),
             "EXDATE" => ev.exdate.extend(p.value.split(',').filter_map(val)),
             "RECURRENCE-ID" => ev.rid = val(&p.value),
-            "STATUS" => ev.cancelled = p.value.trim().eq_ignore_ascii_case("CANCELLED"),
+            "STATUS" => {
+                ev.cancelled = p.value.trim().eq_ignore_ascii_case("CANCELLED");
+                ev.tentative = p.value.trim().eq_ignore_ascii_case("TENTATIVE");
+            }
             _ => {}
         }
     }
@@ -600,16 +924,24 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
             moved.entry(r.uid.as_str()).or_default().insert(k);
         }
     }
+    let owner = owner(&raws, told, name.as_deref());
     let mut events = vec![];
     for r in &raws {
-        if r.cancelled {
+        if r.cancelled || called_off(&r.summary) {
             continue;
         }
+        let said = owner.as_ref().and_then(|o| r.invited.iter().find(|i| i.0 == *o)).map_or(Said::Yes, |i| i.1);
+        if said == Said::No {
+            continue;
+        }
+        // (Whoever calls a meeting need not answer.)
+        let unsure = r.tentative || said != Said::Yes && r.organizer != owner;
+        let link = r.link.as_ref().map(|l| l.1.clone());
         let Some(start) = &r.start else { continue };
         let title = if r.summary.is_empty() { "(No title)".to_string() } else { r.summary.clone() };
         let mut push = |s: i64, e: i64, all_day: bool| {
             if e.max(s + 1) > from && s < to {
-                events.push(Occ { start: s, end: e.max(s), all_day, title: title.clone(), location: r.location.clone() });
+                events.push(Occ { start: s, end: e.max(s), all_day, title: title.clone(), location: r.location.clone(), link: link.clone(), unsure });
             }
         };
         match start {
@@ -619,6 +951,7 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
                     None => r.duration.map_or(1, |s| s / 86400),
                 }
                 .clamp(1, 400);
+                let since = from.div_euclid(86400) - days - 2;
                 let local = z.local.clone();
                 let span = |d: i64| (instant(&local, d, 0), instant(&local, d + days, 0));
                 let rule = r.rrule.as_deref().filter(|_| r.rid.is_none()).and_then(rule);
@@ -635,7 +968,7 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
                             Val::Date(d) => Until::Day(*d),
                             Val::At(..) => Until::At(z.instant(u)),
                         });
-                        expand(rule, *d0, until, to, |d| instant(&local, d, 0))
+                        expand(rule, *d0, until, since, to, |d| instant(&local, d, 0))
                     }
                     None => vec![*d0],
                 };
@@ -659,6 +992,7 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
                 }
                 // Nothing runs for over a year (and no bad DTEND overflows).
                 .clamp(0, 400 * 86400);
+                let since = (from - len).div_euclid(86400) - 2;
                 let rule = r.rrule.as_deref().filter(|_| r.rid.is_none()).and_then(rule);
                 if rule.is_none() && (r.rdate.is_empty() || r.rid.is_some()) {
                     push(s0, s0 + len, false);
@@ -679,7 +1013,7 @@ pub fn parse(text: &str, local: &TimeZone, from: i64, to: i64) -> Parsed {
                             Val::At(d, s, Zone::Floating) => Until::At(instant(&tz, *d, *s)),
                             Val::At(..) => Until::At(z.instant(u)),
                         });
-                        expand(rule, *d0, until, to, |d| instant(&tz, d, *sec)).into_iter().map(|d| (d, instant(&tz, d, *sec))).collect()
+                        expand(rule, *d0, until, since, to, |d| instant(&tz, d, *sec)).into_iter().map(|d| (d, instant(&tz, d, *sec))).collect()
                     }
                     None => vec![(*d0, s0)],
                 };
@@ -927,5 +1261,150 @@ mod tests {
         assert!(parse("not a calendar at all", &chicago(), 0, 1 << 40).events.is_empty());
         assert_eq!(duration("P1W2DT3H4M5S"), Some(7 * 86400 + 2 * 86400 + 3 * 3600 + 4 * 60 + 5));
         assert_eq!(duration("-PT15M"), Some(-900));
+    }
+
+    fn one(props: &str) -> Occ {
+        run(&format!("BEGIN:VEVENT\nUID:l\nSUMMARY:Call\nDTSTART:20260704T230000Z\n{props}END:VEVENT\n")).remove(0)
+    }
+
+    #[test]
+    fn where_the_call_is() {
+        let link = |props: &str| one(props).link;
+        let is = |s: &str| Some(s.to_string());
+        let meet = "https://meet.google.com/abc-defg-hij";
+        assert_eq!(link(""), None);
+        assert_eq!(link(&format!("X-GOOGLE-CONFERENCE:{meet}\n")), is(meet));
+        assert_eq!(link("CONFERENCE;VALUE=URI;FEATURE=PHONE:tel:+1-555-0100\nCONFERENCE;VALUE=URI:https://us02web.zoom.us/j/1?pwd=x\n"), is("https://us02web.zoom.us/j/1?pwd=x"));
+        // The surest place counts, wherever it comes.
+        assert_eq!(link(&format!("DESCRIPTION:https://zoom.us/j/2\nX-GOOGLE-CONFERENCE:{meet}\nLOCATION:https://zoom.us/j/3\n")), is(meet));
+        // Found in what is written: the call, not its settings or its help.
+        assert_eq!(link("DESCRIPTION:Notes: https://example.com/a\\nSettings https://teams.microsoft.com/meetingOptions/?x=1\\nJoin (https://teams.micros\n oft.com/l/meetup-join/19%3a_x/0?context=%7b%7d).\\n\n"), is("https://teams.microsoft.com/l/meetup-join/19%3a_x/0?context=%7b%7d"));
+        assert_eq!(link("DESCRIPTION:<a href=\"https://acme.webex.com/acme/j.php?MTID=m1&amp;x=2\">Join</a>\n"), is("https://acme.webex.com/acme/j.php?MTID=m1&x=2"));
+        assert_eq!(link("DESCRIPTION:See https://support.zoom.us/hc/en-us or https://zoom.us/download\n"), None);
+        assert_eq!(link("URL:https://example.com/events/9\n"), None);
+        assert_eq!(link("URL:HTTPS://Meet.Google.com/abc-defg-hij\n"), is(meet));
+    }
+
+    #[test]
+    fn a_call_is_at_one_of_theirs_or_nowhere() {
+        for bad in [
+            "http://zoom.us/j/1",
+            "https://zoom.us.example.com/j/1",
+            "https://evilzoom.us/j/1",
+            "https://zoom.us@example.com/j/1",
+            "https://example.com\\.zoom.us/j/1",
+            "https://example.com/https://zoom.us/j/1",
+            "https://example.com?x=.zoom.us/j/1",
+            "https://zоom.us/j/1", // (a Cyrillic o)
+            "https://zoom.us:8443/j/1",
+            "https://meet.google.com/",
+            "https://zoom.us/j/1'$(x)'\"",
+            "javascript:alert(1)//https://zoom.us/j/1",
+            "https:/",
+            "é",
+        ] {
+            assert_eq!(call(bad, false), None, "{bad}");
+        }
+        assert!(call("https://meet.google.com/", true).is_some(), "said to be one by the calendar itself");
+        assert_eq!(call("https://example.com/call", true), None);
+        assert_eq!(call("https://zoom.us:443/j/1", false).as_deref(), Some("https://zoom.us/j/1"));
+    }
+
+    #[test]
+    fn a_place_is_not_an_address() {
+        for (is, left) in [
+            ("https://us02web.zoom.us/j/81?pwd=a.b", ""),
+            ("Room 4\\, https://zoom.us/j/1", "Room 4"),
+            ("https://zoom.us/j/1; Room 4", "Room 4"),
+            ("Zoom (https://zoom.us/j/1)", "Zoom"),
+            ("Zoom: https://zoom.us/j/1", "Zoom"),
+            ("Microsoft Teams Meeting", "Microsoft Teams Meeting"),
+            ("https://example.com/venue", "https://example.com/venue"),
+            ("- 4 -", "- 4 -"),
+        ] {
+            assert_eq!(one(&format!("LOCATION:{is}\n")).location, left, "{is}");
+        }
+    }
+
+    /// A meeting: its name, who called it, and what those invited said.
+    fn meeting(name: &str, by: &str, who: &[(&str, &str)]) -> String {
+        let who: String = who.iter().map(|(a, s)| format!("ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT={s};CN=\"X, Y\":mailto:{a}@example.com\n")).collect();
+        format!("BEGIN:VEVENT\nUID:{name}\nSUMMARY:{name}\nDTSTART:20260704T230000Z\nORGANIZER;CN=Z:mailto:{by}\n{who}END:VEVENT\n")
+    }
+
+    fn seen(text: &str, told: Option<&str>) -> Vec<(String, bool)> {
+        parse_of(&cal(text), &chicago(), at(2026, 1, 1, 0, 0), at(2027, 1, 1, 0, 0), told).events.into_iter().map(|o| (o.title, o.unsure)).collect()
+    }
+
+    #[test]
+    fn what_one_answered_counts_and_only_that() {
+        let text = meeting("a", "bo@example.com", &[("me", "DECLINED"), ("bo", "ACCEPTED")])
+            + &meeting("b", "bo@example.com", &[("Me", "NEEDS-ACTION"), ("bo", "ACCEPTED")])
+            + &meeting("c", "bo@example.com", &[("me", "TENTATIVE")])
+            + &meeting("d", "bo@example.com", &[("me", "ACCEPTED"), ("bo", "DECLINED")])
+            + &meeting("e", "me@example.com", &[("me", "NEEDS-ACTION"), ("bo", "DECLINED")])
+            + &meeting("f", "bo@example.com", &[("bo", "DECLINED")]);
+        let of = |v: Vec<(String, bool)>| v.into_iter().map(|(t, u)| t + if u { "?" } else { "" }).collect::<Vec<_>>().join(" ");
+        assert_eq!(of(seen(&text, Some("me@example.com"))), "b? c? d e f");
+        // Nobody knows whose it is: all of them, plainly.
+        assert_eq!(of(seen(&text, None)), "a b c d e f");
+        assert_eq!(of(seen(&text, Some("en.usa#holiday@group.v.calendar.google.com"))), "a b c d e f");
+        let named = format!("BEGIN:VCALENDAR\nX-WR-CALNAME:me@example.com\n{text}END:VCALENDAR\n");
+        assert_eq!(parse(&named, &chicago(), 0, 1 << 40).events.len(), 5);
+        // Tentative for everybody, and one day of a series declined.
+        let v = seen("BEGIN:VEVENT\nUID:t\nSUMMARY:t\nSTATUS:TENTATIVE\nDTSTART:20260704T230000Z\nEND:VEVENT\n", None);
+        assert_eq!(of(v), "t?");
+        let series = "BEGIN:VEVENT\nUID:s\nSUMMARY:s\nDTSTART:20260701T150000Z\nRRULE:FREQ=DAILY;COUNT=3\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\nEND:VEVENT\n\
+                      BEGIN:VEVENT\nUID:s\nSUMMARY:s\nRECURRENCE-ID:20260702T150000Z\nDTSTART:20260702T150000Z\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.com\nEND:VEVENT\n";
+        assert_eq!(seen(series, Some("me@example.com")).len(), 2);
+    }
+
+    #[test]
+    fn whose_it_is_can_be_told_from_who_is_always_there() {
+        let base = meeting("a", "bo@example.com", &[("me", "DECLINED"), ("bo", "ACCEPTED")]) + &meeting("b", "cy@example.com", &[("me", "ACCEPTED"), ("cy", "ACCEPTED")]);
+        let n = |s: &str| seen(s, None).len();
+        assert_eq!(n(&base), 2, "two are no proof");
+        assert_eq!(n(&(base.clone() + &meeting("c", "me@example.com", &[("me", "ACCEPTED"), ("di", "ACCEPTED")]))), 2);
+        // Two who are always there: either could be the one.
+        let two = ["a", "b", "c"].map(|m| meeting(m, if m == "a" { "me@example.com" } else { "bo@example.com" }, &[("me", "ACCEPTED"), ("bo", "DECLINED")])).concat();
+        assert_eq!(n(&two), 3);
+        // One whom the same person always asks need not be whose it is.
+        let asked = ["a", "b", "c"].map(|m| meeting(m, "me@example.com", &[("sam", "DECLINED")])).concat();
+        assert_eq!(n(&asked), 3);
+        let beside = ["a", "b", "c"].map(|m| meeting(m, &format!("{m}@group.calendar.google.com"), &[("sam", "DECLINED")])).concat();
+        assert_eq!(n(&beside), 3);
+    }
+
+    #[test]
+    fn what_is_called_off_in_its_name() {
+        let ev = |t: &str| format!("BEGIN:VEVENT\nUID:{t}\nSUMMARY:{t}\nDTSTART:20260704T230000Z\nEND:VEVENT\n");
+        let v = run(&["Canceled: Review", "CANCELLED: Lunch", "Canceled plans party", "Re: Canceled: no"].map(ev).concat());
+        assert_eq!(v.iter().map(|o| o.title.as_str()).collect::<Vec<_>>(), ["Canceled plans party", "Re: Canceled: no"]);
+    }
+
+    #[test]
+    fn zones_by_the_names_windows_has() {
+        for (w, iana) in WINDOWS {
+            assert!(TimeZone::get(iana).is_ok(), "{w}: {iana}");
+        }
+        let start = |tz: &str| run(&format!("BEGIN:VEVENT\nUID:w\nSUMMARY:W\nDTSTART;TZID={tz}:20260702T160000\nEND:VEVENT\n"))[0].start;
+        assert_eq!(start("Eastern Standard Time"), at(2026, 7, 2, 15, 0));
+        assert_eq!(start("\"W. Europe Standard Time\""), utc(2026, 7, 2, 14, 0));
+        assert_eq!(start("India Standard Time"), utc(2026, 7, 2, 10, 30));
+        assert_eq!(start("No Such Time"), at(2026, 7, 2, 16, 0), "the calendar's own");
+    }
+
+    #[test]
+    fn what_repeats_since_long_ago_is_the_same_as_if_counted() {
+        // Taken up near the window or walked through from the first: the same days.
+        let (from, to) = (at(2026, 11, 20, 0, 0), at(2027, 12, 31, 0, 0));
+        for (rule, len) in [("DAILY", 1), ("DAILY;INTERVAL=5", 1), ("DAILY;BYDAY=MO,WE", 1), ("WEEKLY;BYDAY=TU,SU;INTERVAL=3", 1), ("WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SA,SU", 9), ("MONTHLY", 1), ("MONTHLY;INTERVAL=5;BYDAY=-1FR", 40), ("MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", 1), ("YEARLY", 3), ("YEARLY;INTERVAL=3;BYMONTH=1,12;BYDAY=1MO", 1)] {
+            let days = |count: &str| {
+                let ev = |start: &str, end: &str| format!("BEGIN:VEVENT\nUID:{end}\nSUMMARY:R\n{start}\nDURATION:{end}\nRRULE:FREQ={rule}{count}\nEND:VEVENT\n");
+                parse(&cal(&(ev("DTSTART;TZID=America/Chicago:20110131T233000", &format!("P{len}D")) + &ev("DTSTART;VALUE=DATE:20120129", &format!("P{}D", len + 1)))), &chicago(), from, to).events
+            };
+            assert!(!days("").is_empty(), "{rule}");
+            assert_eq!(days(""), days(";COUNT=100000"), "{rule}");
+        }
     }
 }
