@@ -334,14 +334,13 @@ impl Panel for Wifi {
     fn key(&mut self, k: &Key, cx: &mut Cx) -> bool {
         let Some((ssid, Under::Login { who, pw, at_who })) = self.now() else {
             // (What is open shuts first.)
-            let shut = k.code == keys::ESC && self.open.take().is_some();
+            let shut = k.code == keys::BACKSPACE && self.open.take().is_some();
             if shut {
                 cx.out.push(Out::Changed);
             }
             return shut;
         };
         match k.code {
-            keys::ESC => self.open = None,
             keys::ENTER | keys::KPENTER if *at_who => *at_who = false,
             keys::ENTER | keys::KPENTER => {
                 if !pw.is_empty() && who.as_ref().map_or(true, |w| !w.is_empty()) {

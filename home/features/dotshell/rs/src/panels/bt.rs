@@ -134,7 +134,7 @@ impl Panel for Bt {
     }
 
     fn key(&mut self, k: &Key, cx: &mut Cx) -> bool {
-        let shut = k.code == keys::ESC && self.open.take().is_some();
+        let shut = k.code == keys::BACKSPACE && self.open.take().is_some();
         if shut {
             cx.out.push(Out::Changed);
         }

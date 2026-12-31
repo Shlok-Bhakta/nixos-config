@@ -1697,9 +1697,10 @@ impl Panel for Settings {
         }
         let dial = !self.details && matches!(cur, "Light" | "Sound");
         match k.code {
-            keys::ESC if self.focus.is_some() => self.focus = None,
-            keys::ESC if self.part(cur).is_some_and(|p| p.key(k, cx)) => {}
-            keys::ESC if self.details => self.go(false),
+            // Back a step: Escape is out of all of it.
+            keys::BACKSPACE if self.focus.is_some() => self.focus = None,
+            keys::BACKSPACE if self.part(cur).is_some_and(|p| p.key(k, cx)) => {}
+            keys::BACKSPACE if self.details => self.go(false),
             keys::TAB => {
                 let n = self.stops.len();
                 if n > 0 {
@@ -1707,7 +1708,7 @@ impl Panel for Settings {
                     let i = match at {
                         Some(i) => (i + if k.shift { n - 1 } else { 1 }) % n,
                         None if k.shift => n - 1,
-                        // (The way back is known: Escape.)
+                        // (The way back is known: Backspace.)
                         None => usize::from(n > 1 && self.stops[0].id == "return"),
                     };
                     self.focus_on(&self.stops[i].clone());
@@ -1898,7 +1899,7 @@ mod tests {
         d.key(keys::ENTER);
         d.settle();
         // Back: at first only the words from behind the page are there.
-        d.key(keys::ESC);
+        d.key(keys::BACKSPACE);
         let mut n = 0;
         while !d.has("details") {
             assert_eq!(d.focus(), 0, "frame {n}");
@@ -1966,7 +1967,7 @@ mod tests {
         let dark = middle(&d);
         assert!(dark < 20., "{dark}");
         for frames in 1..12 {
-            d.key(keys::ESC);
+            d.key(keys::BACKSPACE);
             d.run(frames);
             let mut seen = vec![middle(&d) - dark];
             d.key(keys::ENTER);
@@ -2094,7 +2095,7 @@ mod tests {
         d.key(keys::ENTER);
         d.settle();
         assert!(d.has("return") && !d.has("details"));
-        d.key(keys::ESC);
+        d.key(keys::BACKSPACE);
         d.settle();
         assert!(d.has("details") && d.asked().is_empty());
         for (page, does) in [("Wifi", "Net(ToggleWifi)"), ("Bt", "Bt(TogglePower)"), ("Power", "Bus(Awake(On))")] {
@@ -2107,7 +2108,7 @@ mod tests {
         assert_eq!(d.page(), "Body");
         d.asked();
         d.key(keys::ESC);
-        assert_eq!(d.asked(), ["ClosePanel"]);
+        assert_eq!(d.asked(), ["Away"]);
     }
 
     #[test]
@@ -2136,7 +2137,7 @@ mod tests {
         d.key(keys::ENTER);
         assert_eq!(d.asked(), ["Net(Connect(\"more 5\", Some((typed))))"]);
         d.settle();
-        // Escape backs out a step at a time.
+        // Backspace goes back a step at a time.
         d.key(keys::DOWN);
         d.key(keys::ENTER);
         d.settle();
@@ -2144,16 +2145,16 @@ mod tests {
         d.key(keys::TAB);
         d.key(keys::ENTER);
         assert_eq!(d.asked(), ["Net(ToggleVpn(\"home\"))"]);
-        d.key(keys::ESC);
+        d.key(keys::BACKSPACE);
         assert!(d.focus() == 0 && d.has("return"));
-        d.key(keys::ESC);
+        d.key(keys::BACKSPACE);
         d.settle();
         // Back on the button it went in by.
         assert!(d.has("details") && d.focus() > 0);
-        d.key(keys::ESC);
+        d.key(keys::BACKSPACE);
         assert!(d.focus() == 0 && d.asked().is_empty());
         d.key(keys::ESC);
-        assert_eq!(d.asked(), ["ClosePanel"]);
+        assert_eq!(d.asked(), ["Away"]);
         // The pointer takes over.
         d.key(keys::TAB);
         d.press("w/net:more 5");
@@ -2331,14 +2332,14 @@ mod tests {
         assert_eq!(d.asked(), ["Net(Forget(\"Lanternhouse\"))"]);
         d.settle();
         assert!(!d.has("w/forget"));
-        // Escape shuts it first, and then the panel.
+        // Backspace shuts it; Escape everything.
         d.press("w/more:Lanternhouse");
         d.settle();
-        d.key(keys::ESC);
+        d.key(keys::BACKSPACE);
         d.settle();
         assert!(!d.has("w/forget") && d.asked().is_empty());
         d.key(keys::ESC);
-        assert_eq!(d.asked(), ["ClosePanel"]);
+        assert_eq!(d.asked(), ["Away"]);
     }
 
     /// The drawers and what went wrong, to look at (DOTSHELL_LOOK).
@@ -2454,7 +2455,7 @@ mod tests {
         let page = d.pm.pixmap().unwrap().data().to_vec();
         d.press("details");
         d.run(6);
-        d.key(keys::ESC);
+        d.key(keys::BACKSPACE);
         d.run(20);
         assert!(d.has("details"));
         assert_eq!(page.len(), d.pm.pixmap().unwrap().data().len());

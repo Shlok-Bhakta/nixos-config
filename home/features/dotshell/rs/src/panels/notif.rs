@@ -530,7 +530,6 @@ impl Panel for NotifPanel {
             match k.code {
                 keys::LEFT | keys::RIGHT | keys::TAB => self.head = Some(if clear && h == 1 { 0 } else { 1 }),
                 keys::ENTER | keys::KPENTER => self.click(HEADER[h], cx),
-                keys::ESC => self.head = None,
                 keys::DOWN => {
                     self.head = None;
                     self.deck.key(k);
@@ -1155,7 +1154,7 @@ mod tests {
         d.key(keys::DOWN);
         // Card 2, its button, back.
         d.key(keys::TAB);
-        d.key(keys::ESC);
+        d.key(keys::LEFT);
         d.key(keys::DELETE);
         assert_eq!(d.told, [Ask::Closed(2, 2)]);
         // On to 1, the last; from there back up to the stack.

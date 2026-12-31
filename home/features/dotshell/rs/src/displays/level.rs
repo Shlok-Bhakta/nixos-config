@@ -293,7 +293,7 @@ impl View for Bar {
         let Some(l) = cx.st.displays.level.as_mut() else { return };
         let by = if k.shift { 10 } else { 1 };
         let by = match k.code {
-            keys::ESC => return cx.out.push(Out::Displays(Ask::Arrange)),
+            keys::ESC => return cx.out.push(Out::Away),
             keys::ENTER | keys::KPENTER => return cx.out.push(Out::Displays(Ask::Leveled)),
             keys::UP | keys::K if self.lies => -by,
             keys::DOWN | keys::J if self.lies => by,
@@ -361,7 +361,7 @@ mod tests {
                 pm.pixmap().unwrap().save_png(std::path::PathBuf::from(d).join(format!("level-{look}.png"))).unwrap();
             }
         }
-        out.iter().filter(|o| matches!(o, Out::Displays(_))).map(|o| format!("{o:?}")).collect()
+        out.iter().filter(|o| matches!(o, Out::Displays(_) | Out::Away)).map(|o| format!("{o:?}")).collect()
     }
 
     fn drag(from: (f32, f32), to: (f32, f32)) -> [Pointer; 3] {
@@ -432,7 +432,7 @@ mod tests {
         }
         assert_eq!(st.displays.level, was);
         let mut m = Bar::new("HDMI-A-1".into());
-        assert_eq!(on(&mut st, &mut m, (2560, 1440), "", &[], &[(keys::ENTER, false), (keys::ESC, false)]), ["Displays(Leveled)", "Displays(Arrange)"]);
+        assert_eq!(on(&mut st, &mut m, (2560, 1440), "", &[], &[(keys::ENTER, false), (keys::ESC, false)]), ["Displays(Leveled)", "Away"]);
     }
 
     #[test]

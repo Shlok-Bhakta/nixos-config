@@ -322,7 +322,8 @@ impl Page {
             Page::Settings => &[
                 ("Pages", "↑|↓", "One up, down"),
                 ("Pages", "ENTER", "More of it"),
-                ("Pages", "ESC", "Back"),
+                ("Pages", "BKSP", "Back"),
+                ("Pages", "ESC", "Away, from anywhere"),
                 ("Pages", "TAB", "Through its buttons"),
                 ("On a page", "←|→|WHEEL", "Turn the dial"),
                 ("On a page", "SPACE", "Switch it on, off"),

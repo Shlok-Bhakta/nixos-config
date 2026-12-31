@@ -904,8 +904,8 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                     tell(ms, &format!("the bar asks for {p}"));
                     toggle(st, text, (&mut panel, &mut toasts, &mut gone), &p, x, now, f, (gpu, late));
                 }
-                Out::ClosePanel | Out::Close if st.blind.stage > 0 => st.blind.set_stage(0, now),
-                Out::ClosePanel | Out::Close => {
+                Out::ClosePanel | Out::Away | Out::Close if st.blind.stage > 0 => st.blind.set_stage(0, now),
+                Out::ClosePanel | Out::Away | Out::Close => {
                     tell(ms, "the panel closes");
                     shut(st, (&mut panel, &mut toasts, &mut gone));
                 }

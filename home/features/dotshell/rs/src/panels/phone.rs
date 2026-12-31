@@ -449,7 +449,7 @@ impl Panel for Phone {
         use crate::view::keys;
         // Typing goes to the reply while a conversation is open.
         if cx.st.phone.convo.is_none() {
-            if k.code == keys::ESC && self.linking {
+            if k.code == keys::BACKSPACE && self.linking {
                 self.linking = false;
                 cx.out.push(Out::Changed);
                 return true;
@@ -462,10 +462,6 @@ impl Panel for Phone {
             return true;
         }
         match k.code {
-            keys::ESC => {
-                self.draft.clear();
-                cx.out.push(Out::Phone(Ask::Open(String::new())));
-            }
             keys::ENTER | keys::KPENTER => {
                 if let Some(ask) = self.reply(cx.st) { cx.out.push(Out::Phone(ask)); }
             }

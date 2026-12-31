@@ -604,8 +604,9 @@ impl View for Sheet {
         let at = self.line.and_then(|l| lines.iter().position(|x| *x == l));
         let is = self.monitor(cx.st).map(|s| cx.st.displays.plan(s).how);
         match k.code {
-            keys::ESC if trial => cx.out.push(Out::Displays(Ask::Back)),
-            keys::ESC => cx.out.push(Out::Close),
+            // (What is only being tried is not kept.)
+            keys::ESC if trial => cx.out.extend([Out::Displays(Ask::Back), Out::Away]),
+            keys::ESC => cx.out.push(Out::Away),
             // A step not taken yet is, now.
             keys::ENTER | keys::KPENTER | keys::SPACE if self.later.is_some() => {
                 self.later.iter_mut().for_each(|l| l.0 = cx.now);
@@ -682,7 +683,7 @@ mod tests {
             let mut out = vec![];
             let mut cx = Cx { st: &mut self.st, text: &mut self.text, out: &mut out, now: self.now, screen_w: 1920.0, screen_h: 1080.0 };
             f(&mut self.v, &mut cx);
-            self.asked.extend(out.into_iter().filter(|o| matches!(o, Out::Displays(_) | Out::Close)));
+            self.asked.extend(out.into_iter().filter(|o| matches!(o, Out::Displays(_) | Out::Close | Out::Away)));
         }
         /// A second later, drawn: `name` is a picture to look at.
         fn look(&mut self, name: &str) {
@@ -788,7 +789,7 @@ mod tests {
         d.press("undo");
         d.key(keys::ENTER, false);
         d.key(keys::ESC, false);
-        assert_eq!(d.asks(), ["Displays(Back)", "Displays(Keep)", "Displays(Back)"]);
+        assert_eq!(d.asks(), ["Displays(Back)", "Displays(Keep)", "Displays(Back)", "Away"]);
         // Enter does not wait for the pause after a step, nor lose it.
         d.st.displays.trial = None;
         let was = d.plan();

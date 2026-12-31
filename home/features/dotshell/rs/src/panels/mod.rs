@@ -62,7 +62,7 @@ pub trait Panel {
     fn release(&mut self, _id: &str, _cx: &mut Cx) {}
     fn drag_xy(&mut self,_id:&str,_x:f32,_y:f32,_start:bool,_cx:&mut Cx) {}
     fn drag(&mut self, _id: &str, _frac: f32, _cx: &mut Cx) {}
-    /// A key the frame did not use (it takes Escape). True if handled.
+    /// A key the frame did not use (Escape never gets here). True if handled.
     fn key(&mut self, _k: &Key, _cx: &mut Cx) -> bool {
         false
     }
@@ -403,9 +403,11 @@ impl View for PanelView {
 
     fn key(&mut self, cx: &mut Cx, k: &Key) {
         self.stale = true;
-        if !self.panel.key(k, cx) && k.code == keys::ESC {
-            cx.out.push(Out::ClosePanel);
+        // Escape is the way out from anywhere in it, whatever is open or typed.
+        if k.code == keys::ESC {
+            return cx.out.push(Out::Away);
         }
+        self.panel.key(k, cx);
     }
 
     fn animating(&self, now: Instant) -> bool {

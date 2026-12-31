@@ -3,7 +3,6 @@
 // is written stays for as long as the shell runs.
 use super::album::{Album, Got};
 use super::{Focus, Page};
-use crate::phone::Ask;
 use crate::state::State;
 use crate::ui::text::Text;
 use crate::ui::Ui;
@@ -128,17 +127,12 @@ fn copied(cx: &mut Cx, text: Option<String>, photo: Option<std::sync::Arc<Vec<u8
 
 pub fn key(k: &Key, cx: &mut Cx) {
     let done = with(cx.st, cx.text, |p| {
-        // (Escape first shuts what is open over the conversation, then it.)
-        let over = p.open.is_some() || p.menu.is_some() || p.taken.is_some() || p.encl.contains_key(&p.chat) || p.errors.contains_key(&p.chat) || p.hold() && !p.line.offered().is_empty();
-        if k.code == keys::ESC && !over {
-            return None;
-        }
+        // (Escape is not for the conversation: it closes the whole panel.)
         p.key(k.clone());
-        Some((p.copy.take(), p.photo.take()))
+        (p.copy.take(), p.photo.take())
     });
-    match done.flatten() {
-        Some((copy, photo)) => copied(cx, copy, photo),
-        None => cx.out.push(Out::Phone(Ask::Open(String::new()))),
+    if let Some((copy, photo)) = done {
+        copied(cx, copy, photo);
     }
 }
 
@@ -251,16 +245,11 @@ mod tests {
         assert_eq!(there(), was);
         dropped(&st, &mut text, &chat, "image/png", other.clone());
         assert_eq!(*there(), other);
-        // Copied from it; and the way out: first what is over it, then it.
+        // Copied from it.
         out.clear();
         key(&mut st, &mut text, &mut out, &mut panel, Key { code: keys::A, ctrl: true, ..Default::default() });
         key(&mut st, &mut text, &mut out, &mut panel, Key { code: keys::C, ctrl: true, ..Default::default() });
         assert!(out.iter().any(|o| matches!(o, Out::Copy(t) if t.starts_with("see you there"))));
-        out.clear();
-        key(&mut st, &mut text, &mut out, &mut panel, Key { code: keys::ESC, ..Default::default() });
-        assert!(!out.iter().any(|o| matches!(o, Out::Phone(_))) && PAGE.with_borrow(|p| p.as_ref().unwrap().encl.is_empty()));
-        key(&mut st, &mut text, &mut out, &mut panel, Key { code: keys::ESC, ..Default::default() });
-        assert!(out.iter().any(|o| matches!(o, Out::Phone(Ask::Open(c)) if c.is_empty())));
         // Closed and opened again: what was written is still there.
         drop(panel);
         PAGE.with_borrow(|p| {

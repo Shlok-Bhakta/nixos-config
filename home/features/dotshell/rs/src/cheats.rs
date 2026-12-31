@@ -473,7 +473,7 @@ impl View for CheatsView {
 
     fn key(&mut self, cx: &mut Cx, k: &Key) {
         match k.code {
-            keys::ESC => cx.out.push(Out::Close),
+            keys::ESC => cx.out.push(Out::Away),
             keys::BACKSPACE => {
                 if k.ctrl {
                     self.filter.clear();

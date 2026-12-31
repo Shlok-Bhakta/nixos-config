@@ -90,6 +90,8 @@ pub enum Out {
     Close,
     /// Close the open dropdown, whoever asks.
     ClosePanel,
+    /// Escape: whatever is open goes, from wherever one is in it.
+    Away,
     /// The night light, on or off.
     Night,
     /// Open or close a dropdown under x on this monitor.

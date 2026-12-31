@@ -90,7 +90,7 @@ impl Play {
                     self.tip = None;
                 }
                 Out::Hypr(s) => println!("  [out] hypr {s}"),
-                Out::ClosePanel => println!("  [out] closes what is open"),
+                Out::ClosePanel | Out::Away => println!("  [out] closes what is open"),
                 _ => println!("  [out] something else"),
             }
         }

@@ -956,6 +956,13 @@ impl App {
                     self.close_kind(Kind::Panel);
                     self.roll_up();
                 }
+                Out::Away => {
+                    // (Nothing it was opened from comes back.)
+                    for k in [Kind::Sheet, Kind::Launcher, Kind::Panel] {
+                        self.close_kind(k);
+                    }
+                    self.roll_up();
+                }
                 Out::Panel(name, x) => {
                     let monitor = self.pointer_monitor().unwrap_or_else(|| self.st.bar.focused.clone());
                     self.toggle_panel(&name, &monitor, x);
