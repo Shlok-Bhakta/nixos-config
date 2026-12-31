@@ -679,21 +679,17 @@ impl BlindView {
             for i in 0..12 {
                 fill_rect(pm, col - 48.0 + i as f32 * 4.0, y0, 4.0, y1 - y0, shade.a(0.32 * (1.0 - (i as f32 + 0.5) / 12.0)));
             }
-            for (i, at) in [(0, y - ROUND), (1, foot)] {
-                self.corners[i].ensure(1, ROUND as u32, ROUND as u32, |cv| {
-                    corner(cv, i == 1);
-                    vec![]
-                });
-                if if i == 0 { y0 == y } else { y1 == foot } {
-                    self.corners[i].lay(pm, col - ROUND, at, [0, from as i32, ci, hem as i32], 1.0);
-                }
-            }
         }
         if let Some((n, _)) = self.at.filter(|p| p.0 < col && b.drag.is_none()).and_then(|(_, y)| self.day_at(b, y)) {
             if n != b.sel {
                 let (y, h) = b.row(n);
-                let y0 = if cloth::pinned(n, now.day).is_some() { y } else { y.max(cloth::LIST) };
-                fill_rect(pm, 0.0, y0, col, (y + h).min(hem) - y0, TEXT.a(0.035));
+                // (Today's with the air round it: up to the days next to it.)
+                let (y0, y1) = match cloth::pinned(n, now.day) {
+                    Some(_) if n == now.day => (y - cloth::AIR, cloth::LIST),
+                    Some(_) => (y, y + h),
+                    None => (y.max(cloth::LIST), y + h),
+                };
+                fill_rect(pm, 0.0, y0, col, y1.min(hem) - y0, TEXT.a(0.035));
             }
         }
 
@@ -736,9 +732,30 @@ impl BlindView {
                 let k = (b.scroll.abs() / 40.0).min(1.0);
                 for i in 0..6 {
                     let y = cloth::TODAY.1 + i as f32 * 2.0;
-                    if y < hem {
-                        fill_rect(pm, 0.0, y, col, 2.0, Rgba(0, 0, 0, 0.4 * k * (1.0 - i as f32 / 6.0)));
+                    if y >= hem {
+                        break;
                     }
+                    let a = 0.4 * k * (1.0 - i as f32 / 6.0);
+                    // (On the lit row it is gone where the column begins.)
+                    let lit = y + 2.0 > y0 && y < y1;
+                    fill_rect(pm, 0.0, y, if lit { col - 48.0 } else { col }, 2.0, Rgba(0, 0, 0, a));
+                    for i in 0..if lit { 12 } else { 0 } {
+                        fill_rect(pm, col - 48.0 + i as f32 * 4.0, y, 4.0, 2.0, Rgba(0, 0, 0, a * (1.0 - (i as f32 + 0.5) / 12.0)));
+                    }
+                }
+            }
+        }
+
+        // The corners go over whatever is next to the lit row, today's foot
+        // and its shadow too; of a row all but gone in under today, hardly any.
+        if y1 > y0 {
+            for (i, at) in [(0, y0 - ROUND), (1, foot)] {
+                self.corners[i].ensure(1, ROUND as u32, ROUND as u32, |cv| {
+                    corner(cv, i == 1);
+                    vec![]
+                });
+                if i == 0 || y1 == foot {
+                    self.corners[i].lay(pm, col - ROUND, at, clip, ((y1 - y0) / ROUND).min(1.0));
                 }
             }
         }
@@ -1361,6 +1378,32 @@ mod tests {
             frames += 1;
         }
         assert!(frames > 10);
+    }
+
+    #[test]
+    fn the_lit_row_goes_over_into_the_column_round() {
+        let mut r = Rig::new(CAL);
+        let (today, col) = (r.st.blind.today, r.view.col() as usize);
+        // (Then those again and the days drawn along; and the one that is next
+        // under today by that.)
+        for k in 0..14 {
+            let n = if k == 13 { cloth::day_at(r.st.blind.scroll, today) } else { today - 2 + k % 10 };
+            r.st.blind.pick(n, r.t);
+            r.rest();
+            if (10..13).contains(&k) {
+                (0..3).for_each(|_| r.hear(Pointer::Scroll { x: 700.0, y: 600.0, dir: -1 }));
+                r.rest();
+            }
+            assert_eq!(r.st.blind.scroll > 40.0, k >= 10, "{k}");
+            let (y, h) = r.st.blind.row(n);
+            let px = |x: usize, y: f32| r.seen(y as usize, y as usize + 1)[x * 4..][..3].to_vec();
+            let lit = px(col + 2, y);
+            // (Right in the corner over it and under it; and not further in.)
+            for (at, to) in [(y - 1.0, -1.0), (y + h, 1.0)] {
+                assert_eq!(px(col - 1, at), lit, "day {}, at {at}", n - today);
+                assert_ne!(px(col - 1, at + to * ROUND), lit, "day {}, at {at}", n - today);
+            }
+        }
     }
 
     #[test]

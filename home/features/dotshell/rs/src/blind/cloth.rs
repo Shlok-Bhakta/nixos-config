@@ -10,7 +10,7 @@ use super::STRIP;
 pub const PAST: f32 = 40.0;
 pub const ROW: f32 = 44.0;
 /// Air over today and under it.
-const AIR: f32 = 4.0;
+pub const AIR: f32 = 4.0;
 /// Today's part: from, to; and where the days under it begin.
 pub const TODAY: (f32, f32) = (STRIP + 2.0 * PAST + AIR, STRIP + 2.0 * PAST + AIR + 184.0);
 pub const LIST: f32 = TODAY.1 + AIR;
