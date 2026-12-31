@@ -1,13 +1,13 @@
-// The clock's curtain. Click the bar's clock and the bar becomes today, 6 AM
-// to midnight (all 24 hours if it was opened before 6 AM): plans as lit
-// stretches, the clock at now. Under the bar hangs one sheet of cloth that is
-// pulled down as far as one likes: the hours; the two days before today, thin,
-// and today, large; the six days after it; and then, thin again, one day after
-// another for as long as the calendar goes on (cloth.rs says where each lies).
+// The clock's curtain. Click the bar's clock and the bar becomes today, 5 AM
+// to 5 AM: plans as lit stretches, the clock at now. Under the bar hangs one
+// sheet of cloth that is pulled down as far as one likes: the hours; the two
+// days before today, and today, large; the days after it, one after another
+// for as long as the calendar goes on (cloth.rs says where each lies). At its
+// right, on the same cloth, is a column with the chosen day in full
+// (column.rs): it and that day's row are one lit shape, today's to begin with.
 // More of it shows as it comes down and nothing on it ever moves for that:
-// today stays where it is. What is still rolled up lies in pleats on the hem,
-// a line for each day to come. The days after today can be drawn along under
-// today (`scroll`), and a chosen day opens in a panel at the right.
+// today stays where it is. The days after today can be drawn along under
+// today (`scroll`); choosing another day slides the light there.
 //
 // The bar draws the ruler itself (bar.rs, from this state); the curtain is a
 // surface of its own (view.rs) that exists only while it is down. Both read
@@ -22,8 +22,11 @@
 // every frame the hem moves.
 pub mod sky;
 pub mod cloth;
-mod paint;
+mod column;
 mod layouts;
+pub mod loose;
+mod names;
+mod paint;
 pub mod thread;
 pub mod view;
 
@@ -33,12 +36,12 @@ pub use paint::fab as weave;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// Below the bar: the hours' names, and under them what is next.
-pub const STRIP: f32 = 56.0;
-/// The hem's height: tall enough for the notches' names (BAR DAY WEEK
-/// MONTH) in the small dot text, so they can be read and clicked even at
-/// the floor, where nothing shows below the hem.
-pub const HEM: f32 = 24.0;
+/// Below the bar: the hours' names, and the chosen day's.
+pub const STRIP: f32 = 44.0;
+/// The hem's height: tall enough for the notches' names (Day Week Month), so
+/// they can be read and clicked even at the floor, where nothing shows below
+/// the hem.
+pub const HEM: f32 = 48.0;
 /// How far the cord and its ring hang below the hem's foot.
 const TAIL: f32 = 52.0;
 /// Where the hem is when it is up: past the bar's foot, ring and all, so it
@@ -63,9 +66,8 @@ const TUCK_S: f32 = 0.32;
 /// so the morph is a known, short run of frames).
 const MORPH_IN: f32 = 0.22;
 const MORPH_OUT: f32 = 0.18;
-/// The panel coming in from the side; the light going from day to day.
-const SIDE_S: f32 = 0.22;
-const MARK_S: f32 = 0.1;
+/// The light going from day to day.
+const MARK_S: f32 = 0.22;
 /// A press that moves no further than this is a click: a fast mouse slips.
 const SLIP: f32 = 8.0;
 /// Pulled this much of the way to the next notch and let go, it goes there.
@@ -186,29 +188,21 @@ pub struct Blind {
     wheel: Option<(Instant, bool)>,
     /// Today, as far as the cloth goes: it follows at midnight.
     pub today: i32,
-    /// The hour the days begin with, kept while it is down (a cloth whose
-    /// hours change under one's eyes at six is no help to anyone).
-    pub first: Option<i32>,
-    /// The chosen day (today: none in particular), and the day of the month
-    /// wished for while going from month to month.
+    /// How far down all of today is told in the column (the view knows).
+    pub told: f32,
+    /// The chosen day, and the day of the month wished for while going from
+    /// month to month.
     pub sel: i32,
     wish: Option<i32>,
-    /// The panel with the chosen day, and how far it is in (0-1, linear).
-    pub panel: bool,
-    pub side: f32,
     /// How far the days after today are drawn along under it, in px.
     pub scroll: f32,
     /// Two fingers on them: when they last moved.
     fingers: Option<Instant>,
     scroll_v: f32,
     drawn: Option<Glide>,
-    /// The spare cloth at the floor for where the days are drawn to (none:
-    /// they are not), and what it was when they set off.
-    spare: Option<f32>,
-    spare_was: f32,
-    /// The light on the chosen day: where it came from (its top, how tall and
-    /// how lit it was) and when it left.
-    light: Option<((f32, f32, f32), f32)>,
+    /// The light on the chosen day: where it came from (its top, how tall it
+    /// was) and when it left.
+    light: Option<((f32, f32), f32)>,
     /// Whether anything live is on show, as the views last drew it: the
     /// spark or snow on the cloth, the spark on the bar's ruler. Without, the
     /// few live seconds after a move need no frames.
@@ -237,8 +231,8 @@ pub fn out_cubic(t: f32) -> f32 {
 impl Blind {
     /// Hangs it on `monitor`: the ruler, or the days with `pick` chosen.
     pub fn begin(&mut self, monitor: &str, today: i32, pick: Option<i32>, now: Instant) {
-        let (floor, last) = (self.floor, self.last);
-        *self = Blind { monitor: Some(monitor.to_string()), floor, last, today, sel: today, hem: UP, ..Default::default() };
+        let (floor, last, told) = (self.floor, self.last, self.told);
+        *self = Blind { monitor: Some(monitor.to_string()), floor, last, told, today, sel: today, hem: UP, ..Default::default() };
         match pick {
             Some(n) => self.pick(n, now),
             None => self.set_stage(RULER, now),
@@ -248,7 +242,7 @@ impl Blind {
     /// Taken down: nothing of it left but the screen's floor and the notch it
     /// was last at.
     pub fn reset(&mut self) {
-        *self = Blind { floor: self.floor, last: self.last, ..Default::default() };
+        *self = Blind { floor: self.floor, last: self.last, told: self.told, ..Default::default() };
     }
 
     pub fn on(&self, monitor: &str) -> bool {
@@ -257,51 +251,21 @@ impl Blind {
 
     /// Down over this screen's top right corner, for good.
     pub fn covers(&self, monitor: &str) -> bool {
-        self.on(monitor) && (self.stage == CAL || self.stage == WEEK && self.panel)
+        self.on(monitor) && self.stage == CAL
     }
 
-    /// Where the hem rests at stop k: at the foot of what is to be seen,
-    /// with the pleats of the rest on it.
+    /// Where the hem rests at stop k: under a whole day. (A day: as many of
+    /// those after it as it takes to have all of today in the column.)
     pub fn stop(&self, k: usize) -> f32 {
         let floor = self.floor.max(STRIP);
+        let foot = |n: i32| if n == self.today { cloth::TODAY.1 } else { cloth::LIST + cloth::top(n, self.today) + cloth::ROW } + 4.0;
         match k {
             0 => UP,
             RULER => STRIP,
-            DAY => (cloth::TODAY.1 + cloth::PLEATS).min(floor),
-            WEEK => (cloth::TODAY.1 + cloth::top(self.today + 7, self.today) - cloth::gap(self.today + 7) + cloth::PLEATS).min(floor),
+            DAY => (self.today..self.today + 6).map(foot).find(|y| *y >= self.told).unwrap_or(foot(self.today + 6)).min(floor),
+            WEEK => foot(self.today + 6).min(floor),
             _ => floor,
         }
-    }
-
-    /// How much of the cloth above the hem lies in pleats: none under the
-    /// ruler, and at the floor as much as leaves whole days above it.
-    pub fn pleats(&self) -> f32 {
-        self.pleats_at(self.hem)
-    }
-
-    /// Where the pleats begin when it rests at stop k.
-    pub fn foot(&self, k: usize) -> f32 {
-        self.stop(k) - self.pleats_at(self.stop(k))
-    }
-
-    fn pleats_at(&self, hem: f32) -> f32 {
-        let (week, floor) = (self.stop(WEEK), self.stop(CAL));
-        if hem <= week || floor <= week {
-            let k = ((hem - STRIP) / 60.0).clamp(0.0, 1.0);
-            return cloth::PLEATS * k * k * (3.0 - 2.0 * k);
-        }
-        cloth::PLEATS + self.spare.unwrap_or_else(|| self.spare_at(0.0)) * ((hem - week) / (floor - week)).clamp(0.0, 1.0)
-    }
-
-    /// What is left at the floor under the last day that fits whole, with the
-    /// days drawn along by `scroll`: that much more cloth goes into the pleats.
-    fn spare_at(&self, scroll: f32) -> f32 {
-        let room = self.room();
-        let mut n = cloth::day_at(scroll, self.today);
-        while cloth::top(n, self.today) + cloth::height(n, self.today) - scroll <= room {
-            n += 1;
-        }
-        (room - (cloth::top(n, self.today) - cloth::gap(n) - scroll)).clamp(0.0, cloth::WIDE)
     }
 
     /// The notch nearest a hem at `y`.
@@ -342,18 +306,17 @@ impl Blind {
 
     /// What belongs only to the notches further down goes with them.
     fn settle(&mut self) {
-        if self.stage < WEEK {
-            self.panel = false;
-        }
         if self.stage < CAL && self.stage > 0 {
             self.draw_to(0.0);
-            if !(self.today - 2..=self.today + 6).contains(&self.sel) {
+            // (A day that is rolled up is not the one that is told.)
+            let seen = cloth::LIST + cloth::top(self.sel, self.today) + cloth::ROW <= self.stop(self.stage);
+            if self.sel > self.today && !seen || self.sel < self.today - 2 {
                 self.choose(self.today);
             }
         }
     }
 
-    /// Midnight went by while it was down.
+    /// Another day began while it was down.
     pub fn dawn(&mut self, today: i32) {
         if self.monitor.is_none() || self.today == today {
             return;
@@ -362,11 +325,15 @@ impl Blind {
             self.sel = today;
             self.light = None;
         }
+        // (One gone from over today is not to be seen any more.)
+        if self.sel < today - 2 && self.scroll == 0.0 && self.drawn.is_none() {
+            self.sel = today;
+            self.light = None;
+        }
         // (The days further on stay where they are being looked at.)
         if self.scroll != 0.0 || self.drawn.is_some() {
             let by = cloth::top(today + 1, self.today) - cloth::gap(today + 1);
             self.drawn = None;
-            self.spare = None;
             self.scroll -= by;
         }
         self.today = today;
@@ -390,8 +357,6 @@ impl Blind {
         self.t += dt;
         let want = self.open_target();
         self.open = if want > self.open { (self.open + dt / MORPH_IN).min(want) } else { (self.open - dt / MORPH_OUT).max(want) };
-        let want = if self.panel { 1.0 } else { 0.0 };
-        self.side = if want > self.side { (self.side + dt / SIDE_S).min(want) } else { (self.side - dt / SIDE_S).max(want) };
         let was = self.v;
         match &self.drag {
             Some(d) => self.v = d.speed(now),
@@ -402,7 +367,8 @@ impl Blind {
                 }
                 if let Some(g) = self.glide {
                     let (x, v, there) = g.at(self.t);
-                    (self.hem, self.v) = (x, v);
+                    // (Not a rounding error past it.)
+                    (self.hem, self.v) = (if (x - to).abs() < 1e-3 { to } else { x }, v);
                     // (It clicks in as it gets there, not when the last
                     // hair's breadth is done.)
                     if !self.landed_here && (there || (x - to).abs() < 1.5) {
@@ -421,8 +387,6 @@ impl Blind {
         if let Some(g) = self.drawn {
             let (x, v, there) = g.at(self.t);
             (self.scroll, self.scroll_v) = (x, v);
-            let k = ((x - g.from) / (g.to - g.from)).clamp(0.0, 1.0);
-            self.spare = Some(self.spare_was + (self.spare_at(g.to) - self.spare_was) * k);
             if there {
                 (self.drawn, self.scroll_v) = (None, 0.0);
             }
@@ -458,7 +422,7 @@ impl Blind {
     /// Still moving: any of it.
     pub fn moving(&self) -> bool {
         let rest = if self.stage > 0 { 1.0 } else { 0.0 };
-        self.hem_moving() || self.open != rest || self.drawn.is_some() || self.side != if self.panel { 1.0 } else { 0.0 } || self.light.is_some_and(|l| self.t - l.1 < MARK_S)
+        self.hem_moving() || self.open != rest || self.drawn.is_some() || self.light.is_some_and(|l| self.t - l.1 < MARK_S)
     }
 
     /// The spark's one run after it went to another notch, 0-1. The bar's
@@ -527,19 +491,17 @@ impl Blind {
         if let Some(r) = cloth::pinned(n, self.today) {
             return r;
         }
-        (cloth::TODAY.1 + cloth::top(n, self.today) - self.scroll, cloth::height(n, self.today))
+        (cloth::LIST + cloth::top(n, self.today) - self.scroll, cloth::ROW)
     }
 
-    /// The light on the chosen day: its top, how tall it is and how lit (0-1).
-    /// Today needs none.
-    pub fn mark(&self) -> Option<(f32, f32, f32)> {
-        let to = (self.sel != self.today).then(|| self.row(self.sel));
+    /// The light on the chosen day: its top and how tall it is; and how far
+    /// it is on its way from the last one, 0-1.
+    pub fn mark(&self) -> (f32, f32, f32) {
+        let to = self.row(self.sel);
         let k = self.light.map_or(1.0, |l| out_cubic((self.t - l.1) / MARK_S));
-        match (self.light.map(|l| l.0).filter(|_| k < 1.0), to) {
-            (Some((y, h, a)), Some(to)) if a > 0.0 => Some((y + (to.0 - y) * k, h + (to.1 - h) * k, a + (1.0 - a) * k)),
-            (Some((y, h, a)), None) => Some((y, h, a * (1.0 - k))).filter(|m| m.2 > 0.01),
-            (_, Some(to)) => Some((to.0, to.1, k)),
-            (None, None) => None,
+        match self.light {
+            Some(((y, h), _)) if k < 1.0 => (y + (to.0 - y) * k, h + (to.1 - h) * k, k),
+            _ => (to.0, to.1, 1.0),
         }
     }
 
@@ -548,7 +510,9 @@ impl Blind {
             return;
         }
         self.wake();
-        self.light = Some((self.mark().unwrap_or_default(), self.t));
+        // (From far off it comes the last screen's way only.)
+        let (y, h, _) = self.mark();
+        self.light = Some(((y.clamp(-cloth::ROW, self.floor.max(self.hem)), h), self.t));
         self.sel = n;
     }
 
@@ -568,7 +532,6 @@ impl Blind {
         if (self.scroll - to).abs() > far {
             self.scroll = to + (self.scroll - to).signum() * far;
         }
-        self.spare_was = self.spare.unwrap_or_else(|| self.spare_at(0.0));
         self.drawn = Some(Glide::go(self.scroll, self.scroll_v, to, self.t));
     }
 
@@ -579,7 +542,7 @@ impl Blind {
 
     /// How tall the days' part is at the floor.
     fn room(&self) -> f32 {
-        (self.stop(CAL) - cloth::PLEATS - cloth::TODAY.1).max(cloth::THIN)
+        (self.stop(CAL) - cloth::LIST).max(cloth::ROW)
     }
 
     /// Chooses day n and lets the curtain down far enough to show it.
@@ -589,7 +552,8 @@ impl Blind {
     }
 
     fn go(&mut self, n: i32, now: Instant) {
-        let need = if (self.today - 2..=self.today).contains(&n) { DAY } else if (self.today + 1..=self.today + 6).contains(&n) { WEEK } else { CAL };
+        let foot = cloth::LIST + cloth::top(n, self.today) + cloth::ROW;
+        let need = if n < self.today - 2 { CAL } else { (DAY..CAL).find(|&k| n <= self.today || foot <= self.stop(k)).unwrap_or(CAL) };
         if self.stage < need {
             self.set_stage(need, now);
         }
@@ -602,8 +566,8 @@ impl Blind {
         }
         // Drawn along just as far as it takes, with a day or two to spare on
         // the side one is going to.
-        let (top, h, at) = (cloth::top(n, self.today), cloth::height(n, self.today), self.drawn_to());
-        let spare = 2.0 * cloth::THIN;
+        let (top, h, at) = (cloth::top(n, self.today), cloth::ROW, self.drawn_to());
+        let spare = cloth::ROW;
         if top - spare < at {
             let to = top - spare;
             // (Within the next days there is nothing before tomorrow to see.)
@@ -647,30 +611,16 @@ impl Blind {
         self.by(-1, now)
     }
 
-    /// The panel with day n: opened, moved on to it, or shut.
-    pub fn open_day(&mut self, n: i32, now: Instant) {
-        let shut = self.panel && self.sel == n;
-        self.pick(n, now);
-        if !shut && self.stage < WEEK {
-            self.set_stage(WEEK, now);
-        }
-        self.wake();
-        self.panel = !shut;
-    }
-
-    /// Enter: the chosen day in the panel, or the panel away.
+    /// Enter: from the hours down to today. (There is nothing else to open.)
     pub fn enter(&mut self, now: Instant) {
-        if self.stage == RULER { self.set_stage(DAY, now) } else { self.open_day(self.sel, now) }
-    }
-
-    pub fn shut(&mut self) {
-        self.wake();
-        self.panel = false;
+        if self.stage == RULER {
+            self.set_stage(DAY, now)
+        }
     }
 
     // ---- wheel and touchpad --------------------------------------------------------------
 
-    /// A click of the wheel (+1 is up): a notch, or at the floor three days
+    /// A click of the wheel (+1 is up): a notch, or at the floor two days
     /// along. One turn of it stops where the one becomes the other, and at
     /// the ruler (closing takes a fresh turn).
     pub fn scroll(&mut self, dir: i32, now: Instant) {
@@ -682,7 +632,7 @@ impl Blind {
         }
         let along = self.drawn_to();
         if self.stage == CAL && (dir < 0 || along != 0.0) {
-            let to = along - dir.signum() as f32 * 3.0 * cloth::THIN;
+            let to = along - dir.signum() as f32 * 2.0 * cloth::ROW;
             // (It does not run past the first day without a pause there.)
             let home = along * to <= 0.0 && along != 0.0;
             self.draw_to(if home { 0.0 } else { to });
@@ -891,8 +841,8 @@ mod tests {
         }
         fn shows(&self, n: i32) -> bool {
             let (y, h) = self.b.row(n);
-            let from = if cloth::pinned(n, self.b.today).is_some() { STRIP } else { cloth::TODAY.1 };
-            y >= from && y + h <= self.b.hem - self.b.pleats() + 0.5
+            let from = if cloth::pinned(n, self.b.today).is_some() { STRIP } else { cloth::LIST };
+            y >= from && y + h <= self.b.hem + 0.5
         }
     }
 
@@ -911,7 +861,7 @@ mod tests {
                 for k in 0..200 {
                     r.step();
                     assert!((r.b.hem - was) * way >= 0.0, "{from} to {to}: {was} then {}", r.b.hem);
-                    assert!((goal - r.b.hem) * way >= -0.01, "{from} to {to}: past it, {}", r.b.hem);
+                    assert!((goal - r.b.hem) * way.signum() >= -0.01, "{from} to {to}: past it, {}", r.b.hem);
                     // No frame leaps: at most a ninth of the way at 120 Hz.
                     assert!((r.b.hem - was).abs() <= way.abs() / 6.0 + 4.0, "{from} to {to}: {was} to {} in one frame", r.b.hem);
                     was = r.b.hem;
@@ -1002,14 +952,9 @@ mod tests {
             r.b.by(by, r.t);
             r.rest();
             assert!(r.shows(r.b.sel), "{} days on, drawn along by {}", r.b.sel - TODAY, r.b.scroll);
-            // A whole day at the top, and whole ones down to the pleats.
+            // A whole day at the top.
             let n = cloth::day_at(r.b.scroll, TODAY);
             assert_eq!(cloth::top(n, TODAY) - cloth::gap(n), r.b.scroll);
-            if r.b.stage == CAL {
-                let foot = r.b.hem - r.b.pleats() - cloth::TODAY.1 + r.b.scroll;
-                let n = cloth::day_at(foot + 0.5, TODAY);
-                assert!((cloth::top(n, TODAY) - cloth::gap(n) - foot).abs() < 0.6, "cut at {foot}");
-            }
         }
         r.b.home(r.t);
         r.rest();
@@ -1085,24 +1030,56 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_opens_moves_on_and_shuts() {
+    fn a_day_comes_down_as_far_as_it_is_told() {
         let mut r = Rig::at(DAY);
-        r.b.open_day(TODAY - 1, r.t);
-        assert_eq!((r.b.stage, r.b.panel, r.b.sel), (WEEK, true, TODAY - 1));
+        assert_eq!(r.b.stop(DAY), cloth::TODAY.1 + 4.0);
+        // More of it: whole days under it, and never past the week.
+        for told in [350.0, 420.0, 500.0, 2000.0] {
+            r.b.told = told;
+            let y = r.b.stop(DAY);
+            assert!(y >= told.min(r.b.stop(WEEK)) && y <= r.b.stop(WEEK) && y - told < cloth::ROW + 9.0, "{told}: {y}");
+            r.step();
+            r.rest();
+            assert_eq!(r.b.hem, y);
+        }
+        // One that is on show is chosen without a move; one that is not, not.
+        r.b.told = 420.0;
         r.rest();
-        assert_eq!(r.b.side, 1.0);
-        r.b.open_day(TODAY + 2, r.t);
-        assert_eq!((r.b.panel, r.b.sel), (true, TODAY + 2));
-        r.b.open_day(TODAY + 2, r.t);
-        assert!(!r.b.panel);
-        r.rest();
-        assert_eq!(r.b.side, 0.0);
-        // Closed and opened again there is nothing left of it.
-        r.b.open_day(TODAY + 2, r.t);
-        r.b.set_stage(0, r.t);
-        assert_eq!(r.b.last, WEEK);
-        r.rest();
-        assert!(r.b.gone());
+        r.b.pick(TODAY + 1, r.t);
+        assert_eq!((r.b.stage, r.b.sel), (DAY, TODAY + 1));
+        r.b.pick(TODAY + 6, r.t);
+        assert_eq!((r.b.stage, r.b.sel), (WEEK, TODAY + 6));
+        // Rolled up again it is not what is told any more.
+        r.b.set_stage(DAY, r.t);
+        assert_eq!(r.b.sel, TODAY);
+    }
+
+    #[test]
+    fn the_light_goes_from_day_to_day() {
+        let mut r = Rig::at(WEEK);
+        let (from, to) = (r.b.row(TODAY), r.b.row(TODAY + 4));
+        r.b.pick(TODAY + 4, r.t);
+        let mut was = r.b.mark();
+        assert_eq!((was.0, was.1), from);
+        for _ in 0..40 {
+            r.step();
+            let m = r.b.mark();
+            assert!(m.0 >= was.0 && m.1 <= was.1 && m.2 >= was.2);
+            was = m;
+        }
+        assert_eq!((was.0, was.1, was.2), (to.0, to.1, 1.0));
+        assert!(!r.b.moving());
+    }
+
+    #[test]
+    fn a_day_gone_from_over_today_is_not_chosen_any_more() {
+        for (sel, then) in [(TODAY - 2, TODAY + 1), (TODAY - 1, TODAY - 1), (TODAY, TODAY + 1), (TODAY + 1, TODAY + 1)] {
+            let mut r = Rig::at(CAL);
+            r.b.pick(sel, r.t);
+            r.rest();
+            r.b.dawn(TODAY + 1);
+            assert_eq!(r.b.sel, then);
+        }
     }
 
     #[test]

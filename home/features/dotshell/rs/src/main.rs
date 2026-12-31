@@ -264,6 +264,7 @@ fn main() {
     #[cfg(feature = "gpu")]
     app.start_gpu(&conn);
     app.st.launcher = launcher::Data::load();
+    app.st.ticks = blind::loose::Ticks::load(&launcher::kept("ticked"));
     app.st.notifs = kept;
     warn::start(&mut app);
     timer::load(&mut app.st);
@@ -556,6 +557,7 @@ fn main() {
         // and the forecast's (every 30).
         calendar::tick(app);
         weather::tick(app);
+        app.text.warm();
         TimeoutAction::ToDuration(Duration::from_secs(next.min(2)))
     })
     .unwrap();

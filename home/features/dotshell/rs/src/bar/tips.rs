@@ -145,7 +145,7 @@ pub fn words(st: &State, spots: &[Spot], act: &Act, quip: &str, now: Instant) ->
         Act::Soon => {
             let e = next(st)?;
             let (a, b) = (crate::when::local(e.start), crate::when::local(e.end));
-            let p = sky::Plan { from: a.hour * 60 + a.min, to: b.hour * 60 + b.min, title: e.title.clone(), place: e.location.clone(), color: d.soon.unwrap_or(crate::theme::TEXT), routine: false, first: true, last: true, start: e.start, end: e.end, link: None, unsure: e.unsure };
+            let p = sky::Plan { from: a.hour * 60 + a.min, to: b.hour * 60 + b.min, title: e.title.clone(), place: e.location.clone(), routine: false, first: true, last: true, start: e.start, end: e.end, link: None, unsure: e.unsure };
             plan(&p)
         }
         Act::Plan(i) => plan(&spots.get(*i)?.plan),

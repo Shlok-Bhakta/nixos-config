@@ -61,6 +61,8 @@ pub struct State {
     pub fixed_now: Option<i64>,
     /// The launcher's lists and what outlives its window.
     pub launcher: crate::launcher::Data,
+    /// Left-over things to do that were ticked off (blind/loose.rs).
+    pub ticks: crate::blind::loose::Ticks,
     /// The running timer, if any.
     pub timer: crate::timer::Timers,
     pub warn: crate::warn::Warn,

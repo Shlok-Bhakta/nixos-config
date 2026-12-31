@@ -87,6 +87,13 @@ impl Text {
     fn set(&mut self) -> &mut Set {
         self.0.get_or_insert_with(Default::default)
     }
+    /// The fonts read ahead (some 30 ms, once), so that what is opened first
+    /// does not wait for them.
+    pub fn warm(&mut self) {
+        if self.0.is_none() {
+            self.measure("Ag 0", Style::new(17.0, Rgba(0, 0, 0, 1.0)), None);
+        }
+    }
     pub fn measure(&mut self, s: &str, st: Style, max_w: Option<f32>) -> (f32, f32) {
         self.set().measure(s, st, max_w)
     }

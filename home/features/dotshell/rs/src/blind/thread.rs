@@ -14,8 +14,8 @@
 //
 // It lies on the bar's ruler, and on today's band in the day and the week
 // (one axis for all three). Not in the month: its names are in the bands.
-use super::paint::{d2, d2w, d3, fab, g4, mix, D2H, DOT, PIT};
-use super::sky::{self, Day, Now};
+use super::paint::{d3, fab, g4, mix, DOT, LIT, PIT};
+use super::sky::{self, Day, Now, END};
 use crate::gfx::Canvas;
 use crate::state::State;
 use crate::theme::*;
@@ -64,9 +64,9 @@ pub struct Spot {
 /// Today's plans on a bar `w` wide, in the order they are drawn: the later
 /// one is on top.
 pub fn spots(st: &State, w: f32) -> Vec<Spot> {
-    let now = Now::of(st);
-    let ax = Axis::ruler(w, &now);
-    Day::get(st, now.day, None).timed.into_iter().filter_map(|p| super::paint::span(&p, &ax).map(|(x, w)| Spot { x, w, plan: p })).collect()
+    let now = Now::awake(st);
+    let ax = Axis::ruler(w);
+    Day::get(st, now.day, None).timed.into_iter().map(|p| (super::paint::span(&p, &ax), p)).map(|((x, w), plan)| Spot { x, w, plan }).collect()
 }
 
 /// The spark runs once from now to the next plan each time the blind goes to
@@ -190,8 +190,8 @@ fn aim(x: f32, ax: &Axis, plans: &[i32], since: i32, now: i32) -> Option<i32> {
     let x = felt(x, &stops, now_x).min(ax.end());
     let m = ax.m(x);
     let below = (m / MARK as f32).floor() as i32 * MARK;
-    // (Midnight always is one: in its last minutes the day has no other.)
-    let marks = [below, below + MARK, (since + SOON + MARK - 1).div_euclid(MARK) * MARK].into_iter().filter(|m| *m >= since + SOON && *m > now && *m < 1440).chain([1440]);
+    // (The day's end always is one: in its last minutes it has no other.)
+    let marks = [below, below + MARK, (since + SOON + MARK - 1).div_euclid(MARK) * MARK].into_iter().filter(|m| *m >= since + SOON && *m > now && *m < END).chain([END]);
     let far = |m: i32| (ax.x(m as f32) - x).abs();
     let best = plans.iter().copied().chain(marks).min_by(|a, b| far(*a).total_cmp(&far(*b)))?;
     ((x - now_x).abs() >= far(best) && x > now_x).then_some(best)
@@ -206,11 +206,12 @@ fn col(ax: &Axis, m: f32) -> i32 {
     (g4(ax.x(m)) / PIT) as i32
 }
 
-/// The minute of today a timer ends, or midnight if it is not today.
+/// The minute of today a timer ends, or the day's last if it is not today.
 fn minute_of(end: i64, now: &Now) -> f32 {
-    match sky::day_of(end) - now.day {
-        d if d > 0 => 1440.0,
-        0 => (sky::minute(end) as f32 + end.rem_euclid(60) as f32 / 60.0).max(now.min as f32),
+    let (day, min) = sky::awake(end);
+    match day - now.day {
+        d if d > 0 => END as f32,
+        0 => (min as f32 + end.rem_euclid(60) as f32 / 60.0).max(now.min as f32),
         _ => now.min as f32,
     }
 }
@@ -219,8 +220,8 @@ fn minute_of(end: i64, now: &Now) -> f32 {
 /// end, or without a timer on the now line. (With one, the now line is not
 /// a handle: nothing starts over by accident.)
 pub fn grab(st: &mut State, x: f32, y: f32, w: f32) -> bool {
-    let now = Now::of(st);
-    let ax = Axis::ruler(w, &now);
+    let now = Now::awake(st);
+    let ax = Axis::ruler(w);
     if !on_handle(st, x, w) {
         return false;
     }
@@ -236,8 +237,8 @@ pub fn on_handle(st: &State, x: f32, w: f32) -> bool {
 
 /// Where it is taken hold of (its middle).
 pub fn handle(st: &State, w: f32) -> Option<f32> {
-    let now = Now::of(st);
-    let ax = Axis::ruler(w, &now);
+    let now = Now::awake(st);
+    let ax = Axis::ruler(w);
     let c = match &st.timer.current {
         Some(t) => col(&ax, minute_of(t.end, &now)).max(col(&ax, now.min as f32) + 1),
         None => col(&ax, now.min as f32),
@@ -269,7 +270,7 @@ pub fn pull(st: &mut State, x: f32, y: f32) -> Way {
 /// there is nothing to hold any more: another day, or the timer was changed
 /// by something else.
 fn reach(st: &mut State) -> bool {
-    let now = Now::of(st);
+    let now = Now::awake(st);
     let Some(h) = &st.blind.thread.hold else { return true };
     if h.day != now.day || h.was != st.timer.current {
         st.blind.thread.hold = None;
@@ -304,9 +305,9 @@ pub fn release(st: &mut State, now: Instant) -> bool {
 
 impl Hold {
     /// When the timer would end. (One that ends another day is pulled along
-    /// from midnight: not moved from there, or on, it stays as it was.)
+    /// from the day's end: not moved from there, or on, it stays as it was.)
     fn end(&self) -> Option<i64> {
-        let kept = self.was.as_ref().filter(|t| self.to == Some(1440) && self.x >= self.from && sky::day_of(t.end) > self.day);
+        let kept = self.was.as_ref().filter(|t| self.to == Some(END) && self.x >= self.from && sky::awake(t.end).0 > self.day);
         kept.map(|t| t.end).or(self.to.map(|m| at(self.day, m)))
     }
 }
@@ -354,8 +355,8 @@ impl Thread {
 /// where the timer, or the hand on it, has it. None if there is none.
 pub fn look(st: &mut State, w: f32, t: Instant) -> Option<Look> {
     reach(st);
-    let now = Now::of(st);
-    let ax = Axis::ruler(w, &now);
+    let now = Now::awake(st);
+    let ax = Axis::ruler(w);
     let here = col(&ax, now.min as f32);
     st.blind.thread.now = here;
     let th = &st.blind.thread;
@@ -370,7 +371,7 @@ pub fn look(st: &mut State, w: f32, t: Instant) -> Option<Look> {
     let text = aim.map(|(m, end)| {
         // The start of a plan, or hours away: the time it is. Else what is left.
         let left = ((end - now.t).max(0) + 59) / 60;
-        if left > 99 || end.rem_euclid(60) == 0 && m < 1440.0 && starts(st, now.day).contains(&(m as i32)) { sky::tclock(sky::minute(end)) } else { format!("{left}M") }
+        if left > 99 || end.rem_euclid(60) == 0 && m < END as f32 && starts(st, now.day).contains(&(m as i32)) { sky::tclock(sky::minute(end)) } else { format!("{left}M") }
     });
     let color = running.map(|t| t.color()).or(held.then_some(PEACH));
     let side = |to: i32, text: &str, was: usize| {
@@ -506,8 +507,11 @@ impl Look {
         // Plans go under it: a dark bed, so it is one line all along.
         if c1 >= c0 {
             let x1 = (self.end + 1.0) * PIT;
-            crate::ui::draw::fill_rect(pm, c0 as f32 * PIT, mid - 1.0 - PIT, (x1 - c0 as f32 * PIT).max(0.0), 3.0 * PIT + 1.0, BASE.a(0.88 * self.veil));
-            fab(pm, c0 as f32 * PIT, mid - 1.0 - PIT, (x1 - c0 as f32 * PIT).max(0.0), 3.0 * PIT + 1.0, TEXT.a(0.07 * self.veil));
+            let on_bar = h == crate::bar::STRIP as f32;
+            crate::ui::draw::fill_rect(pm, c0 as f32 * PIT, mid - 1.0 - PIT, (x1 - c0 as f32 * PIT).max(0.0), 3.0 * PIT + 1.0, if on_bar { BASE } else { LIT }.a(0.88 * self.veil));
+            if on_bar {
+                fab(pm, c0 as f32 * PIT, mid - 1.0 - PIT, (x1 - c0 as f32 * PIT).max(0.0), 3.0 * PIT + 1.0, TEXT.a(0.07 * self.veil));
+            }
         }
         for c in c0..=c1 {
             let x = c as f32 * PIT + 1.0;
@@ -526,9 +530,7 @@ impl Look {
                 dots(pm, &[(x, mid - PIT - lift), (x, mid + PIT - lift)], DOT, ink.a(v), 0.0, 0);
             }
         }
-        let small = h < 32.0;
-        let lw = if small { d2w(&self.text) } else { led_text_w(&self.text) };
-        let th = if small { D2H } else { 27.0 };
+        let (lw, th) = (led_text_w(&self.text), 27.0);
         let ty = ((h - th) / 2.0).round();
         let on_bar = h == crate::bar::STRIP as f32;
         let said = if on_bar { 1.0 } else { self.held };
@@ -541,9 +543,9 @@ impl Look {
                 let c = ((x - 1.0) / PIT).round() * PIT;
                 crate::bar::bed(pm, c, c + ((lw + 1.0) / PIT).ceil() * PIT, h, a);
             } else {
-                crate::ui::rrect(pm, x - 7.0, y0, lw + 13.0, y1 - y0, 6.0, BASE.a(0.95 * a));
+                crate::ui::rrect(pm, x - 7.0, y0, lw + 13.0, y1 - y0, 6.0, LIT.a(0.95 * a));
             }
-            if small { d2(pm, x, ty, &self.text, self.color.a(a), 2.0) } else { d3(pm, x, ty, &self.text, self.color.a(a), 3.0) };
+            d3(pm, x, ty, &self.text, self.color.a(a), 3.0);
         }
     }
 }
@@ -551,6 +553,7 @@ impl Look {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blind::sky::DAWN;
     use crate::bar::BarView;
     use crate::blind::view::BlindView;
     use crate::blind::{Blind, DAY, RULER, STRIP, WEEK};
@@ -582,7 +585,7 @@ mod tests {
             crate::calendar::demo(&mut st);
             st.blind.floor = H - crate::bar::STRIP as f32 - 12.0;
             let t = Instant::now();
-            let today = Now::of(&st).day;
+            let today = Now::awake(&st).day;
             st.blind.begin("DEMO", today, None, t);
             st.blind.set_stage(stage, t);
             let mut r = Rig {
@@ -680,13 +683,13 @@ mod tests {
             self.dirty = true;
         }
         fn plan(&mut self, from: i32, to: i32) {
-            let day = Now::of(&self.st).day;
+            let day = Now::awake(&self.st).day;
             self.st.calendar.events.push(crate::calendar::Event { cal: 0, start: at(day, from), end: at(day, to), all_day: false, title: "Plan".into(), location: String::new(), ..Default::default() });
             self.st.calendar.events.sort_by_key(|e| (e.start, !e.all_day));
             self.dirty = true;
         }
         fn now_x(&self) -> f32 {
-            Axis::ruler(W, &Now::of(&self.st)).x(Now::of(&self.st).min as f32) + 1.0
+            Axis::ruler(W).x(Now::awake(&self.st).min as f32) + 1.0
         }
         /// The minute of today the timer ends.
         fn end(&self) -> Option<i32> {
@@ -697,7 +700,7 @@ mod tests {
         }
         /// Pulls the now line (or `from`) to where minute `m` is.
         fn pull_to(&mut self, from: f32, m: i32) {
-            let (x0, x1) = (from, Axis::ruler(W, &Now::of(&self.st)).x(m as f32) + 1.0);
+            let (x0, x1) = (from, Axis::ruler(W).x(m as f32) + 1.0);
             self.press(true, x0, 18.0);
             for k in 1..=20 {
                 self.to(x0 + (x1 - x0) * k as f32 / 20.0, 18.0);
@@ -708,14 +711,10 @@ mod tests {
     /// 4:21 PM; design review at 4:30, dinner at 7:30.
     const NOW: i32 = 16 * 60 + 21;
 
-    fn clock(min: i32) -> Now {
-        Now { t: 0, day: 0, min, first: 6 }
-    }
-
     #[test]
     fn the_pull_is_steady_and_passes_every_mark() {
-        for (now, plans) in [(3, vec![20, 1170]), (190, vec![]), (NOW, vec![990, 1170]), (NOW, vec![]), (NOW, vec![1003]), (NOW, vec![1001, 1009, 1012, 1040]), (NOW, vec![983, 984, 1439]), (362, vec![363, 368, 720]), (1430, vec![1437]), (1438, vec![])] {
-            let ax = Axis::ruler(W, &clock(now));
+        for (now, plans) in [(303, vec![320, 1170]), (490, vec![]), (NOW, vec![990, 1170]), (NOW, vec![]), (NOW, vec![1003]), (NOW, vec![1001, 1009, 1012, 1040]), (NOW, vec![983, 984, 1439]), (362, vec![363, 368, 720]), (1430, vec![1437]), (1438, vec![]), (1700, vec![1720]), (1738, vec![])] {
+            let ax = Axis::ruler(W);
             let stops: Vec<f32> = plans.iter().filter(|p| **p >= now + 2).map(|p| ax.x(*p as f32)).collect();
             let now_x = ax.x(now as f32);
             let (mut was, mut seen) = (felt(now_x - 20.0, &stops, now_x), vec![]);
@@ -730,8 +729,8 @@ mod tests {
                     seen.push(m);
                 }
             }
-            // Every mark and every plan once, in order, from now to midnight.
-            let mut want: Vec<i32> = (0..=288).map(|k| k * 5).filter(|m| *m >= now + SOON || *m == 1440).chain(plans.iter().copied().filter(|p| *p >= now + 2)).collect();
+            // Every mark and every plan once, in order, from now to the day's end.
+            let mut want: Vec<i32> = (60..=348).map(|k| k * 5).filter(|m| *m >= now + SOON || *m == END).chain(plans.iter().copied().filter(|p| *p >= now + 2)).collect();
             want.sort_unstable();
             want.dedup();
             let want: Vec<Option<i32>> = std::iter::once(None).chain(want.into_iter().map(Some)).collect();
@@ -741,14 +740,14 @@ mod tests {
 
     #[test]
     fn a_plan_holds_the_end() {
-        let ax = Axis::ruler(W, &clock(NOW));
-        // On a mark or off it, about 10 px on both sides; a mark 3.5.
+        let ax = Axis::ruler(W);
+        // On a mark or off it, some 7 to 11 px on both sides; a mark 2.
         for p in [1170, 1173, 1171] {
-            let hold = |m: i32| (0..4000).map(|k| 1200.0 + k as f32 * 0.1).filter(|x| aim(*x, &ax, &[p], NOW, NOW) == Some(m)).map(|x| x - ax.x(m as f32)).fold((0.0f32, 0.0f32), |a, d| (a.0.min(d), a.1.max(d)));
+            let hold = |m: i32| (0..4000).map(|k| 700.0 + k as f32 * 0.1).filter(|x| aim(*x, &ax, &[p], NOW, NOW) == Some(m)).map(|x| x - ax.x(m as f32)).fold((0.0f32, 0.0f32), |a, d| (a.0.min(d), a.1.max(d)));
             let (a, b) = hold(p);
-            assert!((-11.5..-7.5).contains(&a) && (7.5..11.5).contains(&b), "{p}: {a} {b}");
+            assert!((-11.5..-6.5).contains(&a) && (6.5..11.5).contains(&b), "{p}: {a} {b}");
             let (a, b) = hold(1100);
-            assert!((a + 3.5).abs() < 0.2 && (b - 3.5).abs() < 0.2, "{a} {b}");
+            assert!((a + 2.0).abs() < 0.2 && (b - 2.0).abs() < 0.2, "{a} {b}");
         }
     }
 
@@ -785,7 +784,7 @@ mod tests {
         // To the start of a plan, on a mark or not: exactly then, and the time.
         r.plan(1113, 1140);
         for (from, to, says) in [(1100, 1116, "6:33"), (1113, 990, "4:30"), (990, 1026, "44M")] {
-            let x = Axis::ruler(W, &clock(NOW)).x(from as f32) + 1.0;
+            let x = Axis::ruler(W).x(from as f32) + 1.0;
             r.pull_to(x, to);
             assert_eq!(r.look().unwrap().text, says);
             r.release();
@@ -795,7 +794,7 @@ mod tests {
         // It is the same timer still, not a new one.
         assert_eq!(r.st.timer.current.as_ref().unwrap().start, t.start);
         // Back to now: none.
-        let x = Axis::ruler(W, &clock(NOW)).x(1025.0) + 1.0;
+        let x = Axis::ruler(W).x(1025.0) + 1.0;
         r.pull_to(x, NOW - 3);
         assert!(r.st.timer.current.is_some());
         r.release();
@@ -815,7 +814,7 @@ mod tests {
                 let (l, b) = (r.look().unwrap(), r.st.bar.timer.clone().unwrap());
                 let t = r.st.timer.current.clone().unwrap();
                 assert_eq!((&l.text, l.color), (&b.text, b.color), "{words:?}");
-                assert_eq!(r.st.blind.thread.motion.as_ref().unwrap().to, Some(col(&Axis::ruler(W, &clock(NOW)), minute_of(t.end, &Now::of(&r.st))).max(l.now + 1)));
+                assert_eq!(r.st.blind.thread.motion.as_ref().unwrap().to, Some(col(&Axis::ruler(W), minute_of(t.end, &Now::awake(&r.st))).max(l.now + 1)));
                 r.later(20);
                 r.frame();
             }
@@ -858,7 +857,7 @@ mod tests {
                 }
                 (v, r.st.blind.stage)
             };
-            let (a, b) = (hems(0.0), hems(200.0));
+            let (a, b) = (hems(0.0), hems(-200.0));
             assert_eq!(a.1, b.1, "{path:?}");
             assert!(a.0.iter().zip(&b.0).all(|(a, b)| (a - b).abs() < 0.01), "{path:?}");
         }
@@ -881,16 +880,16 @@ mod tests {
         }
         // One that is there is moved from its first few pixels, as ever.
         let mut r = Rig::new(RULER);
-        let end = at(Now::of(&r.st).day, 1200);
+        let end = at(Now::awake(&r.st).day, 1200);
         timer::until(&mut r.st, Some(end));
         r.dirty = true;
         r.run(20);
-        let x = Axis::ruler(W, &clock(NOW)).x(1200.0) + 1.0;
+        let x = Axis::ruler(W).x(1200.0) + 1.0;
         r.press(true, x, 18.0);
         r.to(x + 8.0, 18.0);
         assert!(r.st.blind.thread.held());
         r.release();
-        assert_eq!((r.end(), r.st.blind.stage), (Some(1205), RULER));
+        assert_eq!((r.end(), r.st.blind.stage), (Some(1210), RULER));
     }
 
     /// Along the hours is not a click on them, however it ends.
@@ -928,41 +927,41 @@ mod tests {
         }
         assert!((r.st.blind.hem - STRIP).abs() < 0.5);
         r.release();
-        assert_eq!((r.st.blind.stage, r.end()), (RULER, Some(1050)));
+        assert_eq!((r.st.blind.stage, r.end()), (RULER, Some(1105)));
     }
 
     #[test]
     fn on_the_blind_too() {
-        for (stage, y) in [(DAY, 256.0), (WEEK, 256.0)] {
+        for (stage, y) in [(DAY, 160.0), (WEEK, 160.0)] {
             let mut r = Rig::new(stage);
             let x = r.now_x();
             r.press(false, x, y);
             for k in 0..30 {
                 r.to(x + k as f32 * 4.0, y + 3.0);
             }
-            assert_eq!(r.look().unwrap().text, "84M");
+            assert_eq!(r.look().unwrap().text, "6:45");
             r.release();
-            assert_eq!((r.end(), r.st.blind.stage), (Some(1065), stage));
+            assert_eq!((r.end(), r.st.blind.stage), (Some(1125), stage));
             // Its end, a click: what a click there does.
-            let x = Axis::ruler(W, &clock(NOW)).x(1065.0) + 1.0;
+            let x = Axis::ruler(W).x(1125.0) + 1.0;
             r.press(false, x, y);
             assert_eq!(r.st.blind.stage, stage);
             r.release();
-            assert_eq!((r.end(), r.st.blind.stage), (Some(1065), WEEK));
+            assert_eq!((r.end(), r.st.blind.stage), (Some(1125), stage));
         }
         // Dropped in mid-pull (Esc), what lies under it is not clicked.
         let mut r = Rig::new(WEEK);
         let x = r.now_x();
-        r.press(false, x, 256.0);
-        r.to(x + 60.0, 256.0);
+        r.press(false, x, 160.0);
+        r.to(x + 60.0, 160.0);
         r.key(keys::ESC);
-        r.to(x + 90.0, 256.0);
+        r.to(x + 90.0, 160.0);
         r.release();
         assert_eq!((r.st.blind.stage, r.end()), (0, None));
         // More of the curtain comes down (a key): it is still in hand.
         let mut r = Rig::new(WEEK);
-        r.press(false, x, 256.0);
-        r.to(x + 60.0, 256.0);
+        r.press(false, x, 160.0);
+        r.to(x + 60.0, 160.0);
         r.with_char('m');
         r.run(60);
         assert!(r.st.blind.thread.held() && r.st.blind.stage == crate::blind::CAL);
@@ -974,17 +973,17 @@ mod tests {
     fn midway(timer: bool, f: impl FnOnce(&mut Rig)) -> Rig {
         let mut r = Rig::new(RULER);
         if timer {
-            let end = at(Now::of(&r.st).day, 1025);
+            let end = at(Now::awake(&r.st).day, 1025);
             timer::until(&mut r.st, Some(end));
             r.dirty = true;
             r.run(20);
         }
-        let x = if timer { Axis::ruler(W, &clock(NOW)).x(1025.0) + 1.0 } else { r.now_x() };
+        let x = if timer { Axis::ruler(W).x(1025.0) + 1.0 } else { r.now_x() };
         r.pull_to(x, 1100);
         assert!(r.st.blind.thread.held());
         f(&mut r);
         r.frame();
-        r.to(Axis::ruler(W, &clock(NOW)).x(1120.0), 18.0);
+        r.to(Axis::ruler(W).x(1120.0), 18.0);
         r.release();
         r
     }
@@ -1003,7 +1002,7 @@ mod tests {
             let r = midway(timer, |r| r.st.blind.set_stage(0, r.t));
             assert_eq!((r.end(), r.st.blind.stage), (as_it_was, 0));
             // Midnight goes by.
-            let r = midway(timer, |r| r.st.fixed_now = Some(at(Now::of(&r.st).day + 1, 420)));
+            let r = midway(timer, |r| r.st.fixed_now = Some(at(Now::awake(&r.st).day + 1, 420)));
             assert_eq!(r.st.timer.current.is_some(), timer);
             // The timer is changed by something else: that holds.
             let r = midway(timer, |r| timer::command(&mut r.st, &["10m"]).unwrap());
@@ -1032,8 +1031,8 @@ mod tests {
         r.to(x + 24.0, 18.0);
         // (Once it is one it may be as short as one likes.)
         r.to(x + 7.0, 18.0);
-        assert_eq!(r.look().unwrap().text, "4M");
-        r.later(6 * 60);
+        assert_eq!(r.look().unwrap().text, "9M");
+        r.later(10 * 60);
         r.frame();
         r.run(20);
         assert_eq!(r.look(), None);
@@ -1064,9 +1063,9 @@ mod tests {
         }
         // Only taken hold of, it rings; and that press is a click no more on it.
         let mut r = Rig::new(RULER);
-        let end = at(Now::of(&r.st).day, 1025);
+        let end = at(Now::awake(&r.st).day, 1025);
         timer::until(&mut r.st, Some(end));
-        r.press(true, Axis::ruler(W, &clock(NOW)).x(1025.0) + 1.0, 18.0);
+        r.press(true, Axis::ruler(W).x(1025.0) + 1.0, 18.0);
         r.later(45 * 60);
         assert!(r.st.timer.current.is_none());
         r.to(1300.0, 18.0);
@@ -1077,12 +1076,12 @@ mod tests {
     #[test]
     fn one_that_ends_tomorrow_stays_or_comes_in() {
         let mut r = Rig::new(RULER);
-        timer::command(&mut r.st, &["10h"]).unwrap();
+        timer::command(&mut r.st, &["14h"]).unwrap();
         r.dirty = true;
         r.run(20);
         let end = r.st.timer.current.as_ref().unwrap().end;
-        assert_eq!(r.look().unwrap().text, "2:21");
-        let x = Axis::ruler(W, &clock(NOW)).end() + 1.0;
+        assert_eq!(r.look().unwrap().text, "6:21");
+        let x = Axis::ruler(W).end() + 1.0;
         r.press(true, x, 18.0);
         r.to(x + 8.0, 18.0);
         r.to(x + 3.0, 18.0);
@@ -1097,12 +1096,12 @@ mod tests {
     fn the_label_keeps_clear() {
         // Of the clock at now, and of the bar's icons at its right end.
         let mut r = Rig::new(RULER);
-        let day = Now::of(&r.st).day;
+        let day = Now::awake(&r.st).day;
         r.st.calendar.events.clear();
-        for now in (0..1438).step_by(7) {
-            let ax = Axis::ruler(W, &clock(now));
+        for now in (DAWN..END - 2).step_by(7) {
+            let ax = Axis::ruler(W);
             r.st.fixed_now = Some(at(day, now));
-            for end in (now + 2..=1440).step_by(if now > 1200 { 3 } else { 31 }) {
+            for end in (now + 2..=END).step_by(if now > 1500 { 3 } else { 31 }) {
                 r.st.timer.current = Some(Timer { start: at(day, now), end: at(day, end), label: String::new(), kind: timer::Kind::Plain, paused: None });
                 r.t += Duration::from_secs(1);
                 r.look();
@@ -1134,10 +1133,11 @@ mod tests {
             r.run(10);
             assert_eq!(r.drawn(120), 0);
             r.release();
-            r.run(16);
+            // (The column says so too, once it has faded over.)
+            r.run(30);
             assert_eq!(r.drawn(120), 0);
             r.key(11);
-            r.run(14);
+            r.run(30);
             assert_eq!(r.drawn(120), 0);
         }
     }
@@ -1160,7 +1160,7 @@ mod tests {
             let mut b = Guard::default();
             let stage = [RULER, DAY, WEEK][g.dice(3) as usize];
             let mut r = Rig::new(stage);
-            let ax = Axis::ruler(W, &clock(NOW));
+            let ax = Axis::ruler(W);
             let (mut x, mut to, mut next) = (0.0, 0.0, 0);
             for f in 0..420 {
                 let mut asked = false;
@@ -1172,7 +1172,7 @@ mod tests {
                         0..=6 if !r.down => {
                             x = r.end().map_or(r.now_x(), |m| ax.x(m as f32) + 1.0);
                             to = x + 40.0;
-                            let y = [18.0, 18.0, 256.0, 256.0][if g.dice(2) == 0 { 0 } else { stage }];
+                            let y = [18.0, 18.0, 160.0, 160.0][if g.dice(2) == 0 { 0 } else { stage }];
                             r.on_bar = y == 18.0;
                             r.down = true;
                             r.send(Pointer::Press { x, y, button: BTN_LEFT });
@@ -1195,7 +1195,7 @@ mod tests {
                 }
                 if r.down && (x - to).abs() > 0.5 {
                     x += (to - x).clamp(-24.0, 24.0);
-                    let y = if r.on_bar { 18.0 } else { [0.0, 0.0, 256.0, 256.0][stage] };
+                    let y = if r.on_bar { 18.0 } else { [0.0, 0.0, 160.0, 160.0][stage] };
                     r.send(Pointer::Motion(x, y));
                     finger = true;
                 }
@@ -1204,7 +1204,7 @@ mod tests {
                     break;
                 }
                 for (a, z) in r.st.blind.thread.flying(r.t) {
-                    let at = |x: f32| ((x - 1000.0).clamp(0.0, 500.0) * 4.0) as usize;
+                    let at = |x: f32| ((x - 760.0).clamp(0.0, 500.0) * 4.0) as usize;
                     g.flies((at(a), 0, at(z) - at(a), 160));
                     b.flies((at(a), 0, at(z) - at(a), 256));
                 }
@@ -1217,10 +1217,10 @@ mod tests {
                 let (bar, face) = (&r.pm, &r.face);
                 g.finger = finger;
                 b.finger = finger;
-                g.look(&big(bar, (1000, 0, 500, 40)), "thread-bar", &r.bar, &[], asked);
-                let y = 224;
+                g.look(&big(bar, (760, 0, 500, 40)), "thread-bar", &r.bar, &[], asked);
+                let y = 124;
                 if stage != RULER {
-                    b.look(&big(face, (1000, y, 500, 64)), "thread-face", &r.view, &[], asked);
+                    b.look(&big(face, (760, y, 500, 64)), "thread-face", &r.view, &[], asked);
                 }
             }
         }
@@ -1235,7 +1235,7 @@ mod tests {
         r.st.blind.reset();
         assert!(r.st.blind.thread.motion.is_none() && r.end() == Some(1120));
         // (Down again, it is there from the first frame.)
-        let today = Now::of(&r.st).day;
+        let today = Now::awake(&r.st).day;
         let b = &mut r.st.blind;
         *b = Blind { floor: b.floor, ..Default::default() };
         b.begin("DEMO", today, None, r.t);

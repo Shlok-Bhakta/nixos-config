@@ -784,7 +784,7 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
             cloth.patch(pm, n, PITCH);
             let line = cx + n - ride(n, &d.time, r.side);
             sp.put_fx(pm, "now".into(), line.round() + 1.0, 1.0, LED_DOT, 9.0 * PITCH - LED_GAP, (0.0, 0.0, 0.0), |p, ox, oy| {
-                dots_k(p, &(0..9).map(|k| (ox, oy + k as f32 * PITCH)).collect::<Vec<_>>(), LED_DOT, TEXT, 2.4, 1.0)
+                dots_k(p, &(0..9).map(|k| (ox, oy + k as f32 * PITCH)).collect::<Vec<_>>(), LED_DOT, LAVENDER, 2.4, 1.0)
             });
         }
     }
@@ -879,8 +879,21 @@ pub fn render(pm: &mut Canvas, sp: &mut Sprites, cloth: &mut Cloth, d: &Data, mo
     }
 
     // The right end.
+    let seats = seated(status(d), d, w, ruler.as_ref().map(|r| r.axis.end() + MARGIN));
+    // (Under the curtain's column stands what is next, if there is room.)
+    if let (Some(n), Some(r), true) = (&d.next, &ruler, a_rul > 0.0) {
+        let y = js_round((s - small::H) / 2.0);
+        let (ww, tw) = (small::width(&n.what), small::width(&n.wait));
+        let x = on_grid(r.axis.col() + 24.0);
+        let free = seats.iter().filter_map(|s| s.up).fold(w, f32::min);
+        if x + ww + 17.0 + tw + 12.0 <= free {
+            sp.alpha = a_rul;
+            sp.put_fx(pm, format!("over{}", n.what), x, y, ww, small::H, (0.0, 0.0, 0.0), |p, ox, oy| small::draw(p, ox, oy, &n.what, TEXT, 2.4));
+            sp.put_fx(pm, format!("over{}", n.wait), x + ww + 17.0, y, tw, small::H, (0.0, 0.0, 0.0), |p, ox, oy| small::draw(p, ox, oy, &n.wait, PEACH, 2.4));
+        }
+    }
     let mut ends = vec![];
-    for seat in seated(status(d), d, w, ruler.as_ref().map(|r| r.axis.end() + MARGIN)) {
+    for seat in seats {
         let (it, act) = &seat.it;
         let (bw, bh) = it.size();
         let (x, alpha) = seat.at(m);
@@ -1255,6 +1268,10 @@ impl BarView {
     fn let_go(&mut self, cx: &mut Cx) {
         let Some(p) = self.pull.take() else { return };
         let b = &mut cx.st.blind;
+        // (Esc took it out of the hand: letting go does no more.)
+        if b.drag.is_none() {
+            return;
+        }
         let still = p.far.1 < 6.0;
         if p.again && still {
             // The second click of two on the clock goes on where the first went.
@@ -1335,7 +1352,7 @@ impl BarView {
         if ruler_on {
             self.ruler.prepare(cx.st, w);
             self.spots = thread::spots(cx.st, w);
-            let (axis, now_x) = (Axis::ruler(w, &sky::Now::of(cx.st)), self.ruler.now_x());
+            let (axis, now_x) = (Axis::ruler(w), self.ruler.now_x());
             let right = if right_of_now(&axis, now_x, &d.time) { 1.0 } else { 0.0 };
             // (It goes there once the ruler is out; with it, it comes there.)
             let side = if cx.st.blind.open < 1.0 { self.tweens.soft("side", right, now, 1) } else { self.tweens.soft("side", right, now, 200) };
@@ -1869,8 +1886,8 @@ mod tests {
                 let mut d = full(n);
                 d.lamps = (n - lit + 1..=n).map(|space| Lamp { space, dots: 1, light: None, window: String::new() }).collect();
                 d.active = vec![("DEMO".into(), n)];
-                for min in (0..1440).step_by(13) {
-                    let ax = Axis::ruler(w, &sky::Now { t: 0, day: 0, min, first: if min < 360 { 0 } else { 6 } });
+                for min in (300..1740).step_by(13) {
+                    let ax = Axis::ruler(w);
                     let room = on_grid(ax.x0 - MARGIN - small::width(&d.date)) - 13.0;
                     for up in [false, true] {
                         let at = |s: f32, u: Option<f32>| if up { u } else { Some(s) };
@@ -1916,7 +1933,7 @@ mod tests {
         d.run(900);
         let said = |d: &Desk| d.outs.iter().any(|o| matches!(o, Out::Tip(Some(_))));
         assert!(!said(&d));
-        let x = d.mid(&Act::Plan(d.bar.spots.len() - 1));
+        let x = d.mid(&Act::Plan(0));
         d.hear(Pointer::Motion(x, 10.0));
         d.run(900);
         assert!(said(&d));
@@ -2013,13 +2030,28 @@ mod tests {
     }
 
     /// A click on one of today's plans goes down to today; next to them, up.
+    /// A plan pressed, Esc, and only then let go of: it stays closed.
+    #[test]
+    fn esc_holds_when_the_button_comes_up() {
+        let mut d = Desk::real();
+        crate::calendar::demo(&mut d.st);
+        d.click(960.0);
+        d.run(700);
+        let x = d.mid(&Act::Plan(0));
+        d.hear(Pointer::Motion(x, 10.0));
+        d.hear(Pointer::Press { x, y: 10.0, button: BTN_LEFT });
+        d.st.blind.set_stage(0, d.now);
+        d.hear(Pointer::Release { x, y: 10.0, button: BTN_LEFT });
+        assert_eq!(d.st.blind.stage, 0);
+    }
+
     #[test]
     fn a_plan_opens_its_day() {
         let mut d = Desk::real();
         crate::calendar::demo(&mut d.st);
         d.click(960.0);
         d.run(700);
-        let i = d.bar.spots.len() - 1;
+        let i = 0;
         let x = d.mid(&Act::Plan(i));
         d.hear(Pointer::Motion(x, 10.0));
         // It says what it is, under the bar.

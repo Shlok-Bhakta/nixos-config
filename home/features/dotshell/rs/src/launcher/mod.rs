@@ -160,10 +160,15 @@ pub fn save(name: &str, text: &str) {
     }
 }
 
+/// What was saved under that name, if anything.
+pub fn kept(name: &str) -> String {
+    std::fs::read_to_string(state_dir().join(name)).unwrap_or_default()
+}
+
 impl Data {
     /// Launch counts and emoji picks from the last session.
     pub fn load() -> Data {
-        let read = |n: &str| std::fs::read_to_string(state_dir().join(n)).unwrap_or_default();
+        let read = kept;
         let runs = read("commands").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
         Data { history: apps::read_history(&read("launcher.json")), emoji: emoji::read_uses(&read("emoji.json")), runs, ..Default::default() }
     }

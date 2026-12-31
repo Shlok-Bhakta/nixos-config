@@ -57,7 +57,7 @@ impl Play {
         }
     }
     fn toggle(&mut self, pick: Option<i32>) {
-        let (now, today) = (self.t, sky::day_of(crate::when::now(&self.st)));
+        let (now, today) = (self.t, sky::Now::awake(&self.st).day);
         if self.view.is_some() {
             let b = &mut self.st.blind;
             match pick {
@@ -68,7 +68,7 @@ impl Play {
         } else {
             self.st.blind.floor = crate::blind::view::floor_for(self.h as f32);
             self.st.blind.begin("DEMO", today, pick, now);
-            self.st.blind.first = Some(sky::Now::of(&self.st).first);
+            self.st.ticks.settle();
             self.view = Some(BlindView::new("DEMO"));
         }
         self.all = true;
@@ -209,9 +209,9 @@ impl Play {
         let d = |n: i32| { let (y, m, d) = sky::ymd(n); format!("{y}-{:02}-{d:02}", m + 1) };
         let l = crate::when::local(crate::when::now(&self.st));
         println!(
-            "{pre} t={} clock={}-{:02}-{:02} {:02}:{:02} stage={} hem={:.1} open={:.2} sel={} scroll={:.0} side={:.2} drag={} thread={} frames(bar,blind)={:?} took={:.1}ms slowest={:.1}ms",
+            "{pre} t={} clock={}-{:02}-{:02} {:02}:{:02} stage={} hem={:.1} open={:.2} sel={} scroll={:.0} drag={} thread={} frames(bar,blind)={:?} took={:.1}ms slowest={:.1}ms",
             (self.t - self.t0).as_millis(), l.year, l.month + 1, l.day, l.hour, l.min,
-            ["up", "ruler", "day", "week", "month"][b.stage], b.hem, b.open, d(b.sel), b.scroll, b.side, b.drag.is_some(), b.thread.held(), self.frames, self.last, self.worst
+            ["up", "ruler", "day", "week", "month"][b.stage], b.hem, b.open, d(b.sel), b.scroll, b.drag.is_some(), b.thread.held(), self.frames, self.last, self.worst
         );
     }
     fn picture(&mut self, name: &str) {

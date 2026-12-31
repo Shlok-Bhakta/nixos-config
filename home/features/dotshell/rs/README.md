@@ -2,9 +2,11 @@
 
 The whole desktop shell as one native process: the bar, the clock's curtain
 (a click on the clock turns the bar into today and hangs a curtain under it
-that pulls down over the days: today with the two before it, the week, and on
-through the months; a click on a day opens it at the side; pulling the now
-line to the right starts a timer that ends there), two
+that pulls down over the days, each from 5 AM to 5 AM: today with the two
+before it, the week, and on through the months; the column at its right has
+the chosen day in full, and a to-do left over from the last two days hangs
+into today by a thread until it is ticked there; pulling the now line to the
+right starts a timer that ends there), two
 dropdowns (notifications, and settings, whose pages are Wifi (with
 Bluetooth), Sound, Power, Sys, Phone and Body, under quick toggles and
 what's playing), notifications and

@@ -336,7 +336,6 @@ impl Page {
                 ("Days", "↑|↓", "One up, down"),
                 ("Days", "←|→", "One week"),
                 ("Days", "[|]", "One month"),
-                ("Days", "ENTER", "Open it, shut it"),
                 ("Days", "T", "Today"),
                 ("Days", "N", "The next plan"),
                 ("Timer", "DRAG+NOW LINE", "Ends where you let go"),

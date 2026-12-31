@@ -409,7 +409,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
     let mut on_ruler = watch.is_some().then(|| Small::new("the ruler", RULER, 4));
     let mut on_band = watch.is_some().then(|| Small::new("today's band on the blind", BAND, 4));
     st.blind.floor = crate::blind::view::floor_for(H as f32);
-    let today = sky::day_of(crate::when::now(st));
+    let today = sky::Now::awake(st).day;
     let mut bar = crate::bar::BarView::new("DEMO".into());
     let mut bar_pm = Canvas::new(W, crate::bar::HEIGHT).unwrap();
     let mut blind: Option<(BlindView, Canvas)> = None;
@@ -725,7 +725,7 @@ pub fn tour(st: &mut State, text: &mut Text, out: &str) -> i32 {
                 }
                 Do::Plan(from, to, name) => {
                     tell(ms, &format!("a plan comes in: {name}"));
-                    let day = sky::day_of(crate::when::now(st));
+                    let day = sky::Now::awake(st).day;
                     let at = |m: i32| crate::blind::thread::at(day, m);
                     st.calendar.events.push(crate::calendar::Event { cal: 0, start: at(*from), end: at(*to), all_day: false, title: name.clone(), location: String::new(), ..Default::default() });
                     st.calendar.events.sort_by_key(|e| (e.start, !e.all_day));

@@ -778,8 +778,9 @@ mod tests {
         let want = ["Birthday", "Ski", "Watch", "Visit", "Break", "Night", "Lunch", "Due"];
         assert_eq!(names(&st), want);
         let d = sky::Day::get(&st, n, None);
-        assert_eq!(d.all.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), want[..5]);
-        assert!(d.known && d.timed.last().unwrap().moment() && d.timed[0].tail());
+        assert_eq!(d.all.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Birthday", "Ski", "Visit", "Break", "Watch"]);
+        // (The night before is the day before's.)
+        assert!(d.known && d.timed.last().unwrap().moment() && d.timed[0].title == "Lunch");
         // Put in by hand (a picture's): found all the same.
         let sorted = std::mem::take(&mut st.calendar.sorted);
         assert_eq!(names(&st), want);

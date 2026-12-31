@@ -64,7 +64,7 @@ fn see(what: &str, st: &mut State, dice: &mut Dice, now: Instant) -> Box<dyn Vie
                 crate::calendar::demo(st);
             }
             st.blind.floor = crate::blind::view::floor_for(1080.0);
-            let today = crate::blind::sky::day_of(crate::when::now(st));
+            let today = crate::blind::sky::Now::awake(st).day;
             st.blind.begin("DEMO", today, None, now);
             st.blind.set_stage(dice.of(4) as _, now);
             Box::new(crate::blind::view::BlindView::new("DEMO"))

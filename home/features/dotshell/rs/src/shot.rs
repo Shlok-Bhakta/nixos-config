@@ -496,10 +496,9 @@ fn blind(st: &mut State, text: &mut Text, how: &str, out: &str, frames: Option<(
     let mut view = BlindView::new("DEMO");
     let t0 = Instant::now();
     st.blind.floor = crate::blind::view::floor_for(sh as f32);
-    let today = sky::day_of(crate::when::now(st));
+    let today = sky::Now::awake(st).day;
     let pick = st.calendar.pick.take().map(|(y, m, d)| sky::civil(y, m, d));
     st.blind.begin("DEMO", today, pick, t0);
-    st.blind.first = Some(sky::Now::of(st).first);
     if pick.is_none() {
         st.blind.set_stage(want, t0);
     }

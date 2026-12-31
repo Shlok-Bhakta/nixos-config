@@ -526,10 +526,9 @@ impl App {
         let Some(output) = self.output_named(monitor) else { return };
         let h = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1080.0, |s| s.1 as f32);
         self.st.blind.floor = crate::blind::view::floor_for(h);
-        let today = sky::day_of(crate::when::now(&self.st));
+        let today = sky::Now::awake(&self.st).day;
+        self.st.ticks.settle();
         self.st.blind.begin(monitor, today, pick, now);
-        // (The hours it begins with are those it keeps while it is down.)
-        self.st.blind.first = Some(sky::Now::of(&self.st).first);
         // Fresh plans and weather for the days it shows.
         crate::weather::refresh(&mut self.st);
         crate::calendar::opened(&mut self.st);
@@ -1243,7 +1242,7 @@ impl App {
             // Down to the calendar on a day: `calendar 2026-12-24` (or today).
             ["calendar", rest @ ..] => {
                 let day = match rest {
-                    [] => crate::blind::sky::day_of(crate::when::now(&self.st)),
+                    [] => crate::blind::sky::Now::awake(&self.st).day,
                     [d] => match parse_date(d) {
                         Some(n) => n,
                         None => return "calendar [YYYY-MM-DD]".into(),

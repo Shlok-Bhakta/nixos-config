@@ -361,9 +361,10 @@ mod tests {
         // (80% for the hour that ends at five: it rains from four.)
         let (st, today) = there(&[(16, 10, 3), (17, 80, 61), (18, 40, 61)]);
         let wx = sky::Day::get(&st, today, None).wx.unwrap();
-        assert_eq!((wx.chance[15], wx.chance[16], wx.chance[17], wx.chance[18]), (10, 80, 40, 0));
-        assert_eq!((wx.codes[16], wx.codes[17]), (Some(3), Some(61)));
-        assert_eq!((0..24).filter(|&h| wx.falls_in(h)).collect::<Vec<_>>(), [16, 17]);
+        // (A day's hours are counted from 5 AM.)
+        assert_eq!((wx.chance[10], wx.chance[11], wx.chance[12], wx.chance[13]), (10, 80, 40, 0));
+        assert_eq!((wx.codes[11], wx.codes[12]), (Some(3), Some(61)));
+        assert_eq!((0..24).filter(|&h| wx.falls_in(h)).collect::<Vec<_>>(), [11, 12]);
         assert_eq!(wx.code, 61, "the day's own sky stays the day's");
         assert_eq!((wx.lo, wx.hi), (0, 23));
         // Ten days, today the first.
